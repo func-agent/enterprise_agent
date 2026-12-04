@@ -1,0 +1,796 @@
+/**
+ * 工作流列表页 —— 工作流与运行记录的总入口。
+ *
+ * 子视图（列表 / 编辑器 / 运行详情）由 hash 路由决定，见 workflow/router.ts。
+ * 本组件同时是三个视图的容器，因此放在 pages/ 下由 App.tsx 懒加载一次。
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Inbox, LayoutTemplate, Plus, RefreshCw, Trash2, Workflow as WorkflowIcon } from 'lucide-react';
+import { ApiError, errorMessage, listManagedUsers } from '../api';
+import type { Identity } from '../types';
+import { canManageUsers, canViewAdminPages } from '../permissions';
+import { formatDateTime } from '../format';
+import { identityDepartmentIds } from '../workflow/departments';
+import { Badge, CursorPagination, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel, Segmented } from '../components/ui';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { Input } from '../components/ui/input';
+import {
+  createWorkflow,
+  deleteWorkflow,
+  getWorkflow,
+  listReviewQueue,
+  listRuns,
+  listWorkflows,
+} from '../workflow/api';
+import { navigateWorkflow, useWorkflowRoute } from '../workflow/router';
+import type {
+  WorkflowReviewQueueItem,
+  WorkflowRun,
+  WorkflowSummary,
+  WorkflowVisibility,
+} from '../workflow/types';
+import { WorkflowEditorPage } from './WorkflowEditorPage';
+import { WorkflowRunPage } from './WorkflowRunPage';
+import { WorkflowTemplatesPage } from './WorkflowTemplatesPage';
+
+/**
+ * 待审收件箱的页大小。
+ *
+ * 服务端按（送审时间, 工作流 id）倒序给游标，没有页码，所以界面用「加载更多」
+ * 追加而不是翻页。10 条一屏够管理员扫一遍，又不至于让首屏塞满。
+ */
+const QUEUE_PAGE_SIZE = 10;
+
+/** 可见范围 → 中文标签。 */
+const VISIBILITY_LABEL: Record<WorkflowVisibility, string> = {
+  private: '仅自己',
+  department: '本部门',
+  tenant: '全租户',
+};
+
+/** 运行状态 → 徽标色调。 */
+const RUN_TONE: Record<string, 'neutral' | 'primary' | 'success' | 'warning' | 'error'> = {
+  queued: 'neutral',
+  running: 'primary',
+  waiting_approval: 'warning',
+  succeeded: 'success',
+  failed: 'error',
+  cancelled: 'neutral',
+  interrupted: 'warning',
+};
+
+const RUN_LABEL: Record<string, string> = {
+  queued: '排队中',
+  running: '执行中',
+  waiting_approval: '待审批',
+  succeeded: '成功',
+  failed: '失败',
+  cancelled: '已取消',
+  interrupted: '已中断',
+};
+
+export interface WorkflowsPageProps {
+  identity: Identity;
+  onUnauthorized: () => void;
+}
+
+export function WorkflowsPage({ identity, onUnauthorized }: WorkflowsPageProps) {
+  const route = useWorkflowRoute();
+
+  if (route.kind === 'templates') {
+    return (
+      <WorkflowTemplatesPage identity={identity} onUnauthorized={onUnauthorized} />
+    );
+  }
+  if (route.kind === 'editor') {
+    return (
+      <WorkflowEditorPage workflowId={route.workflowId} identity={identity} onUnauthorized={onUnauthorized} />
+    );
+  }
+  if (route.kind === 'run') {
+    return (
+      <WorkflowRunPage
+        workflowId={route.workflowId}
+        runId={route.runId}
+        identity={identity}
+        onUnauthorized={onUnauthorized}
+      />
+    );
+  }
+  return <WorkflowList onUnauthorized={onUnauthorized} identity={identity} />;
+}
+
+/* ------------------------------------------------------------------ *
+ * 列表视图
+ * ------------------------------------------------------------------ */
+
+function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void; identity: Identity }) {
+  const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
+  const [workflowNames, setWorkflowNames] = useState<Map<string, string>>(new Map());
+  const workflowNamesRef = useRef<Map<string, string>>(new Map());
+  const [unavailableWorkflowIds, setUnavailableWorkflowIds] = useState<Set<string>>(new Set());
+  const [runs, setRuns] = useState<WorkflowRun[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [mineOnly, setMineOnly] = useState(false);
+  const [activeTab, setActiveTab] = useState<'workflows' | 'runs'>('workflows');
+  const [runAvailability, setRunAvailability] = useState<'active' | 'unavailable' | 'all'>('active');
+  const [workflowPage, setWorkflowPage] = useState(1);
+  const [workflowPageSize, setWorkflowPageSize] = useState(10);
+  const [workflowCursors, setWorkflowCursors] = useState<(string | undefined)[]>([undefined]);
+  const [workflowNextCursor, setWorkflowNextCursor] = useState<string | undefined>(undefined);
+  const [runPage, setRunPage] = useState(1);
+  const [runPageSize, setRunPageSize] = useState(10);
+  const [runCursors, setRunCursors] = useState<(string | undefined)[]>([undefined]);
+  const [runNextCursor, setRunNextCursor] = useState<string | undefined>(undefined);
+  const [creating, setCreating] = useState(false);
+  /** 待审队列 —— 只对管理员有意义（非管理员连接口都是 403）。 */
+  const [queue, setQueue] = useState<WorkflowReviewQueueItem[]>([]);
+  /** 下一页游标 —— 服务端按（送审时间, 工作流 id）倒序给游标，没有页码。 */
+  const [queueCursor, setQueueCursor] = useState<string | undefined>(undefined);
+  const [queueLoadingMore, setQueueLoadingMore] = useState(false);
+  const [queueError, setQueueError] = useState<string | null>(null);
+  /** 「加载更多」失败 —— 与首屏加载失败分开，避免一次翻页失败把已加载的列表整个顶掉。 */
+  const [queueMoreError, setQueueMoreError] = useState<string | null>(null);
+  /** 用户目录仅平台管理员可查；其他管理员直接展示版本作者 ID。 */
+  const [userNames, setUserNames] = useState<Map<string, string>>(new Map());
+  const isAdmin = canViewAdminPages(identity);
+  const canResolveUserNames = canManageUsers(identity);
+  const canManage = useCallback(
+    (workflow: WorkflowSummary) => isAdmin || workflow.ownerId === identity.user_id,
+    [isAdmin, identity.user_id],
+  );
+  const loadUserNames = useCallback(async (signal?: AbortSignal): Promise<void> => {
+    if (!canResolveUserNames) return;
+    try {
+      const users = await listManagedUsers(signal);
+      if (!signal?.aborted) setUserNames(new Map(users.map((item) => [item.id, item.username])));
+    } catch (err) {
+      if (signal?.aborted) return;
+      if (err instanceof ApiError && err.status === 401) throw err;
+      // 用户名只是展示增强；目录暂时不可用时保留用户 ID。
+    }
+  }, [canResolveUserNames]);
+
+  const workflowCursor = workflowCursors[workflowPage - 1];
+  const runCursor = runCursors[runPage - 1];
+
+  const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [workflowResult, runResult] = await Promise.all([
+        listWorkflows({
+          limit: workflowPageSize,
+          cursor: workflowCursor,
+          ...(mineOnly ? { mine: true } : {}),
+        }, signal),
+        listRuns({
+          limit: runPageSize,
+          cursor: runCursor,
+          ...(runAvailability === 'all' ? {} : { workflowAvailability: runAvailability }),
+        }, signal),
+      ]);
+      setWorkflows(workflowResult.items);
+      setWorkflowNextCursor(workflowResult.nextCursor);
+      setWorkflowCursors((previous) => [
+        ...previous.slice(0, workflowPage),
+        ...(workflowResult.nextCursor ? [workflowResult.nextCursor] : []),
+      ]);
+      setRuns(runResult.items);
+      setRunNextCursor(runResult.nextCursor);
+      setRunCursors((previous) => [
+        ...previous.slice(0, runPage),
+        ...(runResult.nextCursor ? [runResult.nextCursor] : []),
+      ]);
+
+      const names = new Map(workflowNamesRef.current);
+      for (const workflow of workflowResult.items) names.set(workflow.id, workflow.name);
+      const missingIds = [...new Set(runResult.items.map((run) => run.workflowId))]
+        .filter((id) => !names.has(id));
+      const resolved = await Promise.all(missingIds.map(async (id) => {
+        try {
+          const workflow = await getWorkflow(id, signal);
+          return { id, workflow, unavailable: false };
+        } catch (err) {
+          if (signal?.aborted || (err instanceof ApiError && err.status === 401)) throw err;
+          return { id, workflow: null, unavailable: err instanceof ApiError && err.status === 404 };
+        }
+      }));
+      for (const item of resolved) {
+        if (item.workflow) names.set(item.id, item.workflow.name);
+      }
+      setUnavailableWorkflowIds((previous) => {
+        const next = new Set(previous);
+        for (const item of resolved) {
+          if (item.unavailable) next.add(item.id);
+          else if (item.workflow) next.delete(item.id);
+        }
+        return next;
+      });
+      workflowNamesRef.current = names;
+      setWorkflowNames(names);
+
+      // 待审队列是管理员专属接口：非管理员根本不调（403 也拿不到东西）。
+      if (isAdmin) {
+        try {
+          const page = await listReviewQueue({ limit: QUEUE_PAGE_SIZE }, signal);
+          setQueue(page.items);
+          setQueueCursor(page.nextCursor);
+          setQueueError(null);
+          setQueueMoreError(null);
+          // 队列非空且有权访问用户目录时才补用户名。
+          if (page.items.length > 0) await loadUserNames(signal);
+        } catch (err) {
+          if (signal?.aborted) return;
+          if (err instanceof ApiError && err.status === 401) {
+            onUnauthorized();
+            return;
+          }
+          setQueue([]);
+          setQueueCursor(undefined);
+          setQueueMoreError(null);
+          setQueueError(errorMessage(err));
+        }
+      } else {
+        setQueue([]);
+        setQueueCursor(undefined);
+        setQueueMoreError(null);
+        setQueueError(null);
+      }
+    } catch (err) {
+      if (signal?.aborted) return;
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setError(errorMessage(err));
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }, [
+    mineOnly,
+    workflowPage,
+    workflowPageSize,
+    workflowCursor,
+    runPage,
+    runPageSize,
+    runCursor,
+    runAvailability,
+    isAdmin,
+    loadUserNames,
+    onUnauthorized,
+  ]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
+  }, [load]);
+
+  /**
+   * 加载待审队列的下一页 —— 追加而不是替换。
+   *
+   * 游标翻页期间队列本身会变（有人被审掉了、有人新送审了），
+   * 所以按（工作流, 版本）去重后再追加，避免同一个条目出现两次。
+   */
+  const loadMoreQueue = useCallback(async (): Promise<void> => {
+    if (!queueCursor || queueLoadingMore) return;
+    setQueueLoadingMore(true);
+    try {
+      const page = await listReviewQueue({ limit: QUEUE_PAGE_SIZE, cursor: queueCursor });
+      setQueue((prev) => {
+        const seen = new Set(prev.map((item) => `${item.workflowId}:${item.version}`));
+        const merged = [...prev];
+        for (const item of page.items) {
+          const key = `${item.workflowId}:${item.version}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          merged.push(item);
+        }
+        return merged;
+      });
+      setQueueCursor(page.nextCursor);
+      setQueueMoreError(null);
+      // 新页可能带来没见过的版本作者，补一次用户名。
+      const missing = page.items.some((item) => !userNames.has(item.createdBy));
+      if (missing) await loadUserNames();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      // 翻页失败只提示，不清空已加载的列表：用户已经看到的条目不该凭空消失。
+      setQueueMoreError(errorMessage(err));
+    } finally {
+      setQueueLoadingMore(false);
+    }
+  }, [queueCursor, queueLoadingMore, userNames, loadUserNames, onUnauthorized]);
+
+  const remove = useCallback(
+    async (workflow: WorkflowSummary): Promise<void> => {
+      if (!window.confirm(`确定删除工作流「${workflow.name}」吗？该操作不可撤销。`)) return;
+      try {
+        await deleteWorkflow(workflow.id);
+        if (workflows.length === 1 && workflowPage > 1) {
+          setWorkflowPage((value) => value - 1);
+        } else {
+          await load();
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          onUnauthorized();
+          return;
+        }
+        setError(errorMessage(err));
+      }
+    },
+    [onUnauthorized, workflows.length, workflowPage, load],
+  );
+
+  return (
+    <PageShell className="workflow-list-shell flex h-full min-h-0 flex-col overflow-hidden">
+      <PageHead
+        title="工作流"
+        description="把企业流程编排成可发布、可审计的 AI 工作流"
+        actions={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => void load()} disabled={loading}>
+              <RefreshCw className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
+              刷新
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => navigateWorkflow({ kind: 'templates' })}
+            >
+              <LayoutTemplate aria-hidden="true" />
+              模板市场
+            </button>
+            <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
+              <Plus aria-hidden="true" />
+              新建工作流
+            </button>
+          </>
+        }
+      />
+
+      {error ? <ErrorNotice title="加载失败" message={error} onRetry={() => void load()} /> : null}
+
+      <div
+        className="bg-muted inline-flex shrink-0 self-start rounded-lg p-0.5"
+        role="tablist"
+        aria-label="工作流内容"
+        onKeyDown={(event) => {
+          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+          event.preventDefault();
+          const next = event.key === 'Home'
+            ? 'workflows'
+            : event.key === 'End'
+              ? 'runs'
+              : activeTab === 'workflows' ? 'runs' : 'workflows';
+          setActiveTab(next);
+          event.currentTarget.querySelector<HTMLButtonElement>(`#workflow-tab-${next}`)?.focus();
+        }}
+      >
+        {([
+          { key: 'workflows', label: '工作流' },
+          { key: 'runs', label: '最近运行' },
+        ] as const).map((tab) => (
+          <button
+            key={tab.key}
+            id={`workflow-tab-${tab.key}`}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.key}
+            aria-controls={`workflow-panel-${tab.key}`}
+            tabIndex={activeTab === tab.key ? 0 : -1}
+            className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${activeTab === tab.key ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+            onClick={() => setActiveTab(tab.key)}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      <div
+        className="workflow-list-scroll mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto"
+        role="tabpanel"
+        id={`workflow-panel-${activeTab}`}
+        aria-labelledby={`workflow-tab-${activeTab}`}
+      >
+        {/* ---------- 待审收件箱（仅管理员） ---------- */}
+        {activeTab === 'workflows' && isAdmin ? (
+          <Panel
+            title="待我审核"
+            extra={
+              <span className="text-muted-foreground text-[11px]">
+                审核是管理员专属动作，且不能审核自己创建或修改的版本。
+              </span>
+            }
+          >
+            {queueError ? (
+              <ErrorNotice title="待审队列加载失败" message={queueError} />
+            ) : queue.length === 0 ? (
+              <p className="text-muted-foreground text-xs">当前没有等待审核的草稿。</p>
+            ) : (
+              <>
+                <ul className="divide-border divide-y">
+                  {queue.map((item) => (
+                    <li
+                      key={`${item.workflowId}:${item.version}`}
+                      className="flex items-start gap-3 py-3 first:pt-0 last:pb-0"
+                    >
+                      <span className="bg-amber-100 text-amber-700 mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg">
+                        <Inbox className="size-4" aria-hidden="true" />
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-medium">{item.name}</span>
+                          <Badge tone="warning">草稿 v{item.version}</Badge>
+                          {!item.canDecide ? <Badge tone="neutral">待他人审核</Badge> : null}
+                        </div>
+                        <p className="text-muted-foreground mt-0.5 text-[11px]">
+                          版本作者 {userNames.get(item.createdBy) ?? item.createdBy}
+                          {' · '}
+                          {formatDateTime(item.submittedAt)}
+                        </p>
+                        {!item.canDecide ? (
+                          <p className="text-amber-600 mt-1 text-[11px]">
+                            这是你提交或改动过的版本，服务端禁止自审，需要另一位管理员处理。
+                          </p>
+                        ) : null}
+                      </div>
+                      {item.canDecide ? (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm shrink-0"
+                          onClick={() => navigateWorkflow({ kind: 'editor', workflowId: item.workflowId })}
+                        >
+                          审核
+                        </button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+                {/* 游标翻页：没有总条数，只能报「已加载 N 条」，不谎报总数。 */}
+                <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-muted-foreground text-[11px]">
+                    已加载 {queue.length} 条
+                    {queueMoreError ? ` · ${queueMoreError}` : ''}
+                  </span>
+                  {queueCursor ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => void loadMoreQueue()}
+                      disabled={queueLoadingMore}
+                    >
+                      {queueLoadingMore ? '加载中…' : '加载更多'}
+                    </button>
+                  ) : null}
+                </div>
+              </>
+            )}
+          </Panel>
+        ) : null}
+
+        {activeTab === 'workflows' ? (
+        <Panel
+          title="工作流列表"
+          extra={
+            <Segmented
+              items={[
+                { key: 'all', label: '全部' },
+                { key: 'mine', label: '我创建的' },
+              ]}
+              value={mineOnly ? 'mine' : 'all'}
+              onChange={(key) => {
+                setMineOnly(key === 'mine');
+                setWorkflowPage(1);
+                setWorkflowCursors([undefined]);
+              }}
+            />
+          }
+        >
+          {loading && workflows.length === 0 ? (
+            <Loading text="正在加载工作流…" />
+          ) : workflows.length === 0 ? (
+            <EmptyState
+              text={mineOnly ? '还没有你创建的工作流' : '还没有工作流'}
+              hint="点击右上角「新建工作流」开始编排。流程以画布方式编辑，保存为草稿后可送审发布。"
+            />
+          ) : (
+            <ul className="divide-border divide-y">
+              {workflows.map((workflow) => (
+                <li key={workflow.id} className="flex items-start gap-3 py-3 first:pt-0 last:pb-0">
+                  <span className="bg-primary/10 text-primary mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg">
+                    <WorkflowIcon className="size-4" aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        className="truncate text-sm font-medium hover:underline"
+                        onClick={() => navigateWorkflow({ kind: 'editor', workflowId: workflow.id })}
+                      >
+                        {workflow.name}
+                      </button>
+                      <Badge>{VISIBILITY_LABEL[workflow.visibility] ?? workflow.visibility}</Badge>
+                      {workflow.currentDraftVersion ? (
+                        <Badge tone="primary">草稿 v{workflow.currentDraftVersion}</Badge>
+                      ) : null}
+                      {workflow.latestPublishedVersion ? (
+                        <Badge tone="success">已发布 v{workflow.latestPublishedVersion}</Badge>
+                      ) : null}
+                      {workflow.sourceTemplateId ? (
+                        <Badge tone="primary">来自模板 v{workflow.sourceTemplateVersion}</Badge>
+                      ) : null}
+                    </div>
+                    {workflow.description ? (
+                      <p className="text-muted-foreground mt-1 line-clamp-2 text-xs">{workflow.description}</p>
+                    ) : null}
+                    <p className="text-muted-foreground mt-1 text-[11px]">
+                      更新于 {formatDateTime(workflow.updatedAt)}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => navigateWorkflow({ kind: 'editor', workflowId: workflow.id })}
+                    >
+                      {canManage(workflow) ? '编辑' : '查看'}
+                    </button>
+                    {canManage(workflow) ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        title="删除工作流"
+                        aria-label={`删除工作流：${workflow.name}`}
+                        onClick={() => void remove(workflow)}
+                      >
+                        <Trash2 aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+          <CursorPagination
+            page={workflowPage}
+            pageSize={workflowPageSize}
+            itemCount={workflows.length}
+            hasNext={Boolean(workflowNextCursor)}
+            onPageChange={setWorkflowPage}
+            onPageSizeChange={(value) => {
+              setWorkflowPageSize(value);
+              setWorkflowPage(1);
+              setWorkflowCursors([undefined]);
+            }}
+            disabled={loading}
+            label="工作流列表分页"
+          />
+        </Panel>
+        ) : (
+        <Panel
+          title="最近运行"
+          extra={
+            <Segmented
+              items={[
+                { key: 'active', label: '现存工作流' },
+                { key: 'unavailable', label: '历史运行' },
+                { key: 'all', label: '全部' },
+              ]}
+              value={runAvailability}
+              onChange={(key) => {
+                setRunAvailability(key);
+                setRuns([]);
+                setRunPage(1);
+                setRunCursors([undefined]);
+                setRunNextCursor(undefined);
+              }}
+            />
+          }
+        >
+          {loading && runs.length === 0 ? (
+            <Loading text="正在加载运行记录…" />
+          ) : runs.length === 0 ? (
+            <EmptyState
+              text={runAvailability === 'active' ? '现存工作流还没有运行记录' : runAvailability === 'unavailable' ? '还没有历史运行' : '还没有运行记录'}
+              hint={runAvailability === 'active'
+                ? '可切换到「历史运行」查看已删除或不可访问工作流的执行记录。'
+                : runAvailability === 'unavailable'
+                  ? '已删除或不可访问工作流的运行会保留在这里，便于追溯。'
+                  : '在工作流编辑器里发起一次调试运行即可看到执行轨迹。'}
+            />
+          ) : (
+            <ul className="divide-border divide-y">
+              {runs.map((run) => (
+                <li key={run.id} className="flex flex-wrap items-center gap-2 py-2.5 first:pt-0 last:pb-0 sm:flex-nowrap sm:gap-3">
+                  <Badge tone={RUN_TONE[run.status] ?? 'neutral'}>{RUN_LABEL[run.status] ?? run.status}</Badge>
+                  <button
+                    type="button"
+                    className="min-w-32 flex-1 truncate text-start text-sm hover:underline"
+                    onClick={() =>
+                      navigateWorkflow({ kind: 'run', workflowId: run.workflowId, runId: run.id })
+                    }
+                  >
+                    {/* 显示工作流名而不是 run id —— 一串 id 用户看不出是哪个流程 */}
+                    {workflowNames.get(run.workflowId) ?? run.definitionSnapshot?.name ?? `运行 ${run.id.slice(0, 8)}`}
+                  </button>
+                  {runAvailability === 'unavailable' || unavailableWorkflowIds.has(run.workflowId) ? (
+                    <Badge>原工作流不可用</Badge>
+                  ) : null}
+                  <span className="text-muted-foreground w-full text-[11px] sm:ml-auto sm:w-auto sm:shrink-0">
+                    {run.mode === 'debug' ? '调试' : '正式'} · {formatDateTime(run.createdAt)}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <CursorPagination
+            page={runPage}
+            pageSize={runPageSize}
+            itemCount={runs.length}
+            hasNext={Boolean(runNextCursor)}
+            onPageChange={setRunPage}
+            onPageSizeChange={(value) => {
+              setRunPageSize(value);
+              setRunPage(1);
+              setRunCursors([undefined]);
+            }}
+            disabled={loading}
+            label="运行记录分页"
+          />
+        </Panel>
+        )}
+      </div>
+
+      <CreateWorkflowDialog
+        open={creating}
+        onClose={() => setCreating(false)}
+        onUnauthorized={onUnauthorized}
+        identity={identity}
+        onCreated={(workflow) => {
+          setCreating(false);
+          navigateWorkflow({ kind: 'editor', workflowId: workflow.id });
+        }}
+      />
+    </PageShell>
+  );
+}
+
+/* ------------------------------------------------------------------ *
+ * 新建工作流
+ * ------------------------------------------------------------------ */
+
+function CreateWorkflowDialog({
+  open,
+  onClose,
+  onCreated,
+  onUnauthorized,
+  identity,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onCreated: (workflow: WorkflowSummary) => void;
+  onUnauthorized: () => void;
+  identity: Identity;
+}) {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [visibility, setVisibility] = useState<WorkflowVisibility>('private');
+  const [deptId, setDeptId] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const departmentOptions = identityDepartmentIds(identity);
+
+  const submit = async (): Promise<void> => {
+    if (!name.trim() || submitting) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const workflow = await createWorkflow({
+        name: name.trim(),
+        description: description.trim() || undefined,
+        visibility,
+        // 省略 deptId = 不指定部门；多部门身份选择「部门可见」时必须显式指定，
+        // 否则服务端会以 workflow_department_invalid 拒掉 —— 那时连创建都做不到。
+        ...(deptId ? { deptId } : {}),
+      });
+      onCreated(workflow);
+      setName('');
+      setDescription('');
+      setVisibility('private');
+      setDeptId('');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setError(errorMessage(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (!next && !submitting) onClose(); }}>
+      <DialogContent showCloseButton={!submitting}>
+        <DialogHeader>
+          <DialogTitle>新建工作流</DialogTitle>
+          <DialogDescription>
+            先起个名字，创建后会进入可视化编辑器。初始定义含「开始 / 结束」两个节点，可自由增删。
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex flex-col gap-3">
+          {error ? <ErrorNotice title="创建失败" message={error} /> : null}
+          <label className="flex flex-col gap-1.5">
+            <span className="text-muted-foreground text-xs font-medium">名称</span>
+            <Input
+              value={name}
+              placeholder="例如：合同初审流程"
+              maxLength={200}
+              onChange={(event) => setName(event.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-muted-foreground text-xs font-medium">描述（可选）</span>
+            <Input
+              value={description}
+              placeholder="这个流程解决什么问题"
+              maxLength={2000}
+              onChange={(event) => setDescription(event.target.value)}
+            />
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-muted-foreground text-xs font-medium">可见范围</span>
+            <select
+              className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
+              value={visibility}
+              onChange={(event) => setVisibility(event.target.value as WorkflowVisibility)}
+            >
+              <option value="private">仅自己</option>
+              <option value="department">本部门</option>
+              <option value="tenant">全租户</option>
+            </select>
+            <span className="text-muted-foreground text-[11px]">
+              部门可见需要绑定部门；多部门身份需在下方显式选择所属部门。
+            </span>
+          </label>
+          <label className="flex flex-col gap-1.5">
+            <span className="text-muted-foreground text-xs font-medium">归属部门（部门可见时必填）</span>
+            <Input
+              list="workflow-create-departments"
+              value={deptId}
+              placeholder={identity.dept_id || '例如：dept-general'}
+              maxLength={128}
+              onChange={(event) => setDeptId(event.target.value.trim())}
+            />
+            <datalist id="workflow-create-departments">
+              {departmentOptions.map((item) => <option key={item} value={item} />)}
+            </datalist>
+            <span className="text-muted-foreground text-[11px]">
+              默认留空表示不指定。多部门身份选择「本部门」时必须显式填写，否则服务端会拒绝创建。
+            </span>
+          </label>
+        </div>
+        <DialogFooter>
+          <button type="button" className="btn btn-ghost" disabled={submitting} onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={submitting || !name.trim()}
+            onClick={() => void submit()}
+          >
+            {submitting ? '创建中…' : '创建并编辑'}
+          </button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}

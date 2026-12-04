@@ -1,0 +1,588 @@
+/**
+ * 审计与 Trace —— 审计事件明细（可展开 detail）与调用链摘要。
+ *
+ * 列表走游标分页（后端 keyset，见 GET /v1/admin/audit）：过滤条件全部下推到服务端，
+ * 翻页只带游标 —— 事件再多也能翻到底，不会像固定条数那样「第 201 条以后永远看不到」。
+ */
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Download, RefreshCw } from 'lucide-react';
+import {
+  downloadAuditCsv,
+  errorMessage,
+  fetchAuditPage,
+  fetchTraces,
+  type AuditQuery,
+} from '../api';
+import type { AuditEvent, TraceRecord } from '../types';
+import { formatDateTime, formatTokens, formatUsd, prettyJson, truncate } from '../format';
+import { Badge, EmptyState, ErrorNotice, Loading, PageHead, Panel } from '../components/ui';
+import { TraceChainDialog } from '../components/ApprovalCard';
+
+type KindFilter = 'all' | 'llm' | 'tool' | 'admin';
+type StatusFilter = 'all' | 'ok' | 'error' | 'blocked';
+
+const KINDS: { key: KindFilter; label: string }[] = [
+  { key: 'all', label: '全部' },
+  { key: 'llm', label: '模型调用' },
+  { key: 'tool', label: '工具调用' },
+  { key: 'admin', label: '管理操作' },
+];
+
+const STATUSES: { key: StatusFilter; label: string }[] = [
+  { key: 'all', label: '全部状态' },
+  { key: 'ok', label: '成功' },
+  { key: 'error', label: '失败' },
+  { key: 'blocked', label: '已拦截' },
+];
+
+const STATUS_TONE: Record<string, 'success' | 'error' | 'warning'> = {
+  ok: 'success',
+  error: 'error',
+  blocked: 'warning',
+};
+
+/** 单页条数 —— 翻页由游标负责，这里只决定一页显示多少 */
+const PAGE_SIZE = 100;
+
+const FIELD_CLASS =
+  'border-border bg-background focus-visible:border-primary w-full rounded-md border px-3 py-2 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/20';
+
+/** 预算 scope → 中文（见 4.3 预算与配额三级体系） */
+const SCOPE_LABEL: Record<string, string> = {
+  platform: '平台级',
+  tenant: '租户级',
+  app: '应用级',
+};
+
+/** 预算 action → 中文 */
+const ACTION_LABEL: Record<string, string> = {
+  alert: '仅告警',
+  throttle: '限流',
+  circuit_break: '熔断',
+  none: '不处置',
+};
+
+/** datetime-local 的本地时间 → ISO（UTC）；空值返回 undefined（不过滤） */
+function toIso(value: string): string | undefined {
+  if (!value) return undefined;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
+}
+
+/**
+ * 把后端写进审计 detail 的结构化原因翻译成人话。
+ *
+ * 后端已经把「为什么失败」结构化了：
+ *   - 策略拒绝 → detail.matchedPolicies（命中了哪几条策略）
+ *   - 预算拒绝 → detail.scope + detail.action（哪个范围触发了什么处置）
+ *   - 护栏拦截 → event.reason（拦截原因）+ detail.injectionSignals（注入特征）
+ * 之前这里只展开原始 JSON，运维看不懂，这里补成人话说明。
+ */
+function explainEvent(event: AuditEvent): { title: string; lines: string[] } | null {
+  const detail = event.detail ?? {};
+  const lines: string[] = [];
+  let title = '';
+
+  const matched = detail.matchedPolicies;
+  if (Array.isArray(matched) && matched.length > 0) {
+    title = '策略拒绝';
+    lines.push(`命中策略：${matched.map((item) => String(item)).join('、')}`);
+  }
+
+  const scope = detail.scope;
+  const action = detail.action;
+  if (typeof scope === 'string' && typeof action === 'string') {
+    title = title || '预算 / 配额拦截';
+    lines.push(`触发范围：${SCOPE_LABEL[scope] ?? scope}（${scope}）`);
+    lines.push(`处置动作：${ACTION_LABEL[action] ?? action}（${action}）`);
+  }
+
+  const signals = detail.injectionSignals;
+  if (signals !== undefined && signals !== null) {
+    title = title || '护栏拦截';
+    if (Array.isArray(signals)) {
+      const items = signals.map((item) => {
+        if (!item || typeof item !== 'object') return String(item);
+        const record = item as Record<string, unknown>;
+        const rule = typeof record.rule === 'string' ? record.rule : '';
+        const matched = typeof record.matched === 'string' ? record.matched : '';
+        return rule && matched ? `${rule}（命中「${matched}」）` : rule || matched || JSON.stringify(record);
+      });
+      lines.push(`注入特征：${items.join('、')}`);
+    } else {
+      lines.push(`注入特征：${String(signals)}`);
+    }
+  }
+
+  if (event.reason) lines.push(`原因：${event.reason}`);
+  if (lines.length === 0) return null;
+
+  if (!title) {
+    // 兜底：护栏类拦截的原因文本里带「出网 / 注入 / 闭环 / 护栏」字样
+    title =
+      event.status === 'error'
+        ? '调用失败'
+        : /护栏|注入|出网|闭环/.test(event.reason ?? '')
+          ? '护栏拦截'
+          : '被拦截';
+  }
+  return { title, lines };
+}
+
+export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
+  const [kind, setKind] = useState<KindFilter>('all');
+  const [status, setStatus] = useState<StatusFilter>('all');
+  const [userId, setUserId] = useState('');
+  const [tool, setTool] = useState('');
+  const [model, setModel] = useState('');
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+
+  const [events, setEvents] = useState<AuditEvent[]>([]);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  /** 游标栈：cursors[i] 是第 i 页使用的游标（首页为 null），用于「上一页」回退 */
+  const [cursors, setCursors] = useState<(string | null)[]>([null]);
+  const [pageIndex, setPageIndex] = useState(0);
+
+  const [traces, setTraces] = useState<TraceRecord[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [tracesLoading, setTracesLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [tracesError, setTracesError] = useState<string | null>(null);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [traceId, setTraceId] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  const cursor = cursors[pageIndex] ?? null;
+
+  /** 当前过滤条件 —— 列表与导出共用同一份，保证「看到的」与「导出的」一致 */
+  const filters = useMemo<Omit<AuditQuery, 'cursor' | 'limit'>>(
+    () => ({
+      kind,
+      status,
+      userId: userId.trim() || undefined,
+      tool: tool.trim() || undefined,
+      model: model.trim() || undefined,
+      from: toIso(from),
+      to: toIso(to),
+    }),
+    [kind, status, userId, tool, model, from, to],
+  );
+
+  const load = useCallback(async (): Promise<void> => {
+    setLoading(true);
+    setError(null);
+    try {
+      const result = await fetchAuditPage({
+        ...filters,
+        limit: PAGE_SIZE,
+        cursor: cursor ?? undefined,
+      });
+      setEvents(result.data);
+      setNextCursor(result.nextCursor);
+    } catch (err) {
+      const message = errorMessage(err);
+      setError(message);
+      if (message.includes('登录') || message.includes('失效')) onUnauthorized();
+    } finally {
+      setLoading(false);
+    }
+  }, [filters, cursor, onUnauthorized]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const loadTraces = useCallback(async (): Promise<void> => {
+    setTracesLoading(true);
+    setTracesError(null);
+    try {
+      setTraces(await fetchTraces());
+    } catch (err) {
+      // 加载失败不能当成「暂无记录」—— 那会把故障伪装成空数据
+      const message = errorMessage(err);
+      setTracesError(message);
+      setTraces([]);
+      if (message.includes('登录') || message.includes('失效')) onUnauthorized();
+    } finally {
+      setTracesLoading(false);
+    }
+  }, [onUnauthorized]);
+
+  useEffect(() => {
+    void loadTraces();
+  }, [loadTraces]);
+
+  /** 过滤条件变化 → 回到第一页（游标栈清空） */
+  const resetPage = useCallback((): void => {
+    setCursors([null]);
+    setPageIndex(0);
+  }, []);
+
+  const goNext = useCallback((): void => {
+    if (!nextCursor) return;
+    setCursors((prev) => [...prev.slice(0, pageIndex + 1), nextCursor]);
+    setPageIndex((value) => value + 1);
+  }, [nextCursor, pageIndex]);
+
+  const goPrev = useCallback((): void => {
+    if (pageIndex <= 0) return;
+    setPageIndex((value) => value - 1);
+  }, [pageIndex]);
+
+  const resetFilters = useCallback((): void => {
+    setKind('all');
+    setStatus('all');
+    setUserId('');
+    setTool('');
+    setModel('');
+    setFrom('');
+    setTo('');
+    resetPage();
+  }, [resetPage]);
+
+  const exportCsv = useCallback(async (): Promise<void> => {
+    setExporting(true);
+    setExportError(null);
+    try {
+      await downloadAuditCsv(filters);
+    } catch (err) {
+      setExportError(errorMessage(err));
+    } finally {
+      setExporting(false);
+    }
+  }, [filters]);
+
+  const hasFilters =
+    kind !== 'all' ||
+    status !== 'all' ||
+    userId.trim() !== '' ||
+    tool.trim() !== '' ||
+    model.trim() !== '' ||
+    from !== '' ||
+    to !== '';
+
+  return (
+    <div className="page">
+      <PageHead
+        title="审计与 Trace"
+        subtitle="追溯模型、工具与管理操作。"
+        description="筛选事件，展开查看审计详情与 Trace。"
+        actions={
+          <>
+            <div className="seg">
+              {KINDS.map((item) => (
+                <button
+                  key={item.key}
+                  type="button"
+                  className={`seg-item ${kind === item.key ? 'seg-item-active' : ''}`}
+                  onClick={() => {
+                    setKind(item.key);
+                    resetPage();
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            <button type="button" className="btn btn-ghost" onClick={() => void load()}>
+              <RefreshCw className="size-4" />刷新
+            </button>
+          </>
+        }
+      />
+
+      {loading ? <Loading text="审计日志加载中…" /> : null}
+      {error ? <ErrorNotice message={error} onRetry={() => void load()} /> : null}
+
+      {!loading && !error ? (
+        <Panel title={`审计事件（第 ${pageIndex + 1} 页 · ${events.length} 条）`} className="mb">
+          {/* 过滤条件全部下推服务端（与知识库页同款做法） */}
+          <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+            <select
+              className={`${FIELD_CLASS} sm:w-32`}
+              value={status}
+              onChange={(e) => {
+                setStatus(e.target.value as StatusFilter);
+                resetPage();
+              }}
+              aria-label="按状态过滤"
+            >
+              {STATUSES.map((item) => (
+                <option key={item.key} value={item.key}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+            <input
+              className={`${FIELD_CLASS} sm:w-44`}
+              value={userId}
+              onChange={(e) => {
+                setUserId(e.target.value);
+                resetPage();
+              }}
+              placeholder="按用户过滤"
+              aria-label="按用户过滤"
+            />
+            <input
+              className={`${FIELD_CLASS} sm:w-40`}
+              value={tool}
+              onChange={(e) => {
+                setTool(e.target.value);
+                resetPage();
+              }}
+              placeholder="按工具过滤"
+              aria-label="按工具过滤"
+            />
+            <input
+              className={`${FIELD_CLASS} sm:w-44`}
+              value={model}
+              onChange={(e) => {
+                setModel(e.target.value);
+                resetPage();
+              }}
+              placeholder="按模型过滤"
+              aria-label="按模型过滤"
+            />
+            <input
+              type="datetime-local"
+              className={`${FIELD_CLASS} sm:w-52`}
+              value={from}
+              onChange={(e) => {
+                setFrom(e.target.value);
+                resetPage();
+              }}
+              aria-label="起始时间"
+            />
+            <input
+              type="datetime-local"
+              className={`${FIELD_CLASS} sm:w-52`}
+              value={to}
+              onChange={(e) => {
+                setTo(e.target.value);
+                resetPage();
+              }}
+              aria-label="截止时间"
+            />
+            {hasFilters ? (
+              <button type="button" className="btn btn-ghost" onClick={resetFilters}>
+                重置
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={exporting}
+              onClick={() => void exportCsv()}
+              title="按当前筛选条件导出 CSV"
+            >
+              <Download className="size-4" />
+              {exporting ? '导出中…' : '导出 CSV'}
+            </button>
+          </div>
+
+          {exportError ? <ErrorNotice title="导出失败" message={exportError} /> : null}
+
+          {events.length === 0 ? (
+            <EmptyState
+              text={hasFilters ? '没有符合筛选条件的审计事件' : '暂无审计事件'}
+              hint={hasFilters ? '尝试重置筛选条件或放宽时间区间。' : undefined}
+            />
+          ) : (
+            <div className="table-wrap">
+              <table className="table table-audit">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>类型</th>
+                    <th className="min-w-72">主体</th>
+                    <th>模型 / 工具</th>
+                    <th>Token</th>
+                    <th>成本</th>
+                    <th>状态</th>
+                    <th>原因</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {events.map((event) => {
+                    const expanded = expandedId === event.id;
+                    const explanation = expanded ? explainEvent(event) : null;
+                    return (
+                      <Fragment key={event.id}>
+                        <tr
+                          className={`row-clickable ${expanded ? 'row-expanded' : ''}`}
+                          onClick={() => setExpandedId(expanded ? null : event.id)}
+                        >
+                          <td className="td-nowrap">{formatDateTime(event.ts)}</td>
+                          <td>
+                            <Badge tone="neutral">{event.kind}</Badge>
+                          </td>
+                          <td className="min-w-72 whitespace-nowrap">
+                            <div className="td-subject">
+                              <span>{event.userId}</span>
+                              <span className="td-sub">
+                                {event.role ?? '—'} · {event.tenantId}
+                              </span>
+                            </div>
+                          </td>
+                          <td>
+                            <div className="td-subject">
+                              <code className="code-name">{event.model ?? event.tool ?? '—'}</code>
+                              {event.serverId ? <span className="td-sub">server {event.serverId}</span> : null}
+                            </div>
+                          </td>
+                          <td className="td-nowrap">
+                            {formatTokens((event.promptTokens ?? 0) + (event.completionTokens ?? 0))}
+                          </td>
+                          <td className="td-nowrap">{formatUsd(event.costUsd ?? 0)}</td>
+                          <td>
+                            <Badge tone={STATUS_TONE[event.status] ?? 'neutral'}>{event.status}</Badge>
+                          </td>
+                          <td className="td-reason">{event.reason ?? '—'}</td>
+                        </tr>
+                        {expanded ? (
+                          <tr className="row-detail">
+                            <td colSpan={8}>
+                              <div className="detail-grid">
+                                <div>
+                                  <span className="detail-label">Trace</span>
+                                  <button
+                                    type="button"
+                                    className="code-name hover:text-primary cursor-pointer underline-offset-2 hover:underline"
+                                    title="查看该 Trace 的完整调用链"
+                                    onClick={(e) => {
+                                      // 行本身可点击展开，这里要阻止冒泡把详情收起
+                                      e.stopPropagation();
+                                      setTraceId(event.traceId);
+                                    }}
+                                  >
+                                    {event.traceId}
+                                  </button>
+                                </div>
+                                {event.sessionId ? (
+                                  <div>
+                                    <span className="detail-label">会话</span>
+                                    <code className="code-name">{event.sessionId}</code>
+                                  </div>
+                                ) : null}
+                                {event.deptId ? (
+                                  <div>
+                                    <span className="detail-label">部门</span>
+                                    <span>{event.deptId}</span>
+                                  </div>
+                                ) : null}
+                                {event.provider ? (
+                                  <div>
+                                    <span className="detail-label">Provider</span>
+                                    <span>{event.provider}</span>
+                                  </div>
+                                ) : null}
+                              </div>
+                              {explanation ? (
+                                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                                  <p className="mb-1 font-medium">{explanation.title}</p>
+                                  <ul className="list-disc ps-4">
+                                    {explanation.lines.map((line) => (
+                                      <li key={line}>{line}</li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              ) : null}
+                              <pre className="json-block">{prettyJson(event.detail ?? {})}</pre>
+                            </td>
+                          </tr>
+                        ) : null}
+                      </Fragment>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {/* 游标翻页 —— 与知识库页同款控件形态 */}
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <span className="text-muted-foreground">
+              第 {pageIndex + 1} 页 · 本页 {events.length} 条
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={pageIndex <= 0 || loading}
+                onClick={goPrev}
+              >
+                上一页
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                disabled={!nextCursor || loading}
+                onClick={goNext}
+              >
+                下一页
+              </button>
+            </div>
+          </div>
+        </Panel>
+      ) : null}
+
+      <Panel title={`Trace 列表（${traces.length}）`}>
+        {tracesLoading ? (
+          <Loading text="Trace 加载中…" />
+        ) : tracesError ? (
+          <ErrorNotice message={tracesError} onRetry={() => void loadTraces()} />
+        ) : traces.length === 0 ? (
+          <EmptyState text="暂无 Trace 记录" />
+        ) : (
+          <div className="trace-list">
+            {traces.map((trace) => (
+              <article key={trace.traceId} className="trace-card">
+                <header className="trace-head">
+                  <span className="trace-name">{trace.name}</span>
+                  <button
+                    type="button"
+                    className="code-name hover:text-primary cursor-pointer underline-offset-2 hover:underline"
+                    title="查看该 Trace 的完整调用链"
+                    onClick={() => setTraceId(trace.traceId)}
+                  >
+                    {trace.traceId.slice(0, 16)}
+                  </button>
+                  <span className="trace-time">{formatDateTime(trace.ts)}</span>
+                </header>
+                <div className="trace-meta">
+                  <span>用户 {trace.userId}</span>
+                  <span>租户 {trace.tenantId}</span>
+                  {trace.model ? <span>模型 {trace.model}</span> : null}
+                  <span>Token {formatTokens(trace.promptTokens + trace.completionTokens)}</span>
+                  <span>成本 {formatUsd(trace.costUsd)}</span>
+                </div>
+                {trace.input !== undefined ? (
+                  <details className="trace-detail">
+                    <summary>输入摘要</summary>
+                    <pre className="json-block">{truncate(prettyJson(trace.input), 1200)}</pre>
+                  </details>
+                ) : null}
+                {trace.output !== undefined ? (
+                  <details className="trace-detail">
+                    <summary>输出摘要</summary>
+                    <pre className="json-block">{truncate(prettyJson(trace.output), 1200)}</pre>
+                  </details>
+                ) : null}
+              </article>
+            ))}
+          </div>
+        )}
+      </Panel>
+
+      <TraceChainDialog
+        traceId={traceId}
+        open={traceId !== null}
+        onOpenChange={(open) => {
+          if (!open) setTraceId(null);
+        }}
+      />
+    </div>
+  );
+}

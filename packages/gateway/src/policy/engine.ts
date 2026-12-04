@@ -1,0 +1,333 @@
+/**
+ * 策略引擎 —— 租户级 allow/deny 模型与工具（见 4.3「Cedar/CEL 策略」）。
+ *
+ * 语义对齐 Cedar：显式 deny 优先于 allow；无任何策略命中时按 defaultDecision 处理。
+ * 匹配采用「主体 + 动作 + 资源」三元组，condition 为 CEL 表达式。
+ */
+import { readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
+import { config, createLogger } from '@eap/platform-core';
+import type { Identity } from '@eap/platform-core';
+import { CelEngine } from './cel.js';
+
+const log = createLogger('gateway:policy');
+
+export interface Policy {
+  id: string;
+  effect: 'allow' | 'deny';
+  description?: string;
+  principal?: {
+    tenant?: string;
+    role?: string;
+    dept?: string;
+    user?: string;
+    /** 匹配任意角色列表 */
+    roles?: string[];
+  };
+  action?: {
+    /** llm | tool | admin */
+    service?: string;
+    /** chat | completions | call | list ... */
+    operation?: string;
+  };
+  resource?: {
+    model?: string;
+    tool?: string;
+    server?: string;
+  };
+  /** CEL 表达式 */
+  condition?: string;
+  enabled: boolean;
+}
+
+export interface PolicyContext {
+  identity: Identity;
+  service: string;
+  operation: string;
+  model?: string;
+  tool?: string;
+  server?: string;
+  /**
+   * 出网级别（见 8.1）：
+   *   - `local`    —— 推理在内网/本机完成，数据不出域
+   *   - `external` —— 推理在商业 API 完成，数据出网
+   * 不传时按 `external` 处理（保守默认）。
+   */
+  egress?: 'local' | 'external';
+}
+
+export interface PolicyDecision {
+  allowed: boolean;
+  effect: 'allow' | 'deny' | 'default';
+  matched: string[];
+  reason: string;
+}
+
+export const DEFAULT_POLICIES: Policy[] = [
+  {
+    id: 'deny-confidential-egress',
+    effect: 'deny',
+    description: '涉密数据禁止通过商业模型出网（见 8.1 数据分级与路由）；本地推理（数据不出域）不受此限',
+    action: { service: 'llm' },
+    condition: "principal.sensitivity == 'confidential' && request.egress == 'external'",
+    enabled: true,
+  },
+  {
+    id: 'deny-write-tools-without-approval',
+    effect: 'deny',
+    description: '写类工具必须走 HITL 人工确认，不得自动执行',
+    action: { service: 'tool' },
+    condition: "request.tool != null && request.tool.startsWith('business.write')",
+    enabled: false,
+  },
+  {
+    id: 'allow-default-llm',
+    effect: 'allow',
+    description: '默认允许内部普通数据调用虚拟模型；涉密数据仅允许本地推理目标',
+    action: { service: 'llm' },
+    condition: "principal.sensitivity != 'confidential' || request.egress == 'local'",
+    enabled: true,
+  },
+  {
+    id: 'allow-default-tool',
+    effect: 'allow',
+    description: '默认允许调用白名单内工具',
+    action: { service: 'tool' },
+    enabled: true,
+  },
+  {
+    id: 'allow-default-admin',
+    effect: 'allow',
+    description: '管理员操作默认放行（管理操作仍全量审计）',
+    action: { service: 'admin' },
+    condition: "principal.role == 'admin' || principal.role == 'platform-admin'",
+    enabled: true,
+  },
+];
+
+/** 稳定序列化（键排序），用于比较策略内容是否等价 */
+const canonical = (value: unknown): string => {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`;
+};
+
+/**
+ * 策略是否与同名内置默认等价。
+ *
+ * 等价的内置策略不必写进策略文件 —— 内置默认属于代码的一部分，
+ * 升级代码时应当跟着变；只有「被改过的」才需要持久化。
+ */
+const sameAsDefault = (p: Policy, d: Policy): boolean =>
+  p.effect === d.effect &&
+  p.enabled === d.enabled &&
+  (p.description ?? '') === (d.description ?? '') &&
+  (p.condition ?? '') === (d.condition ?? '') &&
+  canonical(p.principal ?? null) === canonical(d.principal ?? null) &&
+  canonical(p.action ?? null) === canonical(d.action ?? null) &&
+  canonical(p.resource ?? null) === canonical(d.resource ?? null);
+
+export class PolicyEngine {
+  private policies: Policy[] = [];
+  private readonly cel = new CelEngine();
+
+  constructor() {
+    this.policies = [...DEFAULT_POLICIES];
+    this.loadFromFile();
+  }
+
+  private loadFromFile() {
+    const file = config.policy.policyFile;
+    if (!file) return;
+    if (!existsSync(file)) {
+      log.warn('策略文件不存在，使用内置默认策略', { file });
+      return;
+    }
+    try {
+      const raw = JSON.parse(readFileSync(file, 'utf8')) as {
+        policies?: Policy[];
+        deletedBuiltinIds?: string[];
+      };
+      const fromFile = raw.policies ?? [];
+      const overrides = new Map(fromFile.map((p) => [p.id, p]));
+      const deleted = new Set(Array.isArray(raw.deletedBuiltinIds) ? raw.deletedBuiltinIds : []);
+      // 被文件改过的用文件版本；显式删除的内置策略不再由默认值复活。
+      const merged = DEFAULT_POLICIES
+        .filter((d) => !deleted.has(d.id) || overrides.has(d.id))
+        .map((d) => overrides.get(d.id) ?? d);
+      const custom = fromFile.filter((p) => !DEFAULT_POLICIES.some((d) => d.id === p.id));
+      this.policies = [...merged, ...custom];
+      log.info('策略已加载', { file, count: this.policies.length });
+    } catch (err) {
+      log.error('策略文件解析失败，使用内置默认策略', { file, error: String(err) });
+    }
+  }
+
+  list(): Policy[] {
+    return this.policies;
+  }
+
+  /**
+   * 整体替换策略，并**写回策略文件**。
+   *
+   * 之前这里只改内存数组，控制台改完看着生效、网关一重启就回到文件内容 ——
+   * 运维以为已经收紧，实际没有，这是最容易出安全事件的配置漂移。
+   * 写回文件（原子替换）让策略文件成为唯一事实来源，重启后加载的就是最新策略。
+   *
+   * 写文件失败**不吞**：调用方要如实知道「运行时已生效但没持久化」，
+   * 否则重启后仍然会丢。
+   *
+   * `deletedBuiltinIds` 是**显式删除声明**：内置策略被移除时写进策略文件，
+   * 重启后不会复活（否则「删了又回来」等于没删）。
+   * 不传时按「提交集合里缺失的内置策略」推导；HTTP 层会强制要求调用方显式声明，
+   * 避免「只提交自定义策略」这种调用方式静默删掉涉密出网拦截这类护栏。
+   */
+  replaceAll(policies: Policy[], deletedBuiltinIds?: string[]) {
+    const ids = new Set(policies.map((p) => p.id));
+    const deleted = deletedBuiltinIds
+      ? [...deletedBuiltinIds]
+      : DEFAULT_POLICIES.filter((d) => !ids.has(d.id)).map((d) => d.id);
+    // 先持久化再切换运行时：写盘失败时，当前进程继续使用旧策略。
+    this.persistToFile(policies, deleted);
+    this.policies = policies;
+  }
+
+  /** 把当前策略原子写回策略文件；没有配置策略文件时静默跳过。 */
+  private persistToFile(policies: Policy[], deletedBuiltinIds: string[] = []): void {
+    const file = config.policy.policyFile;
+    if (!file) return;
+    // 持久化「相对内置默认有改动」的策略 + 自定义策略：
+    // 与内置默认等价的内置策略不写（升级代码时应当跟着代码走），
+    // 被改过的必须写（否则控制台改完重启就丢，等于没改）。
+    const persisted = policies.filter((p) => {
+      const d = DEFAULT_POLICIES.find((x) => x.id === p.id);
+      return !d || !sameAsDefault(p, d);
+    });
+    try {
+      const tmp = `${file}.tmp`;
+      writeFileSync(tmp, JSON.stringify({ policies: persisted, deletedBuiltinIds }, null, 2), 'utf8');
+      renameSync(tmp, file);
+      log.info('策略已写回策略文件', { file, count: persisted.length, deletedBuiltinIds });
+    } catch (err) {
+      log.error('策略写回文件失败（重启后将回退到旧策略）', { file, error: String(err) });
+      throw new Error(`策略持久化失败：${String(err)}`);
+    }
+  }
+
+  /** 判断某条策略的主体/动作/资源是否匹配 */
+  private matches(p: Policy, ctx: PolicyContext): boolean {
+    const { identity } = ctx;
+    if (p.principal) {
+      if (p.principal.tenant && p.principal.tenant !== identity.tenantId) return false;
+      if (p.principal.role && p.principal.role !== identity.role) return false;
+      if (p.principal.roles && !p.principal.roles.includes(identity.role)) return false;
+      if (p.principal.dept && p.principal.dept !== identity.deptId) return false;
+      if (p.principal.user && p.principal.user !== identity.userId) return false;
+    }
+    if (p.action) {
+      if (p.action.service && p.action.service !== ctx.service) return false;
+      if (p.action.operation && p.action.operation !== ctx.operation) return false;
+    }
+    if (p.resource) {
+      if (p.resource.model && p.resource.model !== ctx.model) return false;
+      if (p.resource.tool && p.resource.tool !== ctx.tool) return false;
+      if (p.resource.server && p.resource.server !== ctx.server) return false;
+    }
+    if (p.condition) {
+      const egress = ctx.egress ?? 'external';
+      try {
+        const ok = this.cel.evalBool(p.condition, {
+          principal: {
+            tenant: identity.tenantId,
+            tenantId: identity.tenantId,
+            user: identity.userId,
+            userId: identity.userId,
+            role: identity.role,
+            dept: identity.deptId,
+            deptId: identity.deptId,
+            sensitivity: identity.sensitivity,
+            scopes: identity.scopes,
+          },
+          request: {
+            service: ctx.service,
+            operation: ctx.operation,
+            model: ctx.model ?? null,
+            tool: ctx.tool ?? null,
+            server: ctx.server ?? null,
+            egress,
+          },
+          resource: {
+            model: ctx.model ?? null,
+            tool: ctx.tool ?? null,
+            server: ctx.server ?? null,
+            egress,
+          },
+        });
+        if (!ok) return false;
+      } catch (err) {
+        // 条件求值失败 —— 保守处理：不命中
+        log.error('策略条件求值失败，按不命中处理', { policy: p.id, error: String(err) });
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * 策略求值。
+   *
+   * `policies` 可传候选策略集（不传则用当前生效的），用于：
+   *   - 替换前预演：「按这套新策略，你自己还能不能操作？」
+   *   - 写回前预演：避免把系统改成谁也进不去。
+   */
+  evaluate(ctx: PolicyContext, policies: Policy[] = this.policies): PolicyDecision {
+    const matchedAllow: string[] = [];
+    const matchedDeny: string[] = [];
+    const matchedAllowDesc: string[] = [];
+    const matchedDenyDesc: string[] = [];
+
+    for (const p of policies) {
+      if (!p.enabled) continue;
+      if (!this.matches(p, ctx)) continue;
+      if (p.effect === 'deny') {
+        matchedDeny.push(p.id);
+        if (p.description) matchedDenyDesc.push(p.description);
+      } else {
+        matchedAllow.push(p.id);
+        if (p.description) matchedAllowDesc.push(p.description);
+      }
+    }
+
+    if (matchedDeny.length > 0) {
+      return {
+        allowed: false,
+        effect: 'deny',
+        matched: matchedDeny,
+        reason: `命中 deny 策略：${matchedDeny.join(', ')}${
+          matchedDenyDesc.length ? ` —— ${matchedDenyDesc.join('；')}` : ''
+        }`,
+      };
+    }
+    if (matchedAllow.length > 0) {
+      return {
+        allowed: true,
+        effect: 'allow',
+        matched: matchedAllow,
+        reason: `命中 allow 策略：${matchedAllow.join(', ')}${
+          matchedAllowDesc.length ? ` —— ${matchedAllowDesc.join('；')}` : ''
+        }`,
+      };
+    }
+    const allowed = config.policy.defaultDecision === 'permissive';
+    return {
+      allowed,
+      effect: 'default',
+      matched: [],
+      reason: allowed
+        ? '无策略命中，permissive 模式放行'
+        : '无策略命中，enforce 模式默认拒绝',
+    };
+  }
+}

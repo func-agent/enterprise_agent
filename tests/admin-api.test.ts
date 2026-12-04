@@ -1,0 +1,363 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import express from 'express';
+import type { AddressInfo } from 'node:net';
+import { SqliteMetadataStore, type Identity } from '@eap/platform-core';
+import { adminRoutes } from '../packages/gateway/src/routes/admin.js';
+import { PolicyEngine, DEFAULT_POLICIES } from '../packages/gateway/src/policy/engine.js';
+import { KB_UPSERT_TOOL } from '../packages/gateway/src/routes/knowledge.js';
+
+const identities: Record<string, Identity> = {
+  admin: { tenantId: 't-1', userId: 'u-admin', role: 'platform-admin', deptId: 'd', sensitivity: 'internal', scopes: [], claims: {} },
+  admin2: { tenantId: 't-1', userId: 'u-admin-2', role: 'platform-admin', deptId: 'd', sensitivity: 'internal', scopes: [], claims: {} },
+  manager: { tenantId: 't-1', userId: 'u-manager', role: 'manager', deptId: 'd', sensitivity: 'internal', scopes: [], claims: {} },
+  manager2: { tenantId: 't-1', userId: 'u-manager-2', role: 'manager', deptId: 'd', sensitivity: 'internal', scopes: [], claims: {} },
+  employee: { tenantId: 't-1', userId: 'u-employee', role: 'employee', deptId: 'd', sensitivity: 'internal', scopes: [], claims: {} },
+  other: { tenantId: 't-2', userId: 'u-other', role: 'manager', deptId: 'd', sensitivity: 'internal', scopes: [], claims: {} },
+};
+
+describe('管理接口授权与审批状态迁移', () => {
+  let store: SqliteMetadataStore;
+  let server: ReturnType<express.Express['listen']>;
+  let baseUrl: string;
+  let mcpCalls: number;
+  let audits: { kind: string; status?: string; reason?: string; detail?: Record<string, unknown> }[];
+  let policy: PolicyEngine;
+
+  beforeEach(async () => {
+    store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    mcpCalls = 0;
+    audits = [];
+    policy = new PolicyEngine();
+    const ctx = {
+      store,
+      budget: { summary: async () => ({}) },
+      audit: {
+        record: async (event: { kind: string; status?: string; reason?: string; detail?: Record<string, unknown> }) => {
+          audits.push(event);
+        },
+        list: async () => [],
+        reconstruct: async () => ({ events: [], traces: [] }),
+      },
+      policy,
+      router: { listVirtualModels: async () => [] },
+      mcp: {
+        call: async () => {
+          mcpCalls++;
+          return { ok: true, content: 'ok', traceId: 'trace' };
+        },
+      },
+    };
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      const identity = identities[String(req.headers['x-test-user'])];
+      if (identity) req.identity = identity;
+      next();
+    });
+    app.use(adminRoutes(ctx as never));
+    server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await store.close();
+  });
+
+  async function call(path: string, user: string, init: RequestInit = {}): Promise<Response> {
+    return fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: { 'content-type': 'application/json', 'x-test-user': user, ...(init.headers ?? {}) },
+    });
+  }
+
+  async function createApproval(id: string, tenantId = 't-1'): Promise<void> {
+    await store.createApproval({
+      id,
+      tenantId,
+      userId: 'u-admin',
+      sessionId: 'console',
+      traceId: `trace-${id}`,
+      tool: KB_UPSERT_TOOL,
+      args: { id: `doc-${id}`, title: 'title', content: 'content', deptId: 'd', sensitivity: 'internal' },
+      reason: 'test',
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    });
+  }
+
+  it('普通员工不能读取管理接口', async () => {
+    for (const path of ['/v1/admin/tenants', '/v1/admin/policies', '/v1/admin/agents', '/v1/admin/audit', '/v1/admin/traces']) {
+      const res = await call(path, 'employee');
+      expect(res.status, path).toBe(403);
+    }
+  });
+
+  it('普通员工读审批列表只能拿到自己发起的单', async () => {
+    // 别人发起的单：看不到
+    await createApproval('by-admin');
+    // 自己发起的单：对话页据此展示「等待人工确认」的只读状态。
+    await store.createApproval({
+      id: 'by-employee',
+      tenantId: 't-1',
+      userId: 'u-employee',
+      sessionId: 'console',
+      traceId: 'trace-by-employee',
+      tool: KB_UPSERT_TOOL,
+      args: { id: 'doc-mine', title: 't', content: 'c', deptId: 'd', sensitivity: 'internal' },
+      reason: 'test',
+      status: 'pending',
+      createdAt: new Date().toISOString(),
+    });
+
+    const res = await call('/v1/admin/approvals', 'employee');
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    const ids = (body.data as { id: string }[]).map((a) => a.id);
+    expect(ids).toContain('by-employee');
+    expect(ids).not.toContain('by-admin');
+  });
+
+  it('主管可以查看审批但不能读取平台策略', async () => {
+    expect((await call('/v1/admin/approvals', 'manager')).status).toBe(200);
+    expect((await call('/v1/admin/policies', 'manager')).status).toBe(403);
+  });
+
+  it('跨租户审批按不存在处理且状态不变', async () => {
+    await createApproval('cross-tenant');
+    const res = await call('/v1/admin/approvals/cross-tenant/decide', 'other', {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'approved' }),
+    });
+    expect(res.status).toBe(404);
+    expect((await store.getApproval('cross-tenant'))?.status).toBe('pending');
+    expect(mcpCalls).toBe(0);
+  });
+
+  it('审批只能处理一次，知识库写入不会重复执行', async () => {
+    await createApproval('once');
+    const approved = await call('/v1/admin/approvals/once/decide', 'manager', {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'approved' }),
+    });
+    expect(approved.status).toBe(200);
+    const repeated = await call('/v1/admin/approvals/once/decide', 'manager2', {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'rejected' }),
+    });
+    expect(repeated.status).toBe(409);
+    expect((await store.getApproval('once'))?.status).toBe('approved');
+    expect(mcpCalls).toBe(1);
+  });
+
+  it('并发审批只有一个请求完成状态迁移', async () => {
+    await createApproval('concurrent');
+    const responses = await Promise.all([
+      call('/v1/admin/approvals/concurrent/decide', 'manager', {
+        method: 'POST',
+        body: JSON.stringify({ decision: 'approved' }),
+      }),
+      call('/v1/admin/approvals/concurrent/decide', 'manager2', {
+        method: 'POST',
+        body: JSON.stringify({ decision: 'approved' }),
+      }),
+    ]);
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(mcpCalls).toBe(1);
+  });
+});
+
+describe('管理接口接入策略引擎', () => {
+  let store: SqliteMetadataStore;
+  let server: ReturnType<express.Express['listen']>;
+  let baseUrl: string;
+  let audits: { kind: string; status?: string; reason?: string; detail?: Record<string, unknown> }[];
+  let policy: PolicyEngine;
+
+  beforeEach(async () => {
+    store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    audits = [];
+    policy = new PolicyEngine();
+    const ctx = {
+      store,
+      budget: { summary: async () => ({}) },
+      audit: {
+        record: async (event: { kind: string; status?: string; reason?: string; detail?: Record<string, unknown> }) => {
+          audits.push(event);
+        },
+        list: async () => [],
+        reconstruct: async () => ({ events: [], traces: [] }),
+      },
+      policy,
+      router: { listVirtualModels: async () => [] },
+      providers: { describe: () => [] },
+      credentials: { list: () => [] },
+      mcp: { call: async () => ({ ok: true, content: 'ok', traceId: 'trace' }) },
+    };
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      const identity = identities[String(req.headers['x-test-user'])];
+      if (identity) req.identity = identity;
+      next();
+    });
+    app.use(adminRoutes(ctx as never));
+    server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await store.close();
+  });
+
+  async function call(path: string, user: string, init: RequestInit = {}): Promise<Response> {
+    return fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: { 'content-type': 'application/json', 'x-test-user': user, ...(init.headers ?? {}) },
+    });
+  }
+
+  it('策略拒绝时管理接口返回 403 并留下 blocked 审计', async () => {
+    policy.replaceAll([
+      {
+        id: 'deny-platform-admin',
+        effect: 'deny',
+        action: { service: 'admin' },
+        principal: { role: 'platform-admin' },
+        enabled: true,
+      },
+    ]);
+
+    const res = await call('/v1/admin/tenants', 'admin');
+    expect(res.status).toBe(403);
+    const blocked = audits.find((a) => a.status === 'blocked');
+    expect(blocked?.reason).toBe('admin.policy_denied');
+    expect(blocked?.detail?.operation).toBe('GET /v1/admin/tenants');
+  });
+
+  it('策略可按接口粒度收紧，其它管理接口不受影响', async () => {
+    policy.replaceAll([
+      { id: 'allow-admin', effect: 'allow', action: { service: 'admin' }, enabled: true },
+      {
+        id: 'deny-models-read',
+        effect: 'deny',
+        action: { service: 'admin', operation: 'GET /v1/admin/models' },
+        enabled: true,
+      },
+    ]);
+
+    expect((await call('/v1/admin/models', 'admin')).status).toBe(403);
+    expect((await call('/v1/admin/tenants', 'admin')).status).toBe(200);
+  });
+
+  it('角色基线仍然生效：普通员工即便策略放行也进不去', async () => {
+    policy.replaceAll([{ id: 'allow-all-admin', effect: 'allow', action: { service: 'admin' }, enabled: true }]);
+    expect((await call('/v1/admin/tenants', 'employee')).status).toBe(403);
+  });
+
+  it('厂商凭证清单只对管理员开放', async () => {
+    expect((await call('/v1/admin/providers', 'employee')).status).toBe(403);
+    expect((await call('/v1/admin/providers', 'admin')).status).toBe(200);
+  });
+
+  it('策略替换若会把自己挡在门外则拒绝（防自锁）', async () => {
+    const before = policy.list().length;
+    // 保留 allow-default-admin（否则先被「内置策略必须显式声明删除」拦下），
+    // 只加一条把 platform-admin 拒掉的策略 → 操作员把自己挡在门外
+    const kept = policy.list().filter((p) => p.id === 'allow-default-admin');
+    const res = await call('/v1/admin/policies', 'admin', {
+      method: 'PUT',
+      body: JSON.stringify({
+        policies: [
+          ...kept,
+          {
+            id: 'deny-platform-admin',
+            effect: 'deny',
+            action: { service: 'admin' },
+            principal: { role: 'platform-admin' },
+            enabled: true,
+          },
+        ],
+        deletedBuiltinIds: DEFAULT_POLICIES
+          .filter((p) => !kept.some((k) => k.id === p.id))
+          .map((p) => p.id),
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('policy_self_lock');
+    expect(policy.list().length).toBe(before);
+    expect(audits.some((a) => a.reason === 'policy.replace.rejected')).toBe(true);
+  });
+
+  it('只提交自定义策略会被拒：内置策略的删除必须显式声明', async () => {
+    const before = policy.list().length;
+    const res = await call('/v1/admin/policies', 'admin', {
+      method: 'PUT',
+      body: JSON.stringify({
+        policies: [
+          { id: 'my-custom', effect: 'allow', action: { service: 'admin' }, enabled: true },
+        ],
+      }),
+    });
+    expect(res.status).toBe(400);
+    expect((await res.json()).error).toBe('invalid_policy');
+    // 内置策略一条都没少（尤其是涉密出网拦截）
+    expect(policy.list().length).toBe(before);
+    expect(policy.list().some((p) => p.id === 'deny-confidential-egress')).toBe(true);
+  });
+
+  it('显式声明删除内置策略可以通过，且该策略确实消失', async () => {
+    const keep = policy.list().filter((p) => p.id !== 'deny-write-tools-without-approval');
+    const res = await call('/v1/admin/policies', 'admin', {
+      method: 'PUT',
+      body: JSON.stringify({
+        policies: keep,
+        deletedBuiltinIds: ['deny-write-tools-without-approval'],
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(policy.list().some((p) => p.id === 'deny-write-tools-without-approval')).toBe(false);
+    // 其余内置策略仍在
+    expect(policy.list().some((p) => p.id === 'deny-confidential-egress')).toBe(true);
+  });
+
+  it('合法策略替换可以生效', async () => {
+    const res = await call('/v1/admin/policies', 'admin', {
+      method: 'PUT',
+      body: JSON.stringify({
+        policies: [
+          ...policy.list(),
+          {
+            id: 'deny-manager',
+            effect: 'deny',
+            action: { service: 'admin' },
+            principal: { role: 'manager' },
+            enabled: true,
+          },
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(policy.list().map((p) => p.id)).toContain('deny-manager');
+  });
+
+  it('非法策略被拒（缺 id / effect 非法 / enabled 非布尔）', async () => {
+    for (const policies of [
+      [{ effect: 'allow', enabled: true }],
+      [{ id: 'x', effect: 'maybe', enabled: true }],
+      [{ id: 'x', effect: 'allow', enabled: 'yes' }],
+    ]) {
+      const res = await call('/v1/admin/policies', 'admin', {
+        method: 'PUT',
+        body: JSON.stringify({ policies }),
+      });
+      expect(res.status).toBe(400);
+      expect((await res.json()).error).toBe('invalid_policy');
+    }
+  });
+});

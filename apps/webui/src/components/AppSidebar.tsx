@@ -1,0 +1,357 @@
+import { useState } from 'react';
+import {
+  Activity,
+  BookOpen,
+  Bot,
+  ChevronUp,
+  GaugeCircle,
+  LayoutGrid,
+  LogOut,
+  MessageSquareText,
+  MessagesSquare,
+  PlugZap,
+  RefreshCw,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  UsersRound,
+  Workflow,
+} from 'lucide-react';
+import type { Identity, SessionSummary } from '../types';
+import { formatDateTime, roleLabel, sensitivityLabel } from '../format';
+import { cn } from '../lib/utils';
+import { ThemeToggle } from './ThemeToggle';
+import { canManageUsers, canViewAdminPages } from '../permissions';
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupAction,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarMenu,
+  SidebarMenuAction,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarRail,
+  useSidebar,
+} from './ui/sidebar';
+import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+
+export const TABS = [
+  { key: 'chat', label: '对话', icon: MessagesSquare },
+  { key: 'approvals', label: '审批中心', icon: ShieldCheck },
+  { key: 'workflows', label: '工作流', icon: Workflow },
+  { key: 'knowledge', label: '知识库', icon: BookOpen },
+  { key: 'tools', label: '工具目录', icon: LayoutGrid },
+  { key: 'users', label: '用户与权限', icon: UsersRound },
+  { key: 'providers', label: '厂商接入与凭证', icon: PlugZap },
+  { key: 'models', label: '模型与路由', icon: Bot },
+  { key: 'budget', label: '预算看板', icon: GaugeCircle },
+  { key: 'audit', label: '审计与 Trace', icon: Activity },
+] as const;
+
+export type TabKey = (typeof TABS)[number]['key'];
+
+const ADMIN_TAB_KEYS = new Set<TabKey>(['providers', 'models', 'budget', 'audit']);
+const PLATFORM_ADMIN_TAB_KEYS = new Set<TabKey>(['users']);
+const WORKSPACE_KEYS = new Set<TabKey>(['chat', 'knowledge', 'approvals', 'tools', 'workflows']);
+
+export function canAccessTab(identity: Identity, tab: TabKey): boolean {
+  if (PLATFORM_ADMIN_TAB_KEYS.has(tab)) return canManageUsers(identity);
+  return !ADMIN_TAB_KEYS.has(tab) || canViewAdminPages(identity);
+}
+
+interface AppSidebarProps {
+  active: TabKey;
+  onChange: (tab: TabKey) => void;
+  identity: Identity;
+  onLogout: () => void;
+  sessions: SessionSummary[];
+  sessionsLoading: boolean;
+  activeSessionId: string;
+  onSelectSession: (id: string) => void;
+  onRemoveSession: (id: string) => void;
+  onRefreshSessions: () => void;
+  deletingSessionId: string | null;
+}
+
+export function AppSidebar({
+  active,
+  onChange,
+  identity,
+  onLogout,
+  sessions,
+  sessionsLoading,
+  activeSessionId,
+  onSelectSession,
+  onRemoveSession,
+  onRefreshSessions,
+  deletingSessionId,
+}: AppSidebarProps) {
+  const { isMobile, setOpenMobile } = useSidebar();
+  /** 折叠态「最近对话」浮层的开关 —— 选中一条后要主动收起 */
+  const [recentOpen, setRecentOpen] = useState(false);
+  const username = identity.username ?? identity.user_id;
+  const currentIsStored = sessions.some((session) => session.id === activeSessionId);
+  const recentSessions = currentIsStored
+    ? sessions
+    : [
+        {
+          id: activeSessionId,
+          tenantId: identity.tenant_id,
+          userId: identity.user_id,
+          title: '新任务',
+          createdAt: '',
+          updatedAt: '',
+        },
+        ...sessions,
+      ];
+
+  const closeMobile = (): void => {
+    if (isMobile) setOpenMobile(false);
+  };
+  const selectTab = (tab: TabKey): void => {
+    onChange(tab);
+    closeMobile();
+  };
+
+  const renderNavigation = (management: boolean) => (
+    <SidebarMenu>
+      {TABS.filter((tab) => WORKSPACE_KEYS.has(tab.key) !== management)
+        .filter((tab) => canAccessTab(identity, tab.key))
+        .map((tab) => {
+          const Icon = tab.icon;
+          return (
+            <SidebarMenuItem key={tab.key}>
+              <SidebarMenuButton
+                type="button"
+                isActive={active === tab.key}
+                tooltip={tab.label}
+                onClick={() => selectTab(tab.key)}
+                aria-current={active === tab.key ? 'page' : undefined}
+                className="group-data-[collapsible=icon]:justify-center"
+              >
+                <Icon aria-hidden="true" />
+                <span className="group-data-[collapsible=icon]:sr-only">{tab.label}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          );
+        })}
+    </SidebarMenu>
+  );
+
+  return (
+    <Sidebar collapsible="icon" aria-label="主导航">
+      <SidebarHeader className="h-16 justify-center px-3">
+        {/* 开合入口已移到各页面标题左侧（见 components/ui.tsx 的 NavToggle），
+            侧边栏头部只留品牌标识；折叠态下品牌图标保留在导轨顶部。 */}
+        <div className="group-data-[collapsible=icon]:justify-center flex min-w-0 items-center gap-2.5">
+          <span className="bg-primary text-primary-foreground flex size-8 shrink-0 items-center justify-center rounded-xl shadow-sm">
+            <Sparkles className="size-4" aria-hidden="true" />
+          </span>
+          <div className="min-w-0 group-data-[collapsible=icon]:sr-only">
+            <p className="truncate text-sm font-semibold tracking-tight">企业级 AI Agent 平台</p>
+            <p className="text-muted-foreground mt-0.5 text-[11px]">智能工作台</p>
+          </div>
+        </div>
+      </SidebarHeader>
+
+      <SidebarContent className="overflow-hidden px-1">
+        <SidebarGroup className="py-1">
+          <SidebarGroupLabel>工作空间</SidebarGroupLabel>
+          <SidebarGroupContent>{renderNavigation(false)}</SidebarGroupContent>
+        </SidebarGroup>
+
+        {canViewAdminPages(identity) ? (
+          <SidebarGroup className="py-1">
+            <SidebarGroupLabel>管理与运维</SidebarGroupLabel>
+            <SidebarGroupContent>{renderNavigation(true)}</SidebarGroupContent>
+          </SidebarGroup>
+        ) : null}
+
+        <SidebarGroup className="min-h-0 flex-1 py-1">
+          <SidebarGroupLabel className="group-data-[collapsible=icon]:hidden">最近对话</SidebarGroupLabel>
+          <SidebarGroupAction
+            type="button"
+            title="刷新最近对话"
+            aria-label="刷新最近对话"
+            onClick={onRefreshSessions}
+            className="group-data-[collapsible=icon]:hidden"
+          >
+            <RefreshCw className={sessionsLoading ? 'animate-spin' : undefined} aria-hidden="true" />
+          </SidebarGroupAction>
+          <SidebarGroupContent className="min-h-0 flex-1 overflow-y-auto group-data-[collapsible=icon]:hidden">
+            {sessionsLoading && sessions.length === 0 ? (
+              <p className="text-muted-foreground px-2 py-2 text-xs">正在加载对话…</p>
+            ) : (
+              <SidebarMenu>
+                {recentSessions.map((session) => {
+                  const isActive = active === 'chat' && activeSessionId === session.id;
+                  const title = session.title || '新任务';
+                  const time = session.updatedAt ? formatDateTime(session.updatedAt) : '当前对话';
+                  return (
+                    <SidebarMenuItem key={session.id}>
+                      <SidebarMenuButton
+                        type="button"
+                        size="sm"
+                        data-session-id={session.id}
+                        isActive={isActive}
+                        onClick={() => {
+                          onSelectSession(session.id);
+                          selectTab('chat');
+                        }}
+                        title={`${title} · ${time}`}
+                        className="h-8"
+                      >
+                        <MessageSquareText className="text-muted-foreground" aria-hidden="true" />
+                        <span>{title}</span>
+                      </SidebarMenuButton>
+                      {session.updatedAt ? (
+                        <SidebarMenuAction
+                          type="button"
+                          showOnHover
+                          title="删除会话（审批、审计与 Trace 保留）"
+                          aria-label={`删除会话：${title}`}
+                          disabled={deletingSessionId !== null}
+                          onClick={() => onRemoveSession(session.id)}
+                        >
+                          {deletingSessionId === session.id ? <RefreshCw className="animate-spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}
+                        </SidebarMenuAction>
+                      ) : null}
+                    </SidebarMenuItem>
+                  );
+                })}
+              </SidebarMenu>
+            )}
+          </SidebarGroupContent>
+          {/* 折叠态：导轨只有 55px 宽，放不下列表 —— 只留一个入口图标，
+              点开在右侧浮层里挑最近对话（浮层走 Portal，不会被内容区裁掉）。 */}
+          <Popover open={recentOpen} onOpenChange={setRecentOpen}>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="hover:bg-sidebar-accent mt-1 hidden size-8 shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-2 group-data-[collapsible=icon]:flex"
+                title="最近对话"
+                aria-label="最近对话"
+              >
+                <MessageSquareText className="text-muted-foreground size-4" aria-hidden="true" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent side="right" align="start" className="w-72">
+              <div className="text-muted-foreground flex items-center justify-between px-2 py-1 text-xs">
+                <span>最近对话</span>
+                <button
+                  type="button"
+                  className="hover:text-foreground flex items-center gap-1 rounded px-1 py-0.5"
+                  title="刷新最近对话"
+                  aria-label="刷新最近对话"
+                  onClick={onRefreshSessions}
+                >
+                  <RefreshCw className={sessionsLoading ? 'animate-spin' : undefined} size={12} aria-hidden="true" />
+                  刷新
+                </button>
+              </div>
+              <div className="max-h-80 overflow-y-auto">
+                {recentSessions.length === 0 ? (
+                  <p className="text-muted-foreground px-2 py-2 text-xs">还没有对话记录</p>
+                ) : (
+                  recentSessions.map((session) => {
+                    const isActive = active === 'chat' && activeSessionId === session.id;
+                    const title = session.title || '新任务';
+                    const time = session.updatedAt ? formatDateTime(session.updatedAt) : '当前对话';
+                    return (
+                      <button
+                        key={session.id}
+                        type="button"
+                        data-session-id={session.id}
+                        aria-current={isActive ? 'true' : undefined}
+                        onClick={() => {
+                          onSelectSession(session.id);
+                          selectTab('chat');
+                          setRecentOpen(false);
+                        }}
+                        className={cn(
+                          'hover:bg-accent flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-sm',
+                          isActive && 'bg-accent',
+                        )}
+                      >
+                        <MessageSquareText className="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
+                        <span className="min-w-0 flex-1 truncate">{title}</span>
+                        <span className="text-muted-foreground shrink-0 text-[11px]">{time}</span>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
+            </PopoverContent>
+          </Popover>
+        </SidebarGroup>
+      </SidebarContent>
+
+      {/* 底部间距要和「工作空间」组一致：SidebarFooter 基类是 gap-2，
+          而组内标签是紧贴下一项的（gap-0），这里收紧一档，
+          「外观」与头像的间距才不会比工作空间那组松。 */}
+      <SidebarFooter className="border-sidebar-border gap-1 border-t p-2">
+        <div className="flex h-8 items-center justify-between px-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
+          <span className="text-muted-foreground text-xs group-data-[collapsible=icon]:sr-only">外观</span>
+          <ThemeToggle />
+        </div>
+        <details
+          className="group/account relative"
+          onKeyDown={(event) => {
+            if (event.key !== 'Escape') return;
+            event.currentTarget.open = false;
+            event.currentTarget.querySelector('summary')?.focus();
+          }}
+        >
+          {/* 头像要和导航图标同轴：导航列起点是 content(px-1)+menu(p-2)=12px，
+              16px 图标落在 20~36；这里 footer(p-2) 内只用 px-1，把 32px 头像圆摆到
+              12~44，圆心正好等于图标列圆心 28。折叠态用 justify-center 让圆心落在
+              侧边栏中线（27.5），并把头像缩到 24px，避免比 16px 图标大一圈。 */}
+          <summary
+            className="hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 flex h-10 cursor-pointer list-none items-center gap-2 rounded-lg px-1 outline-none transition-colors focus-visible:ring-2 [&::-webkit-details-marker]:hidden"
+            aria-label="查看当前登录身份"
+            title={username}
+          >
+            <span className="bg-primary/10 text-primary group-data-[collapsible=icon]:size-6 flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold">
+              {username.slice(0, 1).toUpperCase()}
+            </span>
+            <span className="min-w-0 flex-1 group-data-[collapsible=icon]:sr-only">
+              <span className="block truncate text-xs font-medium">{username}</span>
+              <span className="text-muted-foreground mt-0.5 block truncate text-[11px]">{roleLabel(identity.role)}</span>
+            </span>
+            <ChevronUp className="text-muted-foreground size-3.5 group-data-[collapsible=icon]:hidden" aria-hidden="true" />
+          </summary>
+          <div className="border-border bg-popover text-popover-foreground absolute bottom-13 start-0 z-50 w-64 rounded-xl border p-3 shadow-lg">
+            <p className="text-sm font-medium">{username}</p>
+            <p className="text-muted-foreground mt-0.5 text-xs">当前登录身份</p>
+            <dl className="border-border mt-3 grid grid-cols-[3.5rem_minmax(0,1fr)] gap-y-2 border-t pt-3 text-xs">
+              <dt className="text-muted-foreground">角色</dt>
+              <dd>{roleLabel(identity.role)}</dd>
+              <dt className="text-muted-foreground">租户</dt>
+              <dd className="break-all font-mono">{identity.tenant_id}</dd>
+              <dt className="text-muted-foreground">部门</dt>
+              <dd className="break-all font-mono">{identity.dept_id}</dd>
+              <dt className="text-muted-foreground">密级</dt>
+              <dd>{sensitivityLabel(identity.sensitivity)}</dd>
+            </dl>
+            <button
+              type="button"
+              onClick={onLogout}
+              /* 字号与面板内其余文字一致（12px）；全局层叠已修正，
+                 Tailwind 的 text-xs 在按钮上可正常生效。 */
+              className="text-muted-foreground hover:bg-accent hover:text-foreground border-border mt-3 flex w-full cursor-pointer items-center gap-2 border-t px-2 pt-3 text-xs font-medium transition-colors"
+            >
+              <LogOut className="size-4" aria-hidden="true" />
+              退出登录
+            </button>
+          </div>
+        </details>
+      </SidebarFooter>
+      <SidebarRail aria-label="收起或展开导航" title="收起或展开导航" />
+    </Sidebar>
+  );
+}

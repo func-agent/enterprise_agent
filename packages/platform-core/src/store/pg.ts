@@ -1,0 +1,1549 @@
+/**
+ * PostgreSQL 元数据存储实现（对应 3.1 存储组件 PostgreSQL 16 —— 全平台元数据）。
+ *
+ * 与 SqliteMetadataStore 接口完全一致，通过 STORE_KIND=postgres 切换。
+ * Schema 与 SQLite 版保持同构，差异仅在类型与占位符。
+ */
+import { Pool, type PoolClient } from 'pg';
+import type {
+  Application,
+  ApprovalRequest,
+  AuditEvent,
+  ProviderCredential,
+  ProviderDefinition,
+  Tenant,
+  TraceRecord,
+  VirtualModel,
+} from '../types.js';
+import {
+  clampAuditLimit,
+  type AuditListFilter,
+  type KnowledgeDoc,
+  type MessageRecord,
+  type MetadataStore,
+  type SessionRecord,
+  type UsageRecord,
+} from './metadata.js';
+import {
+  PG_WORKFLOW_SCHEMA,
+  assertWorkflowLockVersion,
+  assertWorkflowRunSnapshot,
+  assertWorkflowRunStatus,
+  assertWorkflowStepAttempt,
+  assertWorkflowStepCallCount,
+  assertWorkflowStepStatus,
+  assertWorkflowTemplateScope,
+  assertWorkflowTemplateStatus,
+  assertWorkflowVersionNumber,
+  assertWorkflowVersionStatus,
+  assertWorkflowVisibility,
+  buildWorkflowNotDeletedCondition,
+  buildWorkflowPublishBranchCondition,
+  buildWorkflowRunVisibilityWhere,
+  buildWorkflowSelfReviewCondition,
+  buildWorkflowVersionVisibilityWhere,
+  buildWorkflowVisibilityWhere,
+  canManageWorkflow,
+  canReviewWorkflow,
+  mapWorkflowRow,
+  mapWorkflowRunRow,
+  mapWorkflowStepRunRow,
+  mapWorkflowTemplateRow,
+  mapWorkflowTemplateVersionRow,
+  mapWorkflowVersionRow,
+  normalizeTimestamp,
+  parseWorkflowCursor,
+  parseWorkflowVersionCursor,
+  requireJsonField,
+  resolveWorkflowDepartment,
+  resolveWorkflowOwnerId,
+  resolveWorkflowListLimit,
+  type WorkflowActor,
+  type WorkflowRecord,
+  type WorkflowReviewQueueItem,
+  type WorkflowRunAvailability,
+  type WorkflowRunRecord,
+  type WorkflowRunTransitionPatch,
+  type WorkflowRunStatus,
+  type WorkflowStepRunRecord,
+  type WorkflowTemplateRecord,
+  type WorkflowTemplateVersionRecord,
+  type WorkflowVersionRecord,
+  type WorkflowVisibility,
+} from './workflow.js';
+
+const PG_SCHEMA = `
+CREATE TABLE IF NOT EXISTS tenants (
+  id TEXT PRIMARY KEY, name TEXT NOT NULL, models JSONB NOT NULL DEFAULT '[]',
+  tools JSONB NOT NULL DEFAULT '[]', knowledge_bases JSONB NOT NULL DEFAULT '[]',
+  monthly_budget_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
+  monthly_token_budget DOUBLE PRECISION NOT NULL DEFAULT 0,
+  enabled BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE TABLE IF NOT EXISTS applications (
+  id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, name TEXT NOT NULL,
+  qps_limit INTEGER NOT NULL DEFAULT 10, per_request_token_limit INTEGER NOT NULL DEFAULT 8000,
+  monthly_budget_usd DOUBLE PRECISION NOT NULL DEFAULT 0, enabled BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE TABLE IF NOT EXISTS virtual_models (
+  name TEXT PRIMARY KEY, description TEXT NOT NULL, targets JSONB NOT NULL DEFAULT '[]',
+  scenarios JSONB NOT NULL DEFAULT '[]', enabled BOOLEAN NOT NULL DEFAULT TRUE
+);
+CREATE TABLE IF NOT EXISTS provider_credentials (
+  provider TEXT PRIMARY KEY, secret_cipher TEXT NOT NULL, source TEXT NOT NULL,
+  updated_at TEXT NOT NULL, updated_by TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS provider_definitions (
+  name TEXT PRIMARY KEY, base_url TEXT NOT NULL, protocol TEXT NOT NULL,
+  auth_mode TEXT NOT NULL, accounts JSONB NOT NULL DEFAULT '["default"]', enabled BOOLEAN NOT NULL DEFAULT TRUE,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_by TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, title TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  app_id TEXT
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now(), tool_calls JSONB, tool_call_id TEXT, trace_id TEXT
+);
+CREATE TABLE IF NOT EXISTS approvals (
+  id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, session_id TEXT NOT NULL,
+  trace_id TEXT NOT NULL, tool TEXT NOT NULL, args JSONB NOT NULL DEFAULT '{}', reason TEXT NOT NULL,
+  status TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  decided_at TIMESTAMPTZ, decided_by TEXT
+);
+CREATE TABLE IF NOT EXISTS audit_events (
+  id TEXT PRIMARY KEY, ts TIMESTAMPTZ NOT NULL DEFAULT now(), kind TEXT NOT NULL,
+  tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT, dept_id TEXT, app_id TEXT,
+  session_id TEXT, trace_id TEXT NOT NULL, model TEXT, provider TEXT, tool TEXT, server_id TEXT,
+  prompt_tokens INTEGER, completion_tokens INTEGER, cost_usd DOUBLE PRECISION,
+  status TEXT NOT NULL, reason TEXT, detail JSONB
+);
+CREATE TABLE IF NOT EXISTS traces (
+  trace_id TEXT PRIMARY KEY, session_id TEXT, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  name TEXT NOT NULL, ts TIMESTAMPTZ NOT NULL DEFAULT now(), input JSONB, output JSONB,
+  prompt_tokens INTEGER NOT NULL DEFAULT 0, completion_tokens INTEGER NOT NULL DEFAULT 0,
+  cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0, model TEXT, metadata JSONB DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS usage (
+  scope TEXT NOT NULL, scope_id TEXT NOT NULL, month TEXT NOT NULL,
+  prompt_tokens BIGINT NOT NULL DEFAULT 0, completion_tokens BIGINT NOT NULL DEFAULT 0,
+  cost_usd DOUBLE PRECISION NOT NULL DEFAULT 0, requests BIGINT NOT NULL DEFAULT 0,
+  PRIMARY KEY (scope, scope_id, month)
+);
+CREATE TABLE IF NOT EXISTS knowledge_docs (
+  id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, dept_id TEXT NOT NULL, title TEXT NOT NULL,
+  content TEXT NOT NULL, sensitivity TEXT NOT NULL, owner_id TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_audit_tenant_ts ON audit_events(tenant_id, ts DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_trace ON audit_events(trace_id);
+CREATE INDEX IF NOT EXISTS idx_msg_session ON messages(session_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(tenant_id, user_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_docs_tenant ON knowledge_docs(tenant_id);
+${PG_WORKFLOW_SCHEMA}
+`;
+
+export class PgMetadataStore implements MetadataStore {
+  private pool: Pool;
+
+  constructor(connectionString: string) {
+    this.pool = new Pool({ connectionString, max: 10 });
+  }
+
+  async init(): Promise<void> {
+    const client = await this.pool.connect();
+    let destroyClient = false;
+    try {
+      await client.query('BEGIN');
+      // 串行化本平台的多副本 DDL；唯一索引冲突等真实错误继续抛出，不能靠吞 23505 回避。
+      await client.query('SELECT pg_advisory_xact_lock(1163155543)');
+      for (const stmt of PG_SCHEMA.split(';')) {
+        const sql = stmt.trim();
+        if (sql) await client.query(sql);
+      }
+      // 轻量迁移：新增列（老库兼容）。IF NOT EXISTS 不会令事务进入失败状态。
+      await this.addColumnIfMissing(client, 'workflow_runs', 'missing_refs', 'JSONB');
+      // 重放来源列：人工恢复中断运行时，新运行要记住自己重放自哪条运行。
+      await this.addColumnIfMissing(client, 'workflow_runs', 'recovered_from', 'TEXT');
+      await this.addColumnIfMissing(client, 'workflow_versions', 'last_modified_by', 'TEXT');
+      // 送审时刻列：待审队列按它排序，老库补列后历史记录回落到版本创建时间。
+      await this.addColumnIfMissing(client, 'workflow_versions', 'submitted_at', 'TIMESTAMPTZ');
+      await this.addColumnIfMissing(client, 'workflow_step_runs', 'missing_refs', 'JSONB');
+      await this.addColumnIfMissing(client, 'workflow_step_runs', 'llm_calls', 'INTEGER NOT NULL DEFAULT 0 CHECK (llm_calls >= 0)');
+      await this.addColumnIfMissing(client, 'workflow_step_runs', 'tool_calls', 'INTEGER NOT NULL DEFAULT 0 CHECK (tool_calls >= 0)');
+      await this.addColumnIfMissing(client, 'workflow_step_runs', 'transient_retries', 'INTEGER CHECK (transient_retries >= 0)');
+      await this.addColumnIfMissing(client, 'workflow_step_runs', 'repair_attempts', 'INTEGER CHECK (repair_attempts >= 0)');
+      await this.addColumnIfMissing(client, 'workflows', 'dept_id', 'TEXT');
+      // 模板来源列：装自模板的工作流要记住模板版本与来源校验和（见 12.2、12.3）。
+      await this.addColumnIfMissing(client, 'workflows', 'source_template_id', 'TEXT');
+      await this.addColumnIfMissing(client, 'workflows', 'source_template_version', 'INTEGER');
+      await this.addColumnIfMissing(client, 'workflows', 'source_checksum', 'TEXT');
+      await client.query('COMMIT');
+    } catch (error) {
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        destroyClient = true;
+      }
+      throw error;
+    } finally {
+      client.release(destroyClient);
+    }
+  }
+
+  /** 表名与列名都是内部常量，不来自外部输入。 */
+  private async addColumnIfMissing(client: PoolClient, table: string, column: string, type: string): Promise<void> {
+    await client.query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${type}`);
+  }
+
+  async close(): Promise<void> {
+    await this.pool.end();
+  }
+
+  async upsertTenant(t: Tenant): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO tenants (id,name,models,tools,knowledge_bases,monthly_budget_usd,monthly_token_budget,enabled)
+       VALUES ($1,$2,$3::jsonb,$4::jsonb,$5::jsonb,$6,$7,$8)
+       ON CONFLICT (id) DO UPDATE SET name=excluded.name, models=excluded.models, tools=excluded.tools,
+         knowledge_bases=excluded.knowledge_bases, monthly_budget_usd=excluded.monthly_budget_usd,
+         monthly_token_budget=excluded.monthly_token_budget, enabled=excluded.enabled`,
+      [t.id, t.name, JSON.stringify(t.models), JSON.stringify(t.tools), JSON.stringify(t.knowledgeBases), t.monthlyBudgetUsd, t.monthlyTokenBudget, t.enabled],
+    );
+  }
+
+  async getTenant(id: string): Promise<Tenant | undefined> {
+    const r = await this.pool.query('SELECT * FROM tenants WHERE id=$1', [id]);
+    if (!r.rows.length) return undefined;
+    const row = r.rows[0];
+    return {
+      id: row.id,
+      name: row.name,
+      models: row.models ?? [],
+      tools: row.tools ?? [],
+      knowledgeBases: row.knowledge_bases ?? [],
+      monthlyBudgetUsd: Number(row.monthly_budget_usd),
+      monthlyTokenBudget: Number(row.monthly_token_budget),
+      enabled: row.enabled,
+    };
+  }
+
+  async listTenants(): Promise<Tenant[]> {
+    const r = await this.pool.query('SELECT id FROM tenants ORDER BY id');
+    const out: Tenant[] = [];
+    for (const row of r.rows) {
+      const t = await this.getTenant(row.id);
+      if (t) out.push(t);
+    }
+    return out;
+  }
+
+  async upsertApplication(a: Application): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO applications (id,tenant_id,name,qps_limit,per_request_token_limit,monthly_budget_usd,enabled)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (id) DO UPDATE SET tenant_id=excluded.tenant_id, name=excluded.name,
+         qps_limit=excluded.qps_limit, per_request_token_limit=excluded.per_request_token_limit,
+         monthly_budget_usd=excluded.monthly_budget_usd, enabled=excluded.enabled`,
+      [a.id, a.tenantId, a.name, a.qpsLimit, a.perRequestTokenLimit, a.monthlyBudgetUsd, a.enabled],
+    );
+  }
+
+  async listApplications(tenantId?: string): Promise<Application[]> {
+    const r = tenantId
+      ? await this.pool.query('SELECT * FROM applications WHERE tenant_id=$1', [tenantId])
+      : await this.pool.query('SELECT * FROM applications');
+    return r.rows.map((row) => ({
+      id: row.id,
+      tenantId: row.tenant_id,
+      name: row.name,
+      qpsLimit: row.qps_limit,
+      perRequestTokenLimit: row.per_request_token_limit,
+      monthlyBudgetUsd: Number(row.monthly_budget_usd),
+      enabled: row.enabled,
+    }));
+  }
+
+  async upsertVirtualModel(m: VirtualModel): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO virtual_models (name,description,targets,scenarios,enabled) VALUES ($1,$2,$3::jsonb,$4::jsonb,$5)
+       ON CONFLICT (name) DO UPDATE SET description=excluded.description, targets=excluded.targets,
+         scenarios=excluded.scenarios, enabled=excluded.enabled`,
+      [m.name, m.description, JSON.stringify(m.targets), JSON.stringify(m.scenarios), m.enabled],
+    );
+  }
+
+  async getVirtualModel(name: string): Promise<VirtualModel | undefined> {
+    const r = await this.pool.query('SELECT * FROM virtual_models WHERE name=$1', [name]);
+    if (!r.rows.length) return undefined;
+    const row = r.rows[0];
+    return {
+      name: row.name,
+      description: row.description,
+      targets: row.targets ?? [],
+      scenarios: row.scenarios ?? [],
+      enabled: row.enabled,
+    };
+  }
+
+  async listVirtualModels(): Promise<VirtualModel[]> {
+    const r = await this.pool.query('SELECT name FROM virtual_models ORDER BY name');
+    const out: VirtualModel[] = [];
+    for (const row of r.rows) {
+      const m = await this.getVirtualModel(row.name);
+      if (m) out.push(m);
+    }
+    return out;
+  }
+
+  async deleteVirtualModel(name: string): Promise<boolean> {
+    const result = await this.pool.query('DELETE FROM virtual_models WHERE name=$1', [name]);
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  async upsertProviderDefinition(p: ProviderDefinition): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO provider_definitions (name,base_url,protocol,auth_mode,accounts,enabled,created_at,updated_at,updated_by)
+       VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8,$9)
+       ON CONFLICT (name) DO UPDATE SET base_url=excluded.base_url, protocol=excluded.protocol,
+         auth_mode=excluded.auth_mode, accounts=excluded.accounts, enabled=excluded.enabled,
+         updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
+      [p.name, p.baseUrl, p.protocol, p.authMode, JSON.stringify(p.accounts), p.enabled, p.createdAt, p.updatedAt, p.updatedBy],
+    );
+  }
+
+  async getProviderDefinition(name: string): Promise<ProviderDefinition | undefined> {
+    const result = await this.pool.query('SELECT * FROM provider_definitions WHERE name=$1', [name]);
+    if (!result.rows.length) return undefined;
+    const row = result.rows[0];
+    return {
+      name: row.name, baseUrl: row.base_url, protocol: row.protocol, authMode: row.auth_mode,
+      accounts: row.accounts ?? ['default'], enabled: row.enabled,
+      createdAt: new Date(row.created_at).toISOString(), updatedAt: new Date(row.updated_at).toISOString(), updatedBy: row.updated_by,
+    };
+  }
+
+  async listProviderDefinitions(): Promise<ProviderDefinition[]> {
+    const result = await this.pool.query('SELECT name FROM provider_definitions ORDER BY name');
+    const providers: ProviderDefinition[] = [];
+    for (const row of result.rows) {
+      const provider = await this.getProviderDefinition(row.name);
+      if (provider) providers.push(provider);
+    }
+    return providers;
+  }
+
+  async deleteProviderDefinition(name: string): Promise<boolean> {
+    const result = await this.pool.query('DELETE FROM provider_definitions WHERE name=$1', [name]);
+    return (result.rowCount ?? 0) > 0;
+  }
+
+  // Provider 凭证（平台级，密文存储；见 8.5 凭证安全）
+
+  async upsertProviderCredential(c: ProviderCredential): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO provider_credentials (provider,secret_cipher,source,updated_at,updated_by)
+       VALUES ($1,$2,$3,$4,$5)
+       ON CONFLICT (provider) DO UPDATE SET secret_cipher=excluded.secret_cipher,
+         source=excluded.source, updated_at=excluded.updated_at, updated_by=excluded.updated_by`,
+      [c.provider, c.secretCipher, c.source, c.updatedAt, c.updatedBy],
+    );
+  }
+
+  async getProviderCredential(provider: string): Promise<ProviderCredential | undefined> {
+    const r = await this.pool.query('SELECT * FROM provider_credentials WHERE provider=$1', [provider]);
+    if (!r.rows.length) return undefined;
+    const row = r.rows[0];
+    return {
+      provider: row.provider,
+      secretCipher: row.secret_cipher,
+      source: row.source,
+      updatedAt: row.updated_at,
+      updatedBy: row.updated_by,
+    };
+  }
+
+  async listProviderCredentials(): Promise<ProviderCredential[]> {
+    const r = await this.pool.query('SELECT * FROM provider_credentials ORDER BY provider');
+    return r.rows.map((row) => ({
+      provider: row.provider,
+      secretCipher: row.secret_cipher,
+      source: row.source,
+      updatedAt: row.updated_at,
+      updatedBy: row.updated_by,
+    }));
+  }
+
+  async deleteProviderCredential(provider: string): Promise<boolean> {
+    const r = await this.pool.query('DELETE FROM provider_credentials WHERE provider=$1', [provider]);
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  async createSession(s: SessionRecord): Promise<void> {
+    await this.pool.query(
+      'INSERT INTO sessions (id,tenant_id,user_id,title,created_at,updated_at,app_id) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+      [s.id, s.tenantId, s.userId, s.title, s.createdAt, s.updatedAt, s.appId ?? null],
+    );
+  }
+
+  async updateSession(id: string, patch: Partial<SessionRecord>): Promise<void> {
+    const cur = await this.getSession(id);
+    if (!cur) return;
+    const m = { ...cur, ...patch };
+    await this.pool.query('UPDATE sessions SET title=$2, updated_at=$3, app_id=$4 WHERE id=$1', [
+      id,
+      m.title,
+      m.updatedAt,
+      m.appId ?? null,
+    ]);
+  }
+
+  async getSession(id: string): Promise<SessionRecord | undefined> {
+    const r = await this.pool.query('SELECT * FROM sessions WHERE id=$1', [id]);
+    if (!r.rows.length) return undefined;
+    const row = r.rows[0];
+    return {
+      id: row.id,
+      tenantId: row.tenant_id,
+      userId: row.user_id,
+      title: row.title,
+      createdAt: new Date(row.created_at).toISOString(),
+      updatedAt: new Date(row.updated_at).toISOString(),
+      appId: row.app_id ?? undefined,
+    };
+  }
+
+  async listSessions(tenantId: string, userId?: string): Promise<SessionRecord[]> {
+    const r = userId
+      ? await this.pool.query('SELECT * FROM sessions WHERE tenant_id=$1 AND user_id=$2 ORDER BY updated_at DESC', [tenantId, userId])
+      : await this.pool.query('SELECT * FROM sessions WHERE tenant_id=$1 ORDER BY updated_at DESC', [tenantId]);
+    return r.rows.map((row) => ({
+      id: row.id,
+      tenantId: row.tenant_id,
+      userId: row.user_id,
+      title: row.title,
+      createdAt: new Date(row.created_at).toISOString(),
+      updatedAt: new Date(row.updated_at).toISOString(),
+      appId: row.app_id ?? undefined,
+    }));
+  }
+
+  async deleteSession(id: string): Promise<boolean> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM messages WHERE session_id=$1', [id]);
+      const result = await client.query('DELETE FROM sessions WHERE id=$1', [id]);
+      await client.query('COMMIT');
+      return (result.rowCount ?? 0) > 0;
+    } catch (err) {
+      // 回滚本身可能失败（连接已断开），此时保留原始错误，避免掩盖真实原因
+      try {
+        await client.query('ROLLBACK');
+      } catch {
+        /* 忽略回滚失败，交由连接池丢弃该客户端 */
+      }
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async appendMessage(m: MessageRecord): Promise<void> {
+    await this.pool.query(
+      'INSERT INTO messages (id,session_id,role,content,created_at,tool_calls,tool_call_id,trace_id) VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8)',
+      [m.id, m.sessionId, m.role, m.content, m.createdAt, m.toolCalls ? JSON.stringify(m.toolCalls) : null, m.toolCallId ?? null, m.traceId ?? null],
+    );
+  }
+
+  async listMessages(sessionId: string): Promise<MessageRecord[]> {
+    const r = await this.pool.query(
+      'SELECT * FROM messages WHERE session_id=$1 ORDER BY created_at ASC',
+      [sessionId],
+    );
+    return r.rows.map((row) => ({
+      id: row.id,
+      sessionId: row.session_id,
+      role: row.role,
+      content: row.content,
+      createdAt: new Date(row.created_at).toISOString(),
+      toolCalls: row.tool_calls ?? undefined,
+      toolCallId: row.tool_call_id ?? undefined,
+      traceId: row.trace_id ?? undefined,
+    }));
+  }
+
+  async createApproval(a: ApprovalRequest): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO approvals (id,tenant_id,user_id,session_id,trace_id,tool,args,reason,status,created_at,decided_at,decided_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12)`,
+      [a.id, a.tenantId, a.userId, a.sessionId, a.traceId, a.tool, JSON.stringify(a.args), a.reason, a.status, a.createdAt, a.decidedAt ?? null, a.decidedBy ?? null],
+    );
+  }
+
+  async updateApproval(id: string, patch: Partial<ApprovalRequest>): Promise<void> {
+    const cur = await this.getApproval(id);
+    if (!cur) return;
+    const m = { ...cur, ...patch };
+    await this.pool.query('UPDATE approvals SET status=$2, decided_at=$3, decided_by=$4 WHERE id=$1', [
+      id,
+      m.status,
+      m.decidedAt ?? null,
+      m.decidedBy ?? null,
+    ]);
+  }
+
+  async transitionApproval(
+    id: string,
+    tenantId: string,
+    fromStatus: ApprovalRequest['status'],
+    patch: Partial<ApprovalRequest>,
+  ): Promise<boolean> {
+    const cur = await this.getApproval(id);
+    if (!cur || cur.tenantId !== tenantId || cur.status !== fromStatus) return false;
+    const m = { ...cur, ...patch };
+    const result = await this.pool.query(
+      'UPDATE approvals SET status=$4, decided_at=$5, decided_by=$6 WHERE id=$1 AND tenant_id=$2 AND status=$3',
+      [id, tenantId, fromStatus, m.status, m.decidedAt ?? null, m.decidedBy ?? null],
+    );
+    return result.rowCount === 1;
+  }
+
+  async getApproval(id: string): Promise<ApprovalRequest | undefined> {
+    const r = await this.pool.query('SELECT * FROM approvals WHERE id=$1', [id]);
+    if (!r.rows.length) return undefined;
+    const row = r.rows[0];
+    return {
+      id: row.id,
+      tenantId: row.tenant_id,
+      userId: row.user_id,
+      sessionId: row.session_id,
+      traceId: row.trace_id,
+      tool: row.tool,
+      args: row.args ?? {},
+      reason: row.reason,
+      status: row.status,
+      createdAt: new Date(row.created_at).toISOString(),
+      decidedAt: row.decided_at ? new Date(row.decided_at).toISOString() : undefined,
+      decidedBy: row.decided_by ?? undefined,
+    };
+  }
+
+  async listApprovals(filter: { tenantId?: string; status?: string; userId?: string }): Promise<ApprovalRequest[]> {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (filter.tenantId) { where.push(`tenant_id=$${args.length + 1}`); args.push(filter.tenantId); }
+    if (filter.status) { where.push(`status=$${args.length + 1}`); args.push(filter.status); }
+    if (filter.userId) { where.push(`user_id=$${args.length + 1}`); args.push(filter.userId); }
+    const sql = `SELECT id FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC LIMIT 200`;
+    const r = await this.pool.query(sql, args);
+    const out: ApprovalRequest[] = [];
+    for (const row of r.rows) {
+      const a = await this.getApproval(row.id);
+      if (a) out.push(a);
+    }
+    return out;
+  }
+
+  async appendAudit(e: AuditEvent): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO audit_events (id,ts,kind,tenant_id,user_id,role,dept_id,app_id,session_id,trace_id,
+         model,provider,tool,server_id,prompt_tokens,completion_tokens,cost_usd,status,reason,detail)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20::jsonb)`,
+      [e.id, e.ts, e.kind, e.tenantId, e.userId, e.role ?? null, e.deptId ?? null, e.appId ?? null,
+       e.sessionId ?? null, e.traceId, e.model ?? null, e.provider ?? null, e.tool ?? null,
+       e.serverId ?? null, e.promptTokens ?? null, e.completionTokens ?? null, e.costUsd ?? null,
+       e.status, e.reason ?? null, e.detail ? JSON.stringify(e.detail) : null],
+    );
+  }
+
+  async listAudit(filter: AuditListFilter): Promise<AuditEvent[]> {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (filter.tenantId) { where.push(`tenant_id=$${args.length + 1}`); args.push(filter.tenantId); }
+    if (filter.kind) { where.push(`kind=$${args.length + 1}`); args.push(filter.kind); }
+    if (filter.userId) { where.push(`user_id=$${args.length + 1}`); args.push(filter.userId); }
+    if (filter.status) { where.push(`status=$${args.length + 1}`); args.push(filter.status); }
+    if (filter.tool) { where.push(`tool=$${args.length + 1}`); args.push(filter.tool); }
+    if (filter.model) { where.push(`model=$${args.length + 1}`); args.push(filter.model); }
+    // 时间区间按 ts 过滤（闭区间）。显式转 timestamptz，避免依赖会话时区。
+    if (filter.from) { where.push(`ts >= $${args.length + 1}::timestamptz`); args.push(filter.from); }
+    if (filter.to) { where.push(`ts <= $${args.length + 1}::timestamptz`); args.push(filter.to); }
+    // 按 Trace 过滤：还原一次调用链时直接命中，不再受单页条数限制
+    if (filter.traceId) { where.push(`trace_id=$${args.length + 1}`); args.push(filter.traceId); }
+    // 游标：取 (ts,id) 之后 —— ts 更小，或 ts 相同且 id 更小（倒序排列）
+    if (filter.cursor) {
+      const base = args.length;
+      where.push(`(ts < $${base + 1}::timestamptz OR (ts = $${base + 2}::timestamptz AND id < $${base + 3}))`);
+      args.push(filter.cursor.ts, filter.cursor.ts, filter.cursor.id);
+    }
+    args.push(clampAuditLimit(filter.limit));
+    const sql = `SELECT * FROM audit_events ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC, id DESC LIMIT $${args.length}`;
+    const r = await this.pool.query(sql, args);
+    return r.rows.map((row) => ({
+      id: row.id,
+      ts: new Date(row.ts).toISOString(),
+      kind: row.kind,
+      tenantId: row.tenant_id,
+      userId: row.user_id,
+      role: row.role ?? undefined,
+      deptId: row.dept_id ?? undefined,
+      appId: row.app_id ?? undefined,
+      sessionId: row.session_id ?? undefined,
+      traceId: row.trace_id,
+      model: row.model ?? undefined,
+      provider: row.provider ?? undefined,
+      tool: row.tool ?? undefined,
+      serverId: row.server_id ?? undefined,
+      promptTokens: row.prompt_tokens ?? undefined,
+      completionTokens: row.completion_tokens ?? undefined,
+      costUsd: row.cost_usd === null ? undefined : Number(row.cost_usd),
+      status: row.status,
+      reason: row.reason ?? undefined,
+      detail: row.detail ?? undefined,
+    }));
+  }
+
+  async appendTrace(t: TraceRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO traces (trace_id,session_id,tenant_id,user_id,name,ts,input,output,prompt_tokens,completion_tokens,cost_usd,model,metadata)
+       VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8::jsonb,$9,$10,$11,$12,$13::jsonb)
+       ON CONFLICT (trace_id) DO UPDATE SET output=excluded.output, prompt_tokens=excluded.prompt_tokens,
+         completion_tokens=excluded.completion_tokens, cost_usd=excluded.cost_usd`,
+      [t.traceId, t.sessionId ?? null, t.tenantId, t.userId, t.name, t.ts,
+       t.input ? JSON.stringify(t.input) : null, t.output ? JSON.stringify(t.output) : null,
+       t.promptTokens, t.completionTokens, t.costUsd, t.model ?? null, JSON.stringify(t.metadata ?? {})],
+    );
+  }
+
+  async listTraces(filter: { tenantId?: string; limit?: number; traceId?: string }): Promise<TraceRecord[]> {
+    const limit = Math.min(filter.limit ?? 100, 1000);
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (filter.tenantId) { where.push(`tenant_id=$${args.length + 1}`); args.push(filter.tenantId); }
+    if (filter.traceId) { where.push(`trace_id=$${args.length + 1}`); args.push(filter.traceId); }
+    args.push(limit);
+    const r = await this.pool.query(
+      `SELECT * FROM traces ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC LIMIT $${args.length}`,
+      args,
+    );
+    return r.rows.map((row) => ({
+      traceId: row.trace_id,
+      sessionId: row.session_id ?? undefined,
+      tenantId: row.tenant_id,
+      userId: row.user_id,
+      name: row.name,
+      ts: new Date(row.ts).toISOString(),
+      input: row.input ?? undefined,
+      output: row.output ?? undefined,
+      promptTokens: row.prompt_tokens,
+      completionTokens: row.completion_tokens,
+      costUsd: Number(row.cost_usd),
+      model: row.model ?? undefined,
+      metadata: row.metadata ?? undefined,
+    }));
+  }
+
+  async addUsage(u: UsageRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO usage (scope,scope_id,month,prompt_tokens,completion_tokens,cost_usd,requests)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (scope,scope_id,month) DO UPDATE SET
+         prompt_tokens = usage.prompt_tokens + EXCLUDED.prompt_tokens,
+         completion_tokens = usage.completion_tokens + EXCLUDED.completion_tokens,
+         cost_usd = usage.cost_usd + EXCLUDED.cost_usd,
+         requests = usage.requests + EXCLUDED.requests`,
+      [u.scope, u.scopeId, u.month, u.promptTokens, u.completionTokens, u.costUsd, u.requests],
+    );
+  }
+
+  async getUsage(scope: 'platform' | 'tenant' | 'app', scopeId: string, month: string): Promise<UsageRecord> {
+    const r = await this.pool.query(
+      'SELECT * FROM usage WHERE scope=$1 AND scope_id=$2 AND month=$3',
+      [scope, scopeId, month],
+    );
+    if (!r.rows.length) return { scope, scopeId, month, promptTokens: 0, completionTokens: 0, costUsd: 0, requests: 0 };
+    const row = r.rows[0];
+    return {
+      scope: row.scope,
+      scopeId: row.scope_id,
+      month: row.month,
+      promptTokens: Number(row.prompt_tokens),
+      completionTokens: Number(row.completion_tokens),
+      costUsd: Number(row.cost_usd),
+      requests: Number(row.requests),
+    };
+  }
+
+  async upsertWorkflow(record: WorkflowRecord, actor?: WorkflowActor): Promise<boolean> {
+    // 可见性取值域先在应用层校验：CHECK 只作最后兜底，两端错误类型与文案必须一致。
+    assertWorkflowVisibility(record.visibility);
+    // 所有者**从调用者身份取**，不认客户端传入的 ownerId（见 9.1）。
+    const ownerId = resolveWorkflowOwnerId(record, actor);
+    // 部门归属：省略即保留库中原值（更新路径），新建时才要求明确归属。
+    // 先分清新建还是更新：省略 deptId 且为部门可见 → 新建时拒绝（多部门必须显式选择），
+    // 更新时保留原值 —— 否则一次「只改名字」的更新会把部门归属清空，
+    // visibility=department 的工作流随即对所有者与整个部门同时消失。
+    const existing = await this.getWorkflow(record.tenantId, record.id, undefined, { includeDeleted: true });
+    const department = resolveWorkflowDepartment(record, actor, {
+      updating: Boolean(existing),
+      existingDeptId: existing?.deptId ?? null,
+    });
+    if (!department.allowed) return false;
+    // 模板来源：调用方给了才覆盖，否则保留库中原值 ——
+    // 一次「只改名字」的更新不该把「这个流程装自某模板」的来源标记抹掉。
+    const sourceTemplateId = record.sourceTemplateId !== undefined
+      ? record.sourceTemplateId
+      : existing?.sourceTemplateId ?? null;
+    const sourceTemplateVersion = record.sourceTemplateVersion !== undefined
+      ? record.sourceTemplateVersion
+      : existing?.sourceTemplateVersion ?? null;
+    const sourceChecksum = record.sourceChecksum !== undefined
+      ? record.sourceChecksum
+      : existing?.sourceChecksum ?? null;
+    const args: unknown[] = [record.id, record.tenantId, ownerId, department.deptId ?? null, record.name,
+      record.description ?? null, record.visibility, record.currentDraftVersion ?? null,
+      record.latestPublishedVersion ?? null, sourceTemplateId, sourceTemplateVersion, sourceChecksum,
+      normalizeTimestamp(record.createdAt), normalizeTimestamp(record.updatedAt),
+      record.deletedAt === undefined ? null : normalizeTimestamp(record.deletedAt),
+      // 显式提供了部门归属才覆盖，否则保留库中原值。
+      department.provided];
+    const where = ['workflows.tenant_id=excluded.tenant_id', 'workflows.deleted_at IS NULL'];
+    // 所有权判定必须在 SQL 层生效：非管理员只能改写自己拥有的工作流。
+    // owner_id 本身不参与更新 —— 创建后不可变，否则所有权可以被悄悄夺走。
+    if (actor && !actor.isAdmin) {
+      args.push(actor.userId);
+      where.push(`workflows.owner_id=$${args.length}`);
+    }
+    const result = await this.pool.query(
+      `INSERT INTO workflows (id,tenant_id,owner_id,dept_id,name,description,visibility,current_draft_version,
+         latest_published_version,source_template_id,source_template_version,source_checksum,
+         created_at,updated_at,deleted_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       ON CONFLICT(id) DO UPDATE SET
+         dept_id=CASE WHEN $16 THEN excluded.dept_id ELSE workflows.dept_id END,
+         name=excluded.name,
+         description=excluded.description, visibility=excluded.visibility,
+         current_draft_version=CASE
+           WHEN excluded.current_draft_version IS NULL THEN workflows.current_draft_version
+           WHEN COALESCE(workflows.current_draft_version,0) >= excluded.current_draft_version
+             THEN workflows.current_draft_version
+           ELSE excluded.current_draft_version END,
+         latest_published_version=CASE
+           WHEN excluded.latest_published_version IS NULL THEN workflows.latest_published_version
+           WHEN COALESCE(workflows.latest_published_version,0) >= excluded.latest_published_version
+             THEN workflows.latest_published_version
+           ELSE excluded.latest_published_version END,
+         source_template_id=excluded.source_template_id,
+         source_template_version=excluded.source_template_version,
+         source_checksum=excluded.source_checksum,
+         updated_at=excluded.updated_at,
+         deleted_at=excluded.deleted_at
+       WHERE ${where.join(' AND ')}`,
+      args,
+    );
+    return result.rowCount === 1;
+  }
+
+  async getWorkflow(
+    tenantId: string,
+    id: string,
+    actor?: WorkflowActor,
+    options?: { includeDeleted?: boolean },
+  ): Promise<WorkflowRecord | undefined> {
+    const where = ['id=$1', 'tenant_id=$2'];
+    const args: unknown[] = [id, tenantId];
+    // 单条读与列表读口径一致：软删除的工作流默认读不到（列表默认也过滤 deleted_at）。
+    // includeDeleted 用于内部判断「这一行是否存在」，以及 API 层展示已删除记录。
+    if (!options?.includeDeleted) where.push('deleted_at IS NULL');
+    // 可见范围谓词由共享实现生成，保证两端同构；省略 actor = 平台内部可信访问。
+    where.push(...buildWorkflowVisibilityWhere({ actor }, (value) => {
+      args.push(value);
+      return `$${args.length}`;
+    }));
+    const result = await this.pool.query(
+      `SELECT * FROM workflows WHERE ${where.join(' AND ')}`,
+      args,
+    );
+    return result.rows.length ? mapWorkflowRow(result.rows[0]) : undefined;
+  }
+
+  async listWorkflowReviewQueue(filter: {
+    tenantId: string;
+    actor?: WorkflowActor;
+    limit?: number;
+    cursor?: string;
+  }): Promise<WorkflowReviewQueueItem[]> {
+    const where = [
+      'w.tenant_id=$1',
+      'w.deleted_at IS NULL',
+      // 只看**当前草稿版本**处于审核中的工作流：
+      // 审核指向的是 current_draft_version，不是历史上任何一个 in_review 版本。
+      "v.status='in_review'",
+    ];
+    const args: unknown[] = [filter.tenantId];
+    // 可见范围谓词与工作流列表同构（管理员不看可见范围限制）。
+    where.push(...buildWorkflowVisibilityWhere(filter, (value) => {
+      args.push(value);
+      return `$${args.length}`;
+    }, 'w'));
+    const cursor = parseWorkflowCursor(filter.cursor);
+    if (cursor) {
+      args.push(cursor.sortKey, cursor.id);
+      // 游标条件必须与 ORDER BY 用同一个表达式，否则翻页会漏条目或重复。
+      where.push(`(COALESCE(v.submitted_at, v.created_at), w.id) < ($${args.length - 1}, $${args.length})`);
+    }
+    args.push(resolveWorkflowListLimit(filter.limit));
+    const result = await this.pool.query(
+      `SELECT w.id, w.name, w.owner_id, v.version, v.created_by, v.last_modified_by, v.submitted_at, v.created_at
+       FROM workflows w
+       JOIN workflow_versions v ON v.workflow_id = w.id AND v.version = w.current_draft_version
+       WHERE ${where.join(' AND ')}
+       ORDER BY COALESCE(v.submitted_at, v.created_at) DESC, w.id DESC LIMIT $${args.length}`,
+      args,
+    );
+    return result.rows.map((row) => ({
+      workflowId: row.id as string,
+      name: row.name as string,
+      ownerId: row.owner_id as string,
+      version: row.version as number,
+      createdBy: row.created_by as string,
+      lastModifiedBy: (row.last_modified_by ?? undefined) as string | undefined,
+      // 送审时刻优先；老库没有该列时回落到版本创建时间。
+      submittedAt: normalizeTimestamp(row.submitted_at ?? row.created_at),
+    }));
+  }
+
+  async listWorkflows(filter: {
+    tenantId: string;
+    actor?: WorkflowActor;
+    ownerId?: string;
+    includeDeleted?: boolean;
+    visibility?: WorkflowVisibility[];
+    limit?: number;
+    cursor?: string;
+  }): Promise<WorkflowRecord[]> {
+    const where = ['tenant_id=$1'];
+    const args: unknown[] = [filter.tenantId];
+    // ownerId 退化为纯 owner 过滤：不再承担授权语义（可见范围只看 actor）。
+    if (filter.ownerId) { args.push(filter.ownerId); where.push(`owner_id=$${args.length}`); }
+    if (!filter.includeDeleted) where.push('deleted_at IS NULL');
+    // 可见范围谓词由共享实现生成，保证两端同构。
+    where.push(...buildWorkflowVisibilityWhere(filter, (value) => {
+      args.push(value);
+      return `$${args.length}`;
+    }));
+    const cursor = parseWorkflowCursor(filter.cursor);
+    if (cursor) {
+      args.push(cursor.sortKey, cursor.id);
+      where.push(`(updated_at, id) < ($${args.length - 1}, $${args.length})`);
+    }
+    args.push(resolveWorkflowListLimit(filter.limit));
+    const result = await this.pool.query(
+      `SELECT * FROM workflows WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT $${args.length}`,
+      args,
+    );
+    return result.rows.map(mapWorkflowRow);
+  }
+
+  async deleteWorkflow(tenantId: string, id: string, deletedAt: string, actor?: WorkflowActor): Promise<boolean> {
+    const stamp = normalizeTimestamp(deletedAt);
+    const args: unknown[] = [stamp, id, tenantId];
+    const where = ['id=$2', 'tenant_id=$3', 'deleted_at IS NULL'];
+    // 删除也是「编辑」：只有所有者或管理员可以删（见 3.2）。
+    // 省略 actor = 平台内部可信操作。
+    if (actor && !actor.isAdmin) {
+      args.push(actor.userId);
+      where.push(`owner_id=$${args.length}`);
+    }
+    const result = await this.pool.query(
+      `UPDATE workflows SET deleted_at=$1, updated_at=$1 WHERE ${where.join(' AND ')}`,
+      args,
+    );
+    return result.rowCount === 1;
+  }
+
+  async upsertWorkflowVersion(record: WorkflowVersionRecord, actor?: WorkflowActor): Promise<boolean> {
+    return this.writeWorkflowVersion(record, actor, false);
+  }
+
+  async insertWorkflowVersion(record: WorkflowVersionRecord, actor?: WorkflowActor): Promise<boolean> {
+    return this.writeWorkflowVersion(record, actor, true);
+  }
+
+  private async writeWorkflowVersion(
+    record: WorkflowVersionRecord,
+    actor: WorkflowActor | undefined,
+    insertOnly: boolean,
+  ): Promise<boolean> {
+    const workflow = await this.getWorkflow(record.tenantId, record.workflowId);
+    if (!workflow || workflow.deletedAt) return false;
+    // 所有权判定：只有该工作流的所有者或管理员能改草稿（见 3.2）。
+    if (!canManageWorkflow(workflow, actor)) return false;
+    assertWorkflowVersionStatus(record.status);
+    assertWorkflowVersionNumber(record.version);
+    // 普通 upsert 只能写草稿态：in_review / published 既不能被改写，也不能被直接写入，
+    // 否则可以绕过审核通道把未审核的定义直接置为已发布（见 9.2）。
+    if (record.status !== 'draft' && record.status !== 'rejected') return false;
+    // 版本号必须单调递增（见 10.1）：新版本号要大于该工作流已有的最大版本号。
+    // 客户端指定版本号不能用来插空或回退，否则版本顺序与「当前草稿」指针都会失真。
+    if (!await this.isWorkflowVersionMonotonic(record.tenantId, record.workflowId, record.version)) return false;
+    // 普通 upsert **不写审核 / 发布留痕字段**：那些字段只由审核通道写，
+    // 否则可以伪造「已审核」证据，或把真实的驳回意见抹掉（见 9.2）。
+    // created_by 是**最初作者**，创建后不变；last_modified_by 记**最后改动内容的人** ——
+    // 「禁止自审」要同时看这两列，只看 created_by 会被管理员覆盖内容后自审自发绕过。
+    const conflict = insertOnly
+      ? 'ON CONFLICT(workflow_id,version) DO NOTHING'
+      : `ON CONFLICT(workflow_id,version) DO UPDATE SET definition_json=excluded.definition_json,
+           checksum=excluded.checksum, status=excluded.status,
+           last_modified_by=COALESCE(excluded.last_modified_by, workflow_versions.last_modified_by)
+         WHERE workflow_versions.tenant_id=excluded.tenant_id
+           AND workflow_versions.status IN ('draft','rejected')
+           AND excluded.status IN ('draft','rejected')`;
+    const result = await this.pool.query(
+      `INSERT INTO workflow_versions (workflow_id,version,tenant_id,definition_json,checksum,status,
+         created_by,created_at,last_modified_by)
+       VALUES ($1,$2,$3,$4::jsonb,$5,$6,$7,$8,$9) ${conflict}`,
+      [record.workflowId, record.version, record.tenantId, requireJsonField(record.definition, '工作流定义'), record.checksum,
+       record.status, actor?.userId ?? record.createdBy, normalizeTimestamp(record.createdAt),
+       // 没有已认证身份时留空：平台内部写入不冒充具体的人，判定时按 created_by 兜底。
+       actor?.userId ?? null],
+    );
+    if (result.rowCount !== 1) return false;
+    // 「当前草稿版本」指针由存储层维护（取大语义，调用方也可以显式推高）。
+    await this.bumpWorkflowVersionPointer(record.tenantId, record.workflowId, 'current_draft_version', record.version);
+    return true;
+  }
+
+  /**
+   * 版本号是否满足单调递增。
+   *
+   * 已存在的版本号视为「更新这一版」，允许；新版本号必须大于该工作流已有的最大版本号。
+   */
+  private async isWorkflowVersionMonotonic(tenantId: string, workflowId: string, version: number): Promise<boolean> {
+    const existing = await this.pool.query(
+      `SELECT 1 FROM workflow_versions WHERE workflow_id=$1 AND tenant_id=$2 AND version=$3`,
+      [workflowId, tenantId, version],
+    );
+    if (existing.rows.length) return true;
+    const maxRow = await this.pool.query(
+      `SELECT MAX(version) AS max_version FROM workflow_versions WHERE workflow_id=$1 AND tenant_id=$2`,
+      [workflowId, tenantId],
+    );
+    return version > Number(maxRow.rows[0]?.max_version ?? 0);
+  }
+
+  /**
+   * 把工作流的版本指针推到不小于给定版本号。
+   *
+   * 指针只增不减：调用方也可能通过 upsertWorkflow 传版本号，两边都按「取大」收敛，
+   * 谁都不会把指针写回去。不动 updated_at —— 指针变化不应该让工作流在列表里
+   * 重新排序、扰动 keyset 游标。
+   */
+  private async bumpWorkflowVersionPointer(
+    tenantId: string,
+    workflowId: string,
+    // 取值只来自下面两个字面量，不接受外部输入。
+    column: 'current_draft_version' | 'latest_published_version',
+    version: number,
+  ): Promise<void> {
+    await this.pool.query(
+      `UPDATE workflows SET ${column}=CASE
+         WHEN COALESCE(${column},0) >= $1 THEN ${column}
+         ELSE $2 END
+       WHERE id=$3 AND tenant_id=$4 AND deleted_at IS NULL`,
+      [version, version, workflowId, tenantId],
+    );
+  }
+
+  async submitWorkflowVersionForReview(
+    tenantId: string,
+    workflowId: string,
+    version: number,
+    actor?: WorkflowActor,
+    at?: string,
+  ): Promise<boolean> {
+    // 草稿 → 审核中：只改状态与送审时刻，审核与发布字段留空，审核留痕由审核通道完成。
+    // 提交审核是「提交自己的草稿」：只有所有者或管理员能做（见 3.2）。
+    // 软删除是终态：已删除的工作流不再进入审核流（getWorkflow 默认过滤软删除）。
+    const workflow = await this.getWorkflow(tenantId, workflowId);
+    if (!workflow || workflow.deletedAt || !canManageWorkflow(workflow, actor)) return false;
+    // 管理员自己维护的草稿走直接发布，不能进入审核流后自审。
+    if (actor?.isAdmin && workflow.ownerId === actor.userId) return false;
+    // 送审时刻与状态迁移写在同一条 UPDATE 里：不存在「已是审核中但没有送审时刻」的中间态。
+    const result = await this.pool.query(
+      `UPDATE workflow_versions SET status='in_review', submitted_at=$4
+       WHERE workflow_id=$1 AND version=$2 AND tenant_id=$3 AND status='draft'`,
+      [workflowId, version, tenantId, normalizeTimestamp(at ?? new Date().toISOString())],
+    );
+    return result.rowCount === 1;
+  }
+
+  async rejectWorkflowVersion(
+    tenantId: string,
+    workflowId: string,
+    version: number,
+    review: { reviewer: string; comment: string; at: string },
+    actor?: WorkflowActor,
+  ): Promise<boolean> {
+    // 审核与发布是管理员专属动作（见 10.1）。
+    if (!canReviewWorkflow(actor)) return false;
+    const reviewer = actor?.userId ?? review.reviewer;
+    const where = [
+      'workflow_id=$4', 'version=$5', 'tenant_id=$6', "status='in_review'",
+      // 软删除是终态：已删除的工作流不再接受审核。
+      buildWorkflowNotDeletedCondition(),
+    ];
+    const args: unknown[] = [reviewer, normalizeTimestamp(review.at), review.comment, workflowId, version, tenantId];
+    if (actor) {
+      // 禁止自审：审核人不能是作者，也不能是最后改动内容的人。
+      where.push(buildWorkflowSelfReviewCondition((value) => {
+        args.push(value);
+        return `$${args.length}`;
+      }, actor.userId));
+    }
+    const result = await this.pool.query(
+      `UPDATE workflow_versions SET status='rejected', reviewed_by=$1, reviewed_at=$2, review_comment=$3
+       WHERE ${where.join(' AND ')}`,
+      args,
+    );
+    return result.rowCount === 1;
+  }
+
+  async publishWorkflowVersion(
+    tenantId: string,
+    workflowId: string,
+    version: number,
+    publish: { reviewer: string; at: string },
+    actor?: WorkflowActor,
+  ): Promise<boolean> {
+    // 发布是管理员专属动作（见 10.1）。
+    if (!canReviewWorkflow(actor)) return false;
+    const reviewer = actor?.userId ?? publish.reviewer;
+    const at = normalizeTimestamp(publish.at);
+    const where = [
+      'workflow_id=$5', 'version=$6', 'tenant_id=$7',
+      // 软删除是终态：已删除的工作流不再接受发布。
+      buildWorkflowNotDeletedCondition(),
+    ];
+    const args: unknown[] = [reviewer, at, reviewer, at, workflowId, version, tenantId];
+    if (actor) {
+      // 审核流禁止作者自审；直接发布仅限管理员自己所有的工作流。
+      where.push(buildWorkflowPublishBranchCondition((value) => {
+        args.push(value);
+        return `$${args.length}`;
+      }, actor.userId));
+    } else {
+      // 平台内部发布（省略 actor）：允许审核流与草稿直发两种来源。
+      where.push("status IN ('in_review','draft')");
+    }
+    const result = await this.pool.query(
+      // 直发（draft）**不写审核留痕**：reviewed_by 是审核信息，直发没有审核人可写。
+      // 写成发布人等于伪造「已审核」证据，事后无法区分「经审核发布」与「直接发布」。
+      `UPDATE workflow_versions SET status='published',
+         reviewed_by=CASE WHEN status='in_review' THEN $1 ELSE NULL END,
+         reviewed_at=CASE WHEN status='in_review' THEN $2::timestamptz ELSE NULL::timestamptz END,
+         published_by=$3, published_at=$4 WHERE ${where.join(' AND ')}`,
+      args,
+    );
+    if (result.rowCount !== 1) return false;
+    await this.bumpWorkflowVersionPointer(tenantId, workflowId, 'latest_published_version', version);
+    return true;
+  }
+
+  async getWorkflowVersion(
+    tenantId: string,
+    workflowId: string,
+    version: number,
+    actor?: WorkflowActor,
+  ): Promise<WorkflowVersionRecord | undefined> {
+    // 版本的可见性跟随所属工作流：工作流不可见时版本也不可见。
+    const where = ['workflow_id=$1', 'version=$2', 'tenant_id=$3'];
+    const args: unknown[] = [workflowId, version, tenantId];
+    where.push(...buildWorkflowVersionVisibilityWhere({ actor }, (value) => {
+      args.push(value);
+      return `$${args.length}`;
+    }));
+    const result = await this.pool.query(
+      `SELECT v.* FROM workflow_versions v WHERE ${where.join(' AND ')}`,
+      args,
+    );
+    return result.rows.length ? mapWorkflowVersionRow(result.rows[0]) : undefined;
+  }
+
+  async listWorkflowVersions(
+    tenantId: string,
+    workflowId: string,
+    options?: { actor?: WorkflowActor; limit?: number; cursor?: string },
+  ): Promise<WorkflowVersionRecord[]> {
+    const where = ['workflow_id=$1', 'tenant_id=$2'];
+    const args: unknown[] = [workflowId, tenantId];
+    where.push(...buildWorkflowVersionVisibilityWhere({ actor: options?.actor }, (value) => {
+      args.push(value);
+      return `$${args.length}`;
+    }));
+    const cursor = parseWorkflowVersionCursor(options?.cursor);
+    if (cursor !== undefined) {
+      args.push(cursor);
+      where.push(`version > $${args.length}`);
+    }
+    args.push(resolveWorkflowListLimit(options?.limit));
+    const result = await this.pool.query(
+      `SELECT v.* FROM workflow_versions v WHERE ${where.join(' AND ')} ORDER BY v.version LIMIT $${args.length}`,
+      args,
+    );
+    return result.rows.map(mapWorkflowVersionRow);
+  }
+
+  async insertWorkflowRun(record: WorkflowRunRecord): Promise<boolean> {
+    const workflow = await this.getWorkflow(record.tenantId, record.workflowId);
+    if (!workflow || workflow.deletedAt) return false;
+    // 模式与快照的组合先在应用层校验：CHECK 只作最后兜底（见 9.3）。
+    assertWorkflowRunSnapshot(record.mode, record.definitionSnapshot !== undefined);
+    assertWorkflowRunStatus(record.status);
+    assertWorkflowLockVersion(record.lockVersion);
+    const result = await this.pool.query(
+      `INSERT INTO workflow_runs (id,tenant_id,workflow_id,workflow_version,initiator_id,identity_snapshot,
+         input_json,mode,status,definition_snapshot,definition_checksum,trace_id,idempotency_key,lock_version,
+         error_code,error_message,created_at,started_at,ended_at,updated_at,expires_at,missing_refs,recovered_from)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23)
+       ON CONFLICT DO NOTHING`,
+      [record.id, record.tenantId, record.workflowId, record.workflowVersion, record.initiatorId,
+       requireJsonField(record.identitySnapshot, '身份快照'), requireJsonField(record.input, '运行输入'), record.mode, record.status,
+       record.definitionSnapshot === undefined ? null : requireJsonField(record.definitionSnapshot, '定义快照'),
+       record.definitionChecksum, record.traceId, record.idempotencyKey ?? null, record.lockVersion,
+       record.errorCode ?? null, record.errorMessage ?? null, normalizeTimestamp(record.createdAt),
+       record.startedAt === undefined ? null : normalizeTimestamp(record.startedAt),
+       record.endedAt === undefined ? null : normalizeTimestamp(record.endedAt),
+       normalizeTimestamp(record.updatedAt),
+       record.expiresAt === undefined ? null : normalizeTimestamp(record.expiresAt),
+       record.missingRefs === undefined ? null : requireJsonField(record.missingRefs, '运行缺失引用'),
+       record.recoveredFrom ?? null],
+    );
+    return result.rowCount === 1;
+  }
+
+  async getWorkflowRun(tenantId: string, id: string, actor?: WorkflowActor): Promise<WorkflowRunRecord | undefined> {
+    const where = ['r.id=$1', 'r.tenant_id=$2'];
+    const args: unknown[] = [id, tenantId];
+    // 运行可见范围判定在 SQL 层完成（R6）：发起人本人 / 工作流所有者 / 租户管理员。
+    where.push(...buildWorkflowRunVisibilityWhere({ actor }, (value) => {
+      args.push(value);
+      return `$${args.length}`;
+    }));
+    const result = await this.pool.query(
+      `SELECT r.* FROM workflow_runs r WHERE ${where.join(' AND ')}`,
+      args,
+    );
+    return result.rows.length ? mapWorkflowRunRow(result.rows[0]) : undefined;
+  }
+
+  async getWorkflowRunByIdempotencyKey(
+    tenantId: string,
+    workflowId: string,
+    initiatorId: string,
+    key: string,
+  ): Promise<WorkflowRunRecord | undefined> {
+    const result = await this.pool.query(
+      'SELECT * FROM workflow_runs WHERE tenant_id=$1 AND workflow_id=$2 AND initiator_id=$3 AND idempotency_key=$4',
+      [tenantId, workflowId, initiatorId, key],
+    );
+    return result.rows.length ? mapWorkflowRunRow(result.rows[0]) : undefined;
+  }
+
+  async listWorkflowRuns(filter: {
+    tenantId: string;
+    actor?: WorkflowActor;
+    workflowId?: string;
+    initiatorId?: string;
+    status?: WorkflowRunStatus;
+    workflowAvailability?: WorkflowRunAvailability;
+    recoveredFrom?: string;
+    limit?: number;
+    cursor?: string;
+  }): Promise<WorkflowRunRecord[]> {
+    const where = ['r.tenant_id=$1'];
+    const args: unknown[] = [filter.tenantId];
+    if (filter.workflowId) { args.push(filter.workflowId); where.push(`r.workflow_id=$${args.length}`); }
+    if (filter.initiatorId) { args.push(filter.initiatorId); where.push(`r.initiator_id=$${args.length}`); }
+    if (filter.status) { args.push(filter.status); where.push(`r.status=$${args.length}`); }
+    if (filter.workflowAvailability) {
+      const active = buildWorkflowNotDeletedCondition('r');
+      where.push(filter.workflowAvailability === 'active' ? active : `NOT ${active}`);
+    }
+    if (filter.recoveredFrom) { args.push(filter.recoveredFrom); where.push(`r.recovered_from=$${args.length}`); }
+    // 运行可见范围判定在 SQL 层完成（R6）。
+    where.push(...buildWorkflowRunVisibilityWhere({ actor: filter.actor }, (value) => {
+      args.push(value);
+      return `$${args.length}`;
+    }));
+    const cursor = parseWorkflowCursor(filter.cursor);
+    if (cursor) {
+      args.push(cursor.sortKey, cursor.id);
+      where.push(`(r.created_at, r.id) < ($${args.length - 1}, $${args.length})`);
+    }
+    args.push(resolveWorkflowListLimit(filter.limit));
+    const result = await this.pool.query(
+      `SELECT r.* FROM workflow_runs r WHERE ${where.join(' AND ')} ORDER BY r.created_at DESC, r.id DESC LIMIT $${args.length}`,
+      args,
+    );
+    return result.rows.map(mapWorkflowRunRow);
+  }
+
+  async transitionWorkflowRun(
+    tenantId: string,
+    id: string,
+    fromStatus: WorkflowRunStatus,
+    expectedLockVersion: number,
+    patch: WorkflowRunTransitionPatch,
+  ): Promise<WorkflowRunRecord | undefined> {
+    assertWorkflowRunStatus(fromStatus);
+    assertWorkflowRunStatus(patch.status);
+    assertWorkflowLockVersion(expectedLockVersion);
+    const current = await this.getWorkflowRun(tenantId, id);
+    if (!current || current.status !== fromStatus || current.lockVersion !== expectedLockVersion) return undefined;
+    const errorCode = patch.errorCode === undefined ? current.errorCode : patch.errorCode ?? undefined;
+    const errorMessage = patch.errorMessage === undefined ? current.errorMessage : patch.errorMessage ?? undefined;
+    const startedAt = patch.startedAt === undefined
+      ? current.startedAt
+      : patch.startedAt === null ? undefined : normalizeTimestamp(patch.startedAt);
+    const endedAt = patch.endedAt === undefined
+      ? current.endedAt
+      : patch.endedAt === null ? undefined : normalizeTimestamp(patch.endedAt);
+    const expiresAt = patch.expiresAt === undefined
+      ? current.expiresAt
+      : patch.expiresAt === null ? undefined : normalizeTimestamp(patch.expiresAt);
+    const missingRefs = patch.missingRefs === undefined ? current.missingRefs : patch.missingRefs ?? undefined;
+    const result = await this.pool.query(
+      `UPDATE workflow_runs SET status=$1, error_code=$2, error_message=$3, started_at=$4, ended_at=$5,
+         updated_at=$6, expires_at=$7, missing_refs=$8::jsonb, lock_version=lock_version+1
+       WHERE id=$9 AND tenant_id=$10 AND status=$11 AND lock_version=$12`,
+      [patch.status, errorCode ?? null, errorMessage ?? null, startedAt ?? null, endedAt ?? null,
+       normalizeTimestamp(patch.updatedAt), expiresAt ?? null,
+       missingRefs === undefined ? null : requireJsonField(missingRefs, '运行缺失引用'),
+       id, tenantId, fromStatus, expectedLockVersion],
+    );
+    return result.rowCount === 1 ? this.getWorkflowRun(tenantId, id) : undefined;
+  }
+
+  async upsertWorkflowStepRun(tenantId: string, record: WorkflowStepRunRecord): Promise<boolean> {
+    const run = await this.getWorkflowRun(tenantId, record.runId);
+    if (!run) return false;
+    // 计数类 CHECK 先在应用层校验：两端错误类型与文案必须一致（见 9.4）。
+    assertWorkflowStepAttempt(record.attempt);
+    assertWorkflowStepStatus(record.status);
+    assertWorkflowStepCallCount(record.llmCalls ?? 0, 'llm_calls');
+    assertWorkflowStepCallCount(record.toolCalls ?? 0, 'tool_calls');
+    assertWorkflowStepCallCount(record.transientRetries ?? Math.max(0, record.attempt - 1), 'transient_retries');
+    assertWorkflowStepCallCount(record.repairAttempts ?? 0, 'repair_attempts');
+    const result = await this.pool.query(
+      `INSERT INTO workflow_step_runs (id,run_id,node_id,attempt,transient_retries,repair_attempts,status,input_json,output_json,error_code,
+         error_message,approval_id,idempotency_key,side_effect_unknown,llm_calls,tool_calls,missing_refs,
+         started_at,ended_at,created_at,updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13,$14,$15,$16,$17::jsonb,$18,$19,$20,$21)
+       ON CONFLICT(run_id,node_id) DO UPDATE SET
+         attempt=GREATEST(workflow_step_runs.attempt, excluded.attempt),
+         transient_retries=GREATEST(COALESCE(workflow_step_runs.transient_retries, GREATEST(workflow_step_runs.attempt - 1, 0)), excluded.transient_retries),
+         repair_attempts=GREATEST(COALESCE(workflow_step_runs.repair_attempts, 0), excluded.repair_attempts),
+         status=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.status ELSE workflow_step_runs.status END,
+         input_json=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.input_json ELSE workflow_step_runs.input_json END,
+         output_json=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.output_json ELSE workflow_step_runs.output_json END,
+         error_code=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.error_code ELSE workflow_step_runs.error_code END,
+         error_message=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.error_message ELSE workflow_step_runs.error_message END,
+         approval_id=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.approval_id ELSE workflow_step_runs.approval_id END,
+         idempotency_key=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.idempotency_key ELSE workflow_step_runs.idempotency_key END,
+         side_effect_unknown=workflow_step_runs.side_effect_unknown OR excluded.side_effect_unknown,
+         llm_calls=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.llm_calls ELSE workflow_step_runs.llm_calls END,
+         tool_calls=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.tool_calls ELSE workflow_step_runs.tool_calls END,
+         missing_refs=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.missing_refs ELSE workflow_step_runs.missing_refs END,
+         started_at=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.started_at ELSE workflow_step_runs.started_at END,
+         ended_at=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.ended_at ELSE workflow_step_runs.ended_at END,
+         updated_at=CASE WHEN (excluded.attempt,excluded.updated_at) >= (workflow_step_runs.attempt,workflow_step_runs.updated_at)
+           THEN excluded.updated_at ELSE workflow_step_runs.updated_at END`,
+      [record.id, record.runId, record.nodeId, record.attempt,
+       record.transientRetries ?? Math.max(0, record.attempt - 1), record.repairAttempts ?? 0, record.status,
+       record.input === undefined ? null : requireJsonField(record.input, '步骤输入'),
+       record.output === undefined ? null : requireJsonField(record.output, '步骤输出'), record.errorCode ?? null,
+       record.errorMessage ?? null, record.approvalId ?? null, record.idempotencyKey ?? null,
+       record.sideEffectUnknown, record.llmCalls ?? 0, record.toolCalls ?? 0,
+       record.missingRefs === undefined ? null : requireJsonField(record.missingRefs, '步骤缺失引用'),
+       record.startedAt === undefined ? null : normalizeTimestamp(record.startedAt),
+       record.endedAt === undefined ? null : normalizeTimestamp(record.endedAt),
+       normalizeTimestamp(record.createdAt), normalizeTimestamp(record.updatedAt)],
+    );
+    return result.rowCount === 1;
+  }
+
+  async getWorkflowStepRun(
+    tenantId: string,
+    runId: string,
+    nodeId: string,
+    actor?: WorkflowActor,
+  ): Promise<WorkflowStepRunRecord | undefined> {
+    const where = ['s.run_id=$1', 's.node_id=$2', 'r.tenant_id=$3'];
+    const args: unknown[] = [runId, nodeId, tenantId];
+    // 步骤可见性跟随其所属运行（R6）。
+    where.push(...buildWorkflowRunVisibilityWhere({ actor }, (value) => {
+      args.push(value);
+      return `$${args.length}`;
+    }));
+    const result = await this.pool.query(
+      `SELECT s.* FROM workflow_step_runs s JOIN workflow_runs r ON r.id=s.run_id
+       WHERE ${where.join(' AND ')}`,
+      args,
+    );
+    return result.rows.length ? mapWorkflowStepRunRow(result.rows[0]) : undefined;
+  }
+
+  async listWorkflowStepRuns(
+    tenantId: string,
+    runId: string,
+    options?: { actor?: WorkflowActor; limit?: number; cursor?: string },
+  ): Promise<WorkflowStepRunRecord[]> {
+    const where = ['s.run_id=$1', 'r.tenant_id=$2'];
+    const args: unknown[] = [runId, tenantId];
+    // 步骤可见性跟随其所属运行（R6）。
+    where.push(...buildWorkflowRunVisibilityWhere({ actor: options?.actor }, (value) => {
+      args.push(value);
+      return `$${args.length}`;
+    }));
+    const cursor = parseWorkflowCursor(options?.cursor);
+    if (cursor) {
+      args.push(cursor.sortKey, cursor.id);
+      where.push(`(s.created_at, s.node_id) > ($${args.length - 1}, $${args.length})`);
+    }
+    args.push(resolveWorkflowListLimit(options?.limit));
+    const result = await this.pool.query(
+      `SELECT s.* FROM workflow_step_runs s JOIN workflow_runs r ON r.id=s.run_id
+       WHERE ${where.join(' AND ')} ORDER BY s.created_at, s.node_id LIMIT $${args.length}`,
+      args,
+    );
+    return result.rows.map(mapWorkflowStepRunRow);
+  }
+
+  async upsertTenantWorkflowTemplate(tenantId: string, record: WorkflowTemplateRecord): Promise<boolean> {
+    if (record.scope !== 'tenant') return false;
+    if (record.tenantId !== undefined && record.tenantId !== null && record.tenantId !== tenantId) return false;
+    // 作用域与租户归属互斥先在应用层校验：CHECK 只作最后兜底（见 9.5）。
+    assertWorkflowTemplateScope(record.scope, record.tenantId ?? tenantId);
+    // 模板状态的 CHECK 先在应用层校验：两端错误类型与文案必须一致（见 9.5）。
+    assertWorkflowTemplateStatus(record.status);
+    const result = await this.pool.query(
+      `INSERT INTO workflow_templates (id,scope,tenant_id,name,description,status,current_draft_version,
+         latest_published_version,created_by,created_at,updated_at,deleted_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description,
+         status=excluded.status,
+         current_draft_version=CASE
+           WHEN COALESCE(workflow_templates.current_draft_version,0) >= COALESCE(excluded.current_draft_version,0)
+             THEN workflow_templates.current_draft_version ELSE excluded.current_draft_version END,
+         latest_published_version=CASE
+           WHEN COALESCE(workflow_templates.latest_published_version,0) >= COALESCE(excluded.latest_published_version,0)
+             THEN workflow_templates.latest_published_version ELSE excluded.latest_published_version END,
+         updated_at=excluded.updated_at,
+         deleted_at=excluded.deleted_at
+       WHERE workflow_templates.scope='tenant' AND workflow_templates.tenant_id=excluded.tenant_id
+         AND workflow_templates.deleted_at IS NULL
+         AND (workflow_templates.status <> 'published' OR excluded.status = 'published')`,
+      [record.id, 'tenant', tenantId, record.name, record.description ?? null,
+       record.status, record.currentDraftVersion ?? null, record.latestPublishedVersion ?? null,
+       record.createdBy, normalizeTimestamp(record.createdAt), normalizeTimestamp(record.updatedAt),
+       record.deletedAt === undefined ? null : normalizeTimestamp(record.deletedAt)],
+    );
+    return result.rowCount === 1;
+  }
+
+  async upsertPlatformWorkflowTemplate(record: WorkflowTemplateRecord): Promise<boolean> {
+    if (record.scope !== 'platform') return false;
+    // 平台模板不能带租户归属：违反互斥约束时给统一领域错误，而不是驱动原始异常。
+    assertWorkflowTemplateScope(record.scope, record.tenantId);
+    // 模板状态的 CHECK 先在应用层校验：两端错误类型与文案必须一致（见 9.5）。
+    assertWorkflowTemplateStatus(record.status);
+    const result = await this.pool.query(
+      `INSERT INTO workflow_templates (id,scope,tenant_id,name,description,status,current_draft_version,
+         latest_published_version,created_by,created_at,updated_at,deleted_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+       ON CONFLICT(id) DO UPDATE SET name=excluded.name, description=excluded.description,
+         status=excluded.status,
+         current_draft_version=CASE
+           WHEN COALESCE(workflow_templates.current_draft_version,0) >= COALESCE(excluded.current_draft_version,0)
+             THEN workflow_templates.current_draft_version ELSE excluded.current_draft_version END,
+         latest_published_version=CASE
+           WHEN COALESCE(workflow_templates.latest_published_version,0) >= COALESCE(excluded.latest_published_version,0)
+             THEN workflow_templates.latest_published_version ELSE excluded.latest_published_version END,
+         updated_at=excluded.updated_at,
+         deleted_at=excluded.deleted_at
+       WHERE workflow_templates.scope='platform' AND workflow_templates.tenant_id IS NULL
+         AND workflow_templates.deleted_at IS NULL
+         AND (workflow_templates.status <> 'published' OR excluded.status = 'published')`,
+      [record.id, 'platform', null, record.name, record.description ?? null,
+       record.status, record.currentDraftVersion ?? null, record.latestPublishedVersion ?? null,
+       record.createdBy, normalizeTimestamp(record.createdAt), normalizeTimestamp(record.updatedAt),
+       record.deletedAt === undefined ? null : normalizeTimestamp(record.deletedAt)],
+    );
+    return result.rowCount === 1;
+  }
+
+  async getWorkflowTemplate(tenantId: string, id: string): Promise<WorkflowTemplateRecord | undefined> {
+    const result = await this.pool.query(
+      `SELECT * FROM workflow_templates WHERE id=$1 AND deleted_at IS NULL
+       AND (scope='platform' OR (scope='tenant' AND tenant_id=$2))`,
+      [id, tenantId],
+    );
+    return result.rows.length ? mapWorkflowTemplateRow(result.rows[0]) : undefined;
+  }
+
+  async listWorkflowTemplates(
+    tenantId: string,
+    options?: { limit?: number; cursor?: string },
+  ): Promise<WorkflowTemplateRecord[]> {
+    const where = ["deleted_at IS NULL", "(scope='platform' OR (scope='tenant' AND tenant_id=$1))"];
+    const args: unknown[] = [tenantId];
+    const cursor = parseWorkflowCursor(options?.cursor);
+    if (cursor) {
+      args.push(cursor.sortKey, cursor.id);
+      where.push(`(updated_at, id) < ($${args.length - 1}, $${args.length})`);
+    }
+    args.push(resolveWorkflowListLimit(options?.limit));
+    const result = await this.pool.query(
+      `SELECT * FROM workflow_templates WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT $${args.length}`,
+      args,
+    );
+    return result.rows.map(mapWorkflowTemplateRow);
+  }
+
+  async upsertTenantWorkflowTemplateVersion(
+    tenantId: string,
+    record: WorkflowTemplateVersionRecord,
+  ): Promise<boolean> {
+    // 模板必须是本租户的 tenant 模板：平台模板和他人模板都不给写。
+    const template = await this.pool.query(
+      `SELECT id FROM workflow_templates WHERE id=$1 AND scope='tenant' AND tenant_id=$2 AND deleted_at IS NULL`,
+      [record.templateId, tenantId],
+    );
+    if (!template.rows.length) return false;
+    // 模板版本的 CHECK 先在应用层校验：两端错误类型与文案必须一致（见 9.5）。
+    assertWorkflowTemplateStatus(record.status);
+    assertWorkflowVersionNumber(record.version);
+    const result = await this.pool.query(
+      `INSERT INTO workflow_template_versions (template_id,version,definition_json,resource_slots,checksum,
+         status,created_by,created_at,published_by,published_at)
+       VALUES ($1,$2,$3::jsonb,$4::jsonb,$5,$6,$7,$8,$9,$10)
+       ON CONFLICT(template_id,version) DO UPDATE SET definition_json=excluded.definition_json,
+         resource_slots=excluded.resource_slots, checksum=excluded.checksum, status=excluded.status,
+         published_by=excluded.published_by, published_at=excluded.published_at
+       WHERE workflow_template_versions.status <> 'published'`,
+      [record.templateId, record.version, requireJsonField(record.definition, '模板定义'), requireJsonField(record.resourceSlots, '资源槽位'),
+       record.checksum, record.status, record.createdBy, normalizeTimestamp(record.createdAt),
+       record.publishedBy ?? null,
+       record.publishedAt === undefined ? null : normalizeTimestamp(record.publishedAt)],
+    );
+    return result.rowCount === 1;
+  }
+
+  async upsertPlatformWorkflowTemplateVersion(record: WorkflowTemplateVersionRecord): Promise<boolean> {
+    // 模板必须是 platform 模板（tenant_id 为空）。
+    const template = await this.pool.query(
+      `SELECT id FROM workflow_templates WHERE id=$1 AND scope='platform' AND tenant_id IS NULL AND deleted_at IS NULL`,
+      [record.templateId],
+    );
+    if (!template.rows.length) return false;
+    // 模板版本的 CHECK 先在应用层校验：两端错误类型与文案必须一致（见 9.5）。
+    assertWorkflowTemplateStatus(record.status);
+    assertWorkflowVersionNumber(record.version);
+    const result = await this.pool.query(
+      `INSERT INTO workflow_template_versions (template_id,version,definition_json,resource_slots,checksum,
+         status,created_by,created_at,published_by,published_at)
+       VALUES ($1,$2,$3::jsonb,$4::jsonb,$5,$6,$7,$8,$9,$10)
+       ON CONFLICT(template_id,version) DO UPDATE SET definition_json=excluded.definition_json,
+         resource_slots=excluded.resource_slots, checksum=excluded.checksum, status=excluded.status,
+         published_by=excluded.published_by, published_at=excluded.published_at
+       WHERE workflow_template_versions.status <> 'published'`,
+      [record.templateId, record.version, requireJsonField(record.definition, '模板定义'), requireJsonField(record.resourceSlots, '资源槽位'),
+       record.checksum, record.status, record.createdBy, normalizeTimestamp(record.createdAt),
+       record.publishedBy ?? null,
+       record.publishedAt === undefined ? null : normalizeTimestamp(record.publishedAt)],
+    );
+    return result.rowCount === 1;
+  }
+
+  async getWorkflowTemplateVersion(
+    tenantId: string,
+    templateId: string,
+    version: number,
+  ): Promise<WorkflowTemplateVersionRecord | undefined> {
+    const result = await this.pool.query(
+      `SELECT v.* FROM workflow_template_versions v JOIN workflow_templates t ON t.id=v.template_id
+       WHERE v.template_id=$1 AND v.version=$2 AND t.deleted_at IS NULL
+         AND (t.scope='platform' OR (t.scope='tenant' AND t.tenant_id=$3))`,
+      [templateId, version, tenantId],
+    );
+    return result.rows.length ? mapWorkflowTemplateVersionRow(result.rows[0]) : undefined;
+  }
+
+  async listWorkflowTemplateVersions(
+    tenantId: string,
+    templateId: string,
+    options?: { limit?: number; cursor?: string },
+  ): Promise<WorkflowTemplateVersionRecord[]> {
+    const where = ['v.template_id=$1', 't.deleted_at IS NULL',
+      "(t.scope='platform' OR (t.scope='tenant' AND t.tenant_id=$2))"];
+    const args: unknown[] = [templateId, tenantId];
+    const cursor = parseWorkflowVersionCursor(options?.cursor);
+    if (cursor !== undefined) {
+      args.push(cursor);
+      where.push(`v.version > $${args.length}`);
+    }
+    args.push(resolveWorkflowListLimit(options?.limit));
+    const result = await this.pool.query(
+      `SELECT v.* FROM workflow_template_versions v JOIN workflow_templates t ON t.id=v.template_id
+       WHERE ${where.join(' AND ')} ORDER BY v.version LIMIT $${args.length}`,
+      args,
+    );
+    return result.rows.map(mapWorkflowTemplateVersionRow);
+  }
+
+  async upsertKnowledgeDoc(d: KnowledgeDoc): Promise<boolean> {
+    const result = await this.pool.query(
+      `INSERT INTO knowledge_docs (id,tenant_id,dept_id,title,content,sensitivity,owner_id,updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT (id) DO UPDATE SET dept_id=excluded.dept_id,
+         title=excluded.title, content=excluded.content, sensitivity=excluded.sensitivity,
+         owner_id=excluded.owner_id, updated_at=excluded.updated_at
+       WHERE knowledge_docs.tenant_id=excluded.tenant_id`,
+      [d.id, d.tenantId, d.deptId, d.title, d.content, d.sensitivity, d.ownerId, d.updatedAt],
+    );
+    return result.rowCount === 1;
+  }
+
+  async deleteKnowledgeDoc(id: string, tenantId: string): Promise<boolean> {
+    const result = await this.pool.query('DELETE FROM knowledge_docs WHERE id=$1 AND tenant_id=$2', [id, tenantId]);
+    return result.rowCount === 1;
+  }
+
+  async listKnowledgeDocs(tenantId: string): Promise<KnowledgeDoc[]> {
+    const r = await this.pool.query('SELECT * FROM knowledge_docs WHERE tenant_id=$1 ORDER BY updated_at DESC', [tenantId]);
+    return r.rows.map((row) => ({
+      id: row.id,
+      tenantId: row.tenant_id,
+      deptId: row.dept_id,
+      title: row.title,
+      content: row.content,
+      sensitivity: row.sensitivity,
+      ownerId: row.owner_id,
+      updatedAt: new Date(row.updated_at).toISOString(),
+    }));
+  }
+}

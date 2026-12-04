@@ -1,0 +1,433 @@
+{
+  "schemaVersion": 1,
+  "name": "员工报销单智能预审与提交",
+  "description": "员工提交报销单后，先扩写检索词、从企业报销制度知识库检索相关条款，再由模型严格依据检索到的制度原文做财务合规预审并强制引用条款编号，然后按金额自动分级：大额（>5000 元）走主管人工审批，小额直接进入提交确认；写操作始终由人工确认后才真正落库。",
+  "inputSchema": {
+    "type": "object",
+    "properties": {
+      "amount": {
+        "type": "number",
+        "description": "报销总金额（元）",
+        "minimum": 0.01
+      },
+      "title": {
+        "type": "string",
+        "description": "费用事由",
+        "minLength": 1
+      },
+      "category": {
+        "type": "string",
+        "description": "费用类别，如 差旅 / 招待 / 办公 / 市场活动",
+        "minLength": 1
+      },
+      "detail": {
+        "type": "string",
+        "description": "费用明细，需写明城市、晚数、人数、单价等可与制度限额逐项对照的信息",
+        "minLength": 1
+      },
+      "jobLevel": {
+        "type": "string",
+        "description": "报销人职级，如 普通职级 / 经理级 / 总监级及以上",
+        "minLength": 1
+      }
+    },
+    "required": [
+      "amount",
+      "title",
+      "category",
+      "detail",
+      "jobLevel"
+    ]
+  },
+  "nodes": [
+    {
+      "id": "start",
+      "type": "input",
+      "implVersion": 1,
+      "name": "报销单录入",
+      "position": {
+        "x": 60,
+        "y": 280
+      },
+      "config": {
+        "fields": [
+          "amount",
+          "title",
+          "category",
+          "detail",
+          "jobLevel"
+        ]
+      }
+    },
+    {
+      "id": "expand",
+      "type": "llm",
+      "implVersion": 1,
+      "name": "检索词扩写",
+      "position": {
+        "x": 280,
+        "y": 280
+      },
+      "config": {
+        "model": "fast-model",
+        "systemPrompt": "你是企业报销制度的检索词生成助手。把一张报销单转写成用于在公司报销制度知识库中检索条款的检索词。检索词要覆盖：费用类别（如差旅费、招待费、办公费、市场活动费）、涉及的费用项目（如住宿费、交通费、伙食补助、发票、赞助费）以及限额相关词（限额、标准、每人每晚、每人每次、审批权限）。只输出检索词本身，用空格分隔，最多 20 个词，不要输出解释、不要输出完整句子、不要输出标点。",
+        "userPrompt": [
+          "费用类别：",
+          {
+            "$ref": "input.category"
+          },
+          "；费用事由：",
+          {
+            "$ref": "input.title"
+          },
+          "；费用明细：",
+          {
+            "$ref": "input.detail"
+          }
+        ],
+        "maxOutputTokens": 1500
+      }
+    },
+    {
+      "id": "policy",
+      "type": "knowledge",
+      "implVersion": 1,
+      "name": "检索报销制度条款",
+      "position": {
+        "x": 500,
+        "y": 280
+      },
+      "config": {
+        "query": {
+          "$ref": "nodes.expand.output.text"
+        },
+        "topK": 6
+      }
+    },
+    {
+      "id": "preaudit",
+      "type": "llm",
+      "implVersion": 1,
+      "name": "制度依据合规预审",
+      "position": {
+        "x": 720,
+        "y": 280
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "compliant": {
+            "type": "boolean",
+            "description": "是否符合制度"
+          },
+          "riskLevel": {
+            "type": "string",
+            "description": "low / medium / high",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "判定理由，须写明制度条款与具体限额数值"
+          },
+          "citedClauses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "引用的制度条款编号"
+          },
+          "policyLimits": {
+            "type": "array",
+            "description": "本次判定实际采用的制度限额，金额必须逐条来自引用原文",
+            "items": {
+              "type": "object",
+              "properties": {
+                "clause": {
+                  "type": "string",
+                  "description": "与 citedClauses 相同的条款编号"
+                },
+                "amount": {
+                  "type": "number",
+                  "description": "该条款规定的限额数值"
+                },
+                "unit": {
+                  "type": "string",
+                  "description": "限额单位，如 元/晚、元/次、元/天"
+                }
+              },
+              "required": [
+                "clause",
+                "amount",
+                "unit"
+              ]
+            }
+          },
+          "excessAmount": {
+            "type": "number",
+            "description": "超标金额，无超标时为 0",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "compliant",
+          "riskLevel",
+          "reason",
+          "citedClauses",
+          "policyLimits"
+        ]
+      },
+      "config": {
+        "model": "fast-model",
+        "systemPrompt": "你是企业财务报销预审助手。硬性规则：一、只能依据下方给出的《制度原文》做判定，不得依据记忆、常识或任何未出现在制度原文中的条款；二、制度原文没有覆盖的情形，一律判为不合规，并在 reason 中写明「制度未覆盖」；三、每一条判定都必须引用制度原文中的条款编号（形如「财行〔2026〕7号 第六条」）；citedClauses 列出所有据以判定的条款，policyLimits 只列出**规定了金额限额**的条款及其数值与单位，未规定金额限额的条款（例如仅规定席别的交通费条款）可以出现在 citedClauses，但不要放进 policyLimits，金额不得超出引用原文；四、只输出 JSON，不要输出 markdown 代码块和任何多余文字。输出格式：{\"compliant\": true 或 false, \"riskLevel\": \"low 或 medium 或 high\", \"reason\": \"中文理由，写明依据哪一条、限额是多少、实际是多少、差多少\", \"citedClauses\": [\"财行〔2026〕7号 第六条\"], \"policyLimits\": [{\"clause\": \"财行〔2026〕7号 第六条\", \"amount\": 400, \"unit\": \"元/晚\"}], \"excessAmount\": 超标金额数字，无超标填 0}",
+        "userPrompt": [
+          "《企业报销制度原文（知识库检索所得）》：\n",
+          {
+            "$ref": "nodes.policy.output.text"
+          },
+          "\n\n待预审的报销单：\n金额：",
+          {
+            "$ref": "input.amount"
+          },
+          " 元\n费用类别：",
+          {
+            "$ref": "input.category"
+          },
+          "\n费用事由：",
+          {
+            "$ref": "input.title"
+          },
+          "\n费用明细：",
+          {
+            "$ref": "input.detail"
+          },
+          "\n报销人职级：",
+          {
+            "$ref": "input.jobLevel"
+          },
+          "\n\n请严格依据上述制度原文判断该报销单是否合规。"
+        ],
+        "maxOutputTokens": 8000
+      }
+    },
+    {
+      "id": "eligible",
+      "type": "condition",
+      "implVersion": 1,
+      "name": "预审是否通过",
+      "position": {
+        "x": 900,
+        "y": 120
+      },
+      "config": {
+        "condition": {
+          "left": {
+            "$ref": "nodes.preaudit.output.compliant"
+          },
+          "operator": "eq",
+          "right": true
+        }
+      }
+    },
+    {
+      "id": "route",
+      "type": "condition",
+      "implVersion": 1,
+      "name": "金额分级",
+      "position": {
+        "x": 940,
+        "y": 280
+      },
+      "config": {
+        "condition": {
+          "left": {
+            "$ref": "input.amount"
+          },
+          "operator": "gt",
+          "right": 5000
+        }
+      }
+    },
+    {
+      "id": "mgr_review",
+      "type": "approval",
+      "implVersion": 1,
+      "name": "大额报销主管审批",
+      "position": {
+        "x": 1160,
+        "y": 140
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "approved": {
+            "type": "boolean",
+            "description": "主管是否批准"
+          },
+          "approvalId": {
+            "type": "string"
+          },
+          "decidedBy": {
+            "type": "string"
+          },
+          "decidedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "approved"
+        ]
+      },
+      "config": {
+        "title": "大额报销主管审批",
+        "description": "本次报销金额超过 5000 元，按分级授权规则需主管人工审批后方可提交。",
+        "summary": {
+          "金额": {
+            "$ref": "input.amount"
+          },
+          "事由": {
+            "$ref": "input.title"
+          },
+          "明细": {
+            "$ref": "input.detail"
+          },
+          "预审意见": {
+            "$ref": "nodes.preaudit.output.text"
+          }
+        }
+      }
+    },
+    {
+      "id": "submit",
+      "type": "tool",
+      "implVersion": 1,
+      "name": "提交报销单",
+      "position": {
+        "x": 1160,
+        "y": 380
+      },
+      "config": {
+        "serverId": "business",
+        "tool": "business.write.submit_expense",
+        "args": {
+          "amount": {
+            "$ref": "input.amount"
+          },
+          "title": {
+            "$ref": "input.title"
+          },
+          "category": {
+            "$ref": "input.category"
+          }
+        }
+      }
+    },
+    {
+      "id": "finish",
+      "type": "output",
+      "implVersion": 1,
+      "name": "汇总结果",
+      "position": {
+        "x": 1400,
+        "y": 280
+      },
+      "config": {
+        "fields": {
+          "预审结论": {
+            "$ref": "nodes.preaudit.output.text"
+          },
+          "制度依据": {
+            "$ref": "nodes.policy.output.text"
+          },
+          "报销金额": {
+            "$ref": "input.amount"
+          },
+          "费用事由": {
+            "$ref": "input.title"
+          },
+          "费用明细": {
+            "$ref": "input.detail"
+          },
+          "预审通过": {
+            "$ref": "nodes.preaudit.output.compliant"
+          },
+          "主管审批通过": {
+            "$ref": "nodes.mgr_review.output.approved"
+          },
+          "提交成功": {
+            "$ref": "nodes.submit.output.ok"
+          },
+          "提交结果": {
+            "$ref": "nodes.submit.output.content"
+          }
+        }
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": "e-start-expand",
+      "source": "start",
+      "target": "expand"
+    },
+    {
+      "id": "e-expand-policy",
+      "source": "expand",
+      "target": "policy"
+    },
+    {
+      "id": "e-policy-preaudit",
+      "source": "policy",
+      "target": "preaudit"
+    },
+    {
+      "id": "e-preaudit-eligible",
+      "source": "preaudit",
+      "target": "eligible"
+    },
+    {
+      "id": "e-eligible-route",
+      "source": "eligible",
+      "target": "route",
+      "branch": "true"
+    },
+    {
+      "id": "e-eligible-finish",
+      "source": "eligible",
+      "target": "finish",
+      "branch": "false"
+    },
+    {
+      "id": "e-route-mgr",
+      "source": "route",
+      "target": "mgr_review",
+      "branch": "true"
+    },
+    {
+      "id": "e-route-submit",
+      "source": "route",
+      "target": "submit",
+      "branch": "false"
+    },
+    {
+      "id": "e-mgr-submit",
+      "source": "mgr_review",
+      "target": "submit",
+      "branch": "approved"
+    },
+    {
+      "id": "e-mgr-finish",
+      "source": "mgr_review",
+      "target": "finish",
+      "branch": "rejected"
+    },
+    {
+      "id": "e-submit-finish",
+      "source": "submit",
+      "target": "finish"
+    }
+  ]
+}

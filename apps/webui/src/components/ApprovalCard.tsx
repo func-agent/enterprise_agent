@@ -1,0 +1,258 @@
+/**
+ * HITL 审批卡片 —— 审批中心与对话页共用。
+ *
+ * 本文件同时导出 Trace 调用链弹窗（TraceChainDialog）：审计页、审批卡片、
+ * 工作流运行页三处都要「点 traceId 看完整调用链」，集中实现一处，避免三份重复。
+ */
+import { useEffect, useState } from 'react';
+import type { Approval, Identity } from '../types';
+import { formatDateTime, prettyJson } from '../format';
+import { canDecideApproval } from '../permissions';
+import { Badge, EmptyState, ErrorNotice, JsonBlock, Loading } from './ui';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
+import { cn } from '../lib/utils';
+import { errorMessage, fetchAuditTrace, type AuditTrace } from '../api';
+
+/** 审计状态 → 徽标色调 */
+const STATUS_TONE: Record<string, 'success' | 'error' | 'warning' | 'neutral'> = {
+  ok: 'success',
+  error: 'error',
+  blocked: 'warning',
+};
+
+/**
+ * Trace 调用链弹窗 —— 展示一次调用的完整链路（审计事件 + Trace 摘要）。
+ *
+ * 后端接口已存在（GET /v1/admin/audit/:traceId），此前前端从未调用，
+ * 排障时只能靠肉眼翻审计列表 —— 这里把链路直接摊开。
+ */
+export function TraceChainDialog({
+  traceId,
+  open,
+  onOpenChange,
+}: {
+  traceId: string | null;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const [chain, setChain] = useState<AuditTrace | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open || !traceId) return;
+    let cancelled = false;
+    setLoading(true);
+    setError(null);
+    setChain(null);
+    void fetchAuditTrace(traceId)
+      .then((result) => {
+        if (!cancelled) setChain(result);
+      })
+      .catch((err) => {
+        if (!cancelled) setError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, traceId]);
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>Trace 调用链</DialogTitle>
+          <DialogDescription className="font-mono text-xs break-all">{traceId ?? '—'}</DialogDescription>
+        </DialogHeader>
+
+        {loading ? <Loading text="调用链加载中…" /> : null}
+        {error ? <ErrorNotice message={error} /> : null}
+
+        {!loading && !error && chain ? (
+          <div className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto">
+            <section>
+              <h4 className="mb-2 text-sm font-semibold">审计事件（{chain.events.length}）</h4>
+              {chain.events.length === 0 ? (
+                <EmptyState text="该 Trace 没有审计事件" />
+              ) : (
+                <ul className="flex flex-col gap-2">
+                  {chain.events.map((event) => (
+                    <li key={event.id} className="border-border rounded-lg border p-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone={STATUS_TONE[event.status] ?? 'neutral'}>{event.status}</Badge>
+                        <span className="text-muted-foreground">{formatDateTime(event.ts)}</span>
+                        <span>{event.kind}</span>
+                        <span className="text-muted-foreground">用户 {event.userId}</span>
+                        {event.model ? <span>模型 {event.model}</span> : null}
+                        {event.tool ? <span>工具 {event.tool}</span> : null}
+                        {event.costUsd !== undefined ? (
+                          <span className="text-muted-foreground">成本 ${event.costUsd}</span>
+                        ) : null}
+                      </div>
+                      {event.reason ? <p className="mt-1">{event.reason}</p> : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+
+            <section>
+              <h4 className="mb-2 text-sm font-semibold">Trace 摘要（{chain.traces.length}）</h4>
+              {chain.traces.length === 0 ? (
+                <EmptyState text="该 Trace 没有 Trace 摘要" />
+              ) : (
+                <ul className="flex flex-col gap-2">
+                  {chain.traces.map((trace) => (
+                    <li key={trace.traceId} className="border-border rounded-lg border p-2 text-xs">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{trace.name}</span>
+                        <span className="text-muted-foreground">{formatDateTime(trace.ts)}</span>
+                        <span className="text-muted-foreground">用户 {trace.userId}</span>
+                        {trace.model ? <span>模型 {trace.model}</span> : null}
+                      </div>
+                      {trace.input !== undefined ? (
+                        <details className="mt-1">
+                          <summary className="text-muted-foreground cursor-pointer">输入摘要</summary>
+                          <pre className="json-block mt-1">{prettyJson(trace.input)}</pre>
+                        </details>
+                      ) : null}
+                      {trace.output !== undefined ? (
+                        <details className="mt-1">
+                          <summary className="text-muted-foreground cursor-pointer">输出摘要</summary>
+                          <pre className="json-block mt-1">{prettyJson(trace.output)}</pre>
+                        </details>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          </div>
+        ) : null}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export function ApprovalCard({
+  approval,
+  identity,
+  busy = false,
+  onDecide,
+}: {
+  approval: Approval;
+  identity: Identity;
+  busy?: boolean;
+  onDecide: (id: string, decision: 'approved' | 'rejected') => void;
+}) {
+  const pending = approval.status === 'pending';
+  const canDecide = canDecideApproval(identity, approval);
+  const [traceId, setTraceId] = useState<string | null>(null);
+
+  return (
+    <article
+      className={cn(
+        'rounded-xl border bg-card p-4 shadow-sm',
+        pending ? 'border-amber-300 ring-1 ring-amber-100 dark:border-amber-700 dark:ring-amber-900' : 'border-border',
+      )}
+    >
+      <header className="mb-2 flex items-center justify-between gap-3">
+        <span className="font-mono text-sm font-semibold">{approval.tool}</span>
+        {pending ? (
+          <Badge tone="warning">等待人工确认</Badge>
+        ) : (
+          <Badge
+            tone={
+              approval.status === 'approved'
+                ? 'success'
+                : approval.status === 'rejected'
+                  ? 'error'
+                  : approval.status === 'expired'
+                    ? 'warning'
+                    : 'neutral'
+            }
+          >
+            {approval.status === 'cancelled' ? '已取消' : approval.status}
+          </Badge>
+        )}
+      </header>
+
+      <p className="text-muted-foreground mb-3 text-sm">{approval.reason || '（未填写原因）'}</p>
+
+      <div className="mb-3">
+        <span className="text-muted-foreground mb-1 block text-xs font-medium">调用参数</span>
+        <JsonBlock value={prettyJson(approval.args)} compact />
+      </div>
+
+      <div className="text-muted-foreground mb-3 grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
+        <span>
+          <em className="not-italic">申请人 </em>
+          {approval.userId}
+        </span>
+        <span>
+          <em className="not-italic">时间 </em>
+          {formatDateTime(approval.createdAt)}
+        </span>
+        <span className="min-w-0 truncate">
+          <em className="not-italic">会话 </em>
+          <code className="font-mono">{approval.sessionId || '—'}</code>
+        </span>
+        <span className="min-w-0 truncate">
+          <em className="not-italic">Trace </em>
+          {approval.traceId ? (
+            <button
+              type="button"
+              className="text-primary cursor-pointer underline-offset-2 hover:underline"
+              title="查看该 Trace 的完整调用链"
+              onClick={() => setTraceId(approval.traceId)}
+            >
+              <code className="font-mono">{approval.traceId.slice(0, 16)}</code>
+            </button>
+          ) : (
+            <code className="font-mono">—</code>
+          )}
+        </span>
+      </div>
+
+      {pending ? (
+        canDecide ? (
+          <footer className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDecide(approval.id, 'approved')}
+              className="bg-primary text-primary-foreground hover:bg-primary/90 rounded-md px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
+            >
+              批准
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDecide(approval.id, 'rejected')}
+              className="border-destructive/40 text-destructive hover:bg-destructive/10 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
+            >
+              驳回
+            </button>
+          </footer>
+        ) : (
+          <footer className="text-muted-foreground text-xs">等待其他审批人处理</footer>
+        )
+      ) : (
+        <footer className="text-muted-foreground text-xs">
+          由 {approval.decidedBy ?? '—'} 于 {approval.decidedAt ? formatDateTime(approval.decidedAt) : '—'} 处理
+        </footer>
+      )}
+
+      <TraceChainDialog
+        traceId={traceId}
+        open={traceId !== null}
+        onOpenChange={(open) => {
+          if (!open) setTraceId(null);
+        }}
+      />
+    </article>
+  );
+}

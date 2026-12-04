@@ -1,0 +1,348 @@
+# 企业级 AI Agent 平台
+
+基于[《企业级 AI Agent 平台建设方案》](./企业级%20AI%20Agent%20平台建设方案.pdf)开发的可运行参考项目。
+
+平台提供 Agent 对话、可视化工作流、知识检索、ChatBI 和人工审批，并通过统一网关接入商业大模型与 MCP 工具。仓库包含自研代码、第三方组件编排和演示数据，适合方案验证与二次开发，不等同于已完成生产验收的企业成品。
+
+## 功能
+
+| 模块 | 主要内容 |
+|---|---|
+| Agent 对话 | ReAct 工具编排、流式输出、历史会话、会话级模型切换和流式取消 |
+| AI 工作流 | React Flow 编辑器、草稿审核与发布、按节点调试、运行时间线、中断重放和模板市场 |
+| 模型与厂商 | OpenAI / Anthropic 兼容厂商接入、账号池、虚拟模型、权重分流、故障转移和缺省模型保护 |
+| 知识库 | Infinity 混合检索、TEI 嵌入、租户/部门/密级过滤、文档写删审批和行内详情 |
+| ChatBI | Text2SQL、指标字典、只读 SQL 沙箱、图表和 DB-GPT MCP 适配 |
+| 用户与权限 | Keycloak OIDC、用户增删改查、启停、重置密码、角色与租户隔离 |
+| 审批 | 跨用户审批、防自审、防重放、写工具二次校验和审批恢复 |
+| 治理与运维 | 预算、限流、审计、Trace、成本统计、PII 脱敏、MinIO 归档和 Envoy 出网代理 |
+
+## 技术选型
+
+| 层次 | 选型 |
+|---|---|
+| Agent | 自研 TypeScript ReAct、Toolkit、Middleware |
+| 工作流 | 自研 DAG 运行时、Agent Core Worker、React Flow |
+| 控制台 | React 19、Vite 6、assistant-ui、AG-UI |
+| 网关 | Express、OpenAI 兼容接口、CEL 策略 |
+| 身份 | Keycloak 26、OIDC 授权码 + PKCE、JWKS |
+| 检索 | Infinity 0.7.5、TEI、`intfloat/multilingual-e5-small` |
+| 文档解析 | RAGFlow 0.22.1，独立使用并支持 Keycloak SSO |
+| ChatBI | DB-GPT 0.8.3、自研 FastMCP 适配器 |
+| 数据 | SQLite / PostgreSQL 16、Memory / Redis 7、FS / MinIO |
+| 观测与出口 | OpenTelemetry、Langfuse 3、ClickHouse、Envoy |
+| 部署 | Docker Compose、Helm |
+
+方案章节与代码的对应关系见[组件映射](docs/component-mapping.md)。Agent 内核和控制台是自研实现，并非官方 AgentScope 的直接部署；差异见[对照说明](docs/agentscope-comparison.md)。
+
+前端设计参考 [Ken-LK/agentscope-agui-scaffold](https://github.com/Ken-LK/agentscope-agui-scaffold)，交互方式为本地实现。
+
+## 快速开始
+
+### 环境要求
+
+- Linux、Bash、Node.js 22+、npm。
+- 完整环境还需要 Docker、Docker Compose 和 Python 3。
+- 调用商业模型前，至少配置一个 Provider 凭证。
+
+### 轻量开发
+
+默认使用开发令牌、SQLite、内存缓存和本地文件存储。
+
+```bash
+cp .env.example .env
+# 编辑 .env，配置 MINIMAX_API_KEY 或 LLM_CREDENTIAL_FILE
+
+npm ci
+npm run build
+./scripts/start-all.sh start
+```
+
+启动后访问 `http://127.0.0.1:5173`。也可签一个开发令牌调用网关：
+
+```bash
+npx tsx scripts/issue-token.ts admin t-default dept-general internal
+
+curl -s http://127.0.0.1:8080/v1/chat/completions \
+  -H "content-type: application/json" \
+  -H "Authorization: Bearer <TOKEN>" \
+  -d '{"model":"smart-model","messages":[{"role":"user","content":"你好"}]}'
+```
+
+停止服务：
+
+```bash
+./scripts/start-all.sh stop
+```
+
+未配置 Infinity / TEI 时，知识检索使用本地 BM25 降级实现。修改后端代码后，重新构建并重启：
+
+```bash
+npm run build:backend && ./scripts/start-all.sh start
+```
+
+### 完整本机环境
+
+此模式由 Compose 运行 PostgreSQL、Redis、MinIO、Envoy、Keycloak 和其他第三方组件，平台服务仍运行在宿主机。首次部署需要准备凭据、DB-GPT 补丁镜像和 TEI 模型目录，具体步骤见[部署运维文档](docs/operations.md)与[访问说明](docs/access.md)。
+
+配置完成后的启动顺序：
+
+```bash
+./scripts/start-infra.sh start
+./scripts/start-heavy.sh check
+./scripts/start-heavy.sh start
+npm ci
+npm run build
+./scripts/start-all.sh start
+```
+
+`start-infra.sh` 的数据库与 MinIO 凭据取自进程环境；平台支撑实例和 `eapheavy-*` 重型实例使用不同端口与配置，不要混用连接串。
+
+纯 Compose 与 Helm 配置位于 `deploy/compose/`、`deploy/helm/`。它们是部署基线，不代表完整功能已在这些形态下验收，限制见下文。
+
+### 常用入口
+
+| 入口 | 默认地址 |
+|---|---|
+| Web 控制台 | `http://127.0.0.1:5173` |
+| 模型、知识库与管理 API | `http://127.0.0.1:8080` |
+| Agent、会话与工作流 API | `http://127.0.0.1:8090` |
+| MCP knowledge / chatbi / business | 8091 / 8092 / 8093 端口的 `/mcp` |
+| DB-GPT MCP 适配器 | `http://127.0.0.1:8097/mcp` |
+
+第三方管理界面的地址和账号见[访问说明](docs/access.md)。
+
+公网部署需要同步控制台来源、Keycloak 回调白名单和令牌 issuer。相关变量为根 `.env` 的 `EAP_PUBLIC_IP`、`KEYCLOAK_ISSUER`，以及 `deploy/compose/.env` 的 `EAP_PUBLIC_WEB_ORIGIN`。启用 RAGFlow SSO 时还需配置其公网入口。网络步骤见[网络暴露说明](docs/network-access.md)和[宿主交接清单](docs/host-handoff.md)。长期使用建议采用固定域名、HTTPS 和 DDNS，避免公网 IP 变化影响登录。
+
+## 账号与权限
+
+### 演示账号
+
+口令由部署方在本地 `.env` 中设置，不写入 README。以下人员账号属于 `enterprise` realm 和 `t-default` 租户。
+
+| Keycloak 账号 | 平台角色 | 部门 / 密级 | RAGFlow SSO 权限 |
+|---|---|---|---|
+| `eap-admin` | 平台管理员 | `dept-platform` / `confidential` | 管理员 |
+| `eap-ops` | 平台管理员 | `dept-general` / `internal` | 普通用户 |
+| `eap-manager` | 主管 | `dept-finance` / `internal` | 普通用户 |
+| `eap-demo` | 员工 | `dept-finance` / `internal` | 普通用户 |
+
+`eap-admin` 的 `confidential` 密级会触发商业模型出网拦截。常规模型调用可使用 `eap-ops`，或按实际需求配置其他身份。
+
+平台权限概要：
+
+| 角色 | 权限 |
+|---|---|
+| `platform-admin` | 平台管理、跨租户审计、用户管理和本租户审批 |
+| `admin` | 本租户管理、预算、审计和审批 |
+| `manager` | 本租户审批，按部门与密级读取知识 |
+| `employee` | 对话、工作流、知识检索和本人审批单 |
+
+平台管理员可在「用户与权限」页面新增、编辑、启停、重置密码和删除人员账号。命令行管理及持久化方法见[账号管理说明](docs/access.md)。
+
+### Keycloak 管理账号
+
+`kc-admin` 属于 `master` realm，用于管理 realm、用户和客户端，入口为：
+
+```text
+http://<对外地址>:8082/admin/master/console/
+```
+
+它与业务管理员 `eap-admin` 不是同一账号。初始化和改密见[Keycloak 配置说明](deploy/compose/keycloak/README.md)。
+
+### 客户端与服务身份
+
+| 客户端 | 用途 |
+|---|---|
+| `eap-webui` | 控制台公开客户端，授权码 + PKCE，不使用客户端密钥 |
+| `eap-agent` | MCP Hub 等组件的服务账号，使用 `client_credentials`；对应服务账号为 `service-account-eap-agent` |
+| `eap-gateway` | 用户管理接口访问 Keycloak Admin REST API |
+| `eap-ragflow` | RAGFlow OIDC 登录 |
+
+服务身份仍经过策略、预算、护栏和审计。DB-GPT 等组件也可使用 `AUTH_SERVICE_TOKENS` 静态服务凭证，具体配置见 `.env.example`。
+
+### RAGFlow 账号
+
+RAGFlow 支持两种登录方式：
+
+1. **Keycloak SSO**：复用上表人员账号，首次登录按唯一邮箱自动建号。平台角色不会自动映射为 RAGFlow 权限；`eap-admin` 的管理员身份由 `scripts/ragflow-sso.py` 显式设置。
+2. **本地应急账号**：`eap-admin@eap.local`，口令本地设置，普通用户权限，入口为 `/login?local=1`。该账号不属于 Keycloak。自注册通过 `REGISTER_ENABLED=0` 关闭。
+
+RAGFlow 与平台只统一了登录，不会自动同步文档或权限。SSO 配置和验收见[访问说明](docs/access.md)，可运行 `python3 scripts/ragflow-sso.py verify` 检查。
+
+## 界面预览
+
+截图使用浅色主题和真实接口数据，统一输出 **2560×1600 PNG**。登录截图中的身份源地址已打码。
+
+### 统一登录
+
+![统一登录](docs/screenshots/01-login.png)
+
+### 任务工作台
+
+![任务工作台](docs/screenshots/02-chat.png)
+
+### 审批中心
+
+![审批中心](docs/screenshots/03-approvals.png)
+
+### 工作流列表与历史运行
+
+最近运行默认展示现存工作流，也可切换到历史运行或全部记录。历史运行保留详情和审计信息，并标识原工作流不可用。
+
+![工作流现存运行](docs/screenshots/07-workflow-list.png)
+
+![工作流历史运行](docs/screenshots/07-workflow-history.png)
+
+### 工作流编辑器
+
+支持节点配置、上游字段引用、结构校验、送审发布和调试。可复现示例见[员工报销单智能预审](demo/expense-preaudit/README.md)。
+
+![工作流编辑器](docs/screenshots/07-workflow-editor.png)
+
+### 工作流运行详情
+
+运行详情包含节点状态、步骤输入输出、人工审批、Trace 和中断恢复入口。
+
+![工作流运行详情](docs/screenshots/08-workflow-run.png)
+
+### 知识库
+
+![知识库](docs/screenshots/04-knowledge.png)
+
+### 工具目录
+
+![工具目录](docs/screenshots/05-tools.png)
+
+### 厂商接入与凭证
+
+![厂商接入与凭证](docs/screenshots/06-providers.png)
+
+### 模型与路由
+
+![模型与路由](docs/screenshots/07-models.png)
+
+### 预算看板
+
+![预算看板](docs/screenshots/08-budget.png)
+
+### 审计与 Trace
+
+![审计与 Trace](docs/screenshots/09-audit.png)
+
+### 用户与权限
+
+![用户与权限](docs/screenshots/10-users.png)
+
+重新生成全部截图：
+
+```bash
+node scripts/capture-console-pages.mjs
+node scripts/shot-console-workflows.mjs
+```
+
+脚本默认访问 `http://127.0.0.1:5173`，也可将实际控制台地址作为第一个参数。通用页面脚本需要至少一条历史对话。临时审批单会驳回清理；临时工作流会软删除，运行与审计记录保留。
+
+## 架构
+
+```text
+React / assistant-ui 控制台
+          │ OIDC + PKCE / AG-UI
+          ▼
+Agent Core（ReAct / HITL / 工作流 Worker）
+          │ Bearer 身份上下文
+          ▼
+agentgateway（路由 / 预算 / 策略 / 护栏 / 审计）
+          ├─ Envoy ─ MiniMax / OpenAI / Qwen / DeepSeek / Zhipu
+          ├─ 平台知识库 ─ Infinity + TEI
+          ├─ DB-GPT MCP 适配器 ─ Text2SQL / 图表 / 只读数据源
+          └─ 业务 MCP（演示 OA/ERP + HITL）
+
+OpenTelemetry ─ Langfuse + ClickHouse
+```
+
+```text
+packages/
+  platform-core/       配置、类型、缓存、SQLite/PG、FS/MinIO
+  auth-middleware/     JWT/OIDC、服务账号与身份上下文
+  gateway/             模型路由、预算、MCP 治理、策略、护栏、审计
+  agent-core/          ReAct、HITL、AG-UI、工作流适配与 REST/SSE
+  workflow-core/       DAG、校验、状态机、运行时与并发端口
+  mcp-hub/             知识、ChatBI、业务工具与检索适配器
+apps/webui/            React 控制台
+deploy/compose/        Compose 与第三方组件适配
+deploy/helm/           Helm 部署基线
+scripts/               启停、验收、截图和运维脚本
+tests/                 Vitest 单元、接口与安全回归
+docs/                  架构、API、安全、访问和运维文档
+demo/expense-preaudit/ 报销预审工作流示例
+```
+
+## 验证
+
+CI 使用 PostgreSQL 16 和 Redis 7，配置见[工作流定义](.github/workflows/ci.yml)。
+
+```bash
+npm ci --no-audit --no-fund
+npm run build
+npm test
+npm audit --omit=dev
+helm lint deploy/helm
+helm template eap deploy/helm
+```
+
+本机重型环境可另行执行：
+
+```bash
+./scripts/e2e-check.sh
+./scripts/verify-heavy.sh
+node scripts/verify-console-workflows.mjs
+node scripts/verify-console-login.mjs
+node scripts/verify-console-knowledge.mjs
+node scripts/verify-console-approvals.mjs
+node scripts/verify-console-user-admin.mjs
+```
+
+部分脚本会调用商业模型或修改本机容器。运行前请阅读脚本头部说明；完整清单见[部署运维文档](docs/operations.md)。
+
+## 当前限制
+
+| 范围 | 状态 |
+|---|---|
+| AgentScope | 使用自研实现，Middleware 不是官方完整运行时 |
+| 工作流 | Agent Core 仍为单副本 Worker；多副本执行、定时调度和跨天无人值守需要独立的持久化执行底座 |
+| RAGFlow | 组件可独立使用，文档尚未自动同步到平台知识库 |
+| OA / ERP | 业务 MCP 使用模拟数据和写入，未接入真实业务系统 |
+| ChatBI | 使用演示数据源，企业数据源与权限需另行接入 |
+| 纯 Compose | 只完成编排检查，部分存储、检索和第三方适配未接通 |
+| Kubernetes / 高可用 | Helm 通过静态检查，真实集群、多副本和生产高可用尚未验收 |
+| Embedding | 当前为 384 维 multilingual-e5-small；换模采用重建与降级恢复，不是双库并行迁移 |
+| 量化验收 | 功能回归不替代问答准确率、ChatBI 正确率和性能评测 |
+| AD/LDAP、RPA、A2A | 未实现，属于后续扩展方向 |
+
+## 安全
+
+- 演示账号、密钥和静态服务凭证只用于本地环境，部署到共享或生产环境前必须替换。
+- 生产环境设置 `AUTH_DEV_MODE=false`，并使用正式 OIDC、数据库和对象存储凭据。
+- 公网入口使用 HTTPS，按[宿主交接清单](docs/host-handoff.md)限制来源，不要把数据库和中间件直接暴露到公网。
+- 口令只从本地环境读取；公开文档不保存实际部署地址和业务口令。
+- 脱敏、越权与恢复测试见[安全设计](docs/security.md)。
+
+## 文档
+
+- [总体架构](docs/architecture.md)
+- [AI 工作流设计](docs/workflow-v1-design.md)
+- [API](docs/api.md)
+- [组件映射](docs/component-mapping.md)
+- [AgentScope 对照](docs/agentscope-comparison.md)
+- [访问与账号管理](docs/access.md)
+- [网络暴露](docs/network-access.md)
+- [安全设计](docs/security.md)
+- [部署与运维](docs/operations.md)
+- [Compose](deploy/compose/README.md) / [Helm](deploy/helm/README.md)
+- [出网代理](docs/egress-proxy.md) / [Harbor](docs/harbor.md)
+- [报销预审示例](demo/expense-preaudit/README.md)
+
+## 许可
+
+自研代码采用 [Apache License 2.0](LICENSE)。第三方组件遵循各自许可证；来源和改造范围见[组件映射](docs/component-mapping.md)与[AgentScope 对照](docs/agentscope-comparison.md)。

@@ -1,0 +1,224 @@
+/**
+ * 节点目录 —— 每种节点类型的展示元数据与默认配置。
+ *
+ * 单一事实来源：画布节点标签、左侧节点栏、表单默认值都从这里取，
+ * 避免三处各写一份导致「画布上叫 A、表单里叫 B」。
+ *
+ * Agent 节点自阶段 D 起提供入口：服务端已有 `agent:1` 处理器。
+ * 此前刻意不放入口 —— 前端放出但后端跑不通，比不放更糟。
+ */
+import type { BranchKind, WorkflowNode, WorkflowNodeType } from './types';
+
+/**
+ * 新建节点时的上下文。
+ *
+ * 默认配置里的引用必须指向**真实存在的输入字段**：
+ * 写死 `input.question` 之类的名字，界面里根本没这个字段，
+ * 服务端会以 `unknown_ref_field` 拒掉整份定义，用户还没开始配就存不下去。
+ */
+export interface NodeDefaultContext {
+  /** 当前定义里已声明的输入字段名（开始节点 inputSchema.properties 的键）。 */
+  inputFields: readonly string[];
+}
+
+export interface NodeTypeMeta {
+  type: WorkflowNodeType;
+  label: string;
+  description: string;
+  /** 画布节点底色（Tailwind 类名片段）。 */
+  tone: string;
+  /** 分支出口；未列出的节点类型只有一个出口。 */
+  branches: readonly BranchKind[];
+  /** 新建节点时的默认配置。 */
+  defaultConfig: (context: NodeDefaultContext) => Record<string, unknown>;
+  /** 新建节点的默认显示名。 */
+  defaultName: string;
+}
+
+/** 条件节点支持的算子（与服务端 SUPPORTED_OPERATORS 一致）。 */
+export const CONDITION_OPERATORS = [
+  'eq', 'ne', 'gt', 'gte', 'lt', 'lte',
+  'contains', 'not_contains',
+  'exists', 'not_exists', 'is_true', 'is_false',
+] as const;
+
+/** 一元算子不接受右操作数。 */
+export const UNARY_CONDITION_OPERATORS = new Set(['exists', 'not_exists', 'is_true', 'is_false']);
+
+export const NODE_TYPES: readonly NodeTypeMeta[] = [
+  {
+    type: 'input',
+    label: '开始',
+    description: '定义流程的输入表单字段',
+    tone: 'emerald',
+    branches: [],
+    defaultName: '开始',
+    defaultConfig: () => ({ fields: [] }),
+  },
+  {
+    type: 'llm',
+    label: '模型',
+    description: '调用平台虚拟模型生成内容',
+    tone: 'violet',
+    branches: [],
+    defaultName: '模型',
+    defaultConfig: (context) => ({
+      model: 'smart-model',
+      systemPrompt: '你是一个严谨的业务助手',
+      // 引用第一个真实存在的输入字段；没有输入字段时退回占位文本（合法但要用户改）。
+      userPrompt: context.inputFields.length > 0
+        ? [{ $ref: `input.${context.inputFields[0]}` }]
+        : '（请填写用户提示词）',
+      maxOutputTokens: 512,
+    }),
+  },
+  {
+    type: 'knowledge',
+    label: '知识检索',
+    description: '在企业知识库中检索并按权限过滤',
+    tone: 'sky',
+    branches: [],
+    defaultName: '知识检索',
+    defaultConfig: (context) => ({
+      query: context.inputFields.length > 0
+        ? { $ref: `input.${context.inputFields[0]}` }
+        : '（请填写检索问题）',
+      topK: 5,
+    }),
+  },
+  {
+    type: 'tool',
+    label: '工具',
+    description: '经网关调用受治理的 MCP 工具',
+    tone: 'amber',
+    branches: [],
+    defaultName: '工具',
+    defaultConfig: () => ({ serverId: '', tool: '', args: {} }),
+  },
+  {
+    type: 'condition',
+    label: '条件',
+    description: '按表达式分流到真 / 假两条分支',
+    tone: 'rose',
+    branches: ['true', 'false'],
+    defaultName: '条件',
+    defaultConfig: (context) => ({
+      condition: {
+        left: context.inputFields.length > 0 ? { $ref: `input.${context.inputFields[0]}` } : '',
+        operator: 'contains',
+        right: '',
+      },
+    }),
+  },
+  {
+    type: 'agent',
+    label: 'Agent',
+    description: '自主循环：按指令调用工具并给出结论',
+    tone: 'indigo',
+    branches: [],
+    defaultName: 'Agent',
+    defaultConfig: (context) => ({
+      model: 'smart-model',
+      // 指令是纯文本：上游产物会作为材料整体交给 Agent，不需要在指令里再引用一次。
+      instruction: context.inputFields.length > 0
+        ? '请依据给出的材料完成任务并给出结论'
+        : '（请填写 Agent 指令）',
+      maxIterations: 5,
+      // 允许集合默认为空：自主循环能调哪些工具必须由作者显式点名。
+      allowedTools: [],
+    }),
+  },
+  {
+    type: 'approval',
+    label: '人工审核',
+    description: '挂起等待人工批准或驳回',
+    tone: 'orange',
+    branches: ['approved', 'rejected'],
+    defaultName: '人工审核',
+    defaultConfig: () => ({ title: '人工审核', description: '请确认后继续', summary: '' }),
+  },
+  {
+    type: 'output',
+    label: '输出',
+    description: '把上游结果整理成流程输出',
+    tone: 'slate',
+    branches: [],
+    defaultName: '输出',
+    defaultConfig: () => ({ fields: {} }),
+  },
+];
+
+const META_BY_TYPE = new Map(NODE_TYPES.map((item) => [item.type, item]));
+
+export function nodeMeta(type: WorkflowNodeType): NodeTypeMeta {
+  const meta = META_BY_TYPE.get(type);
+  if (!meta) {
+    // 未知类型（脏数据或未来新增）也要能画出来，不能白屏
+    return {
+      type,
+      label: type,
+      description: '未知节点类型',
+      tone: 'slate',
+      branches: [],
+      defaultName: type,
+      defaultConfig: () => ({}),
+    };
+  }
+  return meta;
+}
+
+/** 节点是否允许携带分支出口。 */
+export function allowsBranch(type: WorkflowNodeType, branch: BranchKind | undefined): boolean {
+  if (!branch) return true;
+  return nodeMeta(type).branches.includes(branch);
+}
+
+/** 新建一个节点（带唯一 id 与默认位置）。 */
+export function createNode(
+  type: WorkflowNodeType,
+  id: string,
+  position: { x: number; y: number },
+  context: NodeDefaultContext = { inputFields: [] },
+): WorkflowNode {
+  const meta = nodeMeta(type);
+  const node: WorkflowNode = {
+    id,
+    type,
+    implVersion: 1,
+    name: meta.defaultName,
+    position,
+    config: meta.defaultConfig(context),
+  };
+  return node;
+}
+
+/** 节点配置读取（永远返回对象，避免到处写 ?.）。 */
+export function nodeConfig(node: WorkflowNode): Record<string, unknown> {
+  return (node.config ?? {}) as Record<string, unknown>;
+}
+
+/** 读取节点配置里的字符串字段。 */
+export function configString(node: WorkflowNode, key: string, fallback = ''): string {
+  const value = nodeConfig(node)[key];
+  return typeof value === 'string' ? value : fallback;
+}
+
+/** 读取节点配置里的数字字段。 */
+export function configNumber(node: WorkflowNode, key: string, fallback?: number): number | undefined {
+  const value = nodeConfig(node)[key];
+  if (typeof value === 'number' && Number.isFinite(value)) return value;
+  return fallback;
+}
+
+/** 读取节点配置里的对象字段。 */
+export function configObject(node: WorkflowNode, key: string): Record<string, unknown> {
+  const value = nodeConfig(node)[key];
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  return {};
+}
+
+/** 读取节点配置里的数组字段。 */
+export function configArray(node: WorkflowNode, key: string): unknown[] {
+  const value = nodeConfig(node)[key];
+  return Array.isArray(value) ? value : [];
+}
