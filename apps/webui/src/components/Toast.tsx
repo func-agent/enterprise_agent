@@ -39,17 +39,21 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const api = useMemo<ToastApi>(() => ({ push }), [push]);
 
+  /*
+   * 状态色全部走语义令牌（styles.css），与 Badge 的状态位同源 ——
+   * 此前这里自己写死了一套色阶，和徽标、和画布状态徽标各是各的。
+   */
   const KIND_STYLE: Record<ToastKind, string> = {
     info: 'border-border bg-popover text-popover-foreground',
-    success: 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300',
-    warning: 'border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300',
-    error: 'border-red-200 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300',
+    success: 'border-success-border bg-success-surface text-success',
+    warning: 'border-warning-border bg-warning-surface text-warning',
+    error: 'border-destructive-border bg-destructive-surface text-destructive',
   };
   const DOT_STYLE: Record<ToastKind, string> = {
     info: 'bg-primary',
-    success: 'bg-emerald-500',
-    warning: 'bg-amber-500',
-    error: 'bg-red-500',
+    success: 'bg-success',
+    warning: 'bg-warning',
+    error: 'bg-destructive',
   };
 
   return (

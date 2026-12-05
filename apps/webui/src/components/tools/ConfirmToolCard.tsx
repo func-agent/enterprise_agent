@@ -61,11 +61,11 @@ export function ConfirmToolCard({
   return (
     <div
       className={cn(
-        "flex flex-col gap-3 rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm dark:border-amber-700 dark:bg-amber-950/40",
+        "flex flex-col gap-3 rounded-lg border border-warning-border bg-warning-surface p-4 text-sm",
         className,
       )}
     >
-      <div className="flex items-center gap-2 font-medium text-amber-900 dark:text-amber-200">
+      <div className="flex items-center gap-2 font-medium text-warning">
         <ShieldAlertIcon className="size-4" />
         需要确认写操作
       </div>

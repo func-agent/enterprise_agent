@@ -12,7 +12,7 @@ import {
   updateModelConfig,
 } from '../api';
 import type { AgentModel, Identity, ProviderCredential, ProviderOption, ProviderTarget } from '../types';
-import { Badge, EmptyState, ErrorNotice, Loading, PageHead } from '../components/ui';
+import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell } from '../components/ui';
 import {
   Dialog,
   DialogContent,
@@ -166,7 +166,7 @@ export function ModelsPage({
   };
 
   return (
-    <div className="page">
+    <PageShell>
       <PageHead
         title="模型与路由"
         subtitle="配置虚拟模型、流量权重与备用链。"
@@ -222,7 +222,7 @@ export function ModelsPage({
                     </div>
                     {open ? (
                       <div className="model-body">
-                        {model.scenarios.length > 0 ? <div className="model-scenarios"><span className="model-label">适用场景</span>{model.scenarios.map((scenario) => <span key={scenario} className="chip">{scenario}</span>)}</div> : null}
+                        {model.scenarios.length > 0 ? <div className="model-scenarios"><span className="model-label">适用场景</span>{model.scenarios.map((scenario) => <Badge key={scenario}>{scenario}</Badge>)}</div> : null}
                         <div className="failover">
                           <span className="model-label">路由链（主用按权重分配，备用按顺序尝试）</span>
                           <ol className="failover-list">
@@ -264,6 +264,6 @@ export function ModelsPage({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </PageShell>
   );
 }

@@ -854,13 +854,16 @@ export function WorkflowEditorPage({
       {/* ---------- 顶部操作栏 ---------- */}
       <header className="border-border flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
         <NavToggle />
+        {/* 页面标题是可编辑输入框，不是标题元素 —— 用一个仅供读屏器使用的 h1
+            补上页面级标题，右侧分区（h2）才有正确的上级。 */}
+        <h1 className="sr-only">{name || '工作流编辑器'}</h1>
         <button
           type="button"
           className="btn btn-ghost btn-sm"
           title="返回工作流列表"
           onClick={() => navigateWorkflow({ kind: 'list' })}
         >
-          <ArrowLeft aria-hidden="true" />
+          <ArrowLeft className="size-3.5" aria-hidden="true" />
           列表
         </button>
         <Input
@@ -884,12 +887,12 @@ export function WorkflowEditorPage({
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
           <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => void runValidate()}>
-            <CheckCircle2 aria-hidden="true" />
+            <CheckCircle2 className="size-3.5" aria-hidden="true" />
             {busy === 'validate' ? '校验中…' : '校验'}
           </button>
           {canEdit ? (
             <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => void save()}>
-              <Save aria-hidden="true" />
+              <Save className="size-3.5" aria-hidden="true" />
               {busy === 'save' ? '保存中…' : '保存草稿'}
             </button>
           ) : null}
@@ -902,7 +905,7 @@ export function WorkflowEditorPage({
               title={dirty ? '请先保存草稿，再送审' : undefined}
               onClick={() => void doSubmitReview()}
             >
-              <Send aria-hidden="true" />
+              <Send className="size-3.5" aria-hidden="true" />
               送审
             </button>
           ) : null}
@@ -914,7 +917,7 @@ export function WorkflowEditorPage({
               title={dirty ? '请先保存草稿，再发布' : undefined}
               onClick={() => void doPublish()}
             >
-              <ShieldCheck aria-hidden="true" />
+              <ShieldCheck className="size-3.5" aria-hidden="true" />
               {busy === 'publish' ? '发布中…' : '直接发布'}
             </button>
           ) : null}
@@ -955,7 +958,7 @@ export function WorkflowEditorPage({
         </p>
       ) : null}
       {draftLocked ? (
-        <p className="text-amber-600 px-3 pt-2 text-xs">
+        <p className="text-warning px-3 pt-2 text-xs">
           草稿正在审核中，服务端已锁定该版本，暂不能修改。
         </p>
       ) : null}
@@ -969,7 +972,7 @@ export function WorkflowEditorPage({
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
         {/* 左：节点栏 */}
         <aside className="border-border w-full shrink-0 overflow-y-auto border-b p-2 md:w-44 md:border-r md:border-b-0">
-          <p className="text-muted-foreground px-1 pb-2 text-[11px] font-medium">添加节点</p>
+          <p className="text-muted-foreground px-1 pb-2 text-xs font-medium">添加节点</p>
           <div className="grid grid-cols-2 gap-1.5 md:flex md:flex-col">
             {NODE_TYPES.map((meta) => {
               // 开始 / 结束各只能有一个，已有同类节点时按钮置灰
@@ -985,12 +988,12 @@ export function WorkflowEditorPage({
                   onClick={() => addNode(meta.type)}
                 >
                   <span className="block text-xs font-medium">{meta.label}</span>
-                  <span className="text-muted-foreground block text-[11px] leading-tight">{meta.description}</span>
+                  <span className="text-muted-foreground block text-xs leading-tight">{meta.description}</span>
                 </button>
               );
             })}
           </div>
-          <p className="text-muted-foreground mt-3 px-1 text-[11px] leading-relaxed">
+          <p className="text-muted-foreground mt-3 px-1 text-xs leading-relaxed">
             拖动节点调整位置，从右侧圆点拉出连线。条件与人工审核节点有两个出口。
           </p>
           <KeyboardConnectionForm definition={definition} disabled={editingDisabled} onConnect={handleConnect} />
@@ -1015,14 +1018,14 @@ export function WorkflowEditorPage({
         <aside className="border-border w-full shrink-0 overflow-y-auto border-t p-3 md:w-80 md:border-t-0 md:border-l">
           {draftVersion?.status === 'in_review' ? (
             <section className="mb-4">
-              <h4 className="mb-2 text-xs font-semibold">审核</h4>
+              <h2 className="mb-2 text-xs font-semibold">审核</h2>
               {canReview ? (
                 <ReviewPanel
                   busy={busy !== null}
                   onDecide={(decision, comment) => void doReview(decision, comment)}
                 />
               ) : (
-                <p className="text-muted-foreground text-[11px] leading-relaxed">
+                <p className="text-muted-foreground text-xs leading-relaxed">
                   该草稿正在等待管理员审核。
                   {draftVersion.createdBy === identity.user_id ||
                   draftVersion.lastModifiedBy === identity.user_id
@@ -1035,20 +1038,20 @@ export function WorkflowEditorPage({
 
           {validation ? (
             <section className="mb-4">
-              <h4 className="mb-2 text-xs font-semibold">
+              <h2 className="mb-2 text-xs font-semibold">
                 校验结果
-                <span className={validation.ok ? 'text-emerald-600 ml-1.5' : 'text-destructive ml-1.5'}>
+                <span className={validation.ok ? 'text-success ml-1.5' : 'text-destructive ml-1.5'}>
                   {validation.ok ? '通过' : `${validation.issues.length} 个问题`}
                 </span>
-              </h4>
+              </h2>
               {validation.issues.length === 0 ? (
                 <p className="text-muted-foreground text-xs">定义结构合法，可以送审或发布。</p>
               ) : (
                 <ul className="flex flex-col gap-1.5">
                   {validation.issues.map((issue, index) => (
                     <li key={`${issue.code}-${index}`} className="border-destructive/30 bg-destructive/5 rounded-md border px-2 py-1.5">
-                      <p className="text-destructive text-[11px] leading-snug">{issue.message}</p>
-                      <p className="text-muted-foreground mt-0.5 font-mono text-[10px]">
+                      <p className="text-destructive text-xs leading-snug">{issue.message}</p>
+                      <p className="text-muted-foreground mt-0.5 font-mono text-xs">
                         {issue.code}
                         {issue.nodeId ? ` · ${issue.nodeId}` : ''}
                         {issue.path ? ` · ${issue.path}` : ''}
@@ -1063,7 +1066,7 @@ export function WorkflowEditorPage({
           {selectedNode ? (
             <section>
               <div className="mb-3 flex items-center gap-2">
-                <h4 className="text-xs font-semibold">{nodeMeta(selectedNode.type).label}节点</h4>
+                <h2 className="text-xs font-semibold">{nodeMeta(selectedNode.type).label}节点</h2>
                 <div className="ml-auto flex items-center gap-1">
                   {canDebug ? (
                     <RunInputButton
@@ -1102,7 +1105,7 @@ export function WorkflowEditorPage({
             </section>
           ) : (
             <section className="flex flex-col gap-3">
-              <h4 className="text-xs font-semibold">工作流属性</h4>
+              <h2 className="text-xs font-semibold">工作流属性</h2>
               <fieldset disabled={editingDisabled} className="contents">
                 <label className="flex flex-col gap-1.5">
                   <span className="text-muted-foreground text-xs font-medium">描述</span>
@@ -1155,11 +1158,11 @@ export function WorkflowEditorPage({
                       </option>
                     ))}
                   </select>
-                  <span className="text-muted-foreground text-[11px]">
+                  <span className="text-muted-foreground text-xs">
                     「部门可见」必须绑定部门；多部门身份需要在此显式选择所属部门。
                   </span>
                   {visibility === 'department' && (clearDept || (!deptId && !summary?.deptId)) ? (
-                    <span className="text-amber-600 text-[11px]">
+                    <span className="text-warning text-xs">
                       {clearDept
                         ? '已选择「清空部门归属」：部门可见的工作流必须有部门归属，保存时会被服务端拒绝。'
                         : '当前可见范围是「本部门」但未指定部门，保存时会被服务端拒绝。'}
@@ -1167,7 +1170,7 @@ export function WorkflowEditorPage({
                   ) : null}
                 </label>
               </fieldset>
-              <p className="text-muted-foreground text-[11px] leading-relaxed">
+              <p className="text-muted-foreground text-xs leading-relaxed">
                 {canEdit
                   ? '点击画布上的节点可编辑该节点的配置。保存草稿后即可调试运行。'
                   : '当前工作流只读：草稿只对属主与管理员可见，或草稿正在审核中。'}
@@ -1198,11 +1201,11 @@ function KeyboardConnectionForm({
   const targets = definition.nodes.filter((node) => node.type !== 'input' && node.id !== source);
   const validSource = sources.some((node) => node.id === source) ? source : '';
   const validTarget = targets.some((node) => node.id === target) ? target : '';
-  const selectClass = 'border-input bg-background h-8 w-full rounded-md border px-2 text-[11px]';
+  const selectClass = 'border-input bg-background h-8 w-full rounded-md border px-2 text-xs';
 
   return (
     <div className="border-border mt-3 flex flex-col gap-2 border-t pt-3">
-      <p className="text-muted-foreground px-1 text-[11px] font-medium">用表单连接节点（键盘可用）</p>
+      <p className="text-muted-foreground px-1 text-xs font-medium">用表单连接节点（键盘可用）</p>
       <select
         aria-label="连接起点"
         className={selectClass}
@@ -1375,11 +1378,11 @@ function RunInputButton({
   return (
     <div className="relative">
       <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={toggle}>
-        {mode === 'debug' ? <Play aria-hidden="true" /> : <Rocket aria-hidden="true" />}
+        {mode === 'debug' ? <Play className="size-3.5" aria-hidden="true" /> : <Rocket className="size-3.5" aria-hidden="true" />}
         {label}
       </button>
       {open ? (
-        <div className="border-border bg-card absolute right-0 z-20 mt-2 w-80 rounded-xl border p-3 shadow-lg">
+        <div className="border-border bg-card absolute right-0 z-20 mt-2 w-80 rounded-lg border p-3 shadow-lg">
           <p className="mb-2 text-xs font-semibold">
             {label}输入
             {mode === 'published' ? '（按已发布版本的输入定义）' : ''}
@@ -1394,7 +1397,7 @@ function RunInputButton({
                 const hint = [spec.description, isRequired ? '必填' : null].filter(Boolean).join(' · ');
                 return (
                   <label key={field} className="flex flex-col gap-1">
-                    <span className="text-muted-foreground text-[11px]">
+                    <span className="text-muted-foreground text-xs">
                       {field}
                       {hint ? ` · ${hint}` : ''}
                     </span>
@@ -1424,7 +1427,7 @@ function RunInputButton({
                       />
                     ) : spec.type === 'object' || spec.type === 'array' ? (
                       <textarea
-                        className="border-input bg-background min-h-16 w-full rounded-md border px-2 py-1 font-mono text-[11px]"
+                        className="border-input bg-background min-h-16 w-full rounded-md border px-2 py-1 font-mono text-xs"
                         value={values[field] ?? ''}
                         placeholder={spec.type === 'array' ? '[]' : '{}'}
                         onChange={(event) =>
@@ -1445,7 +1448,7 @@ function RunInputButton({
               })}
             </div>
           )}
-          {inputError ? <p className="text-destructive mt-2 text-[11px]">{inputError}</p> : null}
+          {inputError ? <p className="text-destructive mt-2 text-xs">{inputError}</p> : null}
           <div className="mt-3 flex justify-end gap-2">
             <button type="button" className="btn btn-ghost btn-sm" onClick={toggle}>
               取消
@@ -1497,7 +1500,7 @@ function ReviewPanel({
         value={comment}
         onChange={(event) => setComment(event.target.value)}
       />
-      {error ? <p className="text-destructive text-[11px]">{error}</p> : null}
+      {error ? <p className="text-destructive text-xs">{error}</p> : null}
       <div className="flex gap-2">
         <button
           type="button"
@@ -1505,7 +1508,7 @@ function ReviewPanel({
           disabled={busy}
           onClick={() => decide('rejected')}
         >
-          <XCircle aria-hidden="true" />
+          <XCircle className="size-3.5" aria-hidden="true" />
           驳回
         </button>
         <button
@@ -1514,7 +1517,7 @@ function ReviewPanel({
           disabled={busy}
           onClick={() => decide('approved')}
         >
-          <CheckCircle2 aria-hidden="true" />
+          <CheckCircle2 className="size-3.5" aria-hidden="true" />
           批准并发布
         </button>
       </div>

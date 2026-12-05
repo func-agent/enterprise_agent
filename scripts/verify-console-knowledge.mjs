@@ -167,7 +167,9 @@ async function main() {
     await firstDocumentRow.locator('td:first-child button').click();
     const inlineDetail = page.locator('section[aria-label="文档详情"]:visible');
     await inlineDetail.waitFor({ timeout: 15000 });
-    const detailText = await inlineDetail.locator('h4').textContent();
+    // 按 heading 角色断言，不写死层级：文档详情标题从 h4 纠正为 h2
+    // （页头 h1 直接跳 h4 属于标题层级跳级），测试不应耦合具体级别。
+    const detailText = await inlineDetail.getByRole('heading').first().textContent();
     check('点击标题可打开详情并显示正文', !!detailText && detailText.trim().length > 0, detailText ?? '');
     const adjacentDetail = firstDocumentRow.locator('xpath=following-sibling::tr[1]').locator('section[aria-label="文档详情"]');
     check('文档详情紧跟所选列表行展开', (await adjacentDetail.count()) === 1);

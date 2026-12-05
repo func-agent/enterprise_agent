@@ -83,7 +83,7 @@ export type AgentRuntimeProviderProps = {
   appId?: string;
   /** 当前会话显式选择的虚拟模型；缺省时使用服务端默认模型 */
   model?: string;
-  /** 可选应用列表，供 ThreadListSidebar 渲染选择器 */
+  /** 可选应用列表，供会话侧边栏的应用选择器使用 */
   agents?: readonly AgentAppOption[];
   /** 会话切换回调（新建 / 切换时触发），供页面层同步自己的选中态 */
   onSessionChange?: (sessionId: string) => void;

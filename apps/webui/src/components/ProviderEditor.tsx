@@ -10,7 +10,7 @@ import {
 } from './ui/dialog';
 
 const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-primary w-full rounded-md border px-3 py-2 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/20 disabled:opacity-60';
+  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors disabled:opacity-60';
 
 export function emptyProvider(): ProviderDefinitionInput {
   return { name: '', protocol: 'openai', authMode: 'auto', baseUrl: '', accounts: ['default'], enabled: true };

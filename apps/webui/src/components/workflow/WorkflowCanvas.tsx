@@ -29,49 +29,76 @@ import { nodeMeta } from '../../workflow/nodeCatalog';
 import type { FlowNode, FlowNodeData } from '../../workflow/canvas';
 import type { WorkflowStepStatus } from '../../workflow/types';
 
-/** 步骤状态 → 徽标色调。 */
+/**
+ * 步骤状态 → 徽标色调。
+ *
+ * 与 ui.tsx 的 BADGE_TONE 同一套语义令牌（success / warning / destructive），
+ * 浅色是「浅底 + 深字 + 浅边」，暗色翻成「深底半透明 + 浅字 + 深边」，
+ * 切换发生在 styles.css 的令牌里，组件不写 dark: 补丁 ——
+ * 此前这里的浅底没有 dark: 变体，暗色画布上是一块近白色块。
+ * 「进行中」没有独立语义族，沿用主色（border-primary/30 bg-primary/10 text-primary）。
+ */
 const STATUS_TONE: Record<WorkflowStepStatus, { tone: string; label: string }> = {
   pending: { tone: 'border-border bg-muted text-muted-foreground', label: '未执行' },
-  running: { tone: 'border-blue-200 bg-blue-50 text-blue-700', label: '执行中' },
-  succeeded: { tone: 'border-emerald-200 bg-emerald-50 text-emerald-700', label: '成功' },
-  failed: { tone: 'border-red-200 bg-red-50 text-red-700', label: '失败' },
+  running: {
+    tone: 'border-primary/30 bg-primary/10 text-primary',
+    label: '执行中',
+  },
+  succeeded: {
+    tone: 'border-success-border bg-success-surface text-success',
+    label: '成功',
+  },
+  failed: {
+    tone: 'border-destructive-border bg-destructive-surface text-destructive',
+    label: '失败',
+  },
   skipped: { tone: 'border-border bg-muted text-muted-foreground', label: '已跳过' },
-  waiting_approval: { tone: 'border-amber-200 bg-amber-50 text-amber-700', label: '待审批' },
+  waiting_approval: {
+    tone: 'border-warning-border bg-warning-surface text-warning',
+    label: '待审批',
+  },
 };
 
-/** 节点类型 → 边框色。 */
+/**
+ * 节点类型 → 边框色。
+ *
+ * 类名必须是**字面量**才能被 Tailwind 的扫描器收集到，
+ * 所以这里用显式映射而不是 `border-node-${tone}` 模板拼接。
+ * 颜色取自 styles.css 的 --node-* 令牌（与平台配色同源），
+ * 不再是组件里自选的一套 -400 色阶。
+ */
 const TYPE_RING: Record<string, string> = {
-  emerald: 'border-emerald-400',
-  violet: 'border-violet-400',
-  sky: 'border-sky-400',
-  amber: 'border-amber-400',
-  rose: 'border-rose-400',
-  orange: 'border-orange-400',
-  indigo: 'border-indigo-400',
-  slate: 'border-slate-400',
+  input: 'border-node-input',
+  llm: 'border-node-llm',
+  knowledge: 'border-node-knowledge',
+  tool: 'border-node-tool',
+  condition: 'border-node-condition',
+  agent: 'border-node-agent',
+  approval: 'border-node-approval',
+  output: 'border-node-output',
 };
 
 function WorkflowNodeCard({ data, selected }: NodeProps<FlowNode>) {
   const meta = nodeMeta(data.nodeType);
   const status = data.status ? STATUS_TONE[data.status] : undefined;
-  const ring = TYPE_RING[meta.tone] ?? TYPE_RING.slate;
+  const ring = TYPE_RING[meta.tone] ?? TYPE_RING.output;
   const branches = meta.branches;
   return (
     <div
-      className={`bg-card min-w-[11rem] rounded-xl border-2 px-3 py-2 shadow-sm ${ring} ${
+      className={`bg-card min-w-[11rem] rounded-lg border-2 px-3 py-2 shadow-sm ${ring} ${
         selected ? 'ring-primary/40 ring-2' : ''
       }`}
     >
       {data.nodeType !== 'input' ? (
-        <Handle type="target" position={Position.Left} className="!size-2.5 !border-2 !border-white !bg-slate-400" />
+        <Handle type="target" position={Position.Left} className="!size-2.5 !border-2 !border-card !bg-muted-foreground" />
       ) : null}
       <div className="flex items-center gap-1.5">
-        <span className="text-muted-foreground text-[11px]">{meta.label}</span>
+        <span className="text-muted-foreground text-xs">{meta.label}</span>
         {status ? (
-          <span className={`rounded-full border px-1.5 py-px text-[10px] ${status.tone}`}>{status.label}</span>
+          <span className={`rounded-full border px-1.5 py-px text-xs ${status.tone}`}>{status.label}</span>
         ) : null}
         {data.sideEffectUnknown ? (
-          <span className="rounded-full border border-amber-200 bg-amber-50 px-1.5 py-px text-[10px] text-amber-700">
+          <span className="rounded-full border border-warning-border bg-warning-surface px-1.5 py-px text-xs text-warning">
             结果不明
           </span>
         ) : null}
@@ -79,7 +106,7 @@ function WorkflowNodeCard({ data, selected }: NodeProps<FlowNode>) {
       <p className="mt-0.5 truncate text-sm font-medium">{data.label}</p>
       {data.nodeType !== 'output' ? (
         branches.length === 0 ? (
-          <Handle type="source" position={Position.Right} className="!size-2.5 !border-2 !border-white !bg-slate-400" />
+          <Handle type="source" position={Position.Right} className="!size-2.5 !border-2 !border-card !bg-muted-foreground" />
         ) : (
           branches.map((branch) => (
             <Handle
@@ -87,7 +114,7 @@ function WorkflowNodeCard({ data, selected }: NodeProps<FlowNode>) {
               id={branch}
               type="source"
               position={Position.Right}
-              className="!size-2.5 !border-2 !border-white !bg-slate-400"
+              className="!size-2.5 !border-2 !border-card !bg-muted-foreground"
               style={{ top: branch === branches[0] ? '38%' : '72%' }}
             />
           ))

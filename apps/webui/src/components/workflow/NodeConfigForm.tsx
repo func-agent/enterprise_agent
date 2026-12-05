@@ -9,6 +9,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Input } from '../ui/input';
+import { EmptyState } from '../ui';
 import { CONDITION_OPERATORS, UNARY_CONDITION_OPERATORS, nodeMeta } from '../../workflow/nodeCatalog';
 import { availableRefs, isRefValue, refText, type RefChoice } from '../../workflow/refs';
 import { nextFieldKey, renameFieldKey } from '../../workflow/fields';
@@ -22,7 +23,7 @@ const LABEL_CLASS = 'text-muted-foreground mb-1 block text-xs font-medium';
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="mb-4 last:mb-0">
-      <h4 className="mb-2 text-xs font-semibold">{title}</h4>
+      <h3 className="mb-2 text-xs font-semibold">{title}</h3>
       <div className="flex flex-col gap-2.5">{children}</div>
     </section>
   );
@@ -48,7 +49,7 @@ function ModeSwitch({
           disabled={item === 'ref' && refDisabled}
           title={item === 'ref' && refDisabled ? '当前没有可引用的上游字段' : undefined}
           onClick={() => onChange(item)}
-          className={`rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors ${
+          className={`rounded-md px-2 py-0.5 text-xs font-medium transition-colors ${
             value === item ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'
           }`}
         >
@@ -173,7 +174,7 @@ function PromptEditor({
   };
   return (
     <div className="flex flex-col gap-2">
-      {fragments.length === 0 ? <p className="text-muted-foreground text-xs">还没有提示词片段</p> : null}
+      {fragments.length === 0 ? <EmptyState text="还没有提示词片段" compact /> : null}
       {fragments.map((fragment, index) => (
         <div key={index} className="flex flex-col gap-1.5">
           <TemplateEditor
@@ -357,7 +358,7 @@ function FieldMapEditor({
   };
   return (
     <div className="flex flex-col gap-2">
-      {entries.length === 0 ? <p className="text-muted-foreground text-xs">还没有输出字段</p> : null}
+      {entries.length === 0 ? <EmptyState text="还没有输出字段" compact /> : null}
       {entries.map(([key, item]) => (
         <div key={key} className="flex flex-col gap-1.5 rounded-lg border p-2">
           <div className="flex items-center gap-2">
@@ -392,7 +393,7 @@ function FieldMapEditor({
       >
         添加输出字段
       </button>
-      {error ? <p className="text-destructive text-[11px]">{error}</p> : null}
+      {error ? <p className="text-destructive text-xs">{error}</p> : null}
     </div>
   );
 }
@@ -463,7 +464,7 @@ function ArgsEditor({
         onBlur={commit}
       />
       {invalid ? (
-        <p className="text-destructive text-[11px]">JSON 解析失败，参数未保存（修正后重新失焦提交）。</p>
+        <p className="text-destructive text-xs">JSON 解析失败，参数未保存（修正后重新失焦提交）。</p>
       ) : null}
     </div>
   );
@@ -519,7 +520,7 @@ function InputSchemaEditor({
   };
   return (
     <div className="flex flex-col gap-2">
-      {entries.length === 0 ? <p className="text-muted-foreground text-xs">还没有输入字段</p> : null}
+      {entries.length === 0 ? <EmptyState text="还没有输入字段" compact /> : null}
       {entries.map(([key, value]) => (
         <div key={key} className="flex flex-col gap-1.5 rounded-lg border p-2">
           <div className="flex items-center gap-2">
@@ -575,7 +576,7 @@ function InputSchemaEditor({
       >
         添加输入字段
       </button>
-      {error ? <p className="text-destructive text-[11px]">{error}</p> : null}
+      {error ? <p className="text-destructive text-xs">{error}</p> : null}
     </div>
   );
 }
@@ -854,9 +855,9 @@ export function NodeConfigForm({
                         <span>
                           {ref}
                           {tool.requiresConfirmation ? (
-                            <span className="text-amber-600">（需人工确认，Agent 不可用{selected ? '，请取消选择' : ''}）</span>
+                            <span className="text-warning">（需人工确认，Agent 不可用{selected ? '，请取消选择' : ''}）</span>
                           ) : !tool.readOnly ? (
-                            <span className="text-amber-600">（非只读，Agent 不可用{selected ? '，请取消选择' : ''}）</span>
+                            <span className="text-warning">（非只读，Agent 不可用{selected ? '，请取消选择' : ''}）</span>
                           ) : null}
                         </span>
                       </label>
@@ -865,7 +866,7 @@ export function NodeConfigForm({
                   {unavailableSelectedTools.map((ref) => (
                     <label key={ref} className="flex items-start gap-2 text-xs">
                       <input type="checkbox" checked onChange={() => toggleAgentTool(ref, false)} />
-                      <span className="text-amber-600">{ref}（当前不可用，请取消选择）</span>
+                      <span className="text-warning">{ref}（当前不可用，请取消选择）</span>
                     </label>
                   ))}
                 </div>

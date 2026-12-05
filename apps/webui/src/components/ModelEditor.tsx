@@ -11,7 +11,7 @@ import {
 } from './ui/dialog';
 
 const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-primary w-full min-w-0 rounded-md border px-2.5 py-2 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-60';
+  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full min-w-0 rounded-md border px-2.5 text-sm outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60';
 
 export function emptyModel(provider = ''): AgentModel {
   return {
@@ -190,7 +190,7 @@ export function ModelEditor({
                         <option value="">选择 Provider</option>
                         {providerOptions.map((item) => <option key={item.name} value={item.name}>{item.name} · {item.protocol}{item.enabled ? '' : ' · 已停用'}</option>)}
                       </select>
-                      {credential && !credential.configured && provider?.protocol !== 'tei' ? <span className="mt-1 block text-[11px] text-amber-600 dark:text-amber-400">尚未配置密钥</span> : null}
+                      {credential && !credential.configured && provider?.protocol !== 'tei' ? <span className="mt-1 block text-xs text-warning">尚未配置密钥</span> : null}
                     </div>
                     <input aria-label={`目标 ${index + 1} 的真实模型名`} className={`${FIELD_CLASS} font-mono text-xs`} value={target.model} disabled={saving} onChange={(event) => updateTarget(index, { model: event.target.value })} placeholder="例如 MiniMax-M3" required />
                     <select aria-label={`目标 ${index + 1} 的账号`} className={FIELD_CLASS} value={target.account ?? ''} disabled={saving} onChange={(event) => updateTarget(index, { account: event.target.value || undefined })}>

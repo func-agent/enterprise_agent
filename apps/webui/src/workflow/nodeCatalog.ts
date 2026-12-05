@@ -25,7 +25,12 @@ export interface NodeTypeMeta {
   type: WorkflowNodeType;
   label: string;
   description: string;
-  /** 画布节点底色（Tailwind 类名片段）。 */
+  /**
+   * 画布节点强调色（对应 styles.css 的 --node-* 令牌名）。
+   *
+   * 这里存的是**令牌名**而不是 Tailwind 色阶片段：
+   * 节点配色要跟着平台配色体系走，不能在组件里写死 border-emerald-400。
+   */
   tone: string;
   /** 分支出口；未列出的节点类型只有一个出口。 */
   branches: readonly BranchKind[];
@@ -50,7 +55,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     type: 'input',
     label: '开始',
     description: '定义流程的输入表单字段',
-    tone: 'emerald',
+    tone: 'input',
     branches: [],
     defaultName: '开始',
     defaultConfig: () => ({ fields: [] }),
@@ -59,7 +64,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     type: 'llm',
     label: '模型',
     description: '调用平台虚拟模型生成内容',
-    tone: 'violet',
+    tone: 'llm',
     branches: [],
     defaultName: '模型',
     defaultConfig: (context) => ({
@@ -76,7 +81,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     type: 'knowledge',
     label: '知识检索',
     description: '在企业知识库中检索并按权限过滤',
-    tone: 'sky',
+    tone: 'knowledge',
     branches: [],
     defaultName: '知识检索',
     defaultConfig: (context) => ({
@@ -90,7 +95,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     type: 'tool',
     label: '工具',
     description: '经网关调用受治理的 MCP 工具',
-    tone: 'amber',
+    tone: 'tool',
     branches: [],
     defaultName: '工具',
     defaultConfig: () => ({ serverId: '', tool: '', args: {} }),
@@ -99,7 +104,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     type: 'condition',
     label: '条件',
     description: '按表达式分流到真 / 假两条分支',
-    tone: 'rose',
+    tone: 'condition',
     branches: ['true', 'false'],
     defaultName: '条件',
     defaultConfig: (context) => ({
@@ -114,7 +119,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     type: 'agent',
     label: 'Agent',
     description: '自主循环：按指令调用工具并给出结论',
-    tone: 'indigo',
+    tone: 'agent',
     branches: [],
     defaultName: 'Agent',
     defaultConfig: (context) => ({
@@ -132,7 +137,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     type: 'approval',
     label: '人工审核',
     description: '挂起等待人工批准或驳回',
-    tone: 'orange',
+    tone: 'approval',
     branches: ['approved', 'rejected'],
     defaultName: '人工审核',
     defaultConfig: () => ({ title: '人工审核', description: '请确认后继续', summary: '' }),
@@ -141,7 +146,7 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     type: 'output',
     label: '输出',
     description: '把上游结果整理成流程输出',
-    tone: 'slate',
+    tone: 'output',
     branches: [],
     defaultName: '输出',
     defaultConfig: () => ({ fields: {} }),
@@ -158,7 +163,7 @@ export function nodeMeta(type: WorkflowNodeType): NodeTypeMeta {
       type,
       label: type,
       description: '未知节点类型',
-      tone: 'slate',
+      tone: 'output',
       branches: [],
       defaultName: type,
       defaultConfig: () => ({}),

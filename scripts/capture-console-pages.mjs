@@ -251,7 +251,7 @@ try {
   const annualLeave = page.locator('table tbody tr:visible', { hasText: '员工年假管理制度' });
   const documentRow = (await annualLeave.count()) > 0 ? annualLeave.first() : page.locator('table tbody tr:visible').first();
   await documentRow.locator('td:first-child button').click();
-  await page.waitForSelector('h4:visible', { timeout: 15000 });
+  await page.waitForSelector('section[aria-label="文档详情"] :is(h2,h3,h4):visible', { timeout: 15000 });
   await capture(page, '04-knowledge.png');
 
   await gotoTab(page, '工具目录');

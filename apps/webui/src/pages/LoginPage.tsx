@@ -49,7 +49,7 @@ function LoginCard({ children }: { children: React.ReactNode }) {
       <main className="relative mx-auto grid min-h-screen w-full max-w-6xl items-center gap-12 px-4 py-14 sm:px-6 lg:grid-cols-[minmax(0,1fr)_420px] lg:gap-20 lg:px-10">
         <section className="hidden lg:block" aria-label="平台简介">
           <div className="flex items-center gap-3">
-            <span className="bg-primary/10 text-primary ring-primary/15 flex size-10 items-center justify-center rounded-xl ring-1">
+            <span className="bg-primary/10 text-primary ring-primary/15 flex size-10 items-center justify-center rounded-lg ring-1">
               <Sparkles className="size-5" aria-hidden="true" />
             </span>
             <div>
@@ -74,7 +74,7 @@ function LoginCard({ children }: { children: React.ReactNode }) {
             {PLATFORM_FEATURES.map((feature) => {
               const Icon = feature.icon;
               return (
-                <div key={feature.label} className="border-border/80 bg-card/70 flex items-center gap-3 rounded-xl border p-4 shadow-sm">
+                <div key={feature.label} className="border-border/80 bg-card/70 flex items-center gap-3 rounded-lg border p-4 shadow-sm">
                   <span className="bg-secondary text-secondary-foreground flex size-9 shrink-0 items-center justify-center rounded-lg">
                     <Icon className="size-4" aria-hidden="true" />
                   </span>
@@ -88,9 +88,9 @@ function LoginCard({ children }: { children: React.ReactNode }) {
           </div>
         </section>
 
-        <section className="login-card border-border bg-card w-full max-w-md justify-self-center rounded-xl border p-6 shadow-sm sm:p-8 lg:max-w-none" aria-label="登录工作台">
+        <section className="login-card border-border bg-card w-full max-w-md justify-self-center rounded-lg border p-6 shadow-sm sm:p-8 lg:max-w-none" aria-label="登录工作台">
           <div className="login-brand mb-7 flex items-center gap-3 lg:hidden">
-            <span className="bg-primary/10 text-primary ring-primary/15 flex size-10 shrink-0 items-center justify-center rounded-xl ring-1">
+            <span className="bg-primary/10 text-primary ring-primary/15 flex size-10 shrink-0 items-center justify-center rounded-lg ring-1">
               <Sparkles className="size-5" aria-hidden="true" />
             </span>
             <div>
@@ -222,7 +222,7 @@ export function LoginPage({ onLogin, config, configError, onRetryConfig }: Login
             <li>租户、部门、角色与密级访问控制</li>
             <li>
               <span>身份源</span>
-              <code className="text-foreground mt-1 block break-all font-mono text-[11px]">{config.issuer}</code>
+              <code className="text-foreground mt-1 block break-all font-mono text-xs">{config.issuer}</code>
             </li>
           </ul>
         </div>

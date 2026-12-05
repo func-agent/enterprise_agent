@@ -12,7 +12,7 @@ import {
   updateManagedUser,
 } from '../api';
 import type { Identity, ManagedTenant, ManagedUser, ManagedUserInput } from '../types';
-import { Badge, EmptyState, ErrorNotice, Loading, PageHead, Pagination, Panel } from '../components/ui';
+import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Pagination, Panel } from '../components/ui';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { UserEditor } from '../components/UserEditor';
 import { useToast } from '../components/Toast';
@@ -155,7 +155,7 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
   }), [users]);
 
   return (
-    <div className="page">
+    <PageShell>
       <PageHead
         title="用户与权限"
         subtitle="管理 enterprise realm 的人员账号。"
@@ -201,7 +201,7 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
                           <td>
                             <div className="flex items-center gap-2"><span className="font-medium">{user.username}</span>{self ? <Badge tone="primary">当前账号</Badge> : null}</div>
                             <div className="text-muted-foreground mt-1 text-xs">{user.lastName}{user.firstName} · {user.email}</div>
-                            <div className="text-muted-foreground mt-1 max-w-40 truncate font-mono text-[11px]" title={user.id}>{user.id}</div>
+                            <div className="text-muted-foreground mt-1 max-w-40 truncate font-mono text-xs" title={user.id}>{user.id}</div>
                           </td>
                           <td><Badge tone={user.role === 'platform-admin' ? 'primary' : 'neutral'}>{roleLabel(user.role)}</Badge></td>
                           <td><code className="text-xs">{user.tenantId}</code><div className="text-muted-foreground mt-1 text-xs">{user.deptId}</div></td>
@@ -268,6 +268,6 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </div>
+    </PageShell>
   );
 }

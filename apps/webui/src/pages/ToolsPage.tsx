@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { errorMessage, fetchMcpHealth, listMcpTools } from '../api';
 import type { GatewayTool, McpServerHealth } from '../types';
-import { Badge, EmptyState, ErrorNotice, Loading, PageHead, Panel } from '../components/ui';
+import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel } from '../components/ui';
 import { sensitivityLabel } from '../format';
 
 export function ToolsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
@@ -51,7 +51,7 @@ export function ToolsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   }, [health]);
 
   return (
-    <div className="page">
+    <PageShell>
       <PageHead
         title="工具目录"
         subtitle="查看当前租户可用的 MCP 工具。"
@@ -156,6 +156,6 @@ export function ToolsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           )}
         </>
       ) : null}
-    </div>
+    </PageShell>
   );
 }

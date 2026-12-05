@@ -51,6 +51,26 @@
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-destructive: var(--destructive);
+  /*
+   * 语义色族：每个族三个角色 + 一个实心档。
+   *   --color-{族}          → 状态文字色（浅色深字 / 深色浅字）
+   *   --color-{族}-surface  → 状态块底色（浅色浅底 / 深色半透明深底）
+   *   --color-{族}-border   → 状态块描边
+   *   --color-{族}-solid    → 实心填充（按钮底、进度条、圆点），两套主题同值
+   * 这样「浅底深字 + 暗底浅字」只由令牌切换一次，组件里不再需要成对的 dark: 补丁，
+   * 也就不存在「只补了一半」的可能。
+   */
+  --color-destructive-surface: var(--destructive-surface);
+  --color-destructive-border: var(--destructive-border);
+  --color-destructive-solid: var(--destructive-solid);
+  --color-success: var(--success);
+  --color-success-surface: var(--success-surface);
+  --color-success-border: var(--success-border);
+  --color-success-solid: var(--success-solid);
+  --color-warning: var(--warning);
+  --color-warning-surface: var(--warning-surface);
+  --color-warning-border: var(--warning-border);
+  --color-warning-solid: var(--warning-solid);
   --color-border: var(--border);
   --color-input: var(--input);
   --color-ring: var(--ring);
@@ -67,6 +87,19 @@
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
+  /*
+   * 工作流节点类型强调色 —— 画布节点按类型着色，八个节点类型对应八个令牌。
+   * 放在令牌层而不是组件里写 Tailwind 色阶（border-emerald-400 之类），
+   * 画布配色就并入了平台配色体系，不再是一套自成体系的取色。
+   */
+  --color-node-input: var(--node-input);
+  --color-node-llm: var(--node-llm);
+  --color-node-knowledge: var(--node-knowledge);
+  --color-node-tool: var(--node-tool);
+  --color-node-condition: var(--node-condition);
+  --color-node-agent: var(--node-agent);
+  --color-node-approval: var(--node-approval);
+  --color-node-output: var(--node-output);
 }
 
 :root {
@@ -92,8 +125,32 @@
   --accent: oklch(0.945 0.032 252);
   --accent-foreground: oklch(0.315 0.115 257);
 
-  /* —— 语义色 —— */
-  --destructive: oklch(0.545 0.225 26);
+  /* —— 语义色 ——
+   * 三个族（成功 / 警告 / 危险），每个族四个角色，角色不能互相顶替：
+   *   --{族}           状态色：状态文字 / 描边 / 圆点 / 进度条
+   *                    浅色取 700 档（深字），深色取 300 档（浅字）
+   *   --{族}-surface   状态块底色：浅色 50 档，深色 950 档 40% 透明
+   *   --{族}-border    状态块描边：浅色 200 档，深色 800 档
+   *   --{族}-solid     实心按钮底色，上面压白字
+   *                    浅色/深色都取 700 档 —— 白字对比度 5.0~6.5:1；
+   *                    深色主题下按钮再用 /60 叠在深色卡片上。
+   * 「状态色」与「按钮底色」必须分开：早先把两者共用一个 --destructive，
+   * 结果徽标文字在状态底色上只有 4.0:1，达不到正文可读门槛。 */
+  --destructive: oklch(0.505 0.19 27.5);
+  --destructive-surface: oklch(0.971 0.013 17);
+  --destructive-border: oklch(0.885 0.059 18);
+  --destructive-solid: oklch(0.505 0.19 27.5);
+
+  --success: oklch(0.508 0.105 166);
+  --success-surface: oklch(0.979 0.021 166);
+  --success-border: oklch(0.905 0.089 164);
+  --success-solid: oklch(0.508 0.105 166);
+
+  --warning: oklch(0.555 0.146 49);
+  --warning-surface: oklch(0.987 0.021 95);
+  --warning-border: oklch(0.924 0.115 96);
+  --warning-solid: oklch(0.555 0.146 49);
+
   --border: oklch(0.91 0.018 248);
   --input: oklch(0.91 0.018 248);
   --ring: oklch(0.455 0.195 258);
@@ -114,6 +171,16 @@
   --sidebar-accent-foreground: oklch(0.315 0.115 257);
   --sidebar-border: oklch(0.878 0.032 248);
   --sidebar-ring: oklch(0.455 0.195 258);
+
+  /* —— 工作流节点类型强调色 —— */
+  --node-input: oklch(0.773 0.153 163);
+  --node-llm: oklch(0.709 0.159 294);
+  --node-knowledge: oklch(0.754 0.139 233);
+  --node-tool: oklch(0.837 0.164 84);
+  --node-condition: oklch(0.719 0.169 13);
+  --node-agent: oklch(0.633 0.188 275);
+  --node-approval: oklch(0.758 0.159 56);
+  --node-output: oklch(0.711 0.035 257);
 }
 
 /* 暗色令牌由 ThemeToggle 在根节点切换；index.html 会在加载 React 前恢复选择。 */
@@ -135,7 +202,21 @@
   --accent: oklch(0.31 0.075 256);
   --accent-foreground: oklch(0.93 0.025 250);
 
-  --destructive: oklch(0.62 0.2 25);
+  --destructive: oklch(0.808 0.103 19.6);
+  --destructive-surface: oklch(0.258 0.089 26 / 0.4);
+  --destructive-border: oklch(0.444 0.161 27);
+  --destructive-solid: oklch(0.505 0.19 27.5);
+
+  --success: oklch(0.845 0.13 165);
+  --success-surface: oklch(0.262 0.049 173 / 0.4);
+  --success-border: oklch(0.432 0.086 167);
+  --success-solid: oklch(0.508 0.105 166);
+
+  --warning: oklch(0.879 0.153 92);
+  --warning-surface: oklch(0.279 0.074 46 / 0.4);
+  --warning-border: oklch(0.473 0.125 46);
+  --warning-solid: oklch(0.555 0.146 49);
+
   --border: oklch(1 0 0 / 14%);
   --input: oklch(1 0 0 / 18%);
   --ring: oklch(0.65 0.17 255);
@@ -154,6 +235,16 @@
   --sidebar-accent-foreground: oklch(0.93 0.025 250);
   --sidebar-border: oklch(1 0 0 / 14%);
   --sidebar-ring: oklch(0.65 0.17 255);
+
+  /* —— 工作流节点类型强调色（深色下整体提亮一档） —— */
+  --node-input: oklch(0.82 0.14 163);
+  --node-llm: oklch(0.78 0.14 294);
+  --node-knowledge: oklch(0.8 0.12 233);
+  --node-tool: oklch(0.85 0.13 90);
+  --node-condition: oklch(0.78 0.14 16);
+  --node-agent: oklch(0.72 0.16 275);
+  --node-approval: oklch(0.8 0.13 56);
+  --node-output: oklch(0.72 0.03 257);
 }
 
 html,
@@ -245,13 +336,15 @@ body {
  * 重写结构收益不大、回归风险高，因此保留原有语义 class，
  * 但把外观**全部换成新设计系统的令牌**（企业深蓝主色、圆角卡片、细分隔线）。
  * 对话页与登录页则直接使用 Tailwind 工具类。
+ *
+ * 圆角与阴影只分三档，全站不得再出现第四档：
+ *   · 卡片 / 容器 → rounded-lg + shadow-sm
+ *   · 浮层（弹窗 / 抽屉 / 气泡 / 下拉）→ rounded-lg + shadow-lg
+ *   · 表单控件 → shadow-xs（极弱，用来和卡片分层）
+ * 唯一的例外是内嵌侧边栏容器（ui/sidebar.tsx 的 inset 变体），它是布局容器不是卡片。
  */
 @layer components {
   /* —— 页面骨架 —— */
-  .page {
-    @apply mx-auto w-full max-w-[90rem] px-4 py-5 sm:px-6 lg:px-8;
-  }
-
   .page-head {
     @apply mb-5 flex flex-wrap items-start justify-between gap-4;
   }
@@ -272,9 +365,12 @@ body {
     @apply mb-4;
   }
 
-  /* —— 按钮 —— */
+  /* —— 按钮 ——
+   * 焦点环与 shadcn Button（ui/button.tsx）保持一致：outline-none +
+   * focus-visible 3px 主色半透明环。此前 .btn 完全没有 focus-visible 样式，
+   * 键盘聚焦只剩浏览器默认轮廓，与同页 shadcn 按钮的焦点表现对不上。 */
   .btn {
-    @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap transition-colors disabled:pointer-events-none disabled:opacity-50;
+    @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50;
   }
 
   .btn-primary {
@@ -282,32 +378,19 @@ body {
   }
 
   .btn-ghost {
-    @apply hover:bg-accent hover:text-accent-foreground;
+    @apply hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50;
   }
 
   .btn-danger {
-    @apply bg-destructive text-white hover:bg-destructive/90;
+    @apply bg-destructive-solid text-white hover:bg-destructive-solid/90 dark:bg-destructive-solid/60 dark:hover:bg-destructive-solid/50;
   }
 
   .btn-success {
-    @apply bg-emerald-600 text-white hover:bg-emerald-700;
+    @apply bg-success-solid text-white hover:bg-success-solid/90 dark:bg-success-solid/60 dark:hover:bg-success-solid/50;
   }
 
   .btn-sm {
     @apply px-2.5 py-1 text-xs;
-  }
-
-  /* —— 分段切换 —— */
-  .seg {
-    @apply bg-muted inline-flex rounded-lg p-0.5;
-  }
-
-  .seg-item {
-    @apply text-muted-foreground hover:text-foreground cursor-pointer rounded-md px-3 py-1.5 text-xs font-medium transition-colors;
-  }
-
-  .seg-item-active {
-    @apply bg-background text-foreground shadow-sm;
   }
 
   /* —— 表格 —— */
@@ -377,7 +460,7 @@ body {
   }
 
   .stat-card {
-    @apply border-border bg-card flex flex-col gap-1 rounded-xl border p-4 shadow-sm;
+    @apply border-border bg-card flex flex-col gap-1 rounded-lg border p-4 shadow-sm;
   }
 
   .stat-label {
@@ -393,23 +476,7 @@ body {
     @apply bg-muted text-foreground rounded px-1.5 py-0.5 font-mono text-xs;
   }
 
-  .chip {
-    @apply border-border bg-muted text-muted-foreground inline-flex items-center rounded-full border px-2 py-0.5 text-xs;
-  }
-
-  .json-block {
-    @apply bg-muted/60 text-foreground overflow-x-auto rounded-lg border p-3 font-mono text-xs leading-relaxed;
-  }
-
-  .json-block-compact {
-    @apply max-h-32;
-  }
-
   /* —— 详情网格 —— */
-  .detail-grid {
-    @apply grid gap-x-6 gap-y-2 sm:grid-cols-2;
-  }
-
   .detail-label {
     @apply text-muted-foreground mb-0.5 block text-xs;
   }
@@ -459,7 +526,7 @@ body {
   }
 
   .model-card {
-    @apply border-border bg-card rounded-xl border shadow-sm;
+    @apply border-border bg-card rounded-lg border shadow-sm;
   }
 
   .model-card-open {
@@ -512,7 +579,7 @@ body {
   }
 
   .failover-index {
-    @apply bg-primary/10 text-primary flex size-5 items-center justify-center rounded-full text-[10px] font-semibold;
+    @apply bg-primary/10 text-primary flex size-5 items-center justify-center rounded-full text-xs font-semibold;
   }
 
   .failover-provider {

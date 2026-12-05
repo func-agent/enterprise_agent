@@ -6,7 +6,7 @@ import { RefreshCw } from 'lucide-react';
 import { errorMessage, fetchBudget } from '../api';
 import type { BudgetSummary } from '../types';
 import { formatNumber, formatTokens, formatUsd } from '../format';
-import { EmptyState, ErrorNotice, Loading, PageHead, Panel, UsageBar } from '../components/ui';
+import { EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel, UsageBar } from '../components/ui';
 
 export function BudgetPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const [data, setData] = useState<BudgetSummary | null>(null);
@@ -32,7 +32,7 @@ export function BudgetPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   }, [load]);
 
   return (
-    <div className="page">
+    <PageShell>
       <PageHead
         title="预算看板"
         subtitle={data ? `${data.month} 月度用量与租户预算水位` : '月度用量与租户预算水位'}
@@ -111,6 +111,6 @@ export function BudgetPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           </Panel>
         </>
       ) : null}
-    </div>
+    </PageShell>
   );
 }

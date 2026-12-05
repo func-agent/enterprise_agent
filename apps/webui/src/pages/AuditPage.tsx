@@ -15,7 +15,18 @@ import {
 } from '../api';
 import type { AuditEvent, TraceRecord } from '../types';
 import { formatDateTime, formatTokens, formatUsd, prettyJson, truncate } from '../format';
-import { Badge, EmptyState, ErrorNotice, Loading, PageHead, Panel } from '../components/ui';
+import {
+  Badge,
+  DetailGrid,
+  EmptyState,
+  ErrorNotice,
+  JsonBlock,
+  Loading,
+  PageHead,
+  PageShell,
+  Panel,
+  Segmented,
+} from '../components/ui';
 import { TraceChainDialog } from '../components/ApprovalCard';
 
 type KindFilter = 'all' | 'llm' | 'tool' | 'admin';
@@ -45,7 +56,7 @@ const STATUS_TONE: Record<string, 'success' | 'error' | 'warning'> = {
 const PAGE_SIZE = 100;
 
 const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-primary w-full rounded-md border px-3 py-2 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/20';
+  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors';
 
 /** 预算 scope → 中文（见 4.3 预算与配额三级体系） */
 const SCOPE_LABEL: Record<string, string> = {
@@ -264,28 +275,21 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
     to !== '';
 
   return (
-    <div className="page">
+    <PageShell>
       <PageHead
         title="审计与 Trace"
         subtitle="追溯模型、工具与管理操作。"
         description="筛选事件，展开查看审计详情与 Trace。"
         actions={
           <>
-            <div className="seg">
-              {KINDS.map((item) => (
-                <button
-                  key={item.key}
-                  type="button"
-                  className={`seg-item ${kind === item.key ? 'seg-item-active' : ''}`}
-                  onClick={() => {
-                    setKind(item.key);
-                    resetPage();
-                  }}
-                >
-                  {item.label}
-                </button>
-              ))}
-            </div>
+            <Segmented
+              items={KINDS}
+              value={kind}
+              onChange={(key) => {
+                setKind(key);
+                resetPage();
+              }}
+            />
             <button type="button" className="btn btn-ghost" onClick={() => void load()}>
               <RefreshCw className="size-4" />刷新
             </button>
@@ -299,7 +303,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
       {!loading && !error ? (
         <Panel title={`审计事件（第 ${pageIndex + 1} 页 · ${events.length} 条）`} className="mb">
           {/* 过滤条件全部下推服务端（与知识库页同款做法） */}
-          <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+          <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <select
               className={`${FIELD_CLASS} sm:w-32`}
               value={status}
@@ -444,7 +448,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                         {expanded ? (
                           <tr className="row-detail">
                             <td colSpan={8}>
-                              <div className="detail-grid">
+                              <DetailGrid>
                                 <div>
                                   <span className="detail-label">Trace</span>
                                   <button
@@ -478,9 +482,9 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                                     <span>{event.provider}</span>
                                   </div>
                                 ) : null}
-                              </div>
+                              </DetailGrid>
                               {explanation ? (
-                                <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                                <div className="mt-3 rounded-lg border border-warning-border bg-warning-surface p-3 text-xs text-warning">
                                   <p className="mb-1 font-medium">{explanation.title}</p>
                                   <ul className="list-disc ps-4">
                                     {explanation.lines.map((line) => (
@@ -489,7 +493,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                                   </ul>
                                 </div>
                               ) : null}
-                              <pre className="json-block">{prettyJson(event.detail ?? {})}</pre>
+                              <JsonBlock value={prettyJson(event.detail ?? {})} className="max-h-none" />
                             </td>
                           </tr>
                         ) : null}
@@ -561,13 +565,13 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                 {trace.input !== undefined ? (
                   <details className="trace-detail">
                     <summary>输入摘要</summary>
-                    <pre className="json-block">{truncate(prettyJson(trace.input), 1200)}</pre>
+                    <JsonBlock value={truncate(prettyJson(trace.input), 1200)} className="max-h-none" />
                   </details>
                 ) : null}
                 {trace.output !== undefined ? (
                   <details className="trace-detail">
                     <summary>输出摘要</summary>
-                    <pre className="json-block">{truncate(prettyJson(trace.output), 1200)}</pre>
+                    <JsonBlock value={truncate(prettyJson(trace.output), 1200)} className="max-h-none" />
                   </details>
                 ) : null}
               </article>
@@ -583,6 +587,6 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           if (!open) setTraceId(null);
         }}
       />
-    </div>
+    </PageShell>
   );
 }

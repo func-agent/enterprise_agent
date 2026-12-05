@@ -19,7 +19,7 @@ import { useToast } from './Toast';
 import { formatDateTime } from '../format';
 
 const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-primary w-full rounded-md border px-3 py-2 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/20 disabled:opacity-60';
+  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors disabled:opacity-60';
 const SOURCE_META: Record<ProviderCredential['source'], { label: string; tone: 'primary' | 'neutral' | 'warning' }> = {
   console: { label: '控制台', tone: 'primary' },
   env: { label: '环境变量', tone: 'neutral' },
@@ -283,7 +283,7 @@ export function ProviderManager({
                                       </div>
                                     </div>
                                   ) : null}
-                                  {result ? <div className={`mt-2 flex flex-wrap items-center gap-2 ${result.ok ? 'text-emerald-600 dark:text-emerald-400' : 'text-destructive'}`} role="status"><span>{result.message}</span><span>{result.latencyMs} ms</span></div> : null}
+                                  {result ? <div className={`mt-2 flex flex-wrap items-center gap-2 ${result.ok ? 'text-success' : 'text-destructive'}`} role="status"><span>{result.message}</span><span>{result.latencyMs} ms</span></div> : null}
                                 </div>
                               );
                             })}

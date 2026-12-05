@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ApiError, errorMessage, listModelConfigs, listProviderCredentials } from '../api';
 import type { Identity, ProviderCredential, ProviderOption } from '../types';
 import { ProviderManager } from '../components/ProviderManager';
+import { PageShell } from '../components/ui';
 import { canViewAdminPages } from '../permissions';
 
 export function ProvidersPage({
@@ -62,7 +63,7 @@ export function ProvidersPage({
   }, [loadProviders, loadCredentials]);
 
   return (
-    <div className="page">
+    <PageShell>
       <ProviderManager
         isAdmin={isAdmin}
         providers={providers}
@@ -77,6 +78,6 @@ export function ProvidersPage({
         onProvidersChanged={loadProviders}
         onCredentialsChanged={loadCredentials}
       />
-    </div>
+    </PageShell>
   );
 }

@@ -39,6 +39,7 @@ import {
   useSidebar,
 } from './ui/sidebar';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+import { EmptyState, Loading } from './ui';
 
 export const TABS = [
   { key: 'chat', label: '对话', icon: MessagesSquare },
@@ -103,7 +104,7 @@ export function AppSidebar({
           id: activeSessionId,
           tenantId: identity.tenant_id,
           userId: identity.user_id,
-          title: '新任务',
+          title: '新对话',
           createdAt: '',
           updatedAt: '',
         },
@@ -149,12 +150,12 @@ export function AppSidebar({
         {/* 开合入口已移到各页面标题左侧（见 components/ui.tsx 的 NavToggle），
             侧边栏头部只留品牌标识；折叠态下品牌图标保留在导轨顶部。 */}
         <div className="group-data-[collapsible=icon]:justify-center flex min-w-0 items-center gap-2.5">
-          <span className="bg-primary text-primary-foreground flex size-8 shrink-0 items-center justify-center rounded-xl shadow-sm">
+          <span className="bg-primary text-primary-foreground flex size-8 shrink-0 items-center justify-center rounded-lg shadow-sm">
             <Sparkles className="size-4" aria-hidden="true" />
           </span>
           <div className="min-w-0 group-data-[collapsible=icon]:sr-only">
             <p className="truncate text-sm font-semibold tracking-tight">企业级 AI Agent 平台</p>
-            <p className="text-muted-foreground mt-0.5 text-[11px]">智能工作台</p>
+            <p className="text-muted-foreground mt-0.5 text-xs">智能工作台</p>
           </div>
         </div>
       </SidebarHeader>
@@ -181,16 +182,16 @@ export function AppSidebar({
             onClick={onRefreshSessions}
             className="group-data-[collapsible=icon]:hidden"
           >
-            <RefreshCw className={sessionsLoading ? 'animate-spin' : undefined} aria-hidden="true" />
+            <RefreshCw className={cn('size-4', sessionsLoading && 'animate-spin')} aria-hidden="true" />
           </SidebarGroupAction>
           <SidebarGroupContent className="min-h-0 flex-1 overflow-y-auto group-data-[collapsible=icon]:hidden">
             {sessionsLoading && sessions.length === 0 ? (
-              <p className="text-muted-foreground px-2 py-2 text-xs">正在加载对话…</p>
+              <Loading text="正在加载对话…" compact />
             ) : (
               <SidebarMenu>
                 {recentSessions.map((session) => {
                   const isActive = active === 'chat' && activeSessionId === session.id;
-                  const title = session.title || '新任务';
+                  const title = session.title || '新对话';
                   const time = session.updatedAt ? formatDateTime(session.updatedAt) : '当前对话';
                   return (
                     <SidebarMenuItem key={session.id}>
@@ -206,7 +207,7 @@ export function AppSidebar({
                         title={`${title} · ${time}`}
                         className="h-8"
                       >
-                        <MessageSquareText className="text-muted-foreground" aria-hidden="true" />
+                        <MessageSquareText className="text-muted-foreground size-4" aria-hidden="true" />
                         <span>{title}</span>
                       </SidebarMenuButton>
                       {session.updatedAt ? (
@@ -218,7 +219,7 @@ export function AppSidebar({
                           disabled={deletingSessionId !== null}
                           onClick={() => onRemoveSession(session.id)}
                         >
-                          {deletingSessionId === session.id ? <RefreshCw className="animate-spin" aria-hidden="true" /> : <Trash2 aria-hidden="true" />}
+                          {deletingSessionId === session.id ? <RefreshCw className="size-4 animate-spin" aria-hidden="true" /> : <Trash2 className="size-4" aria-hidden="true" />}
                         </SidebarMenuAction>
                       ) : null}
                     </SidebarMenuItem>
@@ -233,7 +234,7 @@ export function AppSidebar({
             <PopoverTrigger asChild>
               <button
                 type="button"
-                className="hover:bg-sidebar-accent mt-1 hidden size-8 shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-2 group-data-[collapsible=icon]:flex"
+                className="hover:bg-sidebar-accent focus-visible:ring-ring/50 focus-visible:ring-[3px] mt-1 hidden size-8 shrink-0 items-center justify-center rounded-md outline-none group-data-[collapsible=icon]:flex"
                 title="最近对话"
                 aria-label="最近对话"
               >
@@ -250,17 +251,17 @@ export function AppSidebar({
                   aria-label="刷新最近对话"
                   onClick={onRefreshSessions}
                 >
-                  <RefreshCw className={sessionsLoading ? 'animate-spin' : undefined} size={12} aria-hidden="true" />
+                  <RefreshCw className={cn('size-3', sessionsLoading && 'animate-spin')} aria-hidden="true" />
                   刷新
                 </button>
               </div>
               <div className="max-h-80 overflow-y-auto">
                 {recentSessions.length === 0 ? (
-                  <p className="text-muted-foreground px-2 py-2 text-xs">还没有对话记录</p>
+                  <EmptyState text="还没有对话记录" compact />
                 ) : (
                   recentSessions.map((session) => {
                     const isActive = active === 'chat' && activeSessionId === session.id;
-                    const title = session.title || '新任务';
+                    const title = session.title || '新对话';
                     const time = session.updatedAt ? formatDateTime(session.updatedAt) : '当前对话';
                     return (
                       <button
@@ -280,7 +281,7 @@ export function AppSidebar({
                       >
                         <MessageSquareText className="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
                         <span className="min-w-0 flex-1 truncate">{title}</span>
-                        <span className="text-muted-foreground shrink-0 text-[11px]">{time}</span>
+                        <span className="text-muted-foreground shrink-0 text-xs">{time}</span>
                       </button>
                     );
                   })
@@ -312,7 +313,7 @@ export function AppSidebar({
               12~44，圆心正好等于图标列圆心 28。折叠态用 justify-center 让圆心落在
               侧边栏中线（27.5），并把头像缩到 24px，避免比 16px 图标大一圈。 */}
           <summary
-            className="hover:bg-sidebar-accent group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 flex h-10 cursor-pointer list-none items-center gap-2 rounded-lg px-1 outline-none transition-colors focus-visible:ring-2 [&::-webkit-details-marker]:hidden"
+            className="hover:bg-sidebar-accent focus-visible:ring-ring/50 focus-visible:ring-[3px] group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 flex h-10 cursor-pointer list-none items-center gap-2 rounded-lg px-1 outline-none transition-colors [&::-webkit-details-marker]:hidden"
             aria-label="查看当前登录身份"
             title={username}
           >
@@ -321,11 +322,11 @@ export function AppSidebar({
             </span>
             <span className="min-w-0 flex-1 group-data-[collapsible=icon]:sr-only">
               <span className="block truncate text-xs font-medium">{username}</span>
-              <span className="text-muted-foreground mt-0.5 block truncate text-[11px]">{roleLabel(identity.role)}</span>
+              <span className="text-muted-foreground mt-0.5 block truncate text-xs">{roleLabel(identity.role)}</span>
             </span>
             <ChevronUp className="text-muted-foreground size-3.5 group-data-[collapsible=icon]:hidden" aria-hidden="true" />
           </summary>
-          <div className="border-border bg-popover text-popover-foreground absolute bottom-13 start-0 z-50 w-64 rounded-xl border p-3 shadow-lg">
+          <div className="border-border bg-popover text-popover-foreground absolute bottom-13 start-0 z-50 w-64 rounded-lg border p-3 shadow-lg">
             <p className="text-sm font-medium">{username}</p>
             <p className="text-muted-foreground mt-0.5 text-xs">当前登录身份</p>
             <dl className="border-border mt-3 grid grid-cols-[3.5rem_minmax(0,1fr)] gap-y-2 border-t pt-3 text-xs">

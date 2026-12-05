@@ -336,7 +336,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
         actions={
           <>
             <button type="button" className="btn btn-ghost" onClick={() => void load()} disabled={loading}>
-              <RefreshCw className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
+              <RefreshCw className={loading ? 'size-4 animate-spin' : 'size-4'} aria-hidden="true" />
               刷新
             </button>
             <button
@@ -344,11 +344,11 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
               className="btn btn-ghost"
               onClick={() => navigateWorkflow({ kind: 'templates' })}
             >
-              <LayoutTemplate aria-hidden="true" />
+              <LayoutTemplate className="size-4" aria-hidden="true" />
               模板市场
             </button>
             <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
-              <Plus aria-hidden="true" />
+              <Plus className="size-4" aria-hidden="true" />
               新建工作流
             </button>
           </>
@@ -404,7 +404,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
           <Panel
             title="待我审核"
             extra={
-              <span className="text-muted-foreground text-[11px]">
+              <span className="text-muted-foreground text-xs">
                 审核是管理员专属动作，且不能审核自己创建或修改的版本。
               </span>
             }
@@ -421,7 +421,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
                       key={`${item.workflowId}:${item.version}`}
                       className="flex items-start gap-3 py-3 first:pt-0 last:pb-0"
                     >
-                      <span className="bg-amber-100 text-amber-700 mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg">
+                      <span className="bg-warning-surface text-warning mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg">
                         <Inbox className="size-4" aria-hidden="true" />
                       </span>
                       <div className="min-w-0 flex-1">
@@ -430,13 +430,13 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
                           <Badge tone="warning">草稿 v{item.version}</Badge>
                           {!item.canDecide ? <Badge tone="neutral">待他人审核</Badge> : null}
                         </div>
-                        <p className="text-muted-foreground mt-0.5 text-[11px]">
+                        <p className="text-muted-foreground mt-0.5 text-xs">
                           版本作者 {userNames.get(item.createdBy) ?? item.createdBy}
                           {' · '}
                           {formatDateTime(item.submittedAt)}
                         </p>
                         {!item.canDecide ? (
-                          <p className="text-amber-600 mt-1 text-[11px]">
+                          <p className="text-warning mt-1 text-xs">
                             这是你提交或改动过的版本，服务端禁止自审，需要另一位管理员处理。
                           </p>
                         ) : null}
@@ -455,7 +455,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
                 </ul>
                 {/* 游标翻页：没有总条数，只能报「已加载 N 条」，不谎报总数。 */}
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-muted-foreground text-[11px]">
+                  <span className="text-muted-foreground text-xs">
                     已加载 {queue.length} 条
                     {queueMoreError ? ` · ${queueMoreError}` : ''}
                   </span>
@@ -530,7 +530,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
                     {workflow.description ? (
                       <p className="text-muted-foreground mt-1 line-clamp-2 text-xs">{workflow.description}</p>
                     ) : null}
-                    <p className="text-muted-foreground mt-1 text-[11px]">
+                    <p className="text-muted-foreground mt-1 text-xs">
                       更新于 {formatDateTime(workflow.updatedAt)}
                     </p>
                   </div>
@@ -550,7 +550,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
                         aria-label={`删除工作流：${workflow.name}`}
                         onClick={() => void remove(workflow)}
                       >
-                        <Trash2 aria-hidden="true" />
+                        <Trash2 className="size-4" aria-hidden="true" />
                       </button>
                     ) : null}
                   </div>
@@ -623,7 +623,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
                   {runAvailability === 'unavailable' || unavailableWorkflowIds.has(run.workflowId) ? (
                     <Badge>原工作流不可用</Badge>
                   ) : null}
-                  <span className="text-muted-foreground w-full text-[11px] sm:ml-auto sm:w-auto sm:shrink-0">
+                  <span className="text-muted-foreground w-full text-xs sm:ml-auto sm:w-auto sm:shrink-0">
                     {run.mode === 'debug' ? '调试' : '正式'} · {formatDateTime(run.createdAt)}
                   </span>
                 </li>
@@ -756,7 +756,7 @@ function CreateWorkflowDialog({
               <option value="department">本部门</option>
               <option value="tenant">全租户</option>
             </select>
-            <span className="text-muted-foreground text-[11px]">
+            <span className="text-muted-foreground text-xs">
               部门可见需要绑定部门；多部门身份需在下方显式选择所属部门。
             </span>
           </label>
@@ -772,7 +772,7 @@ function CreateWorkflowDialog({
             <datalist id="workflow-create-departments">
               {departmentOptions.map((item) => <option key={item} value={item} />)}
             </datalist>
-            <span className="text-muted-foreground text-[11px]">
+            <span className="text-muted-foreground text-xs">
               默认留空表示不指定。多部门身份选择「本部门」时必须显式填写，否则服务端会拒绝创建。
             </span>
           </label>

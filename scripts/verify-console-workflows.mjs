@@ -696,7 +696,9 @@ async function main() {
     await reviewerPage.goto(`${CONSOLE_URL}/#/workflows/${reviewWfId}`, { waitUntil: 'domcontentloaded' });
     await reviewerPage.waitForSelector('.react-flow', { timeout: 25000 });
     await reviewerPage.waitForTimeout(800);
-    check('审核人看到审核面板', (await reviewerPage.locator('h4:has-text("审核")').count()) > 0);
+    // 按 heading 角色断言，不写死层级：审核面板的标题从 h4 纠正为 h2
+    // （页头 h1 直接跳 h4 属于标题层级跳级），测试不应耦合具体级别。
+    check('审核人看到审核面板', (await reviewerPage.getByRole('heading', { name: '审核', exact: true }).count()) > 0);
     check('审核人看到批准 / 驳回按钮',
       (await reviewerPage.getByRole('button', { name: '批准并发布' }).count()) > 0);
     check('审核中的草稿不可保存',
@@ -811,7 +813,7 @@ async function main() {
     await inboxPage.waitForSelector('.react-flow', { timeout: 25000 });
     await inboxPage.waitForTimeout(800);
     check('从收件箱进入编辑器并看到审核面板',
-      (await inboxPage.locator('h4:has-text("审核")').count()) > 0);
+      (await inboxPage.getByRole('heading', { name: '审核', exact: true }).count()) > 0);
     await inboxPage.getByRole('button', { name: '批准并发布' }).click();
     await inboxPage.waitForSelector('text=审核通过', { timeout: 15000 });
     check('收件箱条目可完成审核', true);

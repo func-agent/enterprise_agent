@@ -5,7 +5,7 @@ import { roleLabel, sensitivityLabel } from '../format';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog';
 
 const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-primary w-full rounded-md border px-3 py-2 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-60';
+  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60';
 
 export function UserEditor({
   initial,
@@ -112,7 +112,7 @@ export function UserEditor({
             <input className={`${FIELD_CLASS} font-mono`} value={draft.deptId} disabled={saving} onChange={(event) => update({ deptId: event.target.value })} placeholder="dept-general" aria-label="部门 ID" required />
           </label>
           {self ? <p className="text-muted-foreground text-xs sm:col-span-2">当前登录账号不能修改自己的角色或租户。</p> : null}
-          {draft.sensitivity === 'confidential' ? <p className="text-xs text-amber-600 dark:text-amber-400 sm:col-span-2">机密身份禁止通过商业模型出网，请确认该用户的使用场景。</p> : null}
+          {draft.sensitivity === 'confidential' ? <p className="text-xs text-warning sm:col-span-2">机密身份禁止通过商业模型出网，请确认该用户的使用场景。</p> : null}
           {error ? <div className="inline-error mb-0 sm:col-span-2" role="alert">{error}</div> : null}
         </form>
         <DialogFooter>

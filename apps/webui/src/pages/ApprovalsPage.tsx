@@ -6,7 +6,7 @@ import { RefreshCw } from 'lucide-react';
 import { ApiError, decideApproval, errorMessage, listApprovals } from '../api';
 import type { Approval, Identity } from '../types';
 import { ApprovalCard } from '../components/ApprovalCard';
-import { EmptyState, ForbiddenNotice, Loading, PageHead, Pagination, Segmented } from '../components/ui';
+import { EmptyState, ForbiddenNotice, Loading, PageHead, PageShell, Pagination, Segmented } from '../components/ui';
 import { useToast } from '../components/Toast';
 
 type StatusFilter = 'pending' | 'approved' | 'executed' | 'rejected' | 'cancelled' | 'all';
@@ -82,7 +82,7 @@ export function ApprovalsPage({
   };
 
   return (
-    <div className="page">
+    <PageShell>
       <PageHead
         title="审批中心"
         subtitle="处理敏感工具的人工确认工单。"
@@ -137,6 +137,6 @@ export function ApprovalsPage({
           />
         </>
       ) : null}
-    </div>
+    </PageShell>
   );
 }

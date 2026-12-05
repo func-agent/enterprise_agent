@@ -19,13 +19,18 @@ import { SidebarTrigger } from './ui/sidebar';
  *
  * neutral 之所以不是灰：令牌里的 --secondary / --secondary-foreground 已调成蓝调，
  * 因此它显示为浅蓝底 + 深蓝字，与整套蓝调一致。
+ *
+ * 状态位只用三个角色令牌（主文字色 / 块底色 / 描边色），
+ * 浅色与暗色的切换全部发生在 styles.css 的令牌里 ——
+ * 此前这里是「浅底硬编码 + 几处不完整的 dark: 补丁」，
+ * 结果同一语义在暗色下有两种表现（画布徽标浅底 vs Badge 半透明深底）。
  */
 const BADGE_TONE: Record<string, string> = {
   neutral: 'border-border bg-secondary text-secondary-foreground',
   primary: 'border-transparent bg-primary text-primary-foreground',
-  success: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300',
-  warning: 'border-amber-200 bg-amber-50 text-amber-700 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300',
-  error: 'border-red-200 bg-red-50 text-red-700 dark:border-red-800 dark:bg-red-950/40 dark:text-red-300',
+  success: 'border-success-border bg-success-surface text-success',
+  warning: 'border-warning-border bg-warning-surface text-warning',
+  error: 'border-destructive-border bg-destructive-surface text-destructive',
 };
 
 /** 状态徽标 */
@@ -66,10 +71,20 @@ export function StatusBadge({
   );
 }
 
-/** 加载态 */
-export function Loading({ text = '加载中…' }: { text?: string }) {
+/**
+ * 加载态
+ *
+ * compact 用于侧边栏、弹层这类窄容器 —— 那里放不下 py-10 的块级留白，
+ * 但转圈的指示器与文案仍然要和页面的加载态完全一致。
+ */
+export function Loading({ text = '加载中…', compact = false }: { text?: string; compact?: boolean }) {
   return (
-    <div className="text-muted-foreground flex items-center justify-center gap-2 py-10 text-sm">
+    <div
+      className={cn(
+        'text-muted-foreground flex items-center justify-center gap-2 text-sm',
+        compact ? 'px-2 py-2 text-xs' : 'py-10',
+      )}
+    >
       <span
         className="border-primary/25 border-t-primary size-4 animate-spin rounded-full border-2"
         aria-hidden="true"
@@ -79,11 +94,29 @@ export function Loading({ text = '加载中…' }: { text?: string }) {
   );
 }
 
-/** 空状态 */
-export function EmptyState({ text, hint }: { text: string; hint?: string }) {
+/**
+ * 空状态
+ *
+ * compact 用于表单里的空列表、窄侧边栏里的空记录 —— 同一套虚线框语言，
+ * 只是留白小一号。
+ */
+export function EmptyState({
+  text,
+  hint,
+  compact = false,
+}: {
+  text: string;
+  hint?: string;
+  compact?: boolean;
+}) {
   return (
-    <div className="border-border/70 bg-muted/30 flex flex-col items-center gap-1 rounded-xl border border-dashed px-6 py-12 text-center">
-      <p className="text-sm font-medium">{text}</p>
+    <div
+      className={cn(
+        'border-border/70 bg-muted/30 flex flex-col items-center gap-1 rounded-lg border border-dashed text-center',
+        compact ? 'px-3 py-4' : 'px-6 py-12',
+      )}
+    >
+      <p className={cn('font-medium', compact ? 'text-xs' : 'text-sm')}>{text}</p>
       {hint ? <p className="text-muted-foreground max-w-md text-xs">{hint}</p> : null}
     </div>
   );
@@ -127,7 +160,7 @@ export function ForbiddenNotice({ message = '需要管理员权限' }: { message
   return (
     <div
       role="alert"
-      className="border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300 flex flex-col gap-0.5 rounded-lg border px-4 py-3 text-sm"
+      className="border-warning-border bg-warning-surface text-warning flex flex-col gap-0.5 rounded-lg border px-4 py-3 text-sm"
     >
       <strong className="font-medium">权限不足</strong>
       <span>{message}。请使用 admin 或 platform-admin 角色登录后查看。</span>
@@ -148,10 +181,10 @@ export function Panel({
   className?: string;
 }) {
   return (
-    <section className={cn('border-border bg-card rounded-xl border shadow-sm', className)}>
+    <section className={cn('border-border bg-card rounded-lg border shadow-sm', className)}>
       {title || extra ? (
         <header className="border-border flex items-center justify-between gap-3 border-b px-4 py-3">
-          <h3 className="text-sm font-semibold">{title}</h3>
+          <h2 className="text-sm font-semibold">{title}</h2>
           {extra ? <div className="flex items-center gap-2">{extra}</div> : null}
         </header>
       ) : null}
@@ -165,9 +198,9 @@ export function UsageBar({ ratio }: { ratio: number }) {
   const safe = Number.isFinite(ratio) ? Math.max(0, Math.min(ratio, 1)) : 0;
   const tone =
     ratio >= 1
-      ? 'bg-red-500'
+      ? 'bg-destructive'
       : ratio >= 0.8
-        ? 'bg-amber-500'
+        ? 'bg-warning'
         : 'bg-primary';
   return (
     <div className="flex items-center gap-2">
@@ -178,9 +211,9 @@ export function UsageBar({ ratio }: { ratio: number }) {
         className={cn(
           'w-14 text-end text-xs tabular-nums',
           ratio >= 1
-            ? 'text-red-600 dark:text-red-400'
+            ? 'text-destructive'
             : ratio >= 0.8
-              ? 'text-amber-600 dark:text-amber-400'
+              ? 'text-warning'
               : 'text-muted-foreground',
         )}
       >
@@ -205,7 +238,7 @@ function PageSizeSelect({
     <label className="text-muted-foreground flex items-center gap-1.5 whitespace-nowrap">
       <span>每页</span>
       <select
-        className="border-border bg-background text-foreground h-7 rounded-md border px-1.5 text-xs outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+        className="border-border bg-background text-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-7 rounded-md border px-1.5 text-xs outline-none"
         value={pageSize}
         disabled={disabled}
         onChange={(event) => onChange(Number(event.target.value))}
@@ -429,13 +462,27 @@ export function DetailItem({
   );
 }
 
-/** JSON 代码块 */
-export function JsonBlock({ value, compact = false }: { value: string; compact?: boolean }) {
+/**
+ * JSON 代码块。
+ *
+ * className 用于按需覆盖默认高度限制（如 `max-h-none` 保留「完整展开、不截断」
+ * 的旧行为）；其余情况不要传，交给默认的 max-h-72 / max-h-32。
+ */
+export function JsonBlock({
+  value,
+  compact = false,
+  className,
+}: {
+  value: string;
+  compact?: boolean;
+  className?: string;
+}) {
   return (
     <pre
       className={cn(
         'bg-muted/60 text-foreground overflow-x-auto rounded-lg border p-3 font-mono text-xs leading-relaxed',
         compact ? 'max-h-32' : 'max-h-72',
+        className,
       )}
     >
       {value}

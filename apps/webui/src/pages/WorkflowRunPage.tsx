@@ -10,7 +10,7 @@ import { ArrowLeft, Ban, Check, PlayCircle, RefreshCw } from 'lucide-react';
 import { ApiError, decideApproval, errorMessage } from '../api';
 import type { Identity } from '../types';
 import { canApproveRequests } from '../permissions';
-import { Badge, DetailGrid, DetailItem, ErrorNotice, JsonBlock, Loading, NavToggle, Panel } from '../components/ui';
+import { Badge, DetailGrid, DetailItem, EmptyState, ErrorNotice, JsonBlock, Loading, NavToggle, Panel } from '../components/ui';
 import { TraceChainDialog } from '../components/ApprovalCard';
 import { formatDateTime, prettyJson } from '../format';
 import { useToast } from '../components/Toast';
@@ -468,13 +468,15 @@ export function WorkflowRunPage({
     <div className="flex h-full min-h-0 flex-col">
       <header className="border-border flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
         <NavToggle />
+        {/* 同上：顶栏没有标题元素，补一个仅读屏可见的 h1 作为页面级标题。 */}
+        <h1 className="sr-only">工作流运行详情</h1>
         <button
           type="button"
           className="btn btn-ghost btn-sm"
           title="返回工作流列表"
           onClick={() => navigateWorkflow({ kind: 'list' })}
         >
-          <ArrowLeft aria-hidden="true" />
+          <ArrowLeft className="size-3.5" aria-hidden="true" />
           列表
         </button>
         {workflowAccess === 'unavailable' ? (
@@ -496,11 +498,11 @@ export function WorkflowRunPage({
         <span className="font-mono text-xs">运行 {run.id}</span>
         <Badge tone={RUN_TONE[run.status] ?? 'neutral'}>{RUN_LABEL[run.status] ?? run.status}</Badge>
         <Badge>{run.mode === 'debug' ? '调试运行' : '正式运行'}</Badge>
-        <span className="text-muted-foreground text-[11px]">版本 v{run.workflowVersion}</span>
+        <span className="text-muted-foreground text-xs">版本 v{run.workflowVersion}</span>
 
         <div className="ml-auto flex items-center gap-2">
           <button type="button" className="btn btn-ghost btn-sm" onClick={() => void refresh()}>
-            <RefreshCw aria-hidden="true" />
+            <RefreshCw className="size-3.5" aria-hidden="true" />
             刷新
           </button>
           {/*
@@ -511,11 +513,11 @@ export function WorkflowRunPage({
           {run.status === 'waiting_approval' ? (
             isInitiator ? (
               <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => void doResume()}>
-                <PlayCircle aria-hidden="true" />
+                <PlayCircle className="size-3.5" aria-hidden="true" />
                 恢复
               </button>
             ) : (
-              <span className="text-muted-foreground text-[11px]">等待运行发起人恢复</span>
+              <span className="text-muted-foreground text-xs">等待运行发起人恢复</span>
             )
           ) : null}
           {run.status === 'interrupted' ? (
@@ -527,13 +529,13 @@ export function WorkflowRunPage({
             isInitiator ? (
               succeededWriteCount > 0 ? (
                 // 有已落地的写 → 明确告诉用户不能重放，而不是给一个点了必然 409 的按钮。
-                <span className="text-amber-600 text-[11px]">
+                <span className="text-warning text-xs">
                   该运行有 {succeededWriteCount} 个已完成的写操作，重放会再次执行它们；请另建流程重新发起。
                 </span>
               ) : (
                 <div className="flex items-center gap-2">
                   {hasUncertainSideEffect ? (
-                    <label className="text-muted-foreground flex items-center gap-1 text-[11px]">
+                    <label className="text-muted-foreground flex items-center gap-1 text-xs">
                       <input
                         type="checkbox"
                         checked={confirmExternalState}
@@ -548,18 +550,18 @@ export function WorkflowRunPage({
                     disabled={busy !== null || (hasUncertainSideEffect && !confirmExternalState)}
                     onClick={() => void doRecover()}
                   >
-                    <PlayCircle aria-hidden="true" />
+                    <PlayCircle className="size-3.5" aria-hidden="true" />
                     重新执行
                   </button>
                 </div>
               )
             ) : (
-              <span className="text-muted-foreground text-[11px]">运行已中断，等待运行发起人重新执行</span>
+              <span className="text-muted-foreground text-xs">运行已中断，等待运行发起人重新执行</span>
             )
           ) : null}
           {!TERMINAL.has(run.status) ? (
             <button type="button" className="btn btn-danger btn-sm" disabled={busy !== null} onClick={() => void doCancel()}>
-              <Ban aria-hidden="true" />
+              <Ban className="size-3.5" aria-hidden="true" />
               取消运行
             </button>
           ) : null}
@@ -572,7 +574,7 @@ export function WorkflowRunPage({
         </div>
       ) : null}
       {streamNotice ? (
-        <p className="text-amber-600 px-3 pt-2 text-xs">{streamNotice}</p>
+        <p className="text-warning px-3 pt-2 text-xs">{streamNotice}</p>
       ) : null}
 
       <div className="flex min-h-0 flex-1 flex-col overflow-y-auto md:flex-row md:overflow-hidden">
@@ -626,7 +628,7 @@ export function WorkflowRunPage({
                   <p className="text-muted-foreground mb-1 text-xs">未解析的引用</p>
                   <ul className="flex flex-wrap gap-1">
                     {run.missingRefs.map((ref) => (
-                      <li key={ref} className="border-amber-200 bg-amber-50 text-amber-700 rounded border px-1.5 py-0.5 font-mono text-[10px]">
+                      <li key={ref} className="border-warning-border bg-warning-surface text-warning rounded border px-1.5 py-0.5 font-mono text-xs">
                         {ref}
                       </li>
                     ))}
@@ -639,14 +641,14 @@ export function WorkflowRunPage({
               <Panel title="等待人工审批">
                 <ul className="flex flex-col gap-2">
                   {pendingApprovals.map((step) => (
-                    <li key={step.id} className="border-amber-200 bg-amber-50/60 rounded-lg border p-2.5">
+                    <li key={step.id} className="border-warning-border bg-warning-surface rounded-lg border p-2.5">
                       <p className="text-xs font-medium">
                         {nodeNames.get(step.nodeId) ?? step.nodeId}{' '}
                         {decisions[step.approvalId!]
                           ? `审批结论：${decisions[step.approvalId!].status === 'approved' ? '已批准' : '已驳回'}`
                           : '等待批准'}
                       </p>
-                      <p className="text-muted-foreground mt-0.5 font-mono text-[10px]">审批单 {step.approvalId}</p>
+                      <p className="text-muted-foreground mt-0.5 font-mono text-xs">审批单 {step.approvalId}</p>
                       {decisions[step.approvalId!] ? (
                         /*
                          * 已经有结论时，文案要按身份分：
@@ -655,7 +657,7 @@ export function WorkflowRunPage({
                          * 统一写「已处理，请勿重复审批」会把发起人最需要的
                          * 「下一步该我做什么」这句话吞掉。
                          */
-                        <p className="text-muted-foreground mt-1.5 text-[11px]">
+                        <p className="text-muted-foreground mt-1.5 text-xs">
                           {isInitiator
                             ? (decisions[step.approvalId!].status === 'approved'
                               ? '审批已通过，请恢复运行继续执行。'
@@ -670,7 +672,7 @@ export function WorkflowRunPage({
                             disabled={busy !== null}
                             onClick={() => void decide(step.approvalId!, 'approved')}
                           >
-                            <Check aria-hidden="true" />
+                            <Check className="size-3.5" aria-hidden="true" />
                             批准
                           </button>
                           <button
@@ -683,13 +685,13 @@ export function WorkflowRunPage({
                           </button>
                         </div>
                       ) : (
-                        <p className="text-muted-foreground mt-1.5 text-[11px]">
+                        <p className="text-muted-foreground mt-1.5 text-xs">
                           {isInitiator
                             ? '发起人不能审批自己发起的申请，需要另一位管理员处理。'
                             : '需要管理员在「审批中心」处理。'}
                         </p>
                       )}
-                      <p className="text-muted-foreground mt-1.5 text-[11px]">
+                      <p className="text-muted-foreground mt-1.5 text-xs">
                         审批通过后不会自动继续：运行由发起人恢复，管理员无权代为恢复。
                       </p>
                     </li>
@@ -700,7 +702,7 @@ export function WorkflowRunPage({
 
             <Panel title={`步骤时间线（${steps.length}）`}>
               {steps.length === 0 ? (
-                <p className="text-muted-foreground text-xs">还没有步骤记录。</p>
+                <EmptyState text="还没有步骤记录。" />
               ) : (
                 <ul className="flex flex-col gap-2">
                   {timelineSteps.map((step) => (
@@ -710,19 +712,19 @@ export function WorkflowRunPage({
                             {STEP_LABEL[step.status] ?? step.status}
                           </Badge>
                           <span className="text-xs font-medium">{nodeNames.get(step.nodeId) ?? step.nodeId}</span>
-                          {step.attempt > 1 ? <span className="text-muted-foreground text-[10px]">第 {step.attempt} 次</span> : null}
+                          {step.attempt > 1 ? <span className="text-muted-foreground text-xs">第 {step.attempt} 次</span> : null}
                           {step.sideEffectUnknown ? (
                             <Badge tone="warning">结果不明</Badge>
                           ) : null}
                         </div>
                         {step.errorMessage ? (
-                          <p className="text-destructive mt-1.5 whitespace-pre-line text-[11px]">
+                          <p className="text-destructive mt-1.5 whitespace-pre-line text-xs">
                             {step.errorCode ? `[${step.errorCode}] ` : ''}
                             {step.errorMessage}
                           </p>
                         ) : null}
                         {step.missingRefs && step.missingRefs.length > 0 ? (
-                          <p className="text-muted-foreground mt-1 font-mono text-[10px]">
+                          <p className="text-muted-foreground mt-1 font-mono text-xs">
                             未解析引用：{step.missingRefs.join('、')}
                           </p>
                         ) : null}
@@ -735,7 +737,7 @@ export function WorkflowRunPage({
                             {expanded === step.id ? '收起' : '查看输入输出'}
                           </button>
                           {step.startedAt && step.endedAt ? (
-                            <span className="text-muted-foreground text-[10px]">
+                            <span className="text-muted-foreground text-xs">
                               {new Date(step.endedAt).getTime() - new Date(step.startedAt).getTime()} ms
                             </span>
                           ) : null}
@@ -743,11 +745,11 @@ export function WorkflowRunPage({
                         {expanded === step.id ? (
                           <div className="mt-2 flex flex-col gap-2">
                             <div>
-                              <p className="text-muted-foreground mb-1 text-[10px]">输入</p>
+                              <p className="text-muted-foreground mb-1 text-xs">输入</p>
                               <JsonBlock value={prettyJson(step.input ?? null)} compact />
                             </div>
                             <div>
-                              <p className="text-muted-foreground mb-1 text-[10px]">输出</p>
+                              <p className="text-muted-foreground mb-1 text-xs">输出</p>
                               <JsonBlock value={prettyJson(step.output ?? null)} compact />
                             </div>
                           </div>

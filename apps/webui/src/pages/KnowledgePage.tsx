@@ -55,7 +55,7 @@ const SENSITIVITY_LABEL: Record<string, string> = {
 };
 
 const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-primary w-full rounded-md border px-3 py-2 text-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-primary/20';
+  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors';
 
 function sensitivityTone(level: string): 'neutral' | 'primary' | 'warning' {
   if (level === 'confidential') return 'warning';
@@ -100,7 +100,7 @@ function DocumentDetail({
               <Badge tone={sensitivityTone(detail.sensitivity)}>{SENSITIVITY_LABEL[detail.sensitivity] ?? detail.sensitivity}</Badge>
               <span className="text-muted-foreground text-xs">{detail.deptId}</span>
             </div>
-            <h4 className="mt-2 text-base leading-snug font-semibold">{detail.title}</h4>
+            <h2 className="mt-2 text-base leading-snug font-semibold">{detail.title}</h2>
           </div>
 
           <dl className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-2 xl:grid-cols-3">
@@ -120,7 +120,7 @@ function DocumentDetail({
 
           <div>
             <div className="mb-2 flex items-center justify-between gap-3">
-              <h5 className="text-xs font-medium">正文</h5>
+              <h3 className="text-xs font-medium">正文</h3>
               <span className="text-muted-foreground text-xs">{detail.contentLength} 字</span>
             </div>
             <div className="border-border bg-muted/30 max-h-96 overflow-y-auto rounded-lg border p-3">
@@ -357,7 +357,7 @@ export function KnowledgePage({
       />
 
       {!canWrite ? (
-        <div className="mb-5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-2.5 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+        <div className="mb-5 rounded-lg border border-warning-border bg-warning-surface px-4 py-2.5 text-sm text-warning">
           当前角色为只读。写入与删除仅限管理员，且需经审批后生效。
         </div>
       ) : null}
@@ -366,7 +366,7 @@ export function KnowledgePage({
         {overview.map((item) => {
           const Icon = item.icon;
           return (
-            <div key={item.label} className="border-border bg-card flex items-center gap-3 rounded-xl border p-4 shadow-sm">
+            <div key={item.label} className="border-border bg-card flex items-center gap-3 rounded-lg border p-4 shadow-sm">
               <span className="bg-primary/10 text-primary flex size-10 shrink-0 items-center justify-center rounded-lg">
                 <Icon className="size-5" aria-hidden="true" />
               </span>
@@ -384,7 +384,7 @@ export function KnowledgePage({
 
       <Panel title="检索验证" className="mb-5">
         <p className="text-muted-foreground mb-3 text-sm">输入问题，快速验证文档能否被 Agent 检索到。</p>
-        <div className="flex flex-col gap-2 sm:flex-row">
+        <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <div className="relative min-w-0 flex-1">
             <Search className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
             <input
@@ -414,7 +414,7 @@ export function KnowledgePage({
         {searchResult ? (
           <div className="border-border mt-4 border-t pt-4" aria-live="polite">
             <div className="mb-3 flex items-center justify-between gap-3">
-              <h4 className="text-sm font-medium">检索结果</h4>
+              <h2 className="text-sm font-medium">检索结果</h2>
               <span className="text-muted-foreground text-xs">命中 {searchResult.count} 条</span>
             </div>
             {searchResult.hits.length === 0 ? (
@@ -458,7 +458,7 @@ export function KnowledgePage({
           }
           extra={<span className="text-muted-foreground text-xs whitespace-nowrap">共 {pagination.total} 篇</span>}
         >
-          <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap">
+          <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <div className="relative min-w-0 flex-1 sm:min-w-52">
               <Search className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
               <input

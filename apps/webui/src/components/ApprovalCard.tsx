@@ -74,7 +74,7 @@ export function TraceChainDialog({
         {!loading && !error && chain ? (
           <div className="flex max-h-[60vh] flex-col gap-4 overflow-y-auto">
             <section>
-              <h4 className="mb-2 text-sm font-semibold">审计事件（{chain.events.length}）</h4>
+              <h3 className="mb-2 text-sm font-semibold">审计事件（{chain.events.length}）</h3>
               {chain.events.length === 0 ? (
                 <EmptyState text="该 Trace 没有审计事件" />
               ) : (
@@ -100,7 +100,7 @@ export function TraceChainDialog({
             </section>
 
             <section>
-              <h4 className="mb-2 text-sm font-semibold">Trace 摘要（{chain.traces.length}）</h4>
+              <h3 className="mb-2 text-sm font-semibold">Trace 摘要（{chain.traces.length}）</h3>
               {chain.traces.length === 0 ? (
                 <EmptyState text="该 Trace 没有 Trace 摘要" />
               ) : (
@@ -116,13 +116,13 @@ export function TraceChainDialog({
                       {trace.input !== undefined ? (
                         <details className="mt-1">
                           <summary className="text-muted-foreground cursor-pointer">输入摘要</summary>
-                          <pre className="json-block mt-1">{prettyJson(trace.input)}</pre>
+                          <JsonBlock value={prettyJson(trace.input)} className="mt-1 max-h-none" />
                         </details>
                       ) : null}
                       {trace.output !== undefined ? (
                         <details className="mt-1">
                           <summary className="text-muted-foreground cursor-pointer">输出摘要</summary>
-                          <pre className="json-block mt-1">{prettyJson(trace.output)}</pre>
+                          <JsonBlock value={prettyJson(trace.output)} className="mt-1 max-h-none" />
                         </details>
                       ) : null}
                     </li>
@@ -155,8 +155,8 @@ export function ApprovalCard({
   return (
     <article
       className={cn(
-        'rounded-xl border bg-card p-4 shadow-sm',
-        pending ? 'border-amber-300 ring-1 ring-amber-100 dark:border-amber-700 dark:ring-amber-900' : 'border-border',
+        'rounded-lg border bg-card p-4 shadow-sm',
+        pending ? 'border-warning-border ring-1 ring-warning-surface' : 'border-border',
       )}
     >
       <header className="mb-2 flex items-center justify-between gap-3">

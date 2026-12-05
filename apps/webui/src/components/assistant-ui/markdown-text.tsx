@@ -73,45 +73,45 @@ const useCopyToClipboard = ({
 
 const defaultComponents = memoizeMarkdownComponents({
   h1: ({ className, ...props }) => (
-    <h1
+    <h3
       className={cn(
-        "aui-md-h1 mb-2 scroll-m-20 text-base font-semibold first:mt-0 last:mb-0",
+        "aui-md-h3 mb-2 scroll-m-20 text-base font-semibold first:mt-0 last:mb-0",
         className,
       )}
       {...props}
     />
   ),
   h2: ({ className, ...props }) => (
-    <h2
+    <h4
       className={cn(
-        "aui-md-h2 mt-3 mb-1.5 scroll-m-20 text-sm font-semibold first:mt-0 last:mb-0",
+        "aui-md-h4 mt-3 mb-1.5 scroll-m-20 text-sm font-semibold first:mt-0 last:mb-0",
         className,
       )}
       {...props}
     />
   ),
   h3: ({ className, ...props }) => (
-    <h3
+    <h5
       className={cn(
-        "aui-md-h3 mt-2.5 mb-1 scroll-m-20 text-sm font-semibold first:mt-0 last:mb-0",
+        "aui-md-h5 mt-2.5 mb-1 scroll-m-20 text-sm font-semibold first:mt-0 last:mb-0",
         className,
       )}
       {...props}
     />
   ),
   h4: ({ className, ...props }) => (
-    <h4
+    <h6
       className={cn(
-        "aui-md-h4 mt-2 mb-1 scroll-m-20 text-sm font-medium first:mt-0 last:mb-0",
+        "aui-md-h6 mt-2 mb-1 scroll-m-20 text-sm font-medium first:mt-0 last:mb-0",
         className,
       )}
       {...props}
     />
   ),
   h5: ({ className, ...props }) => (
-    <h5
+    <h6
       className={cn(
-        "aui-md-h5 mt-2 mb-1 text-sm font-medium first:mt-0 last:mb-0",
+        "aui-md-h6 mt-2 mb-1 text-sm font-medium first:mt-0 last:mb-0",
         className,
       )}
       {...props}

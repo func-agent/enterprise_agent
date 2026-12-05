@@ -30,6 +30,7 @@ import { ToastProvider, useToast } from './components/Toast';
 import { AppSidebar, canAccessTab, type TabKey } from './components/AppSidebar';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from './components/ui/sidebar';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
+import { Loading } from './components/ui';
 import { LoginPage } from './pages/LoginPage';
 import { newSessionId } from './lib/session';
 import { endOidcSession, finishOidcLogin, isOidcCallback, refreshOidcToken, type OidcLoginResult } from './oidc';
@@ -365,7 +366,7 @@ function Console() {
   );
 
   // 顶栏隐藏后，会话标题在对话页标题行展示，窄屏则展示在内容区顶条。
-  const activeTitle = sessions.find((session) => session.id === activeSessionId)?.title || '新任务';
+  const activeTitle = sessions.find((session) => session.id === activeSessionId)?.title || '新对话';
 
   return (
     <SidebarProvider
@@ -401,7 +402,13 @@ function Console() {
             </button>
           ) : null}
         </div>
-        <Suspense fallback={<div className="text-muted-foreground flex flex-1 items-center justify-center text-sm">页面加载中…</div>}>
+        <Suspense
+          fallback={(
+            <div className="flex flex-1 items-center justify-center">
+              <Loading text="页面加载中…" />
+            </div>
+          )}
+        >
           <div className="flex min-h-0 flex-1 flex-col">
             {pane(
               'chat',
@@ -441,7 +448,7 @@ function Console() {
           <DialogHeader>
             <DialogTitle>删除最近对话</DialogTitle>
             <DialogDescription>
-              确定删除“{sessionPendingDeletion?.title || '新任务'}”吗？会话及其消息将永久删除，无法恢复；关联审批、审计和 Trace 保留。正在生成的任务需先停止生成。
+              确定删除“{sessionPendingDeletion?.title || '新对话'}”吗？会话及其消息将永久删除，无法恢复；关联审批、审计和 Trace 保留。正在生成中的回复需先停止生成。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

@@ -13,6 +13,7 @@ import { ApiError, errorMessage } from '../api';
 import type { Identity } from '../types';
 import { canManageWorkflowTemplate, canViewAdminPages } from '../permissions';
 import { formatDateTime } from '../format';
+import { cn } from '../lib/utils';
 import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel } from '../components/ui';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
@@ -190,7 +191,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
         actions={
           <>
             <button type="button" className="btn btn-ghost" onClick={() => void load()} disabled={loading}>
-              <RefreshCw className={loading ? 'animate-spin' : undefined} aria-hidden="true" />
+              <RefreshCw className={cn('size-4', loading && 'animate-spin')} aria-hidden="true" />
               刷新
             </button>
             <button type="button" className="btn btn-ghost" onClick={() => navigateWorkflow({ kind: 'list' })}>
@@ -198,7 +199,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
             </button>
             {isAdmin ? (
               <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
-                <Plus aria-hidden="true" />
+                <Plus className="size-4" aria-hidden="true" />
                 创建模板
               </button>
             ) : null}
@@ -212,7 +213,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
         <Panel
           title="模板目录"
           extra={
-            <span className="text-muted-foreground text-[11px]">
+            <span className="text-muted-foreground text-xs">
               平台模板对所有租户可见；租户模板只在本租户可见。V1 不开放第三方市场。
             </span>
           }
@@ -228,7 +229,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
             <ul className="divide-border divide-y">
               {templates.map((template) => (
                 <li key={template.id} className="flex items-start gap-3 py-3 first:pt-0 last:pb-0">
-                  <span className="bg-indigo-100 text-indigo-700 mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg">
+                  <span className="bg-primary/10 text-primary mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg">
                     <LayoutTemplate className="size-4" aria-hidden="true" />
                   </span>
                   <div className="min-w-0 flex-1">
@@ -251,7 +252,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
                     {template.description ? (
                       <p className="text-muted-foreground mt-1 line-clamp-2 text-xs">{template.description}</p>
                     ) : null}
-                    <p className="text-muted-foreground mt-1 text-[11px]">
+                    <p className="text-muted-foreground mt-1 text-xs">
                       更新于 {formatDateTime(template.updatedAt)}
                       {template.createdBy ? ` · 创建者 ${template.createdBy}` : ''}
                       {installed.get(template.id)?.count
@@ -278,7 +279,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
                         title="基于一个已发布的工作流版本准备新的模板草稿"
                         onClick={() => setDraftTarget(template)}
                       >
-                        <Plus aria-hidden="true" />
+                        <Plus className="size-3.5" aria-hidden="true" />
                         新建版本
                       </button>
                     ) : null}
@@ -293,7 +294,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
                       }
                       onClick={() => setInstallTarget(template)}
                     >
-                      <Download aria-hidden="true" />
+                      <Download className="size-3.5" aria-hidden="true" />
                       安装
                     </button>
                     {canManageWorkflowTemplate(identity, template.scope) ? (
@@ -304,7 +305,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
                         aria-label={`下架模板：${template.name}`}
                         onClick={() => void remove(template)}
                       >
-                        <Trash2 aria-hidden="true" />
+                        <Trash2 className="size-3.5" aria-hidden="true" />
                       </button>
                     ) : null}
                   </div>
@@ -483,7 +484,7 @@ function InstallTemplateDialog({
               <li key={slot.name}>
                 <label className="mb-1 block text-sm font-medium" htmlFor={`slot-${slot.name}`}>
                   {slot.label}
-                  <span className="text-muted-foreground ml-2 text-[11px]">
+                  <span className="text-muted-foreground ml-2 text-xs">
                     {SLOT_KIND_LABEL[slot.kind]} · {slot.name}
                   </span>
                 </label>
@@ -521,7 +522,7 @@ function InstallTemplateDialog({
                     onChange={(event) => setValues((prev) => ({ ...prev, [slot.name]: event.target.value }))}
                   />
                 )}
-                <p className="text-muted-foreground mt-1 text-[11px]">
+                <p className="text-muted-foreground mt-1 text-xs">
                   作用于节点：{slot.nodeIds.join('、') || '—'}
                 </p>
               </li>
@@ -542,7 +543,7 @@ function InstallTemplateDialog({
               <option key={item.id} value={item.id}>升级到：{item.name}</option>
             ))}
           </select>
-          <p className="text-muted-foreground text-[11px]">
+          <p className="text-muted-foreground text-xs">
             升级只会在目标工作流下生成一份新的草稿，已发布版本与正在运行的流程不受影响。
           </p>
         </div>
@@ -695,7 +696,7 @@ function CreateTemplateDialog({
                   <option key={item.id} value={item.id}>{item.name}（已发布 v{item.latestPublishedVersion}）</option>
                 ))}
               </select>
-              <p className="text-muted-foreground text-[11px]">
+              <p className="text-muted-foreground text-xs">
                 来源必须是已发布版本 —— 模板是给别人用的，未审草稿不该外流。
               </p>
             </div>
@@ -732,7 +733,7 @@ function CreateTemplateDialog({
                       <option value="platform">平台模板（所有租户可见）</option>
                     ) : null}
                   </select>
-                  <p className="text-muted-foreground text-[11px]">
+                  <p className="text-muted-foreground text-xs">
                     平台模板是 V1 唯一的跨租户载体；里面不含任何租户物理资源。
                   </p>
                 </div>

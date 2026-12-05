@@ -30,7 +30,7 @@ function PendingApprovals({ approvals, identity, deciding, onDecide }: PendingAp
   return (
     <ul className="flex flex-col gap-2">
       {approvals.map((approval) => (
-        <li key={approval.id} className="bg-background border-border rounded-xl border p-3 shadow-sm">
+        <li key={approval.id} className="bg-background border-border rounded-lg border p-3 shadow-sm">
           <p className="break-words text-sm font-medium">{approval.tool}</p>
           <p className="text-muted-foreground mt-1 text-xs leading-5">
             {approval.reason || '该操作需要人工确认后继续。'}
@@ -207,7 +207,7 @@ export function ChatPage({
           <div className="mx-auto hidden w-full max-w-[90rem] shrink-0 px-4 pt-5 sm:px-6 md:block lg:px-8">
             <PageHead
               title="对话"
-              subtitle="与智能助手对话，按任务推进工作。"
+              subtitle="与智能助手对话，结合企业知识与业务工具推进工作。"
               description="对话记录保存在侧边栏「最近对话」，可随时回看。"
               actions={
                 <button type="button" className="btn btn-ghost" onClick={onNewSession}>

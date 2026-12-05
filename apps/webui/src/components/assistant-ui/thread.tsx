@@ -139,9 +139,9 @@ const ThreadWelcome: FC = () => {
   return (
     <div className="aui-thread-welcome-root my-auto flex grow flex-col justify-center px-2 py-8 sm:px-6">
       <div className="flex flex-col items-center text-center">
-        <h2 className="text-2xl font-semibold tracking-tight sm:text-3xl">今天想完成什么工作？</h2>
+        <h2 className="text-lg font-semibold tracking-tight">今天想完成什么工作？</h2>
         <p className="text-muted-foreground mt-3 max-w-lg text-sm leading-6">
-          描述你的任务，智能助手将结合企业知识与业务工具协助完成。
+          描述你的需求，智能助手将结合企业知识与业务工具协助完成。
         </p>
       </div>
       <div className="mt-8 grid w-full gap-2.5 sm:grid-cols-3">
@@ -151,7 +151,7 @@ const ThreadWelcome: FC = () => {
             <ThreadPrimitive.Suggestion key={starter.title} prompt={starter.prompt} send asChild>
               <button
                 type="button"
-                className="group border-border/80 bg-card hover:border-primary/30 hover:bg-accent/40 flex items-start gap-3 rounded-xl border p-3.5 text-left shadow-sm transition-colors sm:flex-col"
+                className="group border-border/80 bg-card hover:border-primary/30 hover:bg-accent/40 flex items-start gap-3 rounded-lg border p-3.5 text-left shadow-sm transition-colors sm:flex-col"
               >
                 <span className="bg-secondary text-secondary-foreground group-hover:bg-primary/10 group-hover:text-primary flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors">
                   <Icon className="size-4" aria-hidden="true" />
@@ -179,7 +179,7 @@ const Composer: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => {
         >
           <ComposerAttachments />
           <ComposerPrimitive.Input
-            placeholder="描述你的任务…"
+            placeholder="描述你的问题或需求…"
             className="aui-composer-input placeholder:text-muted-foreground/80 max-h-40 min-h-14 w-full resize-none bg-transparent px-1.75 py-1 text-sm leading-6 outline-none"
             rows={1}
             submitMode="ctrlEnter"
@@ -189,7 +189,7 @@ const Composer: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => {
           <ComposerAction modelSelector={modelSelector} />
         </div>
       </ComposerPrimitive.AttachmentDropzone>
-      <p className="text-muted-foreground px-1 text-center text-[11px]">AI 生成内容仅供参考，请核对重要信息</p>
+      <p className="text-muted-foreground px-1 text-center text-xs">AI 生成内容仅供参考，请核对重要信息</p>
     </ComposerPrimitive.Root>
   );
 };
@@ -202,7 +202,7 @@ const ComposerAction: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) =>
         {modelSelector}
       </div>
       <div className="flex shrink-0 items-center gap-2">
-        <span className="text-muted-foreground hidden text-[11px] whitespace-nowrap lg:inline">Enter 换行 · Ctrl + Enter 发送</span>
+        <span className="text-muted-foreground hidden text-xs whitespace-nowrap lg:inline">Enter 换行 · Ctrl + Enter 发送</span>
         <AuiIf condition={(s) => !s.thread.isRunning}>
           <ComposerPrimitive.Send asChild>
             <TooltipIconButton
@@ -271,12 +271,12 @@ const MessageError: FC = () => {
 
   return (
     <MessagePrimitive.Error>
-      <ErrorPrimitive.Root className="aui-message-error-root border-destructive bg-destructive/10 text-destructive dark:bg-destructive/5 mt-2 rounded-md border p-3 text-sm dark:text-red-200">
+      <ErrorPrimitive.Root className="aui-message-error-root border-destructive bg-destructive/10 text-destructive dark:bg-destructive/5 mt-2 rounded-md border p-3 text-sm">
         <strong className="block font-medium">{copy.title}</strong>
         <p className="mt-1 text-xs leading-relaxed">{copy.message}</p>
         <details className="mt-2">
           <summary className="cursor-pointer text-xs opacity-80">技术详情</summary>
-          <pre className="bg-background/40 mt-2 max-h-40 overflow-auto rounded-md p-2 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words">{error}</pre>
+          <pre className="bg-background/40 mt-2 max-h-40 overflow-auto rounded-md p-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-words">{error}</pre>
         </details>
       </ErrorPrimitive.Root>
     </MessagePrimitive.Error>
@@ -450,7 +450,7 @@ const AssistantActionBar: FC = () => {
         <ActionBarMorePrimitive.Content
           side="bottom"
           align="start"
-          className="aui-action-bar-more-content bg-popover text-popover-foreground z-50 min-w-32 overflow-hidden rounded-md border p-1 shadow-md"
+          className="aui-action-bar-more-content bg-popover text-popover-foreground z-50 min-w-32 overflow-hidden rounded-lg border p-1 shadow-lg"
         >
           <ActionBarPrimitive.ExportMarkdown asChild>
             <ActionBarMorePrimitive.Item className="aui-action-bar-more-item hover:bg-accent hover:text-accent-foreground focus:bg-accent focus:text-accent-foreground flex cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none select-none">
@@ -525,7 +525,7 @@ const EditComposer: FC = () => {
             </Button>
           </ComposerPrimitive.Cancel>
           <ComposerPrimitive.Send asChild>
-            <Button size="sm">Update</Button>
+            <Button size="sm">更新</Button>
           </ComposerPrimitive.Send>
         </div>
       </ComposerPrimitive.Root>
