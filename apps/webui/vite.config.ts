@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { resolve } from 'node:path';
 
 /**
  * 前端构建配置 —— 产物输出到仓库根 dist/webui，由部署层统一分发。
@@ -10,6 +11,30 @@ export default defineConfig({
   // tailwindcss() —— Tailwind 4 的 Vite 插件，负责处理 src/styles.css
   // 里的 @import "tailwindcss" 与 @theme 令牌。
   plugins: [react(), tailwindcss()],
+  /**
+   * 契约直连后端源码。
+   *
+   * 工作流与身份契约（节点类型、分支取值、schema/impl 版本、内置输出字段、
+   * 角色集合）以前在前端各抄一份，靠注释「一一对应」维持，改一边就静默漂移。
+   * 这里把 @eap/workflow-core/* 与 @eap/platform-core/types 指到**源码**而不是
+   * 包入口的 dist —— 入口 index.ts 会 re-export concurrency.ts，那里面 import 了
+   * node:crypto，浏览器打不进去；指到源码只会拉进真正用到的纯 TS 文件。
+   *
+   * 指到源码同时避开了构建顺序问题：webui 不再依赖 workflow-core 先产出 dist，
+   * `npm run build:web` 单独跑也不会失败。
+   */
+  resolve: {
+    alias: [
+      {
+        find: /^@eap\/workflow-core\/(.*)$/,
+        replacement: resolve(__dirname, '../../packages/workflow-core/src/$1'),
+      },
+      {
+        find: /^@eap\/platform-core\/types$/,
+        replacement: resolve(__dirname, '../../packages/platform-core/src/types.ts'),
+      },
+    ],
+  },
   server: {
     port: 5173,
     host: true,

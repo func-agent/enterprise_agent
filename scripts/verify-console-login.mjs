@@ -118,7 +118,7 @@ async function main() {
     await page.waitForSelector('.app-shell', { timeout: 20000 });
     check('回调后控制台进入已登录态（无需再点登录）', true);
 
-    // 新设计系统下登录身份在侧边栏底部的身份卡（<summary aria-label="查看当前登录身份">），
+    // 新设计系统下登录身份在侧边栏底部的身份卡（触发器 aria-label="查看当前登录身份"），
     // 顶栏已不存在，用 header 定位只会读到无关文本
     const identityText = (await page.locator('[aria-label="查看当前登录身份"]').first().innerText().catch(() => '')) + '';
     check('侧边栏展示登录用户', identityText.includes(USERNAME), identityText.replace(/\s+/g, ' ').slice(0, 80));
@@ -160,7 +160,10 @@ async function main() {
     check('刷新后仍保持登录态', true);
 
     /* ---------- 10. 登出 ---------- */
-    const identityToggle = page.locator('summary[aria-label="查看当前登录身份"]');
+    // 身份浮层的触发器已从原生 <summary> 换成 Radix Popover 的 <button>：
+    // 原生 <details> 点外部不关闭、跨导航也不关闭，与同文件的「最近对话」浮层不一致。
+    // 这里按 aria-label 定位，不耦合触发器的标签名。
+    const identityToggle = page.locator('[aria-label="查看当前登录身份"]');
     if ((await identityToggle.count()) > 0) {
       await identityToggle.click();
       const logoutBtn = page.getByRole('button', { name: '退出登录', exact: true });

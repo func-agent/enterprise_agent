@@ -3,21 +3,14 @@
  *
  * 这里只放**结构类型**：DAG 定义是服务端执行的唯一依据，
  * 前端画布只是它的一种视图，保存时必须原样回传定义结构。
+ *
+ * 节点类型与分支标记直接 re-export 服务端 `packages/workflow-core/src/types.ts`：
+ * 这两个联合类型以前在前端各抄一份，服务端加一个节点类型后前端不会跟着变，
+ * 画布上就画得出服务端跑不通的节点。走 `@eap/workflow-core/*` 别名（见 vite.config.ts），
+ * 取的是**源码**而不是包入口 —— 入口会连带拉进 import 了 node:crypto 的 concurrency.ts。
  */
-
-/** 节点类型 —— V1 支持的八种，均已有服务端处理器与控制台入口。 */
-export type WorkflowNodeType =
-  | 'input'
-  | 'llm'
-  | 'knowledge'
-  | 'tool'
-  | 'condition'
-  | 'agent'
-  | 'approval'
-  | 'output';
-
-/** 分支出口标记。 */
-export type BranchKind = 'true' | 'false' | 'approved' | 'rejected';
+export type { BranchKind, WorkflowNodeType } from '@eap/workflow-core/types';
+import type { BranchKind, WorkflowNodeType } from '@eap/workflow-core/types';
 
 /** 受限引用 —— 只允许指向 `input.*` 与上游节点的已声明输出字段。 */
 export interface RefValue {

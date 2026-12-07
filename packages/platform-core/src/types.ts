@@ -15,8 +15,38 @@ export interface Identity {
   claims: Record<string, unknown>;
 }
 
-/** 数据密级 —— 涉密 / 内部普通 / 公开（见 8.1） */
-export type SensitivityLevel = 'confidential' | 'internal' | 'public';
+/**
+ * 数据密级 —— 涉密 / 内部普通 / 公开（见 8.1）。
+ *
+ * 顺序即密级**从低到高**：控制台的下拉框按这个顺序展示。
+ * 取值数组与类型同源，避免「类型里加了、数组里没加」这种漂移。
+ */
+export const SENSITIVITY_LEVELS = ['public', 'internal', 'confidential'] as const;
+export type SensitivityLevel = (typeof SENSITIVITY_LEVELS)[number];
+
+/**
+ * 平台内置角色 —— 与 Keycloak realm 角色一一对应。
+ *
+ * 顺序即权限**从高到低**：claim 里带多个角色时按这个顺序取第一个命中的。
+ *
+ * 这个数组是三端（auth-middleware / gateway / 控制台）共用的唯一来源。
+ * 以前每端各写一份：网关的 `ADMIN_ROLES` / `APPROVER_ROLES`、控制台的
+ * `ROLES` / `permissions.ts` / `oidc.ts` 的 `PLATFORM_ROLES` —— 后端收紧角色
+ * 集合后前端仍会把入口渲染出来，用户点进去吃一个 403，而且没有任何报错指向真因。
+ */
+export const PLATFORM_ROLES = ['platform-admin', 'admin', 'manager', 'employee'] as const;
+export type PlatformRole = (typeof PLATFORM_ROLES)[number];
+
+/**
+ * 可进入管理页的角色。
+ *
+ * 类型放宽成 `ReadonlySet<string>`：调用点拿到的是 JWT 里的原始字符串，
+ * 不是收窄后的 `PlatformRole`；在这里收窄会把运行时校验变成编译期断言。
+ */
+export const ADMIN_ROLES: ReadonlySet<string> = new Set<PlatformRole>(['admin', 'platform-admin']);
+
+/** 有权审批的角色 —— 审批是高风险管理操作（见 8.4 管理操作需全记录）。 */
+export const APPROVER_ROLES: ReadonlySet<string> = new Set<PlatformRole>(['admin', 'platform-admin', 'manager']);
 
 /** 租户（见 7.2 租户体系） */
 export interface Tenant {

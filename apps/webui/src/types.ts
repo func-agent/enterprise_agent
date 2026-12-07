@@ -3,15 +3,30 @@
  *
  * 命名约定：后端 camelCase 字段保持原样；后端 snake_case 字段保持原样，
  * 避免在前端做二次映射造成的歧义。
+ *
+ * 注意：本文件的 `Identity` 是**接口 JSON 形状**（snake_case），
+ * 与 `@eap/platform-core` 里 camelCase 的 `Identity` 不是同一个类型，不要混用。
  */
+import {
+  PLATFORM_ROLES,
+  SENSITIVITY_LEVELS,
+  type PlatformRole,
+  type SensitivityLevel,
+} from '@eap/platform-core/types';
 
-/** 平台角色（开发态登录可选） */
-export const ROLES = ['employee', 'manager', 'admin', 'platform-admin'] as const;
-export type Role = (typeof ROLES)[number];
+/**
+ * 平台角色 —— 取自 `@eap/platform-core`（三端共用的唯一来源）。
+ *
+ * 这里是**展示序**（权限从低到高），下拉框按此渲染；
+ * `PLATFORM_ROLES` 本身是权限从高到低的优先级序（claim 带多个角色时取第一个命中的），
+ * 所以反转一次即可，不另写一份字面量 —— 另写一份就又是一个可以漂移的副本。
+ */
+export const ROLES: readonly PlatformRole[] = [...PLATFORM_ROLES].reverse();
+export type Role = PlatformRole;
 
-/** 数据密级 */
-export const SENSITIVITIES = ['public', 'internal', 'confidential'] as const;
-export type Sensitivity = (typeof SENSITIVITIES)[number];
+/** 数据密级 —— 同上，取自 `@eap/platform-core`（顺序即从低到高）。 */
+export const SENSITIVITIES = SENSITIVITY_LEVELS;
+export type Sensitivity = SensitivityLevel;
 
 /** 登录返回的身份信息 */
 export interface Identity {

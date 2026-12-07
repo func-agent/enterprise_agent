@@ -78,7 +78,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
               type="button"
               aria-label="关闭提示"
               onClick={() => setItems((prev) => prev.filter((it) => it.id !== item.id))}
-              className="cursor-pointer opacity-60 transition-opacity hover:opacity-100"
+              /* size-6：原来只有「×」字形撑出的 12×20，低于 24px 触控下限。
+                 焦点环与平台标准一致（3px + ring/50），原来完全没有焦点指示。 */
+              className="focus-visible:ring-ring/50 flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md opacity-60 transition-opacity outline-none hover:opacity-100 focus-visible:ring-[3px]"
             >
               ×
             </button>

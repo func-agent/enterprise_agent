@@ -55,7 +55,14 @@ const CONFIG_KEYS: Record<WorkflowNodeType, readonly string[]> = Object.assign(
   },
 );
 
-const BUILTIN_OUTPUT_PROPERTIES: Partial<Record<WorkflowNodeType, Record<string, JsonSchema>>> = Object.assign(
+/**
+ * 各节点类型的内置输出字段。
+ *
+ * 导出给控制台复用：前端 `apps/webui/src/workflow/refs.ts` 要列出「用户能引用哪些
+ * 字段」，那份清单以前是手抄的，靠注释「一一对应」维持 —— 改一边就静默漂移，
+ * 用户能选到服务端不认的字段，直到保存才报错。现在前端直接读这一份。
+ */
+export const BUILTIN_OUTPUT_PROPERTIES: Partial<Record<WorkflowNodeType, Record<string, JsonSchema>>> = Object.assign(
   Object.create(null) as Partial<Record<WorkflowNodeType, Record<string, JsonSchema>>>,
   {
     llm: {

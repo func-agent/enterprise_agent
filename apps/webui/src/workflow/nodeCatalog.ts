@@ -8,6 +8,8 @@
  * 此前刻意不放入口 —— 前端放出但后端跑不通，比不放更糟。
  */
 import type { BranchKind, WorkflowNode, WorkflowNodeType } from './types';
+import { NODE_BRANCH_VALUES, SUPPORTED_NODE_IMPLEMENTATIONS, SUPPORTED_SCHEMA_VERSIONS } from '@eap/workflow-core/types';
+import { SUPPORTED_OPERATORS, UNARY_OPERATORS } from '@eap/workflow-core/condition';
 
 /**
  * 新建节点时的上下文。
@@ -21,7 +23,7 @@ export interface NodeDefaultContext {
   inputFields: readonly string[];
 }
 
-export interface NodeTypeMeta {
+export interface NodeTypeDef {
   type: WorkflowNodeType;
   label: string;
   description: string;
@@ -32,31 +34,46 @@ export interface NodeTypeMeta {
    * 节点配色要跟着平台配色体系走，不能在组件里写死 border-emerald-400。
    */
   tone: string;
-  /** 分支出口；未列出的节点类型只有一个出口。 */
-  branches: readonly BranchKind[];
   /** 新建节点时的默认配置。 */
   defaultConfig: (context: NodeDefaultContext) => Record<string, unknown>;
   /** 新建节点的默认显示名。 */
   defaultName: string;
 }
 
-/** 条件节点支持的算子（与服务端 SUPPORTED_OPERATORS 一致）。 */
-export const CONDITION_OPERATORS = [
-  'eq', 'ne', 'gt', 'gte', 'lt', 'lte',
-  'contains', 'not_contains',
-  'exists', 'not_exists', 'is_true', 'is_false',
-] as const;
+export interface NodeTypeMeta extends NodeTypeDef {
+  /**
+   * 分支出口；未列出的节点类型只有一个出口。
+   *
+   * 不在目录里逐个手写，一律取服务端 `NODE_BRANCH_VALUES` ——
+   * 手写时服务端改分支取值（哪怕只是换个名字）前端不会跟着变，
+   * 画布上能连出服务端拒绝执行的边。
+   */
+  branches: readonly BranchKind[];
+}
 
-/** 一元算子不接受右操作数。 */
-export const UNARY_CONDITION_OPERATORS = new Set(['exists', 'not_exists', 'is_true', 'is_false']);
+/**
+ * 条件节点支持的算子 —— 直接取服务端 `SUPPORTED_OPERATORS`。
+ *
+ * 以前这里是手抄的 12 个字面量，注释写着「与服务端一致」；
+ * 服务端加一个算子后前端的算子下拉框不会跟着出现，用户就没法选。
+ */
+export const CONDITION_OPERATORS = SUPPORTED_OPERATORS;
 
-export const NODE_TYPES: readonly NodeTypeMeta[] = [
+/**
+ * 一元算子不接受右操作数 —— 同上，取服务端 `UNARY_OPERATORS`。
+ *
+ * 显式放宽成 `ReadonlySet<string>`：表单里的算子值来自用户输入与草稿 JSON，
+ * 拿到的是 `string` 而不是收窄后的 `ConditionOperator`。在这里收窄会把
+ * 「运行时校验」变成「编译期断言」，让每个调用点都得写 as 断言。
+ */
+export const UNARY_CONDITION_OPERATORS: ReadonlySet<string> = UNARY_OPERATORS;
+
+const NODE_TYPE_DEFS: readonly NodeTypeDef[] = [
   {
     type: 'input',
     label: '开始',
     description: '定义流程的输入表单字段',
     tone: 'input',
-    branches: [],
     defaultName: '开始',
     defaultConfig: () => ({ fields: [] }),
   },
@@ -65,7 +82,6 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     label: '模型',
     description: '调用平台虚拟模型生成内容',
     tone: 'llm',
-    branches: [],
     defaultName: '模型',
     defaultConfig: (context) => ({
       model: 'smart-model',
@@ -82,7 +98,6 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     label: '知识检索',
     description: '在企业知识库中检索并按权限过滤',
     tone: 'knowledge',
-    branches: [],
     defaultName: '知识检索',
     defaultConfig: (context) => ({
       query: context.inputFields.length > 0
@@ -96,7 +111,6 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     label: '工具',
     description: '经网关调用受治理的 MCP 工具',
     tone: 'tool',
-    branches: [],
     defaultName: '工具',
     defaultConfig: () => ({ serverId: '', tool: '', args: {} }),
   },
@@ -105,7 +119,6 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     label: '条件',
     description: '按表达式分流到真 / 假两条分支',
     tone: 'condition',
-    branches: ['true', 'false'],
     defaultName: '条件',
     defaultConfig: (context) => ({
       condition: {
@@ -120,7 +133,6 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     label: 'Agent',
     description: '自主循环：按指令调用工具并给出结论',
     tone: 'agent',
-    branches: [],
     defaultName: 'Agent',
     defaultConfig: (context) => ({
       model: 'smart-model',
@@ -138,7 +150,6 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     label: '人工审核',
     description: '挂起等待人工批准或驳回',
     tone: 'approval',
-    branches: ['approved', 'rejected'],
     defaultName: '人工审核',
     defaultConfig: () => ({ title: '人工审核', description: '请确认后继续', summary: '' }),
   },
@@ -147,26 +158,33 @@ export const NODE_TYPES: readonly NodeTypeMeta[] = [
     label: '输出',
     description: '把上游结果整理成流程输出',
     tone: 'output',
-    branches: [],
     defaultName: '输出',
     defaultConfig: () => ({ fields: {} }),
   },
 ];
+
+/** 目录项 + 服务端分支取值 = 画布实际使用的元数据。 */
+export const NODE_TYPES: readonly NodeTypeMeta[] = NODE_TYPE_DEFS.map((def) => ({
+  ...def,
+  branches: NODE_BRANCH_VALUES[def.type] ?? [],
+}));
 
 const META_BY_TYPE = new Map(NODE_TYPES.map((item) => [item.type, item]));
 
 export function nodeMeta(type: WorkflowNodeType): NodeTypeMeta {
   const meta = META_BY_TYPE.get(type);
   if (!meta) {
-    // 未知类型（脏数据或未来新增）也要能画出来，不能白屏
+    // 未知类型（脏数据或未来新增）也要能画出来，不能白屏。
+    // branches 仍取服务端表：服务端新增类型后前端即使还没加目录项，
+    // 分支判定也不会与执行侧脱节。
     return {
       type,
       label: type,
       description: '未知节点类型',
       tone: 'output',
-      branches: [],
       defaultName: type,
       defaultConfig: () => ({}),
+      branches: NODE_BRANCH_VALUES[type] ?? [],
     };
   }
   return meta;
@@ -176,6 +194,31 @@ export function nodeMeta(type: WorkflowNodeType): NodeTypeMeta {
 export function allowsBranch(type: WorkflowNodeType, branch: BranchKind | undefined): boolean {
   if (!branch) return true;
   return nodeMeta(type).branches.includes(branch);
+}
+
+/**
+ * 新建定义用的结构版本 —— 取服务端 `SUPPORTED_SCHEMA_VERSIONS` 的最新一档。
+ *
+ * 与 `latestImplVersion` 同理：顶层 schemaVersion 管定义结构，implVersion 管单个
+ * 节点的执行语义，两者独立演进（见设计文档 R4）。
+ */
+export function latestSchemaVersion(): number {
+  const versions = SUPPORTED_SCHEMA_VERSIONS;
+  return versions[versions.length - 1];
+}
+
+/**
+ * 新建节点用的实现版本 —— 取服务端支持列表里的**最新**一档。
+ *
+ * 以前写死 `implVersion: 1`：服务端把某个节点类型的执行语义升到 implVersion 2
+ * （语义不兼容的改动必须升版本，见设计文档 R4）后，前端仍按 1 建节点，
+ * 新建的节点会静默落在旧语义上。查不到（脏数据里的未知类型）时回落 1，
+ * 与服务端「缺省视为 1」一致。
+ */
+export function latestImplVersion(type: WorkflowNodeType): number {
+  const versions = SUPPORTED_NODE_IMPLEMENTATIONS[type];
+  if (!versions || versions.length === 0) return 1;
+  return versions[versions.length - 1];
 }
 
 /** 新建一个节点（带唯一 id 与默认位置）。 */
@@ -189,7 +232,7 @@ export function createNode(
   const node: WorkflowNode = {
     id,
     type,
-    implVersion: 1,
+    implVersion: latestImplVersion(type),
     name: meta.defaultName,
     position,
     config: meta.defaultConfig(context),

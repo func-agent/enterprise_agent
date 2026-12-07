@@ -5,6 +5,8 @@
  * 前端把可引用项列出来给用户选，而不是让用户手写 `$ref` 再等服务端报错。
  */
 import type { WorkflowDefinition, WorkflowNode } from './types';
+import { BUILTIN_OUTPUT_PROPERTIES } from '@eap/workflow-core/validate';
+import { ancestorsOf } from '@eap/workflow-core/refs';
 
 export interface RefChoice {
   ref: string;
@@ -41,24 +43,15 @@ export function availableRefs(definition: WorkflowDefinition, currentNodeId: str
 }
 
 /**
- * 各节点类型的**内置**输出字段。
- *
- * 与服务端 `BUILTIN_OUTPUT_PROPERTIES` 一一对应（见 packages/workflow-core/src/validate.ts）。
- * 前端列出的可引用项必须是服务端认得的，否则用户选了就存不进去。
- */
-const BUILTIN_OUTPUT_FIELDS: Partial<Record<WorkflowNode['type'], string[]>> = {
-  llm: ['text', 'structured', 'promptTokens', 'completionTokens', 'model', 'traceId'],
-  knowledge: ['text', 'sources'],
-  tool: ['ok', 'content', 'structured', 'reason', 'traceId'],
-  agent: ['content', 'toolCalls', 'traceId'],
-};
-
-/**
  * 节点声明的输出字段名。
  *
  * 与服务端 `getEffectiveOutputSchema` 同口径：**内置字段与自定义字段合并**，
  * 不是二选一。只列自定义字段会让内置的 `text` 引用不了，
  * 只列内置字段又会让用户看不到自己声明的字段。
+ *
+ * 内置字段直接读服务端 `BUILTIN_OUTPUT_PROPERTIES` 的键（校验器用它判定
+ * 引用是否合法）。以前这里手抄了一份字段名清单，注释写着「一一对应」——
+ * 服务端加一个内置字段后前端不会跟着出现，用户就选不到它。
  */
 export function outputFields(node: WorkflowNode, definition?: WorkflowDefinition): string[] {
   const fields = new Set<string>();
@@ -66,34 +59,23 @@ export function outputFields(node: WorkflowNode, definition?: WorkflowDefinition
   if (node.type === 'input' && definition) {
     for (const key of Object.keys(definition.inputSchema?.properties ?? {})) fields.add(key);
   }
-  for (const key of BUILTIN_OUTPUT_FIELDS[node.type] ?? []) fields.add(key);
+  for (const key of Object.keys(BUILTIN_OUTPUT_PROPERTIES[node.type] ?? {})) fields.add(key);
   for (const key of Object.keys(node.outputSchema?.properties ?? {})) fields.add(key);
   return [...fields];
 }
 
 /**
- * 上游节点集合 —— 与服务端 `ancestorsOf` 同源：**反向可达**（能到达当前节点的节点）。
+ * 上游节点集合 —— 直接用服务端 `ancestorsOf`（反向可达：能到达当前节点的节点）。
  *
  * 不能用「除下游以外的都是上游」这种取补集的写法：
  * 图不连通时（比如某个节点还没连线），取补集会把**旁支**节点也当成上游，
  * 用户就能选到一个服务端会以 `non_upstream_ref` 拒掉的引用。
+ *
+ * 以前这里有一份手写实现，与服务端 `ancestorsOf` 同源但各自演化 ——
+ * 两边对「上游」的判定一旦分叉，前端就会放出服务端拒掉的引用。
  */
 export function upstreamNodeIds(definition: WorkflowDefinition, currentNodeId: string): Set<string> {
-  const incoming = new Map<string, string[]>();
-  for (const edge of definition.edges) {
-    const list = incoming.get(edge.target) ?? [];
-    list.push(edge.source);
-    incoming.set(edge.target, list);
-  }
-  const upstream = new Set<string>();
-  const stack = [...(incoming.get(currentNodeId) ?? [])];
-  while (stack.length > 0) {
-    const current = stack.pop()!;
-    if (upstream.has(current)) continue;
-    upstream.add(current);
-    for (const parent of incoming.get(current) ?? []) stack.push(parent);
-  }
-  return upstream;
+  return ancestorsOf(definition, currentNodeId);
 }
 
 /** 判断一个值是不是引用对象。 */

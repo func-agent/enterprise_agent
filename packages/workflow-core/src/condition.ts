@@ -36,7 +36,13 @@ export const SUPPORTED_OPERATORS: readonly ConditionOperator[] = [
   'is_false',
 ];
 
-const UNARY_OPERATORS = new Set<ConditionOperator>([
+/**
+ * 一元算子（不接受右操作数）。
+ *
+ * 导出给控制台复用：前端 `apps/webui/src/workflow/nodeCatalog.ts` 用它决定
+ * 条件表单要不要渲染右操作数，那份集合以前是手抄的。
+ */
+export const UNARY_OPERATORS = new Set<ConditionOperator>([
   'exists',
   'not_exists',
   'is_true',

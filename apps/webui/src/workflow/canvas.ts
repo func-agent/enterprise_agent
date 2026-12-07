@@ -88,7 +88,9 @@ export function definitionToFlow(definition: WorkflowDefinition): { nodes: FlowN
     sourceHandle: edge.branch ?? null,
     label: edge.branch ?? undefined,
     markerEnd: { type: MarkerType.ArrowClosed },
-    labelStyle: { fontSize: 11 },
+    // 12px = 平台最小字号档（text-xs）。写死 11 会被 Tailwind 类名扫描漏掉，
+    // 所以这里必须显式对齐，不能靠全局样式兜底。
+    labelStyle: { fontSize: 12 },
   }));
   return { nodes, edges };
 }

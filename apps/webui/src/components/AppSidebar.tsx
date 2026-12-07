@@ -95,6 +95,8 @@ export function AppSidebar({
   const { isMobile, setOpenMobile } = useSidebar();
   /** 折叠态「最近对话」浮层的开关 —— 选中一条后要主动收起 */
   const [recentOpen, setRecentOpen] = useState(false);
+  /** 身份浮层的开关 —— 点「退出登录」要主动收起 */
+  const [accountOpen, setAccountOpen] = useState(false);
   const username = identity.username ?? identity.user_id;
   const currentIsStored = sessions.some((session) => session.id === activeSessionId);
   const recentSessions = currentIsStored
@@ -300,33 +302,37 @@ export function AppSidebar({
           <span className="text-muted-foreground text-xs group-data-[collapsible=icon]:sr-only">外观</span>
           <ThemeToggle />
         </div>
-        <details
-          className="group/account relative"
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape') return;
-            event.currentTarget.open = false;
-            event.currentTarget.querySelector('summary')?.focus();
-          }}
-        >
+        {/* 身份浮层用 Radix Popover，与上面「最近对话」同一套实现。
+            早先是原生 <details>：实测外部点击、点侧边栏、跨导航切换都不关闭，
+            只有手写 onKeyDown 的 Escape 生效 —— 与同文件的 Popover 行为不一致。
+            Popover 走 Portal，不会被侧边栏的 overflow-hidden 裁掉。 */}
+        <Popover open={accountOpen} onOpenChange={setAccountOpen}>
           {/* 头像要和导航图标同轴：导航列起点是 content(px-1)+menu(p-2)=12px，
               16px 图标落在 20~36；这里 footer(p-2) 内只用 px-1，把 32px 头像圆摆到
               12~44，圆心正好等于图标列圆心 28。折叠态用 justify-center 让圆心落在
-              侧边栏中线（27.5），并把头像缩到 24px，避免比 16px 图标大一圈。 */}
-          <summary
-            className="hover:bg-sidebar-accent focus-visible:ring-ring/50 focus-visible:ring-[3px] group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 flex h-10 cursor-pointer list-none items-center gap-2 rounded-lg px-1 outline-none transition-colors [&::-webkit-details-marker]:hidden"
-            aria-label="查看当前登录身份"
-            title={username}
-          >
-            <span className="bg-primary/10 text-primary group-data-[collapsible=icon]:size-6 flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold">
-              {username.slice(0, 1).toUpperCase()}
-            </span>
-            <span className="min-w-0 flex-1 group-data-[collapsible=icon]:sr-only">
-              <span className="block truncate text-xs font-medium">{username}</span>
-              <span className="text-muted-foreground mt-0.5 block truncate text-xs">{roleLabel(identity.role)}</span>
-            </span>
-            <ChevronUp className="text-muted-foreground size-3.5 group-data-[collapsible=icon]:hidden" aria-hidden="true" />
-          </summary>
-          <div className="border-border bg-popover text-popover-foreground absolute bottom-13 start-0 z-50 w-64 rounded-lg border p-3 shadow-lg">
+              侧边栏中线（27.5），并把头像缩到 24px，避免比 16px 图标大一圈。
+              w-full：button 默认按内容收缩，原来的 <summary> 是块级、占满整行，
+              不补 w-full 会让 flex-1 的用户名失去宽度、truncate 失效。 */}
+          <PopoverTrigger asChild>
+            <button
+              type="button"
+              className="hover:bg-sidebar-accent focus-visible:ring-ring/50 focus-visible:ring-[3px] group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 flex h-10 w-full cursor-pointer items-center gap-2 rounded-lg px-1 outline-none transition-colors"
+              aria-label="查看当前登录身份"
+              title={username}
+            >
+              <span className="bg-primary/10 text-primary group-data-[collapsible=icon]:size-6 flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold">
+                {username.slice(0, 1).toUpperCase()}
+              </span>
+              <span className="min-w-0 flex-1 group-data-[collapsible=icon]:sr-only">
+                <span className="block truncate text-xs font-medium">{username}</span>
+                <span className="text-muted-foreground mt-0.5 block truncate text-xs">{roleLabel(identity.role)}</span>
+              </span>
+              <ChevronUp className="text-muted-foreground size-3.5 group-data-[collapsible=icon]:hidden" aria-hidden="true" />
+            </button>
+          </PopoverTrigger>
+          {/* side=top + sideOffset=12：与原先 absolute bottom-13（距 details 底 52px，
+              即触发器顶上方 12px）的位置一致。 */}
+          <PopoverContent side="top" align="start" sideOffset={12} className="w-64 p-3">
             <p className="text-sm font-medium">{username}</p>
             <p className="text-muted-foreground mt-0.5 text-xs">当前登录身份</p>
             <dl className="border-border mt-3 grid grid-cols-[3.5rem_minmax(0,1fr)] gap-y-2 border-t pt-3 text-xs">
@@ -341,16 +347,20 @@ export function AppSidebar({
             </dl>
             <button
               type="button"
-              onClick={onLogout}
+              onClick={() => {
+                setAccountOpen(false);
+                onLogout();
+              }}
               /* 字号与面板内其余文字一致（12px）；全局层叠已修正，
-                 Tailwind 的 text-xs 在按钮上可正常生效。 */
-              className="text-muted-foreground hover:bg-accent hover:text-foreground border-border mt-3 flex w-full cursor-pointer items-center gap-2 border-t px-2 pt-3 text-xs font-medium transition-colors"
+                 Tailwind 的 text-xs 在按钮上可正常生效。
+                 焦点环补上：浮层打开时焦点会移进来，这个按钮原先没有焦点指示。 */
+              className="text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-ring/50 border-border mt-3 flex w-full cursor-pointer items-center gap-2 rounded-md border-t px-2 pt-3 text-xs font-medium transition-colors outline-none focus-visible:ring-[3px]"
             >
               <LogOut className="size-4" aria-hidden="true" />
               退出登录
             </button>
-          </div>
-        </details>
+          </PopoverContent>
+        </Popover>
       </SidebarFooter>
       <SidebarRail aria-label="收起或展开导航" title="收起或展开导航" />
     </Sidebar>

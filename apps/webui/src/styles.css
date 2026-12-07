@@ -624,6 +624,34 @@ body {
   }
 
   .trace-detail summary {
-    @apply text-muted-foreground cursor-pointer select-none;
+    /* py-1：命中区从 16px（纯 line-height）抬到 24px，满足 WCAG 2.2 SC 2.5.8。 */
+    @apply text-muted-foreground cursor-pointer py-1 select-none;
+  }
+}
+
+/**
+ * 降低动态效果（prefers-reduced-motion）全局兜底。
+ *
+ * 为什么需要：全站 33 处动画里只有 3 处 shimmer 单独挂了 `motion-reduce:animate-none`，
+ * animate-spin(13) / animate-in(10) / animate-out(8) / animate-pulse(2) 全部无降级。
+ * 逐个补类名要改 30 处且以后新增的动画还会再漏，所以放在这里统一兜住。
+ *
+ * 为什么用 0.01ms 而不是 `animation: none`：
+ *   Radix 的 Presence 靠 `animationend` 事件判断退场动画结束并卸载节点。
+ *   直接 `animation: none` 会让事件永不触发 —— Dialog / Sheet / Popover / Tooltip
+ *   关闭后会留下一个不可交互的空壳挂在上层。0.01ms 既让动效在视觉上瞬间完成，
+ *   又保证事件照常触发。同理 transition 也不能设 0。
+ *
+ * iteration-count 收到 1 是为了让无限循环的 spinner / pulse 停下来；
+ * 只压 duration 的话它们会以 0.01ms 的周期继续空转。
+ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
   }
 }

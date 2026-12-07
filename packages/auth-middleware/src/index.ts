@@ -10,6 +10,7 @@ import {
   config,
   createLogger,
   identityFromClaims,
+  PLATFORM_ROLES,
   type Identity,
   type SensitivityLevel,
 } from '@eap/platform-core';
@@ -26,8 +27,14 @@ declare global {
   }
 }
 
-/** 平台内置角色 —— 与 Keycloak realm 角色一一对应 */
-export const PLATFORM_ROLES = ['platform-admin', 'admin', 'manager', 'employee'] as const;
+/**
+ * 平台内置角色 —— 与 Keycloak realm 角色一一对应。
+ *
+ * 仍从这里 re-export：既有调用点按 `@eap/auth-middleware` 取这个名字。
+ * 实际定义已下沉到 `@eap/platform-core`（与网关、控制台共用同一份），
+ * 原来这里自己写的字面量数组是第四份副本。
+ */
+export { PLATFORM_ROLES };
 const PLATFORM_ROLE_SET = new Set<string>(PLATFORM_ROLES);
 
 /** Keycloak realm 角色映射 —— 优先取高权限角色 */

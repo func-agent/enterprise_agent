@@ -3,7 +3,7 @@
  * 管理操作全部记录审计（见 8.4 审计要求：租户开通 / 配额变更 / Key 轮换全记录）。
  */
 import { Router, type Request, type Response } from 'express';
-import { config, createLogger, uuid, type AuditEvent } from '@eap/platform-core';
+import { config, createLogger, uuid, ADMIN_ROLES, APPROVER_ROLES, type AuditEvent } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { Tenant } from '@eap/platform-core';
@@ -23,9 +23,9 @@ import { DEFAULT_POLICIES } from '../policy/engine.js';
 
 const log = createLogger('gateway:route:admin');
 
-const ADMIN_ROLES = new Set(['admin', 'platform-admin']);
-/** 有权审批的角色（见 8.4 管理操作需全记录；审批是高风险管理操作） */
-const APPROVER_ROLES = new Set(['admin', 'platform-admin', 'manager']);
+/* ADMIN_ROLES / APPROVER_ROLES 取自 @eap/platform-core —— 与 auth-middleware、
+   控制台共用同一份。原来这里各写一个 Set，是角色契约的第三份副本：
+   后端收紧角色集合后控制台仍会渲染出入口，用户点进去吃 403。 */
 
 /** 审计导出表头（中文，Excel 直接可读） */
 const AUDIT_CSV_HEADER = [

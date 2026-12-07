@@ -12,6 +12,10 @@
  *     过期由网关返回 401 触发重新登录。
  */
 import type { Identity } from './types';
+// 角色取值与优先级序取自 @eap/platform-core（PLATFORM_ROLES，权限从高到低）。
+// 原来这里手写了一份 Set 和一份优先级数组 —— 后端新增角色后前端既不认，
+// 也不会在 claim 带多个角色时按新顺序挑。
+import { PLATFORM_ROLES, type PlatformRole } from '@eap/platform-core/types';
 import { sha256 } from './sha256';
 
 /** 网关下发的 OIDC 授权配置（GET /v1/auth/config） */
@@ -106,8 +110,6 @@ export function decodeJwtPayload(token: string): Record<string, unknown> {
  * claim → 平台身份
  * ------------------------------------------------------------------ */
 
-const PLATFORM_ROLES = new Set(['platform-admin', 'admin', 'manager', 'employee']);
-
 /** 取非空字符串；Keycloak 属性映射器在属性缺失时会下发空串 */
 function nonEmpty(value: unknown): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
@@ -123,8 +125,8 @@ export function identityFromClaims(claims: Record<string, unknown>): Identity {
   const realmRoles = realmAccess.roles ?? [];
 
   let role = nonEmpty(claims.role);
-  if (!role || !PLATFORM_ROLES.has(role)) {
-    const hit = ['platform-admin', 'admin', 'manager', 'employee'].find((r) => realmRoles.includes(r));
+  if (!role || !PLATFORM_ROLES.includes(role as PlatformRole)) {
+    const hit = PLATFORM_ROLES.find((r) => realmRoles.includes(r));
     role = hit ?? 'employee';
   }
 

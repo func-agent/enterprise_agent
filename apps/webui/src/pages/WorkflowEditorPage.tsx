@@ -27,6 +27,8 @@ import { NodeConfigForm } from '../components/workflow/NodeConfigForm';
 import {
   allowsBranch,
   createNode,
+  latestImplVersion,
+  latestSchemaVersion,
   NODE_TYPES,
   nodeMeta,
 } from '../workflow/nodeCatalog';
@@ -80,15 +82,20 @@ function deptIdPayload(deptId: string, clearDept: boolean): { deptId?: string } 
   return deptId ? { deptId } : {};
 }
 
-/** 空定义 —— 与服务端 `defaultWorkflowDefinition` 同构（无草稿版本时使用）。 */
+/**
+ * 空定义 —— 与服务端 `defaultWorkflowDefinition` 同构（无草稿版本时使用）。
+ *
+ * schemaVersion 与 implVersion 都取服务端支持列表，不再写死 1：
+ * 服务端升版本后前端仍写 1 的话，这份空定义一存就会被判为不支持的版本。
+ */
 function emptyDefinition(name: string): WorkflowDefinition {
   return {
-    schemaVersion: 1,
+    schemaVersion: latestSchemaVersion(),
     name,
     inputSchema: { type: 'object', properties: {} },
     nodes: [
-      { id: 'start', type: 'input', implVersion: 1, config: { fields: [] } },
-      { id: 'done', type: 'output', implVersion: 1, config: { fields: {} } },
+      { id: 'start', type: 'input', implVersion: latestImplVersion('input'), config: { fields: [] } },
+      { id: 'done', type: 'output', implVersion: latestImplVersion('output'), config: { fields: {} } },
     ],
     edges: [{ id: 'edge-start-done', source: 'start', target: 'done' }],
   };

@@ -17,7 +17,12 @@
     "noUnusedLocals": true,
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "baseUrl": ".",
+    "paths": {
+      "@eap/workflow-core/*": ["../../packages/workflow-core/src/*"],
+      "@eap/platform-core/types": ["../../packages/platform-core/src/types.ts"]
+    }
   },
   "include": ["src"]
 }
