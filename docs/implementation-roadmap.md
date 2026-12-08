@@ -1257,13 +1257,13 @@ Batch 2（架构与跨系统）
 | 根工程约定不替代标准构建与测试 | ✅ | `AGENTS.md` §1.5 明写「聚焦测试不替代交付前的 `npm run build` + `npm test`」；§二 的对照表右列标为「**下限，不是上限**」 |
 | B3 / B4 / B7 已实施 | ✅ | 见各节「实际落地与验收证据」 |
 | 全量测试不减少 | ✅ | **64 文件 / 869 用例**（默认 807 passed + 62 skipped；真实 PG 16 + Redis 7 下 **869 全过**）—— 含 C5 新增的 2 个文件 / 41 个用例 |
-| 当前 HEAD 的 CI 真实复验 | ✅ | run `48068908279`（head_sha `902b1ba`）**11/11 步全 success** —— 逐 step 核对：`npm ci` / `npm run build` / `npm run typecheck` / `npm test` / `probe-startup-failure.mjs` / `npm audit` / `helm lint` **全部执行且成功**，不是只看总状态。**此前因 `npm test` 红而被 skipped 的三步这次都跑起来了** |
+| 当前 HEAD 的 CI 真实复验 | ✅ | run `48075419389`（head_sha `877c1a3`）**11/11 步全 success**（C5 之后）；上一轮 run `48068908287`/`48068908279`（head_sha `902b1ba`）同样 11/11 —— 逐 step 核对：`npm ci` / `npm run build` / `npm run typecheck` / `npm test` / `probe-startup-failure.mjs` / `npm audit` / `helm lint` **全部执行且成功**，不是只看总状态。**此前因 `npm test` 红而被 skipped 的三步这次都跑起来了** |
 
 **Batch 2 实际达标情况（2026-12-08 起）**
 
 | 项 | 结果 | 证据 |
 |---|---|---|
-| C5 撤权 epoch | ✅ **已实施** | 权威源=平台库；判定用标准 `iat` 与 `revoked_at` 比对（**不改 Keycloak realm**）；两条撤权路径（平台侧改权立即 / 直接改 Keycloak 走对账）；窗口写进 `docs/security.md`。4 组反向验证实测变红。**遗留**：真实 Keycloak 与多副本传播未实测；已建立的 SSE 流不掐断 |
+| C5 撤权 epoch | ✅ **已实施** | 权威源=平台库；判定用标准 `iat` 与 `revoked_at` 比对（**不改 Keycloak realm**）；两条撤权路径（平台侧改权立即 / 直接改 Keycloak 走对账）；窗口写进 `docs/security.md`。4 组反向验证实测变红。**CI 复验**：run `48075419389`（head_sha `877c1a3`）**11/11 步全 success**。**遗留**：真实 Keycloak 与多副本传播未实测；已建立的 SSE 流不掐断 | 权威源=平台库；判定用标准 `iat` 与 `revoked_at` 比对（**不改 Keycloak realm**）；两条撤权路径（平台侧改权立即 / 直接改 Keycloak 走对账）；窗口写进 `docs/security.md`。4 组反向验证实测变红。**遗留**：真实 Keycloak 与多副本传播未实测；已建立的 SSE 流不掐断 |
 
 **Batch 1 尚未完成（进入 Batch 2 前必须补）**：
 
