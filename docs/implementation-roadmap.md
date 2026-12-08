@@ -1190,7 +1190,7 @@ Batch 2（架构与跨系统）
 | 根工程约定不替代标准构建与测试 | ✅ | `AGENTS.md` §1.5 明写「聚焦测试不替代交付前的 `npm run build` + `npm test`」；§二 的对照表右列标为「**下限，不是上限**」 |
 | B3 / B4 / B7 已实施 | ✅ | 见各节「实际落地与验收证据」 |
 | 全量测试不减少 | ✅ | **62 文件 / 828 用例**（默认 772 passed + 56 skipped；真实 PG 16 + Redis 7 下 **828 全过**） |
-| 当前 HEAD 的 CI 真实复验 | ⏳ | 本轮改动尚未推送，**不能把历史 run 写成新 HEAD 的结果**；推送后逐 step 核对 |
+| 当前 HEAD 的 CI 真实复验 | ✅ | run `48068908279`（head_sha `902b1ba`）**11/11 步全 success** —— 逐 step 核对：`npm ci` / `npm run build` / `npm run typecheck` / `npm test` / `probe-startup-failure.mjs` / `npm audit` / `helm lint` **全部执行且成功**，不是只看总状态。**此前因 `npm test` 红而被 skipped 的三步这次都跑起来了** |
 
 **Batch 1 尚未完成（进入 Batch 2 前必须补）**：
 
