@@ -315,7 +315,7 @@ on:
   与 R-01 **不是同一个根因**，单独登记。
 - **R-05（3 个 PostgreSQL 用例「假绿」）**：仍是比 R-03 更隐蔽的问题。
   `tests/workflow-store.test.ts:2007/2029/2053` 用 `if (!postgresUrl) return;` 提前返回，
-  vitest 计为 **passed** 但断言数为 0——当前默认「706 passed」里仍有 3 项是空的。
+  vitest 计为 **passed** 但断言数为 0——当前默认「720 passed」里仍有 3 项是空的。
   实测对照：同一文件无 PG 时 `48 passed | 44 skipped (92)`，有 PG 时 `92 passed (92)`。
 
 ---
@@ -427,7 +427,7 @@ apps/webui     ← @eap/platform-core/types, @eap/workflow-core/{condition,refs,
 | 无豁免清单，恒 0 断言 | ✅ | `FORBIDDEN` 表只列「不得依赖的包」，没有 baseline / allowlist |
 | **反向验证 R6** | ✅ | webui 加 `import { uuid } from '@eap/platform-core'` → R6 变红并报 `apps/webui/src/_probe-arch.ts → @eap/platform-core`；移除后 10/10 转绿 |
 | **反向验证 R1（额外做的）** | ✅ | R1 本次真的抓到了一个现存缺陷：`packages/platform-core/src/http/cors.ts:6` 用包根自我导入 `config`，构成 `index → cors → index` 循环依赖（模块求值期读 config，一旦 index 导出顺序变化就会踩到 TDZ）。已改为相对导入 `../config.js`；把该行改回包根导入 → R1 变红报 `packages/platform-core/src/http/cors.ts → @eap/platform-core` |
-| `npx vitest run` 总数不减少 | ✅ | 57 文件 / 762 用例（默认 706 passed + 56 skipped；真实 PG+Redis 下 762 全过） |
+| `npx vitest run` 总数不减少 | ✅ | 58 文件 / 776 用例（默认 720 passed + 56 skipped；真实 PG+Redis 下 776 全过） |
 
 > 本条同时补上了 B1 之外的**产品级修复**：那条包根自我导入不是「文档问题」，
 > 是真实的循环依赖隐患。已修并有反向验证兜住。
@@ -437,7 +437,10 @@ apps/webui     ← @eap/platform-core/types, @eap/workflow-core/{condition,refs,
 
 ---
 
-### ☐ B2 — UI 令牌 / 字号 / 触控目标门禁
+### ☑ B2 — UI 令牌 / 字号 / 触控目标门禁
+
+> **2026-12-08 已实施完成**，验收证据见本节末尾的「实际落地 / 验收证据」小节。
+> R3（触控目标）按 §7 的要求**单列**为浏览器尺寸检查，不混进 Node 单测。
 
 **目标**：把上一轮靠 `/tmp` 探针手工验证的规则，变成仓库里的常驻门禁。
 
@@ -476,6 +479,59 @@ apps/webui     ← @eap/platform-core/types, @eap/workflow-core/{condition,refs,
 在 `environment: 'node'` 的 vitest 里做不了——
 建议 R3 复用 `scripts/verify-console-*.mjs` 的 Playwright 路径，
 或者把 R3 单列为下一批（见第 7 节的门槛）。
+
+---
+
+### ☑ B2 — UI 令牌 / 字号 / 触控目标门禁（2026-12-08 实施完成）
+
+**实际落地**：
+
+| 规则 | 落在哪 | 状态 |
+|---|---|---|
+| R1 字号 ≥ 12px | `tests/ui-tokens.test.ts` | ✅ 静态门禁（`.ts`/`.tsx` 内联 style + Tailwind 任意值 + CSS `font-size`） |
+| R2 圆角白名单 2/4/8/12/999 px | 同上 | ✅ 静态门禁 |
+| R4 语义色族四角色不可互替 | 同上 | ✅ 静态门禁（走 CSS 自定义属性的**结构**，不碰颜色字面量） |
+| **R3 触控目标 ≥ 24×24 px** | `scripts/verify-console-touch-targets.mjs` | ✅ **浏览器真实渲染检查**（单列，不伪装成 Node 单测） |
+
+**同时修掉的真实缺陷**（不是为过门禁而改，是门禁把问题指出来了）：
+
+| 缺陷 | 位置 | 改法 |
+|---|---|---|
+| 圆角 `9999px` 不在白名单 | `apps/webui/src/styles.css:310` | 改 `999px`（**不加豁免**） |
+| 模型行按钮渲染 724×**22** | `apps/webui/src/pages/ModelsPage.tsx:207` | 加 `min-h-6`（**与 `ProviderManager.tsx:235` 已有的同一先例一致**） |
+| Trace 展开按钮渲染 128×**20** | `apps/webui/src/pages/AuditPage.tsx:456,550` | 加 `inline-flex min-h-6 items-center`（与 `WorkflowsPage.tsx:516` 同一先例） |
+
+**侧栏导轨的处理（`16×720`，10 个页签都有）**：
+它只有 16px 宽，但它是 `w-4` 的**装饰性拖拽条**；真正可聚焦、可键盘操作的等价控件是
+同侧的 `SidebarTrigger`（28×28，`components/ui.tsx` 的 `NavToggle`）。
+按 WCAG 2.5.8 的「等效控件」例外豁免，但**豁免写成条件式**：
+
+> 当页**找不到**可见且达标的 `button[data-slot="sidebar-trigger"]` 时，导轨**照常判失败**。
+
+不写成「按选择器白名单放过」——那样的话哪天 `NavToggle` 被删了，
+平台就只剩一个 16px 的开合入口，而门禁还在报绿。
+
+**验收证据（2026-12-08 实测）**：
+
+| 验收项 | 结果 |
+|---|---|
+| 静态门禁通过 | ✅ `tests/ui-tokens.test.ts` 14 个用例全绿 |
+| **反向验证①**：`text-[11px]` + `rounded-[7px]` 放进临时文件 | ✅ R1/R2 变红并报出文件路径；移除后转绿 |
+| **正向验证②**：`fontSize: 11`（`canvas.ts:91` 历史盲区形态）放进临时文件 | ✅ R1 命中；移除后转绿 |
+| **R3 浏览器检查跑绿** | ✅ 20/20 通过（10 个侧栏页签 × 触控目标/字号两项），含新增的「用户与权限」页签 |
+| **反向验证③**：模型行按钮去掉 `min-h-6` | ✅ 变红：`724×22`（7 处） |
+| **反向验证④**：Trace 按钮去掉 `min-h-6` | ✅ 变红：`128×20`（100 处） |
+| **反向验证⑤**：**删掉 `NavToggle`** | ✅ 变红：`16×720` 在 10 个页签全部报出 —— **证明条件式豁免不是无条件放行** |
+| **反向验证⑥**：`.code-name` 字号改 10px | ✅ 变红：`10px`（4 个页签 213 处）—— 字号这一侧同样能被抓住 |
+| R3 元守卫 | ✅ `tests/ui-tokens.test.ts` 另有 6 个用例守住 R3 脚本**本身**：被删、被放宽阈值、未登记都会变红 |
+| 全量测试不减少 | ✅ **58 文件 / 776 用例**（默认 720 passed + 56 skipped；真实 PG 16 + Redis 7 下 **776 全过**） |
+
+**未执行 / 已知盲区**：
+- **窄屏视口（375px）与弹窗/抽屉内部元素未测** —— 脚本只量侧栏 10 个页签的已渲染状态，
+  已登记为 `docs/guards.md` §五 G-11；
+- R3 脚本**不在 CI**（需 Keycloak + 全栈），已登记为 §四，盲区 G-12；
+- 静态门禁**不校验令牌变量名**、**不扫压缩产物**、**不靠颜色字面量正则** —— 三个盲区写在
+  `tests/ui-tokens.test.ts` 文件顶部留档。
 
 ---
 
@@ -879,14 +935,14 @@ Batch 2（架构与跨系统）
 | 门槛 | 结果 | 证据 |
 |---|---|---|
 | 标准 `npm run build` 通过 | ✅ | 2026-12-08 复审补强后退出码 0（6 个后端包 `tsc -b` + webui vite build） |
-| `npm test` 通过 | ✅ | 默认环境 `56 passed \| 1 skipped (57 文件)`、`706 passed \| 56 skipped (762)`；独立真实 PG 16 + Redis 7 下 `57 passed (57 文件)`、`762 passed (762)` |
+| `npm test` 通过 | ✅ | 默认环境 `57 passed \| 1 skipped (58 文件)`、`720 passed \| 56 skipped (776)`；独立真实 PG 16 + Redis 7 下 `58 passed (58 文件)`、`776 passed (776)`（2026-12-08 B2 实施后复测） |
 | 新增失败不得靠跳过消除 | ✅ | 新增 `startup-dependencies` 8 项：7 项默认必跑；仅真实 PG 锁等待在缺 URL 时显式 skip，CI/真实 PG 下实际执行并通过。没有用 skip 隐藏失败 |
 | A3 落地后 CI 确实运行并通过 | ✅ **配置验收已达成** | 历史 run `47981772125`（head_sha `99fa9f2`）9/9 步 success；本轮补强改动尚未推送，不能把它写成新 HEAD 的 CI 结果 |
 | `tests/` 纳入类型门禁 | ✅ **本地已达成，远程待复验** | 新增 `tests/tsconfig.json` + `npm run typecheck` 追加 `tsc -p tests/tsconfig.json --noEmit`，CI 多跑一步 `npm run typecheck`。红-绿实测：测试里写 `const n: number = 'str'` → `tsc` 报 TS2322、`vitest` 照样 1 passed（此前 vitest 与 `tsc -b` 都放行）。门禁本身由 `tests/ci-gates.test.ts` 守卫，防止被悄悄拆掉 |
 
 > 首轮实施时默认跳过 55 项（44 项 PG 存储契约 + 11 项 Redis 并发端口）；新增真实 PG 锁等待后，
 > 当前默认跳过数为 **56**。另有 **3 项「假绿」**仍用 `if (!postgresUrl) return;` 提前返回。
-> 因此默认 `706 passed` 仍不等于所有真实依赖用例都执行过，R-03 / R-05 保持 open。
+> 因此默认 `720 passed` 仍不等于所有真实依赖用例都执行过，R-03 / R-05 保持 open。
 
 > 再补充一条本轮**实测出来**的、比上面更严重的事实：**CI 从仓库初始提交起就一直是红的**，
 > 20 次 run 全部卡在 `npm test`，根因是两个用例依赖了 gitignore 的 `.cache/` 目录
@@ -953,7 +1009,7 @@ cd /opt/agent && npx tsc -b --pretty false --force
 # 后端 + 前端构建
 cd /opt/agent && npm run build
 
-# 单测（当前默认：57 文件 = 56 passed + 1 skipped；762 用例 = 706 passed + 56 skipped）
+# 单测（当前默认：58 文件 = 57 passed + 1 skipped；776 用例 = 720 passed + 56 skipped）
 cd /opt/agent && npx vitest run
 
 # 聚焦测试

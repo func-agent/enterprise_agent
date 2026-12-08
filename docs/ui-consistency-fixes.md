@@ -58,7 +58,7 @@
 | 16 | 死代码藏第三套会话列表样式 | 删除 `components/assistant-ui/thread-list.tsx`、`threadlist-sidebar.tsx`（只被彼此引用） | 不做全仓库未使用文件的批量清理——超出本轮范围，且无法逐个确认外部引用方 | 未跑全仓死代码扫描器（结论基于 import 图人工追溯） | 同左 |
 | 17 | 圆角与阴影档位不统一 | 卡片容器统一 `rounded-lg + shadow-sm`，浮层统一 `rounded-lg + shadow-lg`，表单控件 `shadow-xs`；仅内嵌侧边栏容器保留 `rounded-xl`（布局容器，不是卡片） | 不把圆角统一成单一数值——布局容器与卡片的圆角语义不同，一刀切会让容器看起来像卡片 | 未做阴影档位的自动断言 | 全站 |
 | 18 | 全局动效无降级 | 新增全局 `@media (prefers-reduced-motion: reduce)`，覆盖全站 33 处动画（此前只有 3 处 shimmer 单独挂了 `motion-reduce:animate-none`） | 不用 `animation: none`——Radix Presence 靠 `animationend` 判断退场结束并卸载节点，`none` 会让事件永不触发，Dialog / Sheet / Popover 关闭后留下不可交互的空壳 | 未做浏览器端 `animationend` 的自动化断言（未验证降级后弹层是否仍能正常卸载） | `styles.css` |
-| 19 | 触控目标不达标（WCAG 2.2 SC 2.5.8） | 7 类元素全部提到 ≥24×24：Toast 关闭按钮、`.trace-detail` summary、UsersPage 搜索框、ProviderManager 行按钮、WorkflowsPage 标题按钮、两个 sidebar action | 不用「去掉 `md:after:hidden` 扩命中区」——那会在可见按钮外留一圈看不见的删除热区，点会话行右缘会误删 | 未做触屏真机实测；也未做「撤回修复后同一探针转红」的对照验证 | `Toast.tsx`、`UsersPage.tsx`、`ProviderManager.tsx`、`WorkflowsPage.tsx`、`AppSidebar.tsx` |
+| 19 | 触控目标不达标（WCAG 2.2 SC 2.5.8） | 7 类元素全部提到 ≥24×24：Toast 关闭按钮、`.trace-detail` summary、UsersPage 搜索框、ProviderManager 行按钮、WorkflowsPage 标题按钮、两个 sidebar action | 不用「去掉 `md:after:hidden` 扩命中区」——那会在可见按钮外留一圈看不见的删除热区，点会话行右缘会误删 | 未做触屏真机实测。**「撤回修复后同一探针转红」的对照验证已在 Batch 1 / B2 补上**（见 §五） | `Toast.tsx`、`UsersPage.tsx`、`ProviderManager.tsx`、`WorkflowsPage.tsx`、`AppSidebar.tsx` |
 | 20 | 弹层实现分裂（身份弹层用原生 `<details>`） | 换成 Radix Popover，与同文件的「最近对话」同一套实现 | 不手写原生 `<details>` 的关闭逻辑——跨导航、点外部、Escape 三类边界条件难以穷举（实测点外部与跨导航都不关闭） | 未覆盖屏幕阅读器下的焦点陷阱与焦点归还行为 | `components/AppSidebar.tsx` |
 | 21 | 契约在前端存在多份副本 | 新增 `@eap/workflow-core/*` 与 `@eap/platform-core/types` alias（tsconfig paths + vite resolve.alias + vitest resolve.alias）指到后端源码；节点类型、分支类型、角色、密级单一来源 | 不抽一个共享 npm 包——包入口 `index.ts` re-export 了带 `node:crypto` 的 `concurrency.ts`，浏览器打不进去 | 未加「webui 不得引包根」的 lint 守卫（→ G3 / B1） | `apps/webui/tsconfig.json`、`vite.config.ts`、`vitest.config.ts`、`packages/*/src` |
 | 22 | 三处元素无焦点指示 | Toast 关闭、退出登录、用户搜索框补焦点环（三者原本 `outline-none` 且无替代反馈） | 不靠浏览器默认 outline 兜底——这三处都显式去掉了 outline，必须给替代反馈 | 未做全站 `outline-none` 元素的逐个 Tab 实测；静态扫描结果见 §四 | `Toast.tsx`、`AppSidebar.tsx`、`UsersPage.tsx` |
@@ -129,3 +129,51 @@
 > `outline-none` 一行只统计数量，不下「全部有替代焦点指示」的结论。
 > 第 22 条只补了 3 处，**全站 28 处 `outline-none` 的逐个 Tab 实测仍未做**——
 > 这是本轮已知且未闭合的缺口。
+
+---
+
+## 五、Batch 1 / B2 的复测（2026-12-08）
+
+§二 第 19 条当时留的「未做『撤回修复后同一探针转红』的对照验证」已在本轮闭合，
+并把一次性手工测量固化成常驻门禁。
+
+### 本轮新修的 3 处
+
+| # | 问题 | 处理 | 刻意不做 | 位置 |
+| --- | --- | --- | --- | --- |
+| 19b | 圆角 `9999px` 不在平台圆角白名单（2/4/8/12/999） | 改 `999px` | **不加豁免**——仓库的取舍是「让代码符合规则」，不是「维护白名单」 | `apps/webui/src/styles.css:310` |
+| 19c | 模型行按钮渲染 **724×22**（模型与路由页，7 处） | 加 `min-h-6`，与 `ProviderManager.tsx:235` 已有的同一先例一致 | 不改成 `min-h-8`——24px 是 WCAG 2.5.8 的下限，抬更高会破坏行密度 | `apps/webui/src/pages/ModelsPage.tsx:207` |
+| 19d | Trace 展开按钮渲染 **128×20**（审计与 Trace 页，100 处） | 加 `inline-flex min-h-6 items-center`，与 `WorkflowsPage.tsx:516` 同一先例 | 不改共享的 `.code-name` 类——它也用在**非交互**的 `<code>` 上，改类会波及表格排版 | `apps/webui/src/pages/AuditPage.tsx:456,550` |
+
+### 侧栏拖拽导轨：豁免，但豁免是**条件式**的
+
+导轨渲染为 16×720（10 个页签都有），但它是 `w-4` 的**装饰性拖拽条**；
+真正可聚焦、可键盘操作的等价控件是同侧的 `SidebarTrigger`（28×28，`components/ui.tsx` 的 `NavToggle`）。
+按 WCAG 2.5.8 的「等效控件」例外豁免，但判据写成：
+
+> 当页**找不到**可见且达标的 `button[data-slot="sidebar-trigger"]` 时，导轨**照常判失败**。
+
+**刻意不做**：不按选择器白名单无条件放过导轨。
+那样的话哪天 `NavToggle` 被删了，平台就只剩一个 16px 的开合入口，而门禁还在报绿——
+「门禁存在，但门禁已经不管这件事了」比没有门禁更危险。
+
+### 反向验证（4 组，全部实测变红）
+
+| # | 注入的缺陷 | 实测结果 |
+| --- | --- | --- |
+| 1 | 模型行按钮去掉 `min-h-6` | ❌ `724×22`（7 处） |
+| 2 | Trace 按钮去掉 `inline-flex min-h-6 items-center` | ❌ `128×20`（100 处） |
+| 3 | **删掉 `NavToggle`** | ❌ `16×720` 在 10 个页签全部报出 —— **证明条件式豁免不是无条件放行** |
+| 4 | `.code-name` 字号改 `text-xs` → `text-[10px]` | ❌ `10px`（4 个页签 213 处） |
+
+移除注入后均转绿（20/20 通过）。
+
+### 固化为常驻门禁
+
+- `tests/ui-tokens.test.ts` —— 静态门禁（R1 字号 / R2 圆角 / R4 语义色族）
+  + **R3 的元守卫**（脚本被删、被放宽阈值、未登记都会变红）；
+- `scripts/verify-console-touch-targets.mjs` —— 浏览器真实渲染尺寸检查（20 项）。
+
+**仍未闭合**：
+窄屏视口（375px）与弹窗/抽屉内部元素**未测**（脚本不覆盖，已登记为 `docs/guards.md` G-11）；
+R3 脚本**不在 CI**（需 Keycloak + 全栈，G-12）。
