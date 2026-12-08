@@ -21,7 +21,7 @@
 - 只能在本地手动跑、失败也挡不住任何合入的脚本（本文档单列在 §四，并标注「不在 CI」）
 - 只是「跑一下看看」的一次性验证
 
-> **测试数量 ≠ 结构覆盖证明。** 58 个测试文件里，**只有 8 个真正在扫仓库结构**（见 §二）。
+> **测试数量 ≠ 结构覆盖证明。** 61 个测试文件里，**只有 10 个真正在扫仓库结构**（见 §二）。
 > 其余 50 个是行为测试：它们能挡住功能回归，**不能**拿它们证明「依赖方向没人动过」。
 
 ## 判据自检一栏的读法
@@ -49,7 +49,7 @@
 
 ---
 
-## 二、结构守卫（真正在扫仓库结构的，共 7 个）
+## 二、结构守卫（真正在扫仓库结构的，共 9 个）
 
 | 门禁文件 | 覆盖什么 | 扫描范围 | 已知盲区 | 判据自检 |
 |---|---|---|---|---|
@@ -62,13 +62,16 @@
 | `tests/webui-bundle.test.ts` | **webui 产物级守卫**：`dist/webui/assets/**` 里不得出现 Node 内建模块引用（`from "node:fs"` / `import "node:fs"` / `require("node:fs")` 及裸内建模块 `fs` / `path` / `os` …） | `dist/webui/assets/**` 的产物内容 | ① 只查**模块说明符位置**的引用，压缩后的 `{node:e}` 这类对象属性不算（否则整包都判红）；② 不查 `process.env` / `__dirname` 等非模块形式的 Node 痕迹；③ 产物不存在时本地跳过（CI 里 `build` 在 `test` 之前，缺产物会红） | ✅ —— **正反成对**：断言能抓住 `node:fs/promises`，也不误伤 `{node:e}` 与普通字符串；**反向验证已实测**：向产物注入 `import{readFile}from"node:fs/promises"` → 守卫变红并指出文件名与说明符 |
 | `tests/ui-tokens.test.ts` | **UI 令牌门禁（Batch 1 / B2）**：R1 字号字面量 ≥ 12px（`.ts`/`.tsx` 内联 style 对象 + Tailwind 任意值类名 + CSS `font-size`）；R2 圆角白名单 2/4/8/12/999 px；R4 语义色族四角色齐全且不跨族互替（别名层 `--color-{族}-{角色}` 必须指向同族同角色）。**外加 R3 的元守卫** | `apps/webui/src/**` 的源码 + `apps/webui/src/styles.css` 的自定义属性结构 + R3 脚本本身 | ① **只查以数字开头的字面量**——`var()` / `em` / `%` 一律放行，因此**不校验令牌变量名**（拼错的 `--color-xxx` 抓不到）；② **不扫压缩产物**（上一轮踩过「压缩后 CSS 的 grep 形式」）；③ **不靠颜色字面量的正则**（上一轮踩过「正则只认 `rgba()`」，实际用的是 `oklch()`）——R4 走自定义属性的**结构**；④ R3（触控目标与真实渲染字号）**不在本文件**，单列为浏览器检查 | ✅ —— **正反成对**：R1 覆盖 `fontSize: 11`（我方真实盲区形态）、`text-[11px]`、`text-[0.7rem]` 三种形态，且不误伤 `12px` 档与 `em`；R2 白名单内放行、白名单外拦下、百分比放行；R4 覆盖「缺角色」「跨族互替」「别名层指错」三种破坏。**反向验证已实测**（临时文件）：① `apps/webui/src/_probe-ui.tsx` 放 `text-[11px] rounded-[7px]` → R1/R2 变红并报出文件路径；② `apps/webui/src/workflow/_probe-canvas.ts` 放 `fontSize: 11`（`canvas.ts:91` 历史盲区形态）→ R1 命中；移除后均转绿 |
 
-> **这八个之外，`tests/` 下其余 50 个文件都不读仓库结构。**
+| `tests/agents-doc.test.ts` | **根 `AGENTS.md` 指针守卫（Batch 1 / B3）**：① `AGENTS.md` 引用的**每个真实路径都存在**（占位符除外）；② `AGENTS.md` 里的**依赖方向图与仓库实际一致**；③ `AGENTS.local.md` **在 `.gitignore` 里**；④ 启动步骤分级表与交付记录 9 个必填字段**没被删掉**；⑤ webui alias 配置与文档说法一致 | `AGENTS.md` + `.gitignore` + `apps/webui/tsconfig.json` + 6 个包的源码 | ① 只查 `AGENTS.md` 自己，**不查 `AGENTS.local.md` 的内容**（那是不入库的本机文件，机器之间本来就不同）；② 依赖方向的校验是「platform-core 不依赖任何 `@eap/*`」+「workflow-core 只做类型引用」两条，**不是完整的依赖矩阵**（完整矩阵由 `tests/arch-boundaries.test.ts` 守）；③ 不检查 `AGENTS.md` 里**命令**是否真能跑通（那要真跑一遍） | ✅ —— **正反成对**：每条判据既有「现状正确时通过」，也有「现状被破坏时必须失败」的对照。**反向验证已实测**：把 `docs/guards.md` 改成 `docs/guards-renamed.md` → 守卫变红并**指名缺失路径**；从 `.gitignore` 移除 `AGENTS.local.md` → 守卫变红；还原后均转绿 |
+| `tests/production-readiness.test.ts` | **生产准入判据自检（Batch 1 / B7）**：readiness 报告的每一项在各种部署形态下的结论 | `packages/gateway/src/production/readiness.ts` 的**纯函数**（只读 facts，不碰 IO） | ① 只测**判定逻辑**，不测真实部署下的采集（采集要起服务，另由端到端实测覆盖）；② 「示例密钥」「浏览器 HTTPS」「Provider 出网白名单」三条判据**尚未纳入**（已在路线图记为遗留） | ✅ —— **正反成对**：正常商业模型配置无 blocker、危险生产配置被阻断、未启用可选依赖不误报、每条都有理由、不打印密钥、空 facts 不能静默报 ready；含针对 TEI 口径的两条反向用例 |
+
+> **这九个之外，`tests/` 下其余 52 个文件都不读仓库结构。**
 > 多数用到 `node:fs` 的地方（`audit-query` / `chatbi-seed` / `data-protection` / `keycloak-sync` /
 > `policy` / `workflow-store`）只是为了 `mkdtempSync` / `rmSync` 建临时目录，不构成结构守卫。
 
 ---
 
-## 三、行为质量门禁（55 行 + §二 的 8 个 − 5 行重复 = 58 个测试文件逐个登记）
+## 三、行为质量门禁（58 行 + §二 的 10 个 − 7 行重复 = 61 个测试文件逐个登记）
 
 > 全部由 `npm test`（`vitest run`）执行，因此**全部在 CI 内**。
 > 共同盲区：`vitest.config.ts` 的 `include: ['tests/**/*.test.ts']` —— **`apps/webui` 与 `packages/` 内部
@@ -164,6 +167,9 @@
 | `tests/start-all.test.ts` | 见 §二（脚本契约守卫） | 见 §二 | ❌ |
 | `tests/ci-gates.test.ts` | 见 §二（类型门禁接线守卫） | 见 §二 | ✅ |
 | `tests/ui-tokens.test.ts` | 见 §二（UI 令牌门禁 + R3 元守卫） | 见 §二 | ✅ |
+| `tests/agents-doc.test.ts` | 见 §二（`AGENTS.md` 指针守卫） | 见 §二 | ✅ |
+| `tests/production-readiness.test.ts` | 见 §二（生产准入判据自检） | 见 §二 | ✅ |
+| `tests/unhandled-rejections.test.ts` | 未处理 rejection 的**限速计数**（Batch 1 / B4）：一个窗口内第一条记完整堆栈、其余只计数并在窗口末补汇总；计数一次不漏；关停时 flush；统计里不含错误文本 | 只测 `packages/gateway/src/unhandled-rejections.ts` 的**纯类**（时钟与计时器都注入） | ① 不起真实进程（端到端由 `scripts/verify-console-*` 覆盖）；② 不测「日志真的写到 stderr」 | ✅ —— **正反成对**：第一条记完整堆栈、同窗口后续不记但计数一条不少、窗口末补汇总、新窗口第一条再次记、flush 归零；反向对照两条（不限速会刷 50 行；吞掉错误比刷屏更糟） |
 
 ---
 
@@ -185,6 +191,7 @@
 | `scripts/verify-console-user-admin.mjs` | 用户管理页浏览器验收（11 处断言） | 不覆盖真实 Keycloak 侧的权限收敛 | 全通过 | ❌ |
 | `scripts/verify-console-composer-shortcuts.mjs` | 输入框快捷键与提示位置浏览器验收（10 处断言） | 只覆盖 Chromium | 全通过 | ❌ |
 | `scripts/verify-console-touch-targets.mjs` | **R3 真实渲染尺寸检查**（20 项断言 = 10 个侧栏页签 × 触控目标/字号两项）：读 `getComputedStyle` 的真实字号与 `getBoundingClientRect` 的真实触控目标尺寸 | **不覆盖弹窗、抽屉、下拉菜单里的元素**（要交互才出现）；**不覆盖窄屏断点**；侧栏导轨按 WCAG 2.5.8「等效控件」**条件式**豁免（当页找不到达标的 `sidebar-trigger` 就照常判失败）；行内 `a` 按行内例外放过 | **20/20 通过**（2026-12-08 实测，10 个页签全绿） | ✅ —— 反向验证 4 组全部实测变红（见下） |
+| `scripts/check-production-readiness.mjs` | **生产准入检查**（B7）：拉网关 `/readiness` 报告并打印成可读的表，**有 blocker → 退出码 1**，**拿不到报告 → 退出码 2** | **拉的是网关的实时报告**，网关本身起不来时用不了（那种情况由启动守卫负责报错）；不校验部署编排文件；**示例密钥 / 浏览器 HTTPS / 出网白名单**三条判据尚未纳入 | **实测**：正常形态 0 blocker（退出码 0）；危险生产配置 3 blocker（退出码 1） | ✅ —— 判定逻辑的正反对照在 `tests/production-readiness.test.ts`；端到端两种形态都实测过 |
 | `scripts/capture-console-pages.mjs` | 页面截图采集 | **不是断言型门禁**，只产出截图供人工看 | 未在 CI | — （截图无判据） |
 
 ---
@@ -213,14 +220,15 @@
 
 | 判据自检 | 数量 | 清单 |
 |---|---|---|
-| ✅ | **56 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
+| ✅ | **59 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
 | ❌ | **2 个测试文件** + CI 的 3 项 | `tests/workflow-package.test.ts`、`tests/start-all.test.ts`；CI 的「当前 HEAD 的 typecheck 步骤未实测」「跨 ref 隔离未实测」「缺 PG/Redis 变量无告警」 |
 | — （无判据） | 1 个 | `scripts/capture-console-pages.mjs`（截图采集，无断言） |
 
-> 58 个测试文件全部登记，无遗漏（脚本核对：登记去重后 58 == 磁盘上 58 个 `tests/*.test.ts`）：
-> §二 收录 8 个结构守卫；§三 列出 54 行，
+> 61 个测试文件全部登记，无遗漏（脚本核对：登记去重后 61 == 磁盘上 61 个 `tests/*.test.ts`）：
+> §二 收录 10 个结构守卫；§三 列出 58 行，
 > 其中 `workflow-package.test.ts` / `start-all.test.ts` / `demo-credentials.test.ts` / `ci-gates.test.ts`
-> / `ui-tokens.test.ts` 五行是「见 §二」的指引行，与 §二 重复计数——去重后恰好 58 个唯一文件（55 + 8 − 5 = 58）。
+> / `ui-tokens.test.ts` / `agents-doc.test.ts` / `production-readiness.test.ts`
+> 七行是「见 §二」的指引行，与 §二 重复计数——去重后恰好 61 个唯一文件（58 + 10 − 7 = 61）。
 >
 > **R3 浏览器尺寸检查（`scripts/verify-console-touch-targets.mjs`）的判据自检 —— 4 组反向验证全部实测变红**：
 >
@@ -244,3 +252,6 @@
 - 已知红项台账（R-01 模型凭证、R-02 CI 触发归档、R-03 静默跳过、R-04 ChatBI 通路、R-05 假绿用例）→ `docs/known-red-items.md`
 - 界面整改的「刻意不做 / 未执行」逐条记录 → `docs/ui-consistency-fixes.md`
 - Batch 0/1/2 的执行顺序与验收门槛 → `docs/implementation-roadmap.md`
+- 根工程约定（给 AI 代理与新同事）→ `AGENTS.md`；本机专属信息 → `AGENTS.local.md`（不入库）
+- 工具副作用/审批/拒绝契约设计（B5，**待评审**）→ `docs/tool-contract-design.md`
+- 双存储迁移与存量库接管设计（B6，**待评审**）→ `docs/storage-migration-design.md`

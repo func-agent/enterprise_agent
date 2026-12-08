@@ -229,7 +229,7 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 | --- | --- |
 | **状态** | `open`（属测试基础设施问题：不是红，是**看不见的绿**） |
 | **首次观测** | 2026-12-08 |
-| **最近观测** | 2026-12-08 11:05Z：默认 720 passed + 56 skipped；独立真实 PG/Redis 776/776 全过 |
+| **最近观测** | 2026-12-08 12:02Z：默认 763 passed + 56 skipped；独立真实 PG/Redis 819/819 全过 |
 | **环境** | 本机默认路径受影响；CI 已显式提供两个依赖 URL，不受此缺口影响 |
 
 ### 精确命令
@@ -238,14 +238,14 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 cd /opt/agent
 
 npx vitest run 2>&1 | tail -5
-# → Test Files  57 passed | 1 skipped (58)
-# → Tests  720 passed | 56 skipped (776)
+# → Test Files  60 passed | 1 skipped (61)
+# → Tests  763 passed | 56 skipped (819)
 
 WORKFLOW_TEST_POSTGRES_URL='postgres://eap:eap-local-password@127.0.0.1:5432/eap_workflow_test' \
 WORKFLOW_TEST_REDIS_URL='redis://127.0.0.1:6379' \
 npx vitest run 2>&1 | tail -5
-# → Test Files  58 passed (58)
-# → Tests  776 passed (776)
+# → Test Files  61 passed (61)
+# → Tests  819 passed (819)
 ```
 
 ### 根因证据与影响
@@ -261,7 +261,7 @@ npx vitest run 2>&1 | tail -5
 44 项 PG 契约覆盖租户隔离、可见范围、版本状态机和软删除；11 项 Redis 契约覆盖分布式并发持有者语义；
 新增 1 项覆盖真实 `statement_timeout`。本地默认跑不会验证这些行为，另外 R-05 的 3 个 PG 用例仍会被空跑计为 passed。
 
-CI 的 `.github/workflows/ci.yml` 设置了两个变量并启动对应 service 容器，因此 CI 能跑满 776 项。
+CI 的 `.github/workflows/ci.yml` 设置了两个变量并启动对应 service 容器，因此 CI 能跑满 819 项。
 是否增加 `test:full` 或缺变量警告仍是待决策项，不能把本次新增显式 skip 当作该问题已解决。
 
 ### 复验与首次变绿记录
@@ -740,7 +740,7 @@ npm audit --omit=dev          # 期望 exit 0 + found 0 vulnerabilities
 | `STORE_KIND=postgres POSTGRES_URL= node packages/gateway/dist/main.js` | **exit 1** + 明确报错（三个服务均实测） |
 | `GET /healthz` | `eap.store = { configured: "postgres", backend: "postgres" }` |
 | 三个服务的启动日志 | 一致为 `"store":"postgres"`（实际值，非请求值） |
-| `npx vitest run`（真实 PG + 真实 Redis） | 58 文件 / 776 用例全过 |
+| `npx vitest run`（真实 PG + 真实 Redis） | 61 文件 / 819 用例全过 |
 | `scripts/e2e-check.sh` | 新增 2 条存储后端断言均通过 |
 
 ### 复验方式
