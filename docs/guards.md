@@ -21,8 +21,8 @@
 - 只能在本地手动跑、失败也挡不住任何合入的脚本（本文档单列在 §四，并标注「不在 CI」）
 - 只是「跑一下看看」的一次性验证
 
-> **测试数量 ≠ 结构覆盖证明。** 62 个测试文件里，**只有 11 个真正在扫仓库结构**（见 §二）。
-> 其余 51 个是行为测试：它们能挡住功能回归，**不能**拿它们证明「依赖方向没人动过」。
+> **测试数量 ≠ 结构覆盖证明。** 64 个测试文件里，**只有 11 个真正在扫仓库结构**（见 §二）。
+> 其余 53 个是行为测试：它们能挡住功能回归，**不能**拿它们证明「依赖方向没人动过」。
 
 ## 判据自检一栏的读法
 
@@ -72,14 +72,14 @@
 
 ---
 
-## 三、行为质量门禁（59 行 + §二 的 11 个 − 8 行重复 = 62 个测试文件逐个登记）
+## 三、行为质量门禁（61 行 + §二 的 11 个 − 8 行重复 = 64 个测试文件逐个登记）
 
 > 全部由 `npm test`（`vitest run`）执行，因此**全部在 CI 内**。
 > 共同盲区：`vitest.config.ts` 的 `include: ['tests/**/*.test.ts']` —— **`apps/webui` 与 `packages/` 内部
 > 都没有自己的测试目录**，前端与各后端包的单元测试目前只能靠从 `tests/` 顶层导入源码来写；
 > 此外 CI 里 `npm audit` 之后的 `helm lint` 失败也会挡住合入，但它与测试无关。
 
-### 认证与身份（6 个；`demo-credentials.test.ts` 见 §二）
+### 认证与身份（8 个；`demo-credentials.test.ts` 见 §二）
 
 | 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
 |---|---|---|---|
@@ -90,6 +90,9 @@
 | `tests/demo-credentials.test.ts` | 见 §二（跨语言契约守卫） | 见 §二 | ✅ |
 | `tests/approval-permissions.test.ts` | 审批操作显示权限、管理页面访问权限（直接 import `apps/webui` 源码） | 只覆盖「谁能看 / 谁能点」的**前端判定**，不覆盖网关是否真的拒绝越权请求 | ✅ |
 
+
+| `tests/auth-epoch.test.ts` | **撤权 epoch 契约（Batch 2 / C5）**：判定逻辑（纯函数）+ `auth_epochs` 存储契约（SQLite / PostgreSQL **两端同构**）+ 中间件集成（撤权后旧令牌被拒、权威源不可用时 fail-closed、缓存窗口）+ 平台侧改权触发撤权的端到端 | 平台库的撤权表 + `auth-middleware` + `packages/gateway/src/identity/user-admin.ts` | ① PG 端用**独立数据库**（`eap_epoch_test`）—— 不能与 `workflow-store.test.ts` 共用同一个库（vitest 并行跑文件，会互相 DROP 表）；② **未在真实 Keycloak 上端到端实测**（用户服务是 mock 打桩）；③ 已建立的 SSE 流不在覆盖内（epoch 只拒新连接） | ✅ —— **正反成对**：既断言「该放行时放行」，也断言「该拒绝时拒绝」。**反向验证已实测**：撤权判定被绕过 → 6 条红；`bumpAuthEpoch` 改成先读后写 → 并发用例红（`expected 1 to be 8`） |
+| `tests/epoch-reconciliation.test.ts` | **撤权对账契约（Batch 2 / C5 阶段二）**：外部改动被发现就撤权、状态没变一次都不撤、**查不到 ≠ 变了**（Keycloak 不可达 / 用户不存在都不撤权）、没有基线只建基线不撤权 | `packages/gateway/src/identity/reconciliation.ts`（纯逻辑，依赖全部打桩） | ① 不碰真实 Keycloak —— 只验判定逻辑，不验「Keycloak 的属性真的能被读到」；② 不验周期调度的真实间隔 | ✅ —— **正反成对**：**反向验证已实测**：查不到也撤权 → 红；状态没变也撤权 → 2 条红 |
 ### 策略、治理与脱敏（7 个）
 
 | 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
@@ -223,15 +226,15 @@
 
 | 判据自检 | 数量 | 清单 |
 |---|---|---|
-| ✅ | **61 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
+| ✅ | **63 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
 | ❌ | **1 个测试文件** + CI 的 3 项 | `tests/workflow-package.test.ts`；CI 的「当前 HEAD 的 typecheck 步骤未实测」「跨 ref 隔离未实测」「缺 PG/Redis 变量无告警」 |
 | — （无判据） | 1 个 | `scripts/capture-console-pages.mjs`（截图采集，无断言） |
 
-> 62 个测试文件全部登记，无遗漏（脚本核对：登记去重后 62 == 磁盘上 62 个 `tests/*.test.ts`）：
-> §二 收录 11 个结构守卫；§三 列出 59 行，
+> 64 个测试文件全部登记，无遗漏（脚本核对：登记去重后 64 == 磁盘上 64 个 `tests/*.test.ts`）：
+> §二 收录 11 个结构守卫；§三 列出 61 行，
 > 其中 `workflow-package.test.ts` / `start-all.test.ts` / `demo-credentials.test.ts` / `ci-gates.test.ts`
 > / `ui-tokens.test.ts` / `agents-doc.test.ts` / `production-readiness.test.ts` / `timing-guards.test.ts`
-> 八行是「见 §二」的指引行，与 §二 重复计数——去重后恰好 62 个唯一文件（59 + 11 − 8 = 62）。
+> 八行是「见 §二」的指引行，与 §二 重复计数——去重后恰好 64 个唯一文件（61 + 11 − 8 = 64）。
 >
 > **R3 浏览器尺寸检查（`scripts/verify-console-touch-targets.mjs`）的判据自检 —— 4 组反向验证全部实测变红**：
 >

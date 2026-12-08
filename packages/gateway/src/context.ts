@@ -5,6 +5,7 @@ import {
   config,
   createLogger,
   createMetadataStore,
+  epochSourceFromStore,
   FsObjectStore,
   MemoryCache,
   MinioObjectStore,
@@ -25,7 +26,8 @@ import { GuardrailService } from './guardrails/index.js';
 import { AuditService } from './audit/service.js';
 import { McpRegistry } from './mcp/registry.js';
 import { TracingService } from './observability/tracing.js';
-import { KeycloakUserService } from './identity/user-admin.js';
+import { KeycloakUserError, KeycloakUserService, revokeUserAuthorization } from './identity/user-admin.js';
+import { EpochReconciler } from './identity/reconciliation.js';
 import { UnhandledRejectionTracker } from './unhandled-rejections.js';
 
 const log = createLogger('gateway');
@@ -47,6 +49,8 @@ export interface AppContext {
   auth: AuthService;
   tracing: TracingService;
   userAdmin: KeycloakUserService;
+  /** 撤权对账任务 —— 覆盖「直接在 Keycloak 改了用户」（见 identity/reconciliation.ts）。 */
+  epochReconciler: EpochReconciler;
   /** 未处理 rejection 的计数与限速日志（见 unhandled-rejections.ts）。 */
   rejections: UnhandledRejectionTracker;
 }
@@ -135,7 +139,45 @@ export async function createContext(): Promise<AppContext> {
   await router.seedVirtualModels();
 
   // —— 鉴权
-  const auth = new AuthService();
+  // 撤权判定接上存储：权威源是平台库（见 platform-core/auth/epoch.ts）。
+  const auth = new AuthService({ epochSource: epochSourceFromStore(store) });
+
+  // —— 用户管理面（改权限后立刻撤权）
+  const userAdmin = new KeycloakUserService({
+    onAuthorizationChanged: async (user) => {
+      await revokeUserAuthorization(store, auth, user);
+    },
+  });
+
+  // —— 撤权对账（覆盖「直接在 Keycloak 改了用户」）
+  const epochReconciler = new EpochReconciler({
+    listEpochRows: async () =>
+      (await store.listAuthEpochs()).map((row) => ({
+        tenantId: row.tenantId,
+        userId: row.userId,
+        fingerprint: row.fingerprint,
+      })),
+    ensureEpoch: (tenantId, userId, fingerprint) => store.ensureAuthEpoch(tenantId, userId, fingerprint),
+    bumpEpoch: (tenantId, userId) => store.bumpAuthEpoch(tenantId, userId),
+    setFingerprint: (tenantId, userId, fingerprint) => store.setAuthEpochFingerprint(tenantId, userId, fingerprint),
+    invalidate: (tenantId, userId) => auth.invalidateEpoch(tenantId, userId),
+    fetchUser: async (userId) => {
+      try {
+        const user = await userAdmin.get(userId);
+        return {
+          enabled: user.enabled,
+          role: user.role,
+          tenantId: user.tenantId,
+          deptId: user.deptId,
+          sensitivity: user.sensitivity,
+        };
+      } catch (err) {
+        // 404 = 不是 Keycloak 用户（开发令牌的 sub 是任意的）—— 不当成「状态变了」。
+        if (err instanceof KeycloakUserError && err.status === 404) return undefined;
+        throw err;
+      }
+    },
+  });
 
   log.info('网关上下文就绪', {
     // 报**实际**引擎（store.kind），不是配置里的请求值 —— 两者不一致时日志不能骗人。
@@ -148,7 +190,7 @@ export async function createContext(): Promise<AppContext> {
 
   return {
     store, objects, cache, providers, credentials, budget, policy, guardrails, audit,
-    router, mcp, clients, auth, tracing, userAdmin: new KeycloakUserService(),
+    router, mcp, clients, auth, tracing, userAdmin, epochReconciler,
     // 计数器必须在上下文里就位 —— main.ts 的 process 级 handler 要能直接用它。
     rejections: new UnhandledRejectionTracker({ logger: log }),
   };

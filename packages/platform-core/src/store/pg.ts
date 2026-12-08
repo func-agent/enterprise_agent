@@ -19,6 +19,7 @@ import type {
 import {
   clampAuditLimit,
   type AuditListFilter,
+  type AuthEpochRecord,
   type KnowledgeDoc,
   type MessageRecord,
   type MetadataStore,
@@ -154,6 +155,15 @@ CREATE INDEX IF NOT EXISTS idx_audit_trace ON audit_events(trace_id);
 CREATE INDEX IF NOT EXISTS idx_msg_session ON messages(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(tenant_id, user_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_docs_tenant ON knowledge_docs(tenant_id);
+-- 撤权 epoch（Batch 2 / C5）：权威源。epoch 单调递增，revoked_at 只前移不后退。
+CREATE TABLE IF NOT EXISTS auth_epochs (
+  tenant_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL DEFAULT 1,
+  revoked_at BIGINT NOT NULL DEFAULT 0,
+  fingerprint TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, user_id)
+);
 ${PG_WORKFLOW_SCHEMA}
 `;
 
@@ -1634,5 +1644,68 @@ export class PgMetadataStore implements MetadataStore {
       ownerId: row.owner_id,
       updatedAt: new Date(row.updated_at).toISOString(),
     }));
+  }
+
+  async getAuthEpoch(tenantId: string, userId: string): Promise<AuthEpochRecord | undefined> {
+    const r = await this.pool.query('SELECT * FROM auth_epochs WHERE tenant_id=$1 AND user_id=$2', [tenantId, userId]);
+    if (!r.rows.length) return undefined;
+    return this.toAuthEpoch(r.rows[0]);
+  }
+
+  async bumpAuthEpoch(tenantId: string, userId: string): Promise<AuthEpochRecord> {
+    const now = Date.now();
+    const updatedAt = new Date(now).toISOString();
+    // 单条语句完成「不存在则插入、存在则 epoch+1」—— 原子递增。
+    // revoked_at 取「旧值与新值的较大者」：时钟回拨也不会让已撤权的令牌复活。
+    // 指纹**不在这里写**：指纹属于「观察到的状态」，由 setAuthEpochFingerprint 单独维护。
+    const r = await this.pool.query(
+      `INSERT INTO auth_epochs (tenant_id,user_id,epoch,revoked_at,fingerprint,updated_at)
+       VALUES ($1,$2,1,$3,NULL,$4)
+       ON CONFLICT (tenant_id,user_id) DO UPDATE SET
+         epoch = auth_epochs.epoch + 1,
+         revoked_at = GREATEST(auth_epochs.revoked_at, EXCLUDED.revoked_at),
+         updated_at = EXCLUDED.updated_at
+       RETURNING tenant_id,user_id,epoch,revoked_at,fingerprint,updated_at`,
+      [tenantId, userId, now, updatedAt],
+    );
+    return this.toAuthEpoch(r.rows[0]);
+  }
+
+  async ensureAuthEpoch(tenantId: string, userId: string, fingerprint: string): Promise<AuthEpochRecord> {
+    const existing = await this.getAuthEpoch(tenantId, userId);
+    if (existing) return existing;
+    await this.pool.query(
+      `INSERT INTO auth_epochs (tenant_id,user_id,epoch,revoked_at,fingerprint,updated_at)
+       VALUES ($1,$2,1,0,$3,$4)
+       ON CONFLICT (tenant_id,user_id) DO NOTHING`,
+      [tenantId, userId, fingerprint, new Date().toISOString()],
+    );
+    const row = await this.getAuthEpoch(tenantId, userId);
+    if (!row) throw new Error('撤权记录建立失败');
+    return row;
+  }
+
+  async setAuthEpochFingerprint(tenantId: string, userId: string, fingerprint: string): Promise<void> {
+    await this.pool.query(
+      'UPDATE auth_epochs SET fingerprint=$1, updated_at=$2 WHERE tenant_id=$3 AND user_id=$4',
+      [fingerprint, new Date().toISOString(), tenantId, userId],
+    );
+  }
+
+  async listAuthEpochs(): Promise<AuthEpochRecord[]> {
+    const r = await this.pool.query('SELECT * FROM auth_epochs ORDER BY tenant_id, user_id');
+    return r.rows.map((row) => this.toAuthEpoch(row));
+  }
+
+  /** 行 → 记录；两端字段口径必须一致。 */
+  private toAuthEpoch(row: Record<string, unknown>): AuthEpochRecord {
+    return {
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      epoch: Number(row.epoch),
+      revokedAt: Number(row.revoked_at),
+      fingerprint: row.fingerprint === null || row.fingerprint === undefined ? undefined : String(row.fingerprint),
+      updatedAt: new Date(String(row.updated_at)).toISOString(),
+    };
   }
 }

@@ -165,6 +165,24 @@ export function clampAuditLimit(limit: number | undefined, fallback = 100): numb
   return Math.min(n, 1000);
 }
 
+/**
+ * 权威源里一个用户的撤权状态（Batch 2 / C5）。
+ *
+ * 每一行代表「这个用户最后一次被撤权是在什么时候、撤到了第几代」。
+ * 判定逻辑见 `../auth/epoch.ts`。
+ */
+export interface AuthEpochRecord {
+  tenantId: string;
+  userId: string;
+  /** 单调递增的撤权版本号；每次撤权 +1。 */
+  epoch: number;
+  /** 最后一次撤权的时间（毫秒时间戳）；0 表示从未撤权。 */
+  revokedAt: number;
+  /** 最后一次见到的授权状态指纹；用来发现「直接在 Keycloak 改了用户」。 */
+  fingerprint?: string;
+  updatedAt: string;
+}
+
 export interface MetadataStore extends WorkflowStore {
   /**
    * **实际**在跑的存储引擎。
@@ -240,6 +258,38 @@ export interface MetadataStore extends WorkflowStore {
   upsertKnowledgeDoc(d: KnowledgeDoc): Promise<boolean>;
   deleteKnowledgeDoc(id: string, tenantId: string): Promise<boolean>;
   listKnowledgeDocs(tenantId: string): Promise<KnowledgeDoc[]>;
+
+  // 撤权 epoch（Batch 2 / C5）—— 权威源
+  /** 取某个用户当前的撤权状态；从未撤权过则返回 undefined。 */
+  getAuthEpoch(tenantId: string, userId: string): Promise<AuthEpochRecord | undefined>;
+  /**
+   * 撤权：epoch +1、revoked_at 前移到当前时间。
+   *
+   * **必须原子**：并发撤权（禁用 + 改角色同时发生）不能丢一次递增，
+   * 否则旧令牌可能因为 epoch 没涨而继续可用。
+   * `revoked_at` 只前移不后退 —— 机器时钟回拨也不会让已撤权的令牌复活。
+   *
+   * @param fingerprint 可选：同时记录「这次撤权后看到的授权状态指纹」，
+   *   避免对账时把平台自己刚做的改动又当成一次外部改动。
+   */
+  bumpAuthEpoch(tenantId: string, userId: string): Promise<AuthEpochRecord>;
+  /**
+   * 确保该用户有一行撤权记录（不存在则建一行），**但不撤权**。
+   *
+   * 用于对账任务给「还没被撤权过」的用户建立**基线指纹** ——
+   * 没有基线就无从判断「后来有没有被改过」。
+   * 已存在时**原样返回**，不覆盖指纹（覆盖是撤权路径的活）。
+   */
+  ensureAuthEpoch(tenantId: string, userId: string, fingerprint: string): Promise<AuthEpochRecord>;
+  /**
+   * 记录「当前观察到的授权状态指纹」。
+   *
+   * 与撤权分开：指纹是**观察**，撤权是**动作**。
+   * 平台自己改完用户后写一次新指纹，对账任务就不会把这次改动当成外部改动再撤一次权。
+   */
+  setAuthEpochFingerprint(tenantId: string, userId: string, fingerprint: string): Promise<void>;
+  /** 列出所有有撤权记录的用户 —— 对账任务用它决定要核对谁。 */
+  listAuthEpochs(): Promise<AuthEpochRecord[]>;
 }
 
 const SCHEMA = `
@@ -305,6 +355,15 @@ CREATE INDEX IF NOT EXISTS idx_audit_trace ON audit_events(trace_id);
 CREATE INDEX IF NOT EXISTS idx_msg_session ON messages(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(tenant_id, user_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_docs_tenant ON knowledge_docs(tenant_id);
+-- 撤权 epoch（Batch 2 / C5）：权威源。epoch 单调递增，revoked_at 只前移不后退。
+CREATE TABLE IF NOT EXISTS auth_epochs (
+  tenant_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  epoch INTEGER NOT NULL DEFAULT 1,
+  revoked_at INTEGER NOT NULL DEFAULT 0,
+  fingerprint TEXT,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, user_id)
+);
 ${SQLITE_WORKFLOW_SCHEMA}
 `;
 
@@ -1650,6 +1709,83 @@ export class SqliteMetadataStore implements MetadataStore {
       sensitivity: r.sensitivity,
       ownerId: r.owner_id,
       updatedAt: r.updated_at,
+    }));
+  }
+
+  async getAuthEpoch(tenantId: string, userId: string): Promise<AuthEpochRecord | undefined> {
+    const row = this.db
+      .prepare('SELECT * FROM auth_epochs WHERE tenant_id=? AND user_id=?')
+      .get(tenantId, userId) as any;
+    if (!row) return undefined;
+    return {
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      epoch: Number(row.epoch),
+      revokedAt: Number(row.revoked_at),
+      fingerprint: row.fingerprint === null || row.fingerprint === undefined ? undefined : String(row.fingerprint),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  async bumpAuthEpoch(tenantId: string, userId: string): Promise<AuthEpochRecord> {
+    const now = Date.now();
+    const updatedAt = new Date(now).toISOString();
+    // 单条语句完成「不存在则插入、存在则 epoch+1」—— 原子递增。
+    // revoked_at 取「旧值与新值的较大者」：时钟回拨也不会让已撤权的令牌复活。
+    // 指纹**不在这里写**：指纹属于「观察到的状态」，由 setAuthEpochFingerprint 单独维护，
+    // 免得把「平台自己刚做的改动」当成「外部改动」再撤一次权。
+    const row = this.db
+      .prepare(
+        `INSERT INTO auth_epochs (tenant_id,user_id,epoch,revoked_at,fingerprint,updated_at)
+         VALUES (?,?,1,?,NULL,?)
+         ON CONFLICT(tenant_id,user_id) DO UPDATE SET
+           epoch = epoch + 1,
+           revoked_at = MAX(revoked_at, excluded.revoked_at),
+           updated_at = excluded.updated_at
+         RETURNING tenant_id,user_id,epoch,revoked_at,fingerprint,updated_at`,
+      )
+      .get(tenantId, userId, now, updatedAt) as any;
+    return {
+      tenantId: String(row.tenant_id),
+      userId: String(row.user_id),
+      epoch: Number(row.epoch),
+      revokedAt: Number(row.revoked_at),
+      fingerprint: row.fingerprint === null || row.fingerprint === undefined ? undefined : String(row.fingerprint),
+      updatedAt: String(row.updated_at),
+    };
+  }
+
+  async ensureAuthEpoch(tenantId: string, userId: string, fingerprint: string): Promise<AuthEpochRecord> {
+    const existing = await this.getAuthEpoch(tenantId, userId);
+    if (existing) return existing;
+    this.db
+      .prepare(
+        `INSERT INTO auth_epochs (tenant_id,user_id,epoch,revoked_at,fingerprint,updated_at)
+         VALUES (?,?,1,0,?,?)
+         ON CONFLICT(tenant_id,user_id) DO NOTHING`,
+      )
+      .run(tenantId, userId, fingerprint, new Date().toISOString());
+    const row = await this.getAuthEpoch(tenantId, userId);
+    // 并发下另一个写入者可能已经建好这行 —— 取到即可。
+    if (!row) throw new Error('撤权记录建立失败');
+    return row;
+  }
+
+  async setAuthEpochFingerprint(tenantId: string, userId: string, fingerprint: string): Promise<void> {
+    this.db
+      .prepare('UPDATE auth_epochs SET fingerprint=?, updated_at=? WHERE tenant_id=? AND user_id=?')
+      .run(fingerprint, new Date().toISOString(), tenantId, userId);
+  }
+
+  async listAuthEpochs(): Promise<AuthEpochRecord[]> {
+    const rows = this.db.prepare('SELECT * FROM auth_epochs ORDER BY tenant_id, user_id').all() as any[];
+    return rows.map((r) => ({
+      tenantId: String(r.tenant_id),
+      userId: String(r.user_id),
+      epoch: Number(r.epoch),
+      revokedAt: Number(r.revoked_at),
+      fingerprint: r.fingerprint === null || r.fingerprint === undefined ? undefined : String(r.fingerprint),
+      updatedAt: String(r.updated_at),
     }));
   }
 }

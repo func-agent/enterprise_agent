@@ -9,8 +9,12 @@ import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
 import {
   config,
   createLogger,
+  evaluateEpoch,
   identityFromClaims,
   PLATFORM_ROLES,
+  type AuthEpochSource,
+  type AuthEpochState,
+  type EpochDecision,
   type Identity,
   type SensitivityLevel,
 } from '@eap/platform-core';
@@ -127,12 +131,44 @@ function serviceIdentity(token: string, spec: ServiceTokenSpec): Identity {
   };
 }
 
+/**
+ * 撤权状态的取数口 —— 契约定义在 platform-core（存储层与调用方共用同一份）。
+ *
+ * 依赖方向是单向的：auth-middleware → platform-core，反过来不行。
+ */
+export type { AuthEpochSource };
+
+/** 撤权判定的结果分类。 */
+export type AuthEpochOutcome = 'not_revoked' | 'revoked' | 'source_unavailable';
+
+/**
+ * 撤权导致的鉴权失败（Batch 2 / C5）。
+ *
+ * 单独一个类型，便于调用方区分「令牌无效」与「令牌已撤权」，
+ * 也便于审计里标出真正的撤权事件。
+ */
+export class AuthEpochError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AuthEpochError';
+  }
+}
+
 export class AuthService {
   private jwks: ReturnType<typeof createRemoteJWKSet> | null = null;
   /** 服务间静态凭证 → 身份（见 config.auth.serviceTokens） */
   private readonly serviceIdentities = new Map<string, Identity>();
 
-  constructor() {
+  /**
+   * 撤权状态的本地缓存（Batch 2 / C5）。
+   *
+   * **缓存 TTL 就是撤权的传播窗口**：平台侧改权后，其它副本最长要等这么久才拒绝旧令牌。
+   * 本副本自己发起的改权会立刻清掉本地条目（见 `invalidateEpoch`），
+   * 但别的副本只能等 TTL —— 这就是「实际窗口」的真实数值，不写「立即全平台生效」。
+   */
+  private readonly epochCache = new Map<string, { state: AuthEpochState | undefined; expiresAt: number }>();
+
+  constructor(private readonly options: { epochSource?: AuthEpochSource } = {}) {
     const jwksUri = config.auth.jwksUri || `${config.auth.baseUrl}/realms/${config.auth.realm}/protocol/openid-connect/certs`;
     this.jwks = createRemoteJWKSet(new URL(jwksUri));
     // 服务间静态凭证：无法走 OIDC 流程的组件（如 DB-GPT 的 proxy/openai 客户端）
@@ -165,7 +201,9 @@ export class AuthService {
         const payload = await jwtVerify(token, new TextEncoder().encode(config.auth.devSecret), {
           algorithms: ['HS256'],
         });
-        return this.toIdentity(payload.payload);
+        // 撤权判定必须在**每一条**验签路径上执行 ——
+        // 开发令牌与 Keycloak 令牌都是「用户会话」，漏掉一条就留下一条旁路。
+        return this.finish(payload.payload);
       }
     }
 
@@ -176,7 +214,90 @@ export class AuthService {
       issuer: config.auth.issuer.length > 0 ? config.auth.issuer : undefined,
       audience: config.auth.audience || undefined,
     });
-    return this.toIdentity(payload);
+    return this.finish(payload);
+  }
+
+  /**
+   * 验签通过后的统一出口：构造身份 + 撤权判定。
+   *
+   * 两条验签路径（开发令牌 / Keycloak JWKS）都必须经过这里 ——
+   * 任何一条绕过它，就等于给撤权留了一条旁路。
+   */
+  private async finish(payload: JWTPayload): Promise<Identity> {
+    const identity = this.toIdentity(payload);
+    await this.assertNotRevoked(identity, payload);
+    return identity;
+  }
+
+  /**
+   * 撤权判定（Batch 2 / C5）。
+   *
+   * 放在 `verify()` 里而不是路由层，因为**这是唯一的验签入口** ——
+   * 网关、Agent Core、SSE 新连接都经过它，一处改动就覆盖全部入口。
+   *
+   * 失败语义：**fail-closed**。取不到当前撤权状态时**拒绝**，
+   * 不能当成「没撤过权」放行 —— 否则存储一挂，所有旧令牌立刻复活。
+   */
+  private async assertNotRevoked(identity: Identity, claims: JWTPayload): Promise<void> {
+    if (!config.auth.epochEnabled) return;
+    const source = this.options.epochSource;
+    // 没有配置数据源 = 平台没接撤权能力 —— 明确记一条日志，别静默放行。
+    if (!source) {
+      log.warn('撤权判定未启用：未配置撤权状态数据源', { subject: identity.userId });
+      return;
+    }
+    const decision = await this.evaluateIdentityEpoch(identity, claims);
+    if (decision.ok) return;
+    if (decision.outcome === 'source_unavailable') {
+      throw new AuthEpochError('撤权状态不可用，按 fail-closed 拒绝');
+    }
+    throw new AuthEpochError(`令牌已被撤权：${decision.reason ?? 'unknown'}`);
+  }
+
+  /** 取当前撤权状态（带 TTL 缓存）并判定。 */
+  private async evaluateIdentityEpoch(
+    identity: Identity,
+    claims: JWTPayload,
+  ): Promise<{ ok: boolean; reason?: string; outcome: AuthEpochOutcome }> {
+    const key = `${identity.tenantId}\u0000${identity.userId}`;
+    const ttlMs = Math.max(0, config.auth.epochCacheTtlSeconds) * 1000;
+    const now = Date.now();
+    const cached = this.epochCache.get(key);
+    let state: AuthEpochState | undefined;
+    if (cached && cached.expiresAt > now) {
+      state = cached.state;
+    } else {
+      try {
+        state = await this.options.epochSource!.current(identity.tenantId, identity.userId);
+      } catch (err) {
+        log.error('撤权状态读取失败，按 fail-closed 处理', {
+          subject: identity.userId,
+          tenantId: identity.tenantId,
+          error: err instanceof Error ? err.message : String(err),
+        });
+        return { ok: false, outcome: 'source_unavailable' };
+      }
+      if (ttlMs > 0) this.epochCache.set(key, { state, expiresAt: now + ttlMs });
+    }
+    const decision: EpochDecision = evaluateEpoch(
+      {
+        issuedAt: typeof claims['iat'] === 'number' ? claims['iat'] : undefined,
+        tokenEpoch: typeof claims['epoch'] === 'number' ? claims['epoch'] : undefined,
+      },
+      state,
+    );
+    if (decision.ok) return { ok: true, outcome: 'not_revoked' };
+    return { ok: false, reason: decision.reason, outcome: 'revoked' };
+  }
+
+  /**
+   * 让本地缓存立刻失效（Batch 2 / C5）。
+   *
+   * 平台自己改了某个用户的权限后调用它 —— **本副本立刻拒绝旧令牌**，
+   * 不必等 TTL。别的副本仍然要等 TTL（那是跨副本传播的窗口）。
+   */
+  invalidateEpoch(tenantId: string, userId: string): void {
+    this.epochCache.delete(`${tenantId}\u0000${userId}`);
   }
 
   private toIdentity(claims: JWTPayload): Identity {

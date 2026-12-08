@@ -141,6 +141,35 @@ export const config = {
     /** 单租户 + 部门隔离模式（见 7.3 首期简化建议） */
     singleTenantMode: bool('AUTH_SINGLE_TENANT_MODE', true),
     defaultTenantId: env('AUTH_DEFAULT_TENANT_ID', 't-default'),
+    /**
+     * **服务端撤权判定**（Batch 2 / C5）。
+     *
+     * 关掉后：令牌只验签，**不看用户当前状态** ——
+     * 被停用 / 改密 / 降权的用户，手里的令牌在有效期内照样能用
+     * （这正是 `docs/security.md` 记的那个缺口）。
+     *
+     * 默认开启是安全的：开启后**从未被撤权过的用户不受影响**
+     *（权威源里没有该用户的记录 → 直接放行）。
+     */
+    epochEnabled: bool('AUTH_EPOCH_ENABLED', true),
+    /**
+     * 撤权状态的本地缓存 TTL（秒）—— **这个值就是撤权的传播窗口**。
+     *
+     * 平台自己改权限时，本副本会立刻失效本地缓存（旧令牌马上被拒）；
+     * 但**其它副本**只能等这么久 —— 跨副本传播的真实上限就是这个值。
+     * 不要写「立即全平台生效」这种证明不了的承诺。
+     */
+    epochCacheTtlSeconds: num('AUTH_EPOCH_CACHE_TTL', 30),
+    /**
+     * **撤权对账周期**（秒）—— 覆盖「直接在 Keycloak 改了用户」这条路径。
+     *
+     * 平台自己有管理面，改权限会立刻撤权；但有人在 Keycloak 后台直接改，
+     * 平台收不到事件，只能靠轮询比对基线指纹。
+     * **这个值就是那条路径的传播窗口**，必须写进文档。
+     *
+     * 设为 0 表示不启用对账（那条路径就没人管了 —— 别这么配）。
+     */
+    epochReconcileIntervalSeconds: num('AUTH_EPOCH_RECONCILE_INTERVAL', 60),
   },
 
   llm: {

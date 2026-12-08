@@ -75,7 +75,7 @@ GitHub API 报 `NOASSERTION` 是**自动识别失败**，不是「无许可」�
 | G11 | 工具副作用与审批契约需规范化 | `ToolSpec` 已有 `requiresConfirmation` + `readOnly`；不能用一个四值枚举同时替代副作用、审批与 deny | NanZi P1-1 | **B5（先设计）** | 1d 设计起 |
 | G12 | 工具结果未形成可信证据链 | 网关已有 structured / isError / traceId；主 Agent 只回灌文本，缺来源、版本和声明绑定 | NanZi P0-1 | **C1** | 先做一条链 |
 | G13 | 无门控契约文档 | `docs/` 有 `security.md`/`api.md`/`architecture.md`，但 `policy/engine.ts` 与 `hitl.ts` 从未在文档里并列 | NanZi P0-2 | **C2** | 评审后估算 |
-| G14 | 撤权后旧 token 仍可用 | `docs/security.md:114` 自述；`realm-eap.json:21` `accessTokenLifespan: 1800` | customer_work P0-1 | **C5** | 先定一致性 SLA |
+| G14 | 撤权后旧 token 仍可用 | `docs/security.md:114` 自述；`realm-eap.json:21` `accessTokenLifespan: 1800` | customer_work P0-1 | **C5** ✅ 2026-12-08 已实施（权威源=平台库；窗口=缓存 TTL 30s / 对账 60s） | 已实施 |
 | G15 | 外部 MCP 缺可验证传输身份与出网语义 | 内部调用已有参数 `__ctx`；连接头只有 `x-mcp-server`，工具策略 egress 固定 `local` | NanZi P1-2 | **C4** | 按需立项 |
 | G16 | 外部 IdP 未接入 | 接入前有属性缺失、账号关联、HTTPS 与映射验证前置条件；不是五项纯配置一起改 | 独立文档 | **C6** | 分阶段 |
 | G17 | 无提示词版本化 | `workflow-core/src/types.ts:117` 的 `systemPrompt` 内联，无草稿库 / 归档 / 真相源映射 | NanZi P1-4 | 暂缓 | — |
@@ -981,11 +981,11 @@ Provider 出网目标与代理白名单一致；控制台凭证写入与主密�
 
 ---
 
-### ☐ C5 — 撤权 epoch
+### ☑ C5 — 撤权 epoch（2026-12-08 实施完成）
 
 **目标**：补上 `docs/security.md:114` 的缺口，并明确可兑现的撤权 SLA，而不是笼统承诺零延迟。
 
-**设计范围**：
+**原设计范围**：
 - 令牌携带 epoch 快照，服务端取得当前 epoch；旧版本拒绝，新版本只接受单调递增结果。
 - 校验放在共享 `auth-middleware` / `AuthService`，覆盖网关、Agent、工作流及 SSE 恢复路径。
 - 当前版本的存储必须支持原子递增；平台改用户与直接在 Keycloak 改用户都要有同步路径。
@@ -995,6 +995,73 @@ Provider 出网目标与代理白名单一致；控制台凭证写入与主密�
 
 **验收**：按约定 SLA 验证旧 token 失效，覆盖所有入口、直接 Keycloak 改权、并发改权、缓存宕机、
 乱序事件和重新登录；文档记录实际窗口，不写无法证明的「立即全平台生效」。
+
+#### 实际落地与验收证据
+
+**权威源 = 平台库**（`auth_epochs` 表）。选它的理由（都有据可查，不是偏好）：
+
+| 候选 | 为什么不用 |
+| --- | --- |
+| Redis | 缓存层按 `AGENTS.md` §1.3 属「**可降级**」级 —— 可降级的依赖不能当权威源 |
+| Keycloak 用户自定义属性 | 人工在后台可随手改，**不保证原子单调递增**；且令牌要带上它就得让 Keycloak 知道平台的值，每次撤权都要跨系统写 |
+| **平台库** | 支持原子递增；是「必须成功」级依赖；不依赖任何外部系统 |
+
+**判定口径与原设计的偏差（有意为之，已记录）**：
+原设计写的是「令牌携带 epoch 快照」。实施时改为**用标准 `iat` 与权威源的 `revoked_at` 比对**，
+令牌**不带自定义 claim**。理由：要让令牌带上 epoch，Keycloak 必须知道平台的值 ——
+每撤权一次就要跨系统写一次，而且 Keycloak 侧的值仍可被人工绕过。
+`iat` 是所有 OIDC 令牌都有的标准字段，**零 issuer 耦合**（**不需要改 Keycloak realm**）。
+权威源里仍然保留 `epoch` 单调计数器：它用于「同一用户多次撤权」的顺序保证与审计，不参与判定。
+
+**落点**：
+
+| 位置 | 内容 |
+| --- | --- |
+| `packages/platform-core/src/auth/epoch.ts` | 判定逻辑（纯函数）+ 指纹计算 + 数据源契约 |
+| `packages/platform-core/src/store/{metadata,pg}.ts` | `auth_epochs` 表 + 5 个方法（两端同构） |
+| `packages/auth-middleware/src/index.ts` | `AuthService.verify()` 里的撤权判定 + TTL 缓存 + `invalidateEpoch()` |
+| `packages/gateway/src/identity/user-admin.ts` | 改权限 / 停用 / 改密成功后的撤权回调 + `revokeUserAuthorization()` |
+| `packages/gateway/src/identity/reconciliation.ts` | 撤权对账（覆盖「直接在 Keycloak 改权」） |
+| `packages/gateway/src/{context,main}.ts` | 接上权威源、启动 / 停止对账任务 |
+
+**两条撤权路径与实际窗口**（写进 `docs/security.md`，不写「立即全平台生效」）：
+
+| 路径 | 机制 | 实际窗口 |
+| --- | --- | --- |
+| 平台管理面改权限 | 写 Keycloak **成功后**立刻 `epoch+1` + 本副本缓存失效 | **本副本立即生效**；其它副本最长 `AUTH_EPOCH_CACHE_TTL` 秒（默认 30s） |
+| **直接在 Keycloak 后台改** | 对账任务定期比对基线指纹 | 最长 `AUTH_EPOCH_RECONCILE_INTERVAL` 秒（默认 60s） |
+
+**故障语义**：权威源读不到 → **fail-closed**（拒绝）；对账时 Keycloak 不可达 → **不撤权**
+（凭「查不到」就撤权会把所有人踢下线）。
+
+**反向验证（4 组，全部实测变红）**：
+
+| 注入的缺陷 | 实测结果 |
+| --- | --- |
+| `verify()` 不再查权威源 | ❌ 6 条用例变红（撤权、fail-closed、端到端全被抓住） |
+| `bumpAuthEpoch` 改成「先读后写」（不原子） | ❌ 变红：`expected 1 to be 8` —— 并发撤权丢了 7 次递增 |
+| 对账时 Keycloak 查不到也撤权 | ❌ 变红：`expected [ 't-1/u-1' ] to deeply equal []` |
+| 对账时状态没变也撤权 | ❌ 2 条变红（多撤 + 误撤各一条） |
+
+**过程中抓到并修掉的两个真问题**：
+1. **`verify()` 的开发令牌分支早退** —— 撤权判定只加在 JWKS 分支上，
+   开发令牌（HS256）**完全绕过了撤权判定**。
+   → 两条验签路径统一走 `finish()`，并补用例锁住。
+2. **新测试文件与既有 PG 用例抢同一个库** —— `tests/workflow-store.test.ts`
+   每个用例前 DROP 工作流表，而 vitest **并行跑测试文件**，
+   实测报 `relation "workflows" does not exist`。
+   → 撤权契约改用**独立数据库**（`eap_epoch_test`），互不干扰。
+
+**已知边界（不掩盖）**：
+- **已建立的 SSE 流不会被中途掐断** —— epoch 只拒「新建立的连接」。
+- **秒级精度**：撤权与签发落在同一秒时，那一秒签的令牌也会被拒（保守侧）。
+- **对账只覆盖「有基线」的用户**：第一轮只建基线，从第二轮起才能发现外部改动。
+- **SLA 是「缓存 TTL + 对账周期」，不是端到端零延迟**；跨副本传播依赖 TTL 到期。
+
+**未执行 / 未覆盖**：
+- **未在真实 Keycloak 上端到端实测**（本机有 Keycloak，但本轮只做了 mock 打桩的端到端）。
+- **未实测多副本下的传播窗口**（需要至少两个网关副本同时跑）。
+- **未做「令牌 TTL 缩短」** —— 路线图允许的短期手段，本轮没有做，因为服务端撤权已经落地。
 
 ---
 
@@ -1182,15 +1249,21 @@ Batch 2（架构与跨系统）
 
 | 门槛 | 结果 | 证据 |
 |---|---|---|
-| 新增门禁做过反向验证 | ✅ | 本轮共 **12 组反向验证全部实测变红**：B2 静态门禁 2 组 + B2 浏览器检查 4 组 + B3 指针守卫 2 组 + B7 TEI 口径 1 组 + R-10 时序判据 3 组（同步方式改回固定等待 / 换回旧文件触发形态守卫 / 少一个端口预检触发计数判据）。每组都记录了变红时的具体输出 |
+| 新增门禁做过反向验证 | ✅ | 本轮共 **16 组反向验证全部实测变红**（C5 撤权再补 4 组）：B2 静态门禁 2 组 + B2 浏览器检查 4 组 + B3 指针守卫 2 组 + B7 TEI 口径 1 组 + R-10 时序判据 3 组（同步方式改回固定等待 / 换回旧文件触发形态守卫 / 少一个端口预检触发计数判据）+ C5 撤权 4 组（判定被绕过 / 递增不原子 / 查不到也撤权 / 状态没变也撤权）。每组都记录了变红时的具体输出 |
 | 记录判据覆盖与盲区 | ✅ | 每个新门禁的文件顶部写明盲区；`docs/guards.md` §五 新增 G-11 / G-12 |
 | B2 的浏览器尺寸检查**不伪装成 Node 单测** | ✅ | 单独放在 `scripts/verify-console-touch-targets.mjs`，读 `getComputedStyle` + `getBoundingClientRect`；`tests/ui-tokens.test.ts` 文件头明确写「R3 不在本文件」 |
 | 门禁已登记进权威清单 | ✅ | `docs/guards.md` §二（结构守卫 7 → **11**）、§三、§四、§五（G-13）、§六 全部同步；登记数与磁盘**逐个核对无遗漏**（62 == 62） |
 | B5、B6 有评审后的契约、兼容、回滚和测试矩阵 | ⚠️ **设计已交付，评审未做** | `docs/tool-contract-design.md`、`docs/storage-migration-design.md`。两者都含契约、兼容路径、回滚方案与测试矩阵。**评审是人的动作，未做** |
 | 根工程约定不替代标准构建与测试 | ✅ | `AGENTS.md` §1.5 明写「聚焦测试不替代交付前的 `npm run build` + `npm test`」；§二 的对照表右列标为「**下限，不是上限**」 |
 | B3 / B4 / B7 已实施 | ✅ | 见各节「实际落地与验收证据」 |
-| 全量测试不减少 | ✅ | **62 文件 / 828 用例**（默认 772 passed + 56 skipped；真实 PG 16 + Redis 7 下 **828 全过**） |
+| 全量测试不减少 | ✅ | **64 文件 / 869 用例**（默认 807 passed + 62 skipped；真实 PG 16 + Redis 7 下 **869 全过**）—— 含 C5 新增的 2 个文件 / 41 个用例 |
 | 当前 HEAD 的 CI 真实复验 | ✅ | run `48068908279`（head_sha `902b1ba`）**11/11 步全 success** —— 逐 step 核对：`npm ci` / `npm run build` / `npm run typecheck` / `npm test` / `probe-startup-failure.mjs` / `npm audit` / `helm lint` **全部执行且成功**，不是只看总状态。**此前因 `npm test` 红而被 skipped 的三步这次都跑起来了** |
+
+**Batch 2 实际达标情况（2026-12-08 起）**
+
+| 项 | 结果 | 证据 |
+|---|---|---|
+| C5 撤权 epoch | ✅ **已实施** | 权威源=平台库；判定用标准 `iat` 与 `revoked_at` 比对（**不改 Keycloak realm**）；两条撤权路径（平台侧改权立即 / 直接改 Keycloak 走对账）；窗口写进 `docs/security.md`。4 组反向验证实测变红。**遗留**：真实 Keycloak 与多副本传播未实测；已建立的 SSE 流不掐断 |
 
 **Batch 1 尚未完成（进入 Batch 2 前必须补）**：
 
@@ -1283,13 +1356,18 @@ cd /opt/agent && bash scripts/start-all.sh stop
 - B2 的 R3 必须使用真实浏览器布局与计算样式，不能由 Node 正则扫描证明；首版拆成静态规则 + Playwright 验收。
 - B5 的存量工具副作用与审批归类尚未逐项确认；设计完成前不修改生产元数据。
 - B6 尚无 SQLite 对应迁移器、存量库 adopt 证据或旧库升级演练；禁止直接套用原 `V1` 方案。
-- C5 的一致性 SLA、C8 的下游幂等能力、C1 的误报 / 漏报均未实测。
+- C5 的**一致性 SLA 已落地并写进 `docs/security.md`**（本副本立即、跨副本 ≤ `AUTH_EPOCH_CACHE_TTL`、直接改 Keycloak ≤ `AUTH_EPOCH_RECONCILE_INTERVAL`）；
+  但**未在真实 Keycloak 与多副本上端到端实测**（本轮为 mock 打桩）。
+- C8 的下游幂等能力、C1 的误报 / 漏报均未实测。
 - 新增 CI `npm run typecheck` 步骤尚未在当前 HEAD 的真实 Actions 上运行；本地通过不等于远程 CI 通过。
 - 真实商业模型、外部 IdP / MCP 不因单测通过而视为验收完成；浏览器复验范围与模型凭证阻断见 R-01。
 
 **实施前需要确认的决策**：
 1. **优先级**：外部 IdP / 外部 MCP 是否是近期业务需求；否则先完成 C5、C7、C8 的安全可靠性底座。
-2. **C5**：epoch 权威存储、直接 Keycloak 改权的同步方式，以及禁用 / 改密 / 角色变化各自 SLA。
+2. **C5（已定）**：权威源=**平台库**（Redis 可降级不能当权威源；Keycloak 属性不能原子递增）；
+   直接改 Keycloak 走**对账**（基线指纹比对）；
+   SLA = 本副本立即 + 跨副本 ≤ `AUTH_EPOCH_CACHE_TTL`（30s）+ 直接改 Keycloak ≤ `AUTH_EPOCH_RECONCILE_INTERVAL`（60s）。
+   **遗留**：已建立的 SSE 流不掐断；秒级精度会让同秒签发的令牌也被拒；多副本传播未实测。
 3. **C6**：部门与密级的权威来源，以及属性缺失用户的受限界面和可用能力；不能选择虚构本地推理兜底。
 4. **C8**：真实业务系统是否提供持久幂等键、状态查询和对账接口；没有时不得自动重放不确定写入。
 5. **C1**：完成样本评测后再决定提示开关默认值，不需要现在凭直觉拍板。

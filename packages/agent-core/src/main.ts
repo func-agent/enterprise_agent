@@ -9,6 +9,7 @@ import {
   corsMiddleware,
   createLogger,
   createMetadataStore,
+  epochSourceFromStore,
   uuid,
   type MetadataStore,
 } from '@eap/platform-core';
@@ -50,7 +51,9 @@ async function main() {
     defaultModel: config.agent.defaultModel,
   });
 
-  const auth = new AuthService();
+  // 撤权判定接上同一份权威源（平台库）—— 网关与 Agent Core 必须用同一个口径，
+  // 否则「网关拒了、Agent 没拒」就会留下旁路。
+  const auth = new AuthService({ epochSource: epochSourceFromStore(store) });
   const lifecycle = new SessionLifecycle();
   const workflowConcurrency = config.cache.kind === 'redis'
     ? await RedisWorkflowConcurrencyPort.connect(config.cache.redisUrl, {

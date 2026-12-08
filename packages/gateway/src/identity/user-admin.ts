@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { config } from '@eap/platform-core';
+import { authorizationFingerprint, config } from '@eap/platform-core';
 
 const ROLES = new Set(['employee', 'manager', 'admin', 'platform-admin']);
 const SENSITIVITIES = new Set(['public', 'internal', 'confidential']);
@@ -68,6 +68,13 @@ interface UserAdminOptions {
   clientId?: string;
   clientSecret?: string;
   fetchImpl?: typeof fetch;
+  /**
+   * 授权状态发生变化后的回调（Batch 2 / C5）。
+   *
+   * **只在 Keycloak 写入成功之后调用** —— 写入失败会抛错，不会走到这里，
+   * 所以「撤权」不会先于「实际改动」发生。
+   */
+  onAuthorizationChanged?: (user: ManagedUser) => Promise<void>;
 }
 
 function attribute(user: KeycloakUserRepresentation, key: string): string {
@@ -110,7 +117,7 @@ export class KeycloakUserService {
   private cachedToken: { value: string; expiresAt: number } | null = null;
   private tokenInflight: Promise<string> | null = null;
 
-  constructor(options: UserAdminOptions = {}) {
+  constructor(private readonly options: UserAdminOptions = {}) {
     this.baseUrl = (options.baseUrl ?? config.auth.baseUrl).replace(/\/+$/, '');
     this.realm = options.realm ?? config.auth.realm;
     this.clientId = options.clientId ?? config.auth.userAdminClientId;
@@ -336,7 +343,10 @@ export class KeycloakUserService {
     const updated = await this.byUsername(profile.username);
     this.verifyAttributes(updated, profile);
     const sessionRevoked = await this.logout(id);
-    return { user: this.toManaged(updated), sessionRevoked };
+    const managed = this.toManaged(updated);
+    // 角色 / 租户 / 部门 / 密级变了 → 旧令牌必须失效（见 revokeUserAuthorization）。
+    await this.options.onAuthorizationChanged?.(managed);
+    return { user: managed, sessionRevoked };
   }
 
   async setEnabled(id: string, enabled: boolean): Promise<ManagedUserMutation> {
@@ -346,7 +356,10 @@ export class KeycloakUserService {
     await this.request('PUT', `/users/${encodeURIComponent(id)}`, { ...current, enabled });
     const updated = await this.byUsername(String(current.username ?? ''));
     const sessionRevoked = enabled ? false : await this.logout(id);
-    return { user: this.toManaged(updated), sessionRevoked };
+    const managed = this.toManaged(updated);
+    // 停用 / 启用都撤权：被停用时签发的令牌不该继续可用。
+    await this.options.onAuthorizationChanged?.(managed);
+    return { user: managed, sessionRevoked };
   }
 
   async resetPassword(id: string): Promise<{ password: string; sessionRevoked: boolean }> {
@@ -357,6 +370,10 @@ export class KeycloakUserService {
       type: 'password', value: password, temporary: false,
     });
     const sessionRevoked = await this.logout(id);
+    // 改密后旧令牌必须失效（见 revokeUserAuthorization）。
+    // 指纹用**改密前**读到的状态：改密不改变角色 / 租户 / 部门 / 密级，
+    // 用改密后的读回只会多打一次 Keycloak。
+    await this.options.onAuthorizationChanged?.(this.toManaged(current));
     return { password, sessionRevoked };
   }
 
@@ -365,4 +382,38 @@ export class KeycloakUserService {
     this.assertHuman(current);
     await this.request('DELETE', `/users/${encodeURIComponent(id)}`);
   }
+}
+
+/**
+ * 撤掉某个用户的旧令牌（Batch 2 / C5）。
+ *
+ * 三件事，顺序有讲究：
+ * 1. `bumpAuthEpoch` —— 权威源里 epoch +1、撤权时间前移（**原子**）；
+ * 2. `setAuthEpochFingerprint` —— 记下这次改动后的授权状态，
+ *    这样对账任务不会把「平台自己刚做的改动」又当成一次外部改动再撤一次权；
+ * 3. `auth.invalidateEpoch` —— 本副本的缓存立刻失效，**不用等 TTL**。
+ *
+ * 别的副本仍要等 `AUTH_EPOCH_CACHE_TTL` 秒 —— 那是跨副本传播的真实窗口。
+ */
+export async function revokeUserAuthorization(
+  store: {
+    bumpAuthEpoch(tenantId: string, userId: string): Promise<unknown>;
+    setAuthEpochFingerprint(tenantId: string, userId: string, fingerprint: string): Promise<void>;
+  },
+  auth: { invalidateEpoch(tenantId: string, userId: string): void },
+  user: ManagedUser,
+): Promise<void> {
+  await store.bumpAuthEpoch(user.tenantId, user.id);
+  await store.setAuthEpochFingerprint(
+    user.tenantId,
+    user.id,
+    authorizationFingerprint({
+      enabled: user.enabled,
+      role: user.role,
+      tenantId: user.tenantId,
+      deptId: user.deptId,
+      sensitivity: user.sensitivity,
+    }),
+  );
+  auth.invalidateEpoch(user.tenantId, user.id);
 }

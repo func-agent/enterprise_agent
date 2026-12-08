@@ -105,8 +105,13 @@ async function main() {
     });
   });
 
+  // 撤权对账：覆盖「有人在 Keycloak 后台直接改了用户」这条路径。
+  // 周期 = AUTH_EPOCH_RECONCILE_INTERVAL 秒 —— **这就是那条路径的传播窗口**。
+  ctx.epochReconciler.start(config.auth.epochReconcileIntervalSeconds * 1000);
+
   const shutdown = async () => {
     log.info('正在关闭 agentgateway');
+    ctx.epochReconciler.stop();
     // 关停前把限速窗口里攒下的汇总刷出来 —— 否则最后几条 rejection
     // 只有计数没有日志，人一关进程就再也看不到它们了。
     ctx.rejections.flush();
