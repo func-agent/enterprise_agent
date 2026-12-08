@@ -41,3 +41,7 @@ npm-debug.log*
 .DS_Store
 .idea/
 .vscode/
+
+# 本机专属的代理约定（端口占用、容器名、凭据来源路径、IDE 坑）
+# 跨机器的约定在 AGENTS.md；本文件只放换台机器就不成立的信息，故不入库。
+AGENTS.local.md
