@@ -8,6 +8,7 @@ import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
 import { ProviderError } from '../llm/providers.js';
 import { workflowContextFromHeaders } from './workflow-context.js';
+import { asyncHandler } from '../async-handler.js';
 
 const log = createLogger('gateway:route:chat');
 
@@ -34,7 +35,7 @@ export function chatRoutes(ctx: AppContext): Router {
   const router = Router();
 
   // 虚拟模型列表（租户白名单过滤）
-  router.get('/v1/models', async (req: Request, res: Response) => {
+  router.get('/v1/models', asyncHandler(async (req: Request, res: Response) => {
     try {
       const identity = requireIdentity(req);
       const models = await ctx.router.listVirtualModels();
@@ -61,9 +62,9 @@ export function chatRoutes(ctx: AppContext): Router {
     } catch (err: any) {
       res.status(401).json({ error: err?.message });
     }
-  });
+  }));
 
-  router.post('/v1/chat/completions', async (req: Request, res: Response) => {
+  router.post('/v1/chat/completions', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const body = req.body ?? {};
     let workflow: ReturnType<typeof workflowContextFromHeaders>;
@@ -323,13 +324,13 @@ export function chatRoutes(ctx: AppContext): Router {
         },
       });
     }
-  });
+  }));
 
   /**
    * 嵌入端口 —— OpenAI 兼容（见 4.2 本地 Embedding，数据不出域）。
    * 只走内网 TEI，不经过任何商业大模型 API。
    */
-  router.post('/v1/embeddings', async (req: Request, res: Response) => {
+  router.post('/v1/embeddings', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const body = req.body ?? {};
     const model = String(body.model ?? 'embedding-model');
@@ -405,7 +406,7 @@ export function chatRoutes(ctx: AppContext): Router {
         },
       });
     }
-  });
+  }));
 
   return router;
 }

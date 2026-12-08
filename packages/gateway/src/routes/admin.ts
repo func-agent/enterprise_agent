@@ -219,12 +219,12 @@ export function adminRoutes(ctx: AppContext): Router {
   });
 
   // —— 租户
-  router.get('/v1/admin/tenants', async (req: Request, res: Response) => {
+  router.get('/v1/admin/tenants', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     res.json({ data: await ctx.store.listTenants() });
-  });
+  }));
 
-  router.post('/v1/admin/tenants', async (req: Request, res: Response) => {
+  router.post('/v1/admin/tenants', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const b = req.body ?? {};
     const tenant: Tenant = {
@@ -240,15 +240,15 @@ export function adminRoutes(ctx: AppContext): Router {
     await ctx.store.upsertTenant(tenant);
     await auditAdmin(req, 'tenant.upsert', { tenantId: tenant.id, name: tenant.name, budget: tenant.monthlyBudgetUsd });
     res.json({ data: tenant });
-  });
+  }));
 
   // —— 预算看板
-  router.get('/v1/admin/budget', async (req: Request, res: Response) => {
+  router.get('/v1/admin/budget', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const identity = requireIdentity(req);
     const scope = identity.role === 'platform-admin' ? undefined : identity.tenantId;
     res.json(await ctx.budget.summary(scope));
-  });
+  }));
 
   // —— 审计
   /**
@@ -381,7 +381,7 @@ export function adminRoutes(ctx: AppContext): Router {
     }
   };
 
-  router.get('/v1/admin/audit', async (req: Request, res: Response) => {
+  router.get('/v1/admin/audit', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const identity = requireIdentity(req);
     const query = parseAuditQuery(req, res, identity);
@@ -395,14 +395,14 @@ export function adminRoutes(ctx: AppContext): Router {
     const nextCursor = last && (hasMore || rows.length === query.limit) ? encodeAuditCursor(last) : null;
     // data 字段保持不变（旧调用方仍按数组解析），nextCursor 为新增的游标
     res.json({ data: events, nextCursor });
-  });
+  }));
 
   /**
    * 审计导出 —— CSV（带 UTF-8 BOM，Excel 直接双击打开不乱码）。
    *
    * 过滤条件与列表接口完全一致；平台管理员同样可传 tenant_id 跨租户导出。
    */
-  router.get('/v1/admin/audit/export', async (req: Request, res: Response) => {
+  router.get('/v1/admin/audit/export', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const identity = requireIdentity(req);
     const query = parseAuditQuery(req, res, identity);
@@ -435,23 +435,23 @@ export function adminRoutes(ctx: AppContext): Router {
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     // UTF-8 BOM —— Excel 靠它识别编码，否则中文全是乱码
     res.send(`\uFEFF${csv}`);
-  });
+  }));
 
   /** 按 trace 还原完整调用链 */
-  router.get('/v1/admin/audit/:traceId', async (req: Request, res: Response) => {
+  router.get('/v1/admin/audit/:traceId', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const identity = requireIdentity(req);
     const tenantId = identity.role === 'platform-admin' ? undefined : identity.tenantId;
     res.json(await ctx.audit.reconstruct(String(req.params.traceId), tenantId));
-  });
+  }));
 
   // —— 策略
-  router.get('/v1/admin/policies', async (req: Request, res: Response) => {
+  router.get('/v1/admin/policies', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     res.json({ data: ctx.policy.list() });
-  });
+  }));
 
-  router.put('/v1/admin/policies', async (req: Request, res: Response) => {
+  router.put('/v1/admin/policies', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const raw: unknown[] = Array.isArray(req.body?.policies) ? req.body.policies : [];
     // 策略格式校验：非法策略写进去会让整个网关的行为变得不可预期
@@ -527,7 +527,7 @@ export function adminRoutes(ctx: AppContext): Router {
       deletedBuiltinIds: declared,
     });
     res.json({ data: ctx.policy.list() });
-  });
+  }));
 
   // —— 虚拟模型与路由
   const assertRouteTargets = (targets: { provider: string; account?: string }[]): void => {
@@ -541,16 +541,16 @@ export function adminRoutes(ctx: AppContext): Router {
     }
   };
 
-  router.get('/v1/admin/models', async (req: Request, res: Response) => {
+  router.get('/v1/admin/models', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     res.json({
       data: await ctx.store.listVirtualModels(),
       providers: ctx.providers.describe(),
       defaultModel: config.agent.defaultModel,
     });
-  });
+  }));
 
-  router.post('/v1/admin/models', async (req: Request, res: Response) => {
+  router.post('/v1/admin/models', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     try {
       const model = parseVirtualModel(req.body);
@@ -571,9 +571,9 @@ export function adminRoutes(ctx: AppContext): Router {
       if (!(err instanceof ModelConfigError)) throw err;
       res.status(400).json({ error: 'invalid_model', message: err.message, issues: err.issues });
     }
-  });
+  }));
 
-  router.put('/v1/admin/models/:name', async (req: Request, res: Response) => {
+  router.put('/v1/admin/models/:name', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     try {
       const name = String(req.params.name);
@@ -595,9 +595,9 @@ export function adminRoutes(ctx: AppContext): Router {
       if (!(err instanceof ModelConfigError)) throw err;
       res.status(400).json({ error: 'invalid_model', message: err.message, issues: err.issues });
     }
-  });
+  }));
 
-  router.patch('/v1/admin/models/:name', async (req: Request, res: Response) => {
+  router.patch('/v1/admin/models/:name', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     if (typeof req.body?.enabled !== 'boolean') {
       res.status(400).json({ error: 'invalid_model', message: 'enabled 必须为布尔值' });
@@ -617,9 +617,9 @@ export function adminRoutes(ctx: AppContext): Router {
     await ctx.store.upsertVirtualModel(model);
     await auditAdmin(req, model.enabled ? 'model.enable' : 'model.disable', { model: name });
     res.json({ data: model });
-  });
+  }));
 
-  router.delete('/v1/admin/models/:name', async (req: Request, res: Response) => {
+  router.delete('/v1/admin/models/:name', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const name = String(req.params.name);
     if (!(await ctx.store.getVirtualModel(name))) {
@@ -644,21 +644,21 @@ export function adminRoutes(ctx: AppContext): Router {
     await ctx.store.deleteVirtualModel(name);
     await auditAdmin(req, 'model.delete', { model: name });
     res.json({ data: { name, deleted: true } });
-  });
+  }));
 
   // 兼容已有 Agent 管理查询；写操作统一走 /v1/admin/models。
-  router.get('/v1/admin/agents', async (req: Request, res: Response) => {
+  router.get('/v1/admin/agents', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     res.json({ data: await ctx.router.listVirtualModels() });
-  });
+  }));
 
   // —— 自定义 Provider 连接配置
-  router.get('/v1/admin/provider-definitions', async (req: Request, res: Response) => {
+  router.get('/v1/admin/provider-definitions', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     res.json({ data: ctx.providers.describe() });
-  });
+  }));
 
-  router.post('/v1/admin/provider-definitions', async (req: Request, res: Response) => {
+  router.post('/v1/admin/provider-definitions', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     try {
       const parsed = parseProviderDefinition(req.body);
@@ -676,9 +676,9 @@ export function adminRoutes(ctx: AppContext): Router {
       if (!(err instanceof ProviderConfigError)) throw err;
       res.status(400).json({ error: 'invalid_provider', message: err.message, issues: err.issues });
     }
-  });
+  }));
 
-  router.put('/v1/admin/provider-definitions/:name', async (req: Request, res: Response) => {
+  router.put('/v1/admin/provider-definitions/:name', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     try {
       const name = String(req.params.name);
@@ -715,9 +715,9 @@ export function adminRoutes(ctx: AppContext): Router {
       if (!(err instanceof ProviderConfigError)) throw err;
       res.status(400).json({ error: 'invalid_provider', message: err.message, issues: err.issues });
     }
-  });
+  }));
 
-  router.patch('/v1/admin/provider-definitions/:name', async (req: Request, res: Response) => {
+  router.patch('/v1/admin/provider-definitions/:name', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     if (typeof req.body?.enabled !== 'boolean') {
       res.status(400).json({ error: 'invalid_provider', message: 'enabled 必须为布尔值' });
@@ -738,9 +738,9 @@ export function adminRoutes(ctx: AppContext): Router {
     await ctx.providers.saveDefinition(updated);
     await auditAdmin(req, updated.enabled ? 'provider.enable' : 'provider.disable', { provider: name });
     res.json({ data: ctx.providers.getDefinition(name) });
-  });
+  }));
 
-  router.delete('/v1/admin/provider-definitions/:name', async (req: Request, res: Response) => {
+  router.delete('/v1/admin/provider-definitions/:name', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const name = String(req.params.name);
     const previous = ctx.providers.getDefinition(name);
@@ -765,9 +765,9 @@ export function adminRoutes(ctx: AppContext): Router {
     }
     await auditAdmin(req, 'provider.delete', { provider: name, removedCredentials });
     res.json({ data: { name, deleted: true, removedCredentials } });
-  });
+  }));
 
-  router.post('/v1/admin/provider-definitions/:name/test', async (req: Request, res: Response) => {
+  router.post('/v1/admin/provider-definitions/:name/test', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const name = String(req.params.name);
     const account = String(req.body?.account ?? 'default');
@@ -783,23 +783,22 @@ export function adminRoutes(ctx: AppContext): Router {
     const result = await ctx.providers.test(name, account);
     await auditAdmin(req, 'provider.test', { provider: name, account, ok: result.ok, status: result.status, latencyMs: result.latencyMs });
     res.json({ data: result });
-  });
+  }));
 
   // —— 厂商凭证（控制台管理商业大模型 key，见 4.4 Key 治理 / 8.5 凭证安全）
   //
   // 读：仅管理员可见，且**只返回掩码** —— 明文永不回传浏览器。
   // 平台级厂商/账号清单属于平台配置，普通业务用户没有理由看到（前端菜单同样按管理员限定）。
   // 写/删：仅 admin / platform-admin，且每次变更都写审计（Key 轮换全记录）。
-  router.get('/v1/admin/providers', async (req: Request, res: Response) => {
+  router.get('/v1/admin/providers', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     res.json({
       data: ctx.credentials.list(),
-      // 主密钥没配时禁止写入 —— 界面据此禁用输入框并给出原因
       masterKeyConfigured: !!config.gateway.credentialMasterKey,
     });
-  });
+  }));
 
-  router.put('/v1/admin/providers/:provider', async (req: Request, res: Response) => {
+  router.put('/v1/admin/providers/:provider', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const identity = requireIdentity(req);
     const provider = String(req.params.provider ?? '').trim();
@@ -836,9 +835,9 @@ export function adminRoutes(ctx: AppContext): Router {
       await auditAdmin(req, 'provider.credential.set', { provider, account, error: message }, 'error');
       res.status(status).json({ error: 'credential_write_failed', message });
     }
-  });
+  }));
 
-  router.delete('/v1/admin/providers/:provider', async (req: Request, res: Response) => {
+  router.delete('/v1/admin/providers/:provider', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const provider = String(req.params.provider ?? '').trim();
     const account = String(req.query.account ?? 'default').trim();
@@ -857,10 +856,10 @@ export function adminRoutes(ctx: AppContext): Router {
       fallbackSource: view.source,
     });
     res.json({ data: view, removed });
-  });
+  }));
 
   // —— HITL 审批
-  router.get('/v1/admin/approvals', async (req: Request, res: Response) => {
+  router.get('/v1/admin/approvals', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const list = await ctx.store.listApprovals({
       tenantId: identity.tenantId,
@@ -872,9 +871,9 @@ export function adminRoutes(ctx: AppContext): Router {
         : identity.userId,
     });
     res.json({ data: list });
-  });
+  }));
 
-  router.post('/v1/admin/approvals/:id/decide', async (req: Request, res: Response) => {
+  router.post('/v1/admin/approvals/:id/decide', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const id = String(req.params.id);
     const decision = String(req.body?.decision ?? '');
@@ -946,10 +945,10 @@ export function adminRoutes(ctx: AppContext): Router {
       data: await ctx.store.getApproval(id),
       ...(executed ? { executed } : {}),
     });
-  });
+  }));
 
   // —— Trace
-  router.get('/v1/admin/traces', async (req: Request, res: Response) => {
+  router.get('/v1/admin/traces', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const identity = requireIdentity(req);
     const tenantId =
@@ -965,7 +964,7 @@ export function adminRoutes(ctx: AppContext): Router {
         limit: Number(req.query.limit ?? 100),
       }),
     });
-  });
+  }));
 
   // —— Keycloak 人员用户与权限（仅平台管理员；身份数据以 Keycloak 为准）
   // 说明：这些路由必须用 asyncHandler 包起来 —— Express 4 不会接管 async
@@ -1102,7 +1101,7 @@ export function adminRoutes(ctx: AppContext): Router {
   // —— 指标（见 11.1 监控：网关内置 metrics 端点，临时抓取排查）
   // 注意：存活探针 `/healthz` 由 server.ts 统一注册（免鉴权，带 authMode 与缓存降级状态），
   // 这里不再重复注册，避免同一路径出现两套返回结构。
-  router.get('/metrics', async (req: Request, res: Response) => {
+  router.get('/metrics', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const month = new Date().toISOString().slice(0, 7);
     const platform = await ctx.store.getUsage('platform', config.platformId, month);
@@ -1125,19 +1124,19 @@ export function adminRoutes(ctx: AppContext): Router {
         `eap_unhandled_rejections_total ${ctx.rejections.stats().total}`,
       ].join('\n'),
     );
-  });
+  }));
 
   // —— 生产准入 / readiness 报告（B7）
   // 与 /healthz 的分工：/healthz 是**存活**探针（免鉴权、恒定 ok、只给数字），
   // readiness 回答的是「能不能上生产」——逐项给结论与理由，需要鉴权。
   //
   // 路径跟随管理面既有的 `/v1/admin/*` 约定（与 `/v1/admin/models` 等一致）。
-  router.get('/v1/admin/readiness', async (req: Request, res: Response) => {
+  router.get('/v1/admin/readiness', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const report = await buildReadinessReport(ctx);
     // 有 blocker 时用 503：让探针/编排能直接据此判定「暂时别把流量打进来」。
     res.status(report.ready ? 200 : 503).json(report);
-  });
+  }));
 
   return router;
 }

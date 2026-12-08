@@ -19,6 +19,7 @@ import { Router, type Request, type Response } from 'express';
 import { createLogger, uuid, type ApprovalRequest, type Identity, type KnowledgeDoc } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
+import { asyncHandler } from '../async-handler.js';
 
 const log = createLogger('gateway:route:knowledge');
 
@@ -171,7 +172,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
   };
 
   // —— 列表（支持按部门 / 密级 / 关键字过滤）——
-  router.get('/v1/knowledge/docs', async (req: Request, res: Response) => {
+  router.get('/v1/knowledge/docs', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const all = await ctx.store.listKnowledgeDocs(identity.tenantId);
     let docs = visibleDocs(all, identity);
@@ -197,10 +198,10 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       data: docs.slice(start, start + pageSize).map(toSummary),
       pagination: { page, pageSize, total, totalPages: Math.ceil(total / pageSize) },
     });
-  });
+  }));
 
   // —— 详情（不可见即 404，不泄露文档是否存在）——
-  router.get('/v1/knowledge/docs/:id', async (req: Request, res: Response) => {
+  router.get('/v1/knowledge/docs/:id', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const id = String(req.params.id);
     const all = await ctx.store.listKnowledgeDocs(identity.tenantId);
@@ -210,10 +211,10 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       return;
     }
     res.json({ data: doc });
-  });
+  }));
 
   // —— 检索测试（走 knowledge MCP 的真实检索链路：Infinity + BM25）——
-  router.post('/v1/knowledge/search', async (req: Request, res: Response) => {
+  router.post('/v1/knowledge/search', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const query = String(req.body?.query ?? '').trim();
     if (!query) {
@@ -251,10 +252,10 @@ export function knowledgeRoutes(ctx: AppContext): Router {
         content: outcome.content,
       },
     });
-  });
+  }));
 
   // —— 新增 / 更新（生成审批单，审批通过后才落库）——
-  router.post('/v1/knowledge/docs', async (req: Request, res: Response) => {
+  router.post('/v1/knowledge/docs', asyncHandler(async (req: Request, res: Response) => {
     if (!assertWriter(req, res)) return;
     const body = req.body ?? {};
     const title = String(body.title ?? '').trim();
@@ -277,10 +278,10 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       { id, title, content, deptId, sensitivity },
       `控制台写入知识库文档《${title}》`,
     );
-  });
+  }));
 
   // —— 删除（生成审批单）——
-  router.delete('/v1/knowledge/docs/:id', async (req: Request, res: Response) => {
+  router.delete('/v1/knowledge/docs/:id', asyncHandler(async (req: Request, res: Response) => {
     if (!assertWriter(req, res)) return;
     const id = String(req.params.id);
     const identity = requireIdentity(req);
@@ -296,7 +297,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       return;
     }
     await requestWrite(req, res, KB_DELETE_TOOL, { id }, `控制台删除知识库文档《${doc.title}》`);
-  });
+  }));
 
   return router;
 }

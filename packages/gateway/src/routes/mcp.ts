@@ -6,6 +6,7 @@ import { createLogger } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { parseWorkflowAuditContext } from './workflow-context.js';
 import { requireIdentity } from '@eap/auth-middleware';
+import { asyncHandler } from '../async-handler.js';
 
 const log = createLogger('gateway:route:mcp');
 
@@ -35,7 +36,7 @@ export function mcpRoutes(ctx: AppContext): Router {
   const router = Router();
 
   /** 租户工具目录（MCP Federation） */
-  router.get('/v1/mcp/tools', async (req: Request, res: Response) => {
+  router.get('/v1/mcp/tools', asyncHandler(async (req: Request, res: Response) => {
     try {
       const identity = requireIdentity(req);
       const tools = await ctx.mcp.catalog(identity);
@@ -55,10 +56,10 @@ export function mcpRoutes(ctx: AppContext): Router {
     } catch (err: any) {
       res.status(401).json({ error: err?.message });
     }
-  });
+  }));
 
   /** 工具调用（受治理） */
-  router.post('/v1/mcp/call', async (req: Request, res: Response) => {
+  router.post('/v1/mcp/call', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const body = req.body ?? {};
     const serverId = String(body.server_id ?? body.serverId ?? '');
@@ -105,13 +106,13 @@ export function mcpRoutes(ctx: AppContext): Router {
       log.error('工具调用异常', { serverId, toolName, error: String(err) });
       res.status(500).json({ error: err?.message ?? '工具调用异常' });
     }
-  });
+  }));
 
   /** MCP Server 健康检查 */
-  router.get('/v1/mcp/health', async (_req: Request, res: Response) => {
+  router.get('/v1/mcp/health', asyncHandler(async (_req: Request, res: Response) => {
     const health = await ctx.clients.health();
     res.json({ servers: health });
-  });
+  }));
 
   return router;
 }

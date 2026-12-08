@@ -9,6 +9,7 @@
  */
 import { Router, type Request, type Response } from 'express';
 import { config, createLogger, devTokenFor } from '@eap/platform-core';
+import { asyncHandler } from '../async-handler.js';
 
 const log = createLogger('gateway:route:auth');
 
@@ -95,7 +96,7 @@ export function authRoutes(): Router {
     });
   });
 
-  router.post('/v1/auth/dev-token', async (req: Request, res: Response) => {
+  router.post('/v1/auth/dev-token', asyncHandler(async (req: Request, res: Response) => {
     if (!config.auth.devMode) {
       res.status(404).json({ error: 'not_found', message: '开发登录接口已关闭' });
       return;
@@ -122,7 +123,7 @@ export function authRoutes(): Router {
     } catch (err: any) {
       res.status(500).json({ error: err?.message ?? '签发失败' });
     }
-  });
+  }));
 
   return router;
 }
