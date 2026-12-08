@@ -480,9 +480,7 @@ apps/webui     ← @eap/platform-core/types, @eap/workflow-core/{condition,refs,
 建议 R3 复用 `scripts/verify-console-*.mjs` 的 Playwright 路径，
 或者把 R3 单列为下一批（见第 7 节的门槛）。
 
----
-
-### ☑ B2 — UI 令牌 / 字号 / 触控目标门禁（2026-12-08 实施完成）
+#### 实际落地与验收证据（2026-12-08）
 
 **实际落地**：
 
