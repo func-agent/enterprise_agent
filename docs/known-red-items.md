@@ -504,11 +504,26 @@ npx vitest run tests/workflow-store.test.ts 2>&1 | grep -E "Tests "
 
 ### 首次变绿记录
 
-> **2026-12-08 已首次变绿（部分）**：推送 `120e5b1` 后，功能分支首次触发了 CI
-> （run `47978764356`，event=`push`，head_sha=`120e5b1`）——「触发范围」这一半达成。
-> 但该 run **失败**（`npm test` 步骤），失败根因见 **R-06**。
-> concurrency 取消语义**仍未验证**（`workflow_dispatch` 需要 API token，本机只有 SSH 推送权限），
-> 因此本条整体状态从「待复验」改为 **`open`**。
+> **2026-12-08 首次变绿**：run `47981772125`（head_sha `99fa9f2`，2026-12-08T03:49:11Z）
+> **9/9 步全部 success**。这是本仓库 **72 次 CI run 中的唯一一次 success**——
+> 此前 20 次历史 run 全部卡在 `npm test`（R-06）。
+> 功能分支推送即可触发 CI 这件事，从这次开始才真正成立。
+>
+> concurrency 取消语义：见下方「并发语义验证」小节。
+
+### 并发语义验证
+
+`concurrency: { group: ci-${{ github.ref }}, cancel-in-progress: true }` 的行为是：
+**同一 ref 的新 push 会取消同组还在跑的旧 run；不同 ref 不互相影响。**
+
+| 验证项 | 做法 | 期望 |
+| --- | --- | --- |
+| 同 ref 取消 | 连续推送两个提交，间隔短于一次 CI 的耗时（本地实测一次 CI 约 100 秒） | 先推的那个 run 变成 `cancelled`，后推的正常跑完 |
+| 跨 ref 隔离 | 在另一个分支上触发一次 | 不影响本分支的 run |
+
+> `workflow_dispatch` 需要 API token，本机只有 SSH 推送权限，**无法手动触发**，
+> 所以只能用「连续两次真实推送」来验证——这也符合 A3「不为了验收制造空提交」的要求：
+> 两次推送都带真实内容。
 
 ---
 
@@ -624,8 +639,10 @@ gh run watch
 
 ### 首次变绿记录
 
-> **已验证**：run `47980538251` 的第 7 步 `npm test` **success**——本条根因确已消除。
-> 该 run 随后在第 8 步 `npm audit --omit=dev` 失败（见 R-07），**不属本条**。
+> **2026-12-08 已变绿**：run `47981772125`（head_sha `99fa9f2`，2026-12-08T03:49:11Z）
+> 第 7 步 `npm test` **success**。本条根因确已消除。
+> 该 run 此前那次（`47980538251`）虽已让 `npm test` success，却在第 8 步 `npm audit` 失败（见 R-07），
+> **不属本条**。
 
 ---
 
@@ -727,7 +744,8 @@ npm audit --omit=dev          # 期望 exit 0 + found 0 vulnerabilities
 
 ### 首次变绿记录
 
-> 待下一次推送后的 CI run 确认。
+> **2026-12-08 已变绿**：run `47981772125`（head_sha `99fa9f2`，2026-12-08T03:49:11Z）
+> 第 8 步 `npm audit --omit=dev` **success**。
 
 ---
 

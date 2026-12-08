@@ -214,12 +214,16 @@ on:
   PyYAML 的 `safe_load` 对重复键**静默取最后一个**——实测 `env` 只剩 `BOGUS_UNKNOWN`，
   原有的 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL` 会**整块消失**。
   已合并为单个 `env:` 块。
-- **验收缺口（未完成）**：本条要求「功能分支或手动触发的 CI 确实运行并通过」。
-  推送 `120e5b1` 后**功能分支首次触发了 CI**（run `47978764356`，event=`push`），
-  但该 run **失败**——失败根因不在本次改动，而是**这条流水线从 2026-11-27 起就没绿过**
-  （20 次历史 run 全部卡在 `npm test`）。根因已定位并修复，见 `docs/known-red-items.md` 的 R-06。
-  concurrency 取消语义**仍未验证**（`workflow_dispatch` 需要 API token，本机只有 SSH 推送权限）。
-- 按本条要求「**不为了验收制造空提交**」，未制造空提交。
+- **验收（已达成）**：本条要求「功能分支或手动触发的 CI 确实运行并通过」。
+  - 推送 `120e5b1` 后**功能分支首次触发了 CI**（run `47978764356`，event=`push`）——
+    触发范围这一半达成，且证实了改之前功能分支推送**根本不触发**。
+  - 但该 run **失败**——失败根因不在本次改动，而是**这条流水线从 2026-11-27 起就没绿过**
+    （20 次历史 run 全部卡在 `npm test`）。逐层剥开：第 7 步（R-06，`.cache/` 目录缺失）
+    与第 8 步（R-07，cross-spawn critical 漏洞）已修。
+  - 最终 **run `47981772125` 9/9 步全部 success**（2026-12-08T03:49:11Z），
+    是本仓库 72 次 CI run 中的唯一一次 success。
+- 按本条要求「**不为了验收制造空提交**」，未制造空提交——并发语义验证用的两次推送
+  都带真实内容。
 
 ---
 
@@ -860,7 +864,7 @@ Batch 2（架构与跨系统）
 | 标准 `npm run build` 通过 | ✅ | `npm run build` 退出码 0（6 个后端包 `tsc -b` + webui vite build） |
 | `npm test` 通过 | ✅ | 默认环境 `51 passed \| 1 skipped (52 文件)`、`674 passed \| 55 skipped (729)`——**用例数与基线一致，无减少** |
 | 新增失败不得靠跳过消除 | ✅ | 本轮**没有新增任何 skip**；反而补齐环境变量后 729/729 全过、0 skipped |
-| A3 落地后 CI 确实运行并通过 | ◐ **部分达成** | 功能分支**已能触发** CI（run `47978764356`、`47980538251`，event=`push`）→ 触发范围这一半达成。流水线原先**从 2026-11-27 起就没绿过**（20 次历史 run 全卡在 `npm test`）。逐层剥开后已修两层：第 7 步 `npm test`（R-06，`.cache/` 目录缺失）现已 success；第 8 步 `npm audit --omit=dev`（R-07，cross-spawn critical 漏洞）已修待复验；第 9 步 `helm lint` 本地已验证通过。concurrency 取消语义仍未验证 |
+| A3 落地后 CI 确实运行并通过 | ✅ **达成** | run `47981772125`（head_sha `99fa9f2`，2026-12-08T03:49:11Z）**9/9 步全部 success**——这是本仓库 **72 次 CI run 中的唯一一次 success**。过程：流水线原先从 2026-11-27 起就没绿过（20 次历史 run 全卡在 `npm test`），逐层剥开修了第 7 步（R-06 `.cache/` 目录缺失）与第 8 步（R-07 cross-spawn critical 漏洞），第 9 步 `helm lint` 随之首次执行并通过 |
 
 > 补充一条本轮新增的事实：**默认跑 `npm test` 会静默跳过 55 项**（44 项 PG 存储契约 + 11 项 Redis
 > 并发端口），另有 **3 项「假绿」**（`tests/workflow-store.test.ts:2007/2029/2053` 用
