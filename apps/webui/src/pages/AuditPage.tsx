@@ -453,7 +453,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                                   <span className="detail-label">Trace</span>
                                   <button
                                     type="button"
-                                    className="code-name hover:text-primary cursor-pointer underline-offset-2 hover:underline"
+                                    className="code-name hover:text-primary inline-flex min-h-6 items-center cursor-pointer underline-offset-2 hover:underline"
                                     title="查看该 Trace 的完整调用链"
                                     onClick={(e) => {
                                       // 行本身可点击展开，这里要阻止冒泡把详情收起
@@ -547,7 +547,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                   <span className="trace-name">{trace.name}</span>
                   <button
                     type="button"
-                    className="code-name hover:text-primary cursor-pointer underline-offset-2 hover:underline"
+                    className="code-name hover:text-primary inline-flex min-h-6 items-center cursor-pointer underline-offset-2 hover:underline"
                     title="查看该 Trace 的完整调用链"
                     onClick={() => setTraceId(trace.traceId)}
                   >

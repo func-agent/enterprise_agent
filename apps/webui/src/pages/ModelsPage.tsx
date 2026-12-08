@@ -204,7 +204,8 @@ export function ModelsPage({
                 return (
                   <article key={model.name} className={`model-card ${open ? 'model-card-open' : ''}`}>
                     <div className="model-head">
-                      <button type="button" className="flex min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-3 text-left" onClick={() => setExpanded(open ? null : model.name)} aria-expanded={open}>
+                      {/* min-h-6：行内只有 22px 高，抬到 24px 触控下限（与 ProviderManager 的同名按钮一致）。 */}
+                      <button type="button" className="flex min-h-6 min-w-0 flex-1 cursor-pointer flex-wrap items-center gap-3 text-left" onClick={() => setExpanded(open ? null : model.name)} aria-expanded={open}>
                         {open ? <ChevronDown className="text-muted-foreground size-4 shrink-0" /> : <ChevronRight className="text-muted-foreground size-4 shrink-0" />}
                         <span className="model-name">{model.name}</span>
                         {isDefault ? <Badge tone="primary">系统缺省</Badge> : null}

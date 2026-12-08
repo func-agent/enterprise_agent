@@ -307,7 +307,7 @@ body {
 ::-webkit-scrollbar-thumb {
   background: color-mix(in oklab, var(--primary) 45%, var(--muted));
   border: 2px solid var(--muted);
-  border-radius: 9999px;
+  border-radius: 999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
