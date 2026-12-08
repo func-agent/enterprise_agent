@@ -68,12 +68,12 @@
 ### 自动化
 
 - `npx tsc -b`（webui 及各后端包）零错误；`npx vite build` 成功。
-- `npx vitest run`：**默认环境**（不设 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL`）52 个测试文件、
-  729 项中 674 通过 + 55 skipped；**补齐两个环境变量后**（真实 PostgreSQL + 真实 Redis 契约套件）
-  52 个文件、**729 项全部通过、0 skipped**。
-  55 个 skipped = 44 项 PostgreSQL 存储契约 + 11 项 Redis 并发端口；
+- `npx vitest run`：**默认环境**（不设 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL`）55 个测试文件、
+  762 项中 706 通过 + 56 skipped；**补齐两个环境变量后**（真实 PostgreSQL + 真实 Redis 契约套件）
+  57 个文件、**762 项全部通过、0 skipped**。
+  56 个 skipped = 44 项 PostgreSQL 存储契约 + 11 项 Redis 并发端口 + 1 项真实 PG 锁等待；
   另有 3 个 PostgreSQL 用例在默认环境下用 `if (!postgresUrl) return;` **提前返回**，被计为 passed 但断言数为 0。
-  默认跑 `npm test` 等于少跑这 55 项、并有 3 项空绿——见 `docs/guards.md` 的已知盲区与
+  默认跑 `npm test` 等于少跑这 56 项、并有 3 项空绿——见 `docs/guards.md` 的已知盲区与
   `docs/known-red-items.md` 的 R-03 / R-05。
 - 9 个控制台浏览器验收脚本：7 个全通过，2 个有失败项（见下）。
 

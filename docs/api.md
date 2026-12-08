@@ -235,7 +235,7 @@ POST /v1/mcp/call
 | POST | `/v1/admin/approvals/:id/decide` | 审批 `{ "decision": "approved" \| "rejected" }` | 上述审批角色，限本租户且不得自审，只能处理一次 |
 | GET | `/v1/admin/traces?tenant_id=&trace_id=&limit=` | Trace 列表（支持按 trace 精确定位） | 同审计 |
 | GET | `/v1/mcp/health` | MCP Server 连通性 | 任意登录用户 |
-| GET | `/healthz` | 存活探针（免鉴权） | 公开 |
+| GET | `/healthz` | 存活探针（免鉴权），返回鉴权模式、缓存降级状态与存储后端 | 公开 |
 | GET | `/metrics` | Prometheus 文本格式指标（临时抓取） | admin / platform-admin |
 
 **校验错误的返回形态**：模型与 Provider 的写入接口会**一次列出全部问题**，而不是只报第一个 ——
@@ -822,11 +822,30 @@ grant_type=client_credentials&client_id=eap-agent&client_secret=***
 {
   "ok": true,
   "service": "agentgateway",
-  "eap": { "authMode": "oidc", "issuer": "http://127.0.0.1:8082/realms/enterprise" }
+  "eap": {
+    "authMode": "oidc",
+    "issuer": ["http://127.0.0.1:8082/realms/enterprise"],
+    "cache": {
+      "configured": "redis",
+      "active": "memory",
+      "status": "degraded",
+      "reason": "Redis 不可用，当前使用进程内缓存"
+    },
+    "store": {
+      "configured": "postgres",
+      "backend": "postgres"
+    }
+  }
 }
 ```
 
 `authMode` 为 `oidc` 表示走真实 Keycloak；为 `dev` 表示接受本地自签令牌（仅限开发环境）。
+`cache.status=degraded` 时服务仍可使用进程内缓存，但 `active=memory` 表示共享缓存与跨副本原子计数当前不可用。
+
+`store` 同样分两层：`configured` 是部署时写的档位（`metadata` = SQLite 档位 / `postgres` = PostgreSQL 档位），
+`backend` 是**实际**在跑的引擎（`sqlite` / `postgres`）。
+两者必须一致：选了 `postgres` 却没有 `POSTGRES_URL` 时平台**启动直接失败**，
+不会静默回落到 SQLite —— 多副本下那等于各写各的本地库。
 
 ### 4.3 服务间静态凭证（`AUTH_SERVICE_TOKENS`）
 

@@ -12,7 +12,7 @@
 | `open` | 产品缺陷，代码问题，代码可以修 | 排期修复 |
 | `blocked` | 环境阻断——代码没错，缺的是凭证 / 依赖服务 / 外部条件 | 先解环境，不要改代码 |
 | `待复验` | 历史观测过，但最近一次没有复跑，结论未经本次确认 | 按「复验方式」重跑，再改状态 |
-| `resolved` | 已修复并复验变绿 | **归档到文末**，不要继续占据开放列表 |
+| `resolved` | 已修复并复验变绿 | 标题标记「已归档」，并登记到文末索引；保留证据但不计入开放项 |
 
 **每条 open / blocked / 待复验 项都必须写清**：
 
@@ -34,7 +34,7 @@
 | --- | --- |
 | **状态** | `blocked` —— 环境阻断，非产品代码缺陷 |
 | **首次观测** | 2026-12-07（`25a9dad` 提交信息记录：approvals 3/6、stream 3/4） |
-| **最近观测** | **2026-12-08 02:49–02:52Z**（本次顺序复跑，见「复验记录」） |
+| **最近观测** | **2026-12-08 05:33–05:42Z**（改动 5 项 review 问题后全量复跑，结果与基线逐项一致，见「复验记录」） |
 | **提交** | `25a9dad`（HEAD `25a9dad`） |
 | **环境** | 本机全栈：webui 5173 / gateway 8080 / agent-core 8090 / Keycloak 8082 / PG 5432 / Redis 6379 / TEI 6380 |
 | **是否本次引入** | 否。`25a9dad` 与 `0b0f936` 的 stash 基线对照已确认两条提交都不引入该失败（见 commit message） |
@@ -165,11 +165,29 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 | approvals 3/6、stream 3/4，且 `gateway.log` 出现 `所有 Failover 目标均失败` | 仍 `blocked`，环境未变 |
 | approvals 6/6、stream 4/4 | 转 `resolved`，把记录归档到文末并注明首次变绿时间与提交 |
 
-**同一根因的第三个受害者**：`scripts/e2e-check.sh`（`npm run e2e`）2026-12-08 实测 **31 通过 / 10 失败**，
+### 复验记录
+
+**2026-12-08 05:33–05:42Z**（改动 5 项 review 问题后重跑 9 个浏览器验收脚本）：
+
+| 脚本 | 结果 | 判定 |
+|---|---|---|
+| `verify-console-approvals.mjs` | 通过 3 项 / 失败 3 项 | 与基线一致 → 仍 `blocked` |
+| `verify-console-stream.mjs` | 通过 3 项 / 失败 1 项 | 与基线一致 → 仍 `blocked` |
+| `verify-console-login.mjs` | 21/21 | ✅ |
+| `verify-console-workflows.mjs` | 148/148 | ✅ |
+| `verify-console-knowledge.mjs` | 26/26 | ✅ |
+| `verify-console-management-pages.mjs` / `model-selector` / `composer-shortcuts` / `user-admin` | 全部通过 | ✅ |
+
+服务端佐证：`data/logs/gateway.log` 在 05:37:14 / 05:40:14 / 05:42:23 连续出现
+`所有 Failover 目标均失败：openai 账号 default 未配置可用凭证`（model=`smart-model`，status=500），
+与「根因证据」一致 —— **环境未变，不是代码回归**。
+
+**同一根因的第三个受害者**：`scripts/e2e-check.sh`（`npm run e2e`）2026-12-08 实测 **33 通过 / 10 失败**
+（基线 31/10；新增的 2 条是存储后端断言，都通过，失败项构成不变），
 其中 10 项失败里有 **7 项**属本条（网关返回模型内容 / 平台扩展 / Trace ID / Agent 返回最终答案 /
 产生了工具调用 / 记录了迭代轮次 / 生成 trace_id），
 另 **3 项**属 R-04（ChatBI 的「返回了 SQL」/「标注了指标口径」/「返回图表规格」）。
-修好本条后，`e2e-check.sh` 的失败数应从 10 降到 3。
+修好本条后，`e2e-check.sh` 的失败数应从 10 降到 3（总数会随新增断言变化）。
 
 ### 解除阻断的两种方式（都需先确认，未擅自执行）
 
@@ -185,141 +203,71 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 
 ---
 
-## R-02 —— CI 未在 `feat/workflow-v1` 上实际运行过
+## R-02（已归档）—— CI 未在 `feat/workflow-v1` 上实际运行过
 
 | 字段 | 内容 |
 | --- | --- |
-| **状态** | `resolved`（触发范围与 concurrency 取消语义均已验证；跨 ref 隔离为结构保证、未实测） |
-| **首次观测** | 2026-12-08（A3 改造前的现状：`.github/workflows/ci.yml` 的 `push.branches` 只有 `[main]`，功能分支推送完全不触发） |
-| **最近观测** | 2026-12-08，A3 已改工作流文件，**但工作流尚未推送，因此没有真实运行结果** |
-| **提交** | 待提交（A3 改动目前只在工作区） |
-| **环境** | GitHub Actions / `ubuntu-latest` |
+| **状态** | `resolved` |
+| **首次观测** | 2026-12-08：push 仅触发 `main`，功能分支没有 CI |
+| **变绿记录** | run `47981772125`（head `99fa9f2`）9/9 步全部 success |
+| **修复提交** | `120e5b1` 起扩大触发范围并加入 job concurrency；后续提交完成复验 |
 
-### 精确命令
+验证结论：
 
-```bash
-# 1. 推送后确认触发
-git push origin feat/workflow-v1
-gh run list --workflow=ci --branch feat/workflow-v1 --limit 5
+- 推送功能分支可以触发 `verify`，不再只是本地配置。
+- 同 ref 连续推送时，run `47982335953` 被新 run `47982450635` 取消，`cancel-in-progress` 生效。
+- 不同 ref 使用不同的 `ci-${{ github.ref }}` 分组；这是结构保证，未向 `main` 额外推送做隔离实测。
+- `workflow_dispatch` 配置已保留；首轮验证使用真实推送，没有为了测试制造空提交。
 
-# 2. 手动触发（workflow_dispatch，A3 已加上）
-gh workflow run ci --ref feat/workflow-v1
-gh run watch
-
-# 3. 并发语义验证：连续触发同一 ref 两次
-gh workflow run ci --ref feat/workflow-v1 && sleep 5 && gh workflow run ci --ref feat/workflow-v1
-gh run list --workflow=ci --branch feat/workflow-v1 --limit 5   # 期望：前一次 cancelled，后一次 completed
-```
-
-### 实际失败摘要
-
-**尚无运行结果**——工作流文件尚未推送到远端，Actions 端没有任何 run。
-这是「没跑过」，不是「跑挂了」。
-
-### 根因证据与假设
-
-**根因证据**：
-
-1. 改动前 `.github/workflows/ci.yml` 的 `on.push.branches` 只有 `[main]` —— 功能分支推送不触发，
-   已通过 `git log` + workflow 文件内容确认。
-2. A3 改动已落在工作区：`branches: [main, 'feat/**']` + `workflow_dispatch` +
-   `jobs.verify.concurrency`（本地 YAML 解析与结构校验通过）。
-
-**假设**：
-
-- GitHub Actions 是否真的按预期触发、Postgres / Redis service 容器能否在 runner 上正常起来、
-  `npm run build` 在 runner 的默认堆限制下会不会 OOM —— **都还没验证过**。
-  路线图 §A3 的风险条目明确写了「不要无依据加入固定 8 GB Node 堆」，
-  所以本次**没有**加 `NODE_OPTIONS`；如果 CI 真在 runner 上 OOM，
-  再按真实失败信息调整，而不是提前拍一个数。
-
-### 复验方式
-
-推送后跑上面的命令，判定标准：
-
-| 结果 | 判定 |
-| --- | --- |
-| `feat/workflow-v1` 上出现 `verify` 且 `completed` 成功 | 转 `resolved` |
-| 同 ref 连续两次触发，前一次 `cancelled`、后一次 `completed` | concurrency 语义验证通过 |
-| 另一个分支（如 `main`）的运行不受影响 | 分组隔离验证通过 |
-| 无 run 记录 | 触发配置未生效，回查 `on.push.branches` 写法 |
-
-### 首次变绿记录
-
-> 尚未变绿。
+复验命令：`gh run list --workflow=ci --branch feat/workflow-v1 --limit 5`。
 
 ---
 
-## R-03 —— 默认 `npm test` 少跑 55 个真实 PG / Redis 契约用例（静默跳过，非失败）
+## R-03 —— 默认 `npm test` 少跑 56 个真实 PG / Redis 契约用例（静默跳过，非失败）
 
 | 字段 | 内容 |
 | --- | --- |
 | **状态** | `open`（属测试基础设施问题：不是红，是**看不见的绿**） |
 | **首次观测** | 2026-12-08 |
-| **最近观测** | 2026-12-08 |
-| **提交** | 现有 `25a9dad`（问题先于本轮存在） |
-| **环境** | 本机与 CI runner 均受影响 |
+| **最近观测** | 2026-12-08 08:09Z：默认 706 passed + 56 skipped；独立真实 PG/Redis 762/762 全过 |
+| **环境** | 本机默认路径受影响；CI 已显式提供两个依赖 URL，不受此缺口影响 |
 
 ### 精确命令
 
 ```bash
 cd /opt/agent
 
-# 默认跑法：55 项被静默跳过
 npx vitest run 2>&1 | tail -5
-# → Tests  674 passed | 55 skipped (729)
+# → Test Files  56 passed | 1 skipped (57)
+# → Tests  706 passed | 56 skipped (762)
 
-# 补齐环境变量后：全部执行
 WORKFLOW_TEST_POSTGRES_URL='postgres://eap:eap-local-password@127.0.0.1:5432/eap_workflow_test' \
 WORKFLOW_TEST_REDIS_URL='redis://127.0.0.1:6379' \
 npx vitest run 2>&1 | tail -5
-# → Tests  729 passed (729)
+# → Test Files  57 passed (57)
+# → Tests  762 passed (762)
 ```
 
-### 实际失败摘要
+### 根因证据与影响
 
-不报错、不失败、**直接不执行**：
+56 个 skipped 的构成：
 
-- `tests/workflow-store.test.ts:143` —— `const suite = backend.available ? describe : describe.skip;`
-  （`available` 取决于 `process.env.WORKFLOW_TEST_POSTGRES_URL`，见 `:1825`）
-- `tests/workflow-redis-concurrency.test.ts:9` —— `const suite = url ? describe : describe.skip;`
-  （`url` 即 `process.env.WORKFLOW_TEST_REDIS_URL`，见 `:8`）
+| 来源 | 数量 | 机制 |
+| --- | ---: | --- |
+| `tests/workflow-store.test.ts` 的 PostgreSQL 存储契约 | 44 | 缺 `WORKFLOW_TEST_POSTGRES_URL` 时 `describe.skip` |
+| `tests/workflow-redis-concurrency.test.ts` | 11 | 缺 `WORKFLOW_TEST_REDIS_URL` 时整套 `describe.skip` |
+| `tests/startup-dependencies.test.ts` 的真实 PG 锁等待 | 1 | 缺 PG URL 时仅该服务端语句预算用例 `describe.skip`；其余 7 项故障测试照常执行 |
 
-### 根因证据与假设
+44 项 PG 契约覆盖租户隔离、可见范围、版本状态机和软删除；11 项 Redis 契约覆盖分布式并发持有者语义；
+新增 1 项覆盖真实 `statement_timeout`。本地默认跑不会验证这些行为，另外 R-05 的 3 个 PG 用例仍会被空跑计为 passed。
 
-**根因证据**：
+CI 的 `.github/workflows/ci.yml` 设置了两个变量并启动对应 service 容器，因此 CI 能跑满 762 项。
+是否增加 `test:full` 或缺变量警告仍是待决策项，不能把本次新增显式 skip 当作该问题已解决。
 
-1. 本地默认跑 `npx vitest run` → 55 skipped；补上两个环境变量 → 729 全过、0 skipped（2026-12-08 实测）。
-2. **55 个 skipped 的精确构成**（按文件实测）：
+### 复验与首次变绿记录
 
-   | 来源 | 数量 | 机制 |
-   | --- | --- | --- |
-   | `tests/workflow-store.test.ts` 的 PostgreSQL 存储契约套件 | **44** | `describe.skip`（`:143`） |
-   | `tests/workflow-redis-concurrency.test.ts` 整个套件 | **11** | `describe.skip`（`:9`） |
-
-   实测对照（同一文件，只变环境变量）：
-   ```
-   无 PG：Tests  48 passed | 44 skipped (92)
-   有 PG：Tests  92 passed (92)
-   ```
-3. CI 的 `.github/workflows/ci.yml` **确实**设置了这两个变量，且 `services:` 里真的起了
-   `postgres:16` 与 `redis:7-alpine` —— 所以 **CI 侧是跑全的**，缺口在本地开发默认路径。
-4. 风险面：44 项 PostgreSQL 契约覆盖租户隔离、可见范围、版本状态机、自审禁止、软删除终态等；
-   11 项 Redis 套件覆盖分布式并发端口的持有者语义。
-   本地默认跑等于**完全没验证**这两块。
-
-**假设**：
-
-- 是否应该在 `package.json` 里加一个 `test:full` 脚本、或在 `vitest.config.ts` 里
-  对缺环境变量时**打警告**（而不是静默 skip）—— 属于待决策，未擅自实施。
-
-### 复验方式
-
-跑上面的两条命令，对比 skipped 数：默认应为 55，显式设置环境变量后应为 0。
-
-### 首次变绿记录
-
-> 尚未变绿。修复后在此记录首次「默认跑法不再静默跳过」的时间与提交。
+跑上面的两条命令：默认应为 56 skipped，显式提供依赖后应为 0。
+本条只有在**默认路径不再静默跳过**时才能转 resolved；目前尚未变绿。
 
 ---
 
@@ -440,7 +388,7 @@ dbgpt 容器日志（北京时间）：
 | **首次观测** | 2026-12-08 |
 | **最近观测** | 2026-12-08 |
 | **提交** | 现有 `25a9dad`（问题先于本轮存在） |
-| **环境** | 本机与 CI runner 均受影响（CI 因设了环境变量而不受影响） |
+| **环境** | 本机默认路径受影响；CI 已设置 PG URL，这 3 项会真实执行 |
 | **与 R-03 的关系** | 同一个根因（缺环境变量），但**更隐蔽**：R-03 是**静默跳过**（至少在计数里看得见），本条是**静默通过**（看不见） |
 
 ### 精确命令
@@ -469,7 +417,7 @@ npx vitest run tests/workflow-store.test.ts 2>&1 | grep -E "Tests "
 - `:2052` `it('PostgreSQL：幂等唯一索引建不上时 init() 必须报错，不能静默吞掉 23505')` → `:2053` `if (!postgresUrl) return;`
 
 注释写着「未提供专用测试库时跳过」——但 vitest 看到的是**一个正常结束的用例**，于是计为 **passed**。
-后果：**674 passed 这个数字里，有 3 项是「一条断言都没跑」的绿。**
+后果：**默认 passed 数字（最新为 681）里，有 3 项是「一条断言都没跑」的绿。**
 
 ### 根因证据与假设
 
@@ -486,12 +434,11 @@ npx vitest run tests/workflow-store.test.ts 2>&1 | grep -E "Tests "
 3. 对照组：`registerContract` 的 PostgreSQL 分支用的是 `describe.skip`（`:143`），
    **同一文件里两种写法并存**——一处把跳过显式化，另一处把跳过伪装成通过。
 
-**假设**：
+**补充排查**：
 
-- 是否还**有别的**测试文件用了同样的「提前 return 假装通过」写法 —— **本轮只逐个核对了
-  `workflow-store.test.ts` 与 `workflow-redis-concurrency.test.ts` 这两个带环境变量门控的文件**，
-  其余 50 个文件不读环境变量，理论上不会有同类问题，但**没有做全量排查**。
-  补法：全仓搜 `if (!process.env` / `if (!\w*Url) return` 这类模式，逐个确认。
+- 已全仓检索 `if (!process.env...)` 以及带 URL / Url / postgres / redis 条件的提前 `return`，
+  相同的环境门控空跑模式只命中上述 3 处。这个结论只覆盖所检索的代码形态，不能据此证明
+  其他测试一定包含有效断言；R-05 仍需通过修正这 3 处并复验默认 skipped 计数来关闭。
 
 ### 复验方式
 
@@ -504,36 +451,17 @@ npx vitest run tests/workflow-store.test.ts 2>&1 | grep -E "Tests "
 
 ### 首次变绿记录
 
-> **2026-12-08 首次变绿**：run `47981772125`（head_sha `99fa9f2`，2026-12-08T03:49:11Z）
-> **9/9 步全部 success**。这是本仓库 **72 次 CI run 中的唯一一次 success**——
-> 此前 20 次历史 run 全部卡在 `npm test`（R-06）。
-> 功能分支推送即可触发 CI 这件事，从这次开始才真正成立。
->
-> concurrency 取消语义：见下方「并发语义验证」小节。
-
-### 并发语义验证
-
-`concurrency: { group: ci-${{ github.ref }}, cancel-in-progress: true }` 的行为是：
-**同一 ref 的新 push 会取消同组还在跑的旧 run；不同 ref 不互相影响。**
-
-| 验证项 | 做法 | 期望 | 实测（2026-12-08） |
-| --- | --- | --- | --- |
-| 同 ref 取消 | 连续推送两个提交，间隔短于一次 CI 的耗时（实测一次 CI 约 100 秒） | 先推的那个 run 变成 `cancelled`，后推的正常跑完 | ✅ run `47982335953`（sha `26a323f`）在 `in_progress` 时被新推送取消，结论 `cancelled`；新 run `47982450635`（sha `74a9cb9`）正常执行 |
-| 跨 ref 隔离 | 在另一个分支上触发一次 | 不影响本分支的 run | ⚠️ **未实测**——分组键是 `ci-${{ github.ref }}`，不同 ref 必然落到不同组，**这是结构保证而非实测结论**；实测需要往 `main` 推送，本轮不做 |
-
-> `workflow_dispatch` 需要 API token，本机只有 SSH 推送权限，**无法手动触发**，
-> 所以只能用「连续两次真实推送」来验证——这也符合 A3「不为了验收制造空提交」的要求：
-> 两次推送都带真实内容（一次记 CI 变绿，一次记门禁台账）。
+> 尚未变绿。这里只跟踪 3 个 PG 用例的显式 skip；CI 触发与并发证据见已归档的 R-02。
 
 ---
 
-## R-06 —— CI 自初始提交起就一直是红的（`npm test` 步骤），根因是本地环境比 CI 宽松
+## R-06（已归档）—— CI 自初始提交起就一直是红的（`npm test` 步骤），根因是本地环境比 CI 宽松
 
 | 字段 | 内容 |
 | --- | --- |
-| **状态** | `open` → **根因已定位并修复，已验证**（`npm test` 步骤在 CI 上已 success；流水线随后在第 8 步 `npm audit` 失败，见 R-07） |
+| **状态** | `resolved` —— `.cache` 由测试自行创建，真实 CI 的 `npm test` 已 success |
 | **首次观测** | 2026-11-27（仓库初始提交 `d55751cc` 的 CI run 就是失败的） |
-| **最近观测** | 2026-12-08 03:26Z（run `47978764356`，功能分支首次触发，同样失败在同一步骤） |
+| **最近观测** | 2026-12-08 03:49Z：run `47981772125` 的 `npm test` success；03:26Z 的失败为修复前历史证据 |
 | **提交** | 问题先于本轮存在；修复见「修复内容」 |
 | **环境** | GitHub Actions / `ubuntu-latest` / node 22 / `postgres:16` + `redis:7-alpine` |
 
@@ -646,11 +574,11 @@ gh run watch
 
 ---
 
-## R-07 —— `npm audit --omit=dev` 检出 1 个 critical 漏洞（cross-spawn，传递依赖）
+## R-07（已归档）—— `npm audit --omit=dev` 检出 1 个 critical 漏洞（cross-spawn，传递依赖）
 
 | 字段 | 内容 |
 | --- | --- |
-| **状态** | `open` → **已修复，待复验** |
+| **状态** | `resolved` —— 生产依赖已固定到 cross-spawn 7.1.2，CI audit 步骤 success |
 | **首次观测** | 2026-12-08 03:39Z（run `47980538251`，第 8 步 `npm audit --omit=dev`） |
 | **最近观测** | 2026-12-08 |
 | **提交** | 问题先于本轮存在（自初始提交起就在依赖树里） |
@@ -749,12 +677,117 @@ npm audit --omit=dev          # 期望 exit 0 + found 0 vulnerabilities
 
 ---
 
-## 已归档
+## R-08（已归档）—— 存储后端「配了 PG 却静默回落 SQLite」
 
-> 已修复并复验变绿的条目移到这里。**不要让已解决项继续占据上面的开放列表**——
-> 开放列表只放还需要人做决定或还要写代码的东西。
+| 字段 | 内容 |
+| --- | --- |
+| **状态** | `resolved` —— 错配现在**启动直接失败**，且日志与健康接口都报实际引擎 |
+| **首次观测** | 2026-12-08（代码复审时发现，不是 CI 跑出来的红） |
+| **最近观测** | 2026-12-08 07:27Z（三个服务均实测 exit 1） |
+| **提交** | 工作区未提交 |
+| **环境** | 本机全栈：webui 5173 / gateway 8080 / agent-core 8090 / PG 5432 / Redis 6379 |
 
-（暂无。）
+### 为什么登记
+
+这类问题**不会让任何测试变红**，所以它不在 CI 的视野里 ——
+但它比红更危险：服务照常启动、健康检查照常返回 ok、数据落到别处，
+问题要到跨副本查询对不上时才暴露。
+
+### 根因证据
+
+**根因证据**（每条都能定位到具体文件 / 行号）：
+
+1. 三处服务入口各自内联同一段选择逻辑：
+   `packages/gateway/src/context.ts:55`、`packages/agent-core/src/main.ts:38`、
+   `packages/mcp-hub/src/main.ts:127`，原文都是
+   `config.store.kind === 'postgres' && config.store.postgresUrl ? Pg : Sqlite`。
+2. 条件里带了 `&& config.store.postgresUrl` —— **连接串缺失时不是报错，而是静默走 SQLite**。
+3. 启动日志打的是**请求值**而不是实际值：
+   `packages/gateway/src/context.ts:141` 记 `store: config.store.kind`，
+   于是配 `postgres` 但连接串为空时，日志会写 `"store":"postgres"` —— **日志在骗人**。
+4. 全仓没有任何地方校验 `POSTGRES_URL` 是否为空（`grep -rn "postgresUrl"` 只有上述选择逻辑与配置读取）。
+
+**假设**（未实测的部分）：
+
+- 本机与 compose 形态下这条路径**实际不可达**（compose 恒注入 `POSTGRES_URL`；
+  Helm 的 secret 缺失会让 Pod 起不来）。可达的是根 `.env.example` 里
+  `POSTGRES_URL` **默认是注释掉的**那种自建部署，以及本轮把 `STORE_KIND`
+  提升为三个服务的正式开关之后的所有新部署面。
+- 真实生产里「配了 PG 却漏了连接串」的实际发生率未统计。
+
+### 影响面
+
+- 单副本：数据静默落到本地 SQLite 文件，备份与迁移策略全部失效。
+- 多副本：各副本各写各的本地文件 —— 数据分裂，且**没有任何外部信号**。
+- 诊断：启动日志与 `/healthz` 都无法看出实际跑的是 SQLite（修复前的 `/healthz` 根本没有存储字段）。
+
+### 修复内容
+
+1. 新增 `packages/platform-core/src/store/factory.ts` 的 `createMetadataStore()`：
+   `STORE_KIND=postgres` 且 `POSTGRES_URL` 为空时**抛错**；三个服务入口全部改用它，
+   守卫只写一次。
+2. `MetadataStore` 接口新增 `readonly kind: 'sqlite' | 'postgres'`，
+   报**实际**引擎；启动日志改打 `store.kind`（网关 / Agent Core / MCP Hub 三处）。
+3. `/healthz` 新增 `eap.store = { configured, backend }`，与 `eap.cache` 同一套
+   「请求值 vs 实际值」口径。
+4. `tests/store-backend.test.ts` 守卫行为（错配抛错、后端选对）
+   **与源码结构**（三个入口必须走工厂、旧的内联写法不得复活）。
+
+### 验证
+
+| 检查 | 结果 |
+| --- | --- |
+| `STORE_KIND=postgres POSTGRES_URL= node packages/gateway/dist/main.js` | **exit 1** + 明确报错（三个服务均实测） |
+| `GET /healthz` | `eap.store = { configured: "postgres", backend: "postgres" }` |
+| 三个服务的启动日志 | 一致为 `"store":"postgres"`（实际值，非请求值） |
+| `npx vitest run`（真实 PG + 真实 Redis） | 57 文件 / 762 用例全过 |
+| `scripts/e2e-check.sh` | 新增 2 条存储后端断言均通过 |
+
+### 复验方式
+
+**已固化为可复用探针**：`scripts/probe-startup-failure.mjs`（2026-12-08 新增，已进 CI）。
+它把「必须失败即退出」与「可降级继续」两类语义都钉住，5 项断言：
+
+```bash
+cd /opt/agent
+npm run build                     # 探针跑的是 dist 产物
+node scripts/probe-startup-failure.mjs
+```
+
+| 探针 | 覆盖 | 期望 |
+|---|---|---|
+| P1 ×3 | 网关 / Agent Core / MCP Hub：`STORE_KIND=postgres` 且 `POSTGRES_URL` 为空 | 三个服务都**非零退出**且输出含 `POSTGRES_URL` |
+| P2 | PG 指向不可达黑洞地址 | 在建连预算内失败退出（不挂死） |
+| P3 | Redis 不可达 | 网关**降级为进程内缓存并继续运行**，`/healthz` 报 `cache=memory/degraded` |
+
+**反向验证已实测**：临时把 `packages/platform-core/dist/store/factory.js` 里的抛错分支去掉
+（模拟守卫被拆掉）→ P1 三项立刻变红、探针退出码 1；还原后 5/5 转绿。
+
+手动单点复验：
+
+```bash
+cd /opt/agent
+# 红：错配必须启动失败
+STORE_KIND=postgres POSTGRES_URL= node packages/gateway/dist/main.js; echo "exit=$?"
+# 绿：健康接口必须报出实际引擎
+curl -s http://127.0.0.1:8080/healthz | python3 -c "import sys,json;print(json.load(sys.stdin)['eap']['store'])"
+```
+
+| 结果 | 判定 |
+| --- | --- |
+| 错配时 exit 1 且报 `STORE_KIND=postgres 但 POSTGRES_URL 为空` | 保持 `resolved` |
+| 错配时服务照常启动 | 守卫被绕过，重新打开本条 |
+
+---
+
+## 已归档索引
+
+> 已解决项在标题中标记「已归档」，保留原 ID 和证据，不计入开放项。
+
+- R-02：功能分支 CI 触发与同 ref 并发取消 —— run `47981772125` 首次全绿，后续完成取消语义验证。
+- R-06：干净 checkout 缺 `.cache` 导致测试失败 —— 测试自行创建目录，CI `npm test` 已 success。
+- R-07：cross-spawn critical 漏洞 —— 固定 7.1.2，CI `npm audit --omit=dev` 已 success。
+- R-08：存储后端静默回落 SQLite —— 收敛到统一工厂，错配启动失败，日志与 `/healthz` 报实际引擎。
 
 ## 相关文档
 

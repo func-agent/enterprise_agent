@@ -4,8 +4,8 @@
 > `docs/synapse-comparison.md`、`docs/smartdock-comparison.md`、`docs/nanzi-comparison.md`；
 > 外部身份补充输入为 `docs/external-idp-integration.md`。
 >
-> **状态**：**计划文档，尚未实施**。本文列出的每一项改动**都还没有落地**，
-> 仓库代码与基线提交 `25a9dad` 一致。
+> **状态**：**Batch 0 已实施并完成首轮复验**；Batch 1/2 仍以各条状态为准。
+> 基线提交 `25a9dad` 仅用于历史对照，不再代表当前代码。
 >
 > **分支**：`feat/workflow-v1`　**编制日期**：2026-12-08
 
@@ -65,7 +65,7 @@ GitHub API 报 `NOASSERTION` 是**自动识别失败**，不是「无许可」�
 | G1 | 无根 `AGENTS.md` / `CLAUDE.md` | `/opt/agent` 根目录只有 `README.md` | SmartDock §0 / customer_work §3.1 | **B3** | 评审后估算 |
 | G2 | 架构守卫只覆盖 1 条边 | `tests/workflow-package.test.ts` 仅管 `workflow-core → platform-core`；6 个包之间零约束 | SmartDock P0-6 | **B1** | 评审后估算 |
 | G3 | webui 可以引 platform-core 包根 | `packages/platform-core/src/index.ts` 14 行 `export *` 含 `crypto.ts:18`、`ids.ts:1` 的 `node:crypto` | Synapse P0-2 / SmartDock P0-6 | **B1** | 评审后估算 |
-| G4 | 无版本化迁移 | 无 `migrations/` 目录；仅 `deploy/compose/postgres/init/01-init-databases.sql`；`pg.ts:167-182` 只有 `addColumnIfMissing` | customer_work §3.4 / NanZi P1-3 | **B6 设计 → C7 实施** | 评审后估算 |
+| G4 | 无版本化迁移 | 无 `migrations/` 目录；仅 `deploy/compose/postgres/init/01-init-databases.sql`；`PgMetadataStore.init()` 仍以内联 DDL 和 `ALTER TABLE ... IF NOT EXISTS` 补列 | customer_work §3.4 / NanZi P1-3 | **B6 设计 → C7 实施** | 评审后估算 |
 | G5 | 无主密钥轮换路径 | `grep -rn "rotat\|reencrypt\|migrat" packages/` → 零命中；`crypto.ts:46-48` 的 `deriveKey` 不 trim | SmartDock P1-3 | **C3** | 评审后估算 |
 | G6 | UI 规则无门禁 | 最小字号 / 语义色 / 三级阴影 / 24px 触控目标仅存在于会话约定；上一轮 7 个探针在 `/tmp`，不受版本控制且可能因清理丢失 | SmartDock P1-1 | **B2** | 评审后估算 |
 | G7 | 历史红项缺复验状态 | approvals 3/6、stream 3/4 是早期观测；本次未重跑，不能继续断言当前根因 | SmartDock P2-1 | **A5** | 评审后估算 |
@@ -115,20 +115,19 @@ Batch 1 交付可逆改动与设计；Batch 2 按依赖评审。任何数据库�
 **风险**：中。全局语句超时可能截断合法长查询或迁移；客户端超时也不等于服务端事务已取消，
 需要验证重试是否会造成并发迁移或重复副作用。
 
-**实施记录（2026-12-08）**：☑ 已实施，红-绿验证通过。
+**实施记录（2026-12-08，复审补强后）**：☑ 已实施，故障注入已固化为仓库测试。
 
-- `packages/platform-core/src/store/pg.ts`：新增 `PG_CONNECT_TIMEOUT_MS = 5_000`（Pool 的
-  `connectionTimeoutMillis`，node-postgres 默认无超时）与 `PG_STATEMENT_TIMEOUT_MS = 120_000`。
-- `init()` 在 `BEGIN` 之后、**拿 advisory lock 之前**执行
-  `SELECT set_config('statement_timeout', $1, true)`（走绑定参数，不拼 SQL 文本）。
-  **刻意不设 Pool 全局**：全局设会让多副本并发启动时等 `pg_advisory_xact_lock` 的副本被误伤而启动失败。
-- 探针 `/tmp/probe-pg-init.mjs`（对照组裸 Pool / 实验组真实 `PgMetadataStore`，同打黑洞地址
-  `192.0.2.1:5432`）：
-  - 对照组：`RESULT=HANG 耗时>8008ms` —— 修复前的挂死形态
-  - 实验组：`RESULT=FAILED 耗时=5008ms error=Connection terminated due to connection timeout`
-- 全量回归：补齐 PG 环境变量后 `npx vitest run` → **52 文件 / 729 用例全过、0 skipped**。
-- 遗留（属 B4，不在本条范围）：**运行时**业务查询仍无 `statement_timeout`；本条只约束建连与
-  `init()` 的 DDL 事务。
+- `packages/platform-core/src/store/pg.ts` 与 `config.ts` 提供四层可配置预算：
+  `PG_CONNECT_TIMEOUT_MS=5000`、`PG_STATEMENT_TIMEOUT_MS=120000`、
+  `PG_INIT_QUERY_TIMEOUT_MS=130000`、`PG_INIT_TIMEOUT_MS=180000`。
+- `connectionTimeoutMillis` 负责建连与握手；`statement_timeout` 在 `BEGIN` 后、advisory lock 前设置，
+  负责服务端语句与锁等待；`query_timeout` 负责客户端等待查询回包，覆盖「握手成功但 `BEGIN` 无响应」。
+- 整体看门狗覆盖获取连接到 `COMMIT` 的全过程，错误包含当前阶段。查询超时或整体超时会销毁初始化连接，
+  不会只 reject Promise 而让 DDL 在后台继续；检出的 client 注册 error 监听，避免网络错误绕过 Promise 错误链。
+- 刻意不把 statement/query 超时设到运行期 Pool：本条只约束 `init()`，业务查询预算仍属 B4/B7。
+- `tests/startup-dependencies.test.ts` 常驻覆盖 TCP 无回包、客户端查询超时、整体超时、连接清理，
+  并在提供 `WORKFLOW_TEST_POSTGRES_URL` 时用真实 advisory lock 验证服务端 `statement_timeout` 和回滚释放。
+- 原有 `workflow-store` 正常初始化、老库补列与多副本契约继续作为回归套件；运行时业务查询超时尚未纳入本条。
 
 ---
 
@@ -152,27 +151,26 @@ Agent 不错误开放分布式工作流能力；测试覆盖重连次数、定�
 
 **风险**：中。有界重连会改变故障时的启动时序，必须区分可降级缓存与不可降级并发端口。
 
-**实施记录（2026-12-08）**：☑ 已实施，红-绿验证通过。
+**实施记录（2026-12-08，复审补强后）**：☑ 已实施，启动与运行期故障均已复验。
 
-- `packages/platform-core/src/cache.ts`：新增 `REDIS_CONNECT_TIMEOUT_MS = 5_000` 与
-  `REDIS_MAX_CONNECT_RETRIES = 3`（与 `packages/agent-core/src/workflow/redis-concurrency.ts:227`
-  的既有默认值一致）。
-- `RedisCache.init()`：`createClient({ url, socket: { connectTimeout, reconnectStrategy } })`，
-  `reconnectStrategy` 达 3 次后返回 `new Error('Redis 连接失败，已重试 N 次')`；
-  `await client.connect()` 包 try/catch，失败时显式 `client.destroy()` 再抛。
-- **本条比原计划多改了一处**：只加 `connectTimeout` **不够**。`connectTimeout` 只约束**单次**尝试，
-  node-redis v6 默认的 `reconnectStrategy` 对 ECONNREFUSED 会无限退避重试（上限 2s），
-  `connect()` 永不 settle。必须**同时**设有界 `reconnectStrategy`。
-- 根因闭环：`packages/gateway/src/context.ts:80-87` 早已写了「Redis 初始化失败 → 降级为进程内缓存」的
-  catch，但因 `init()` 永不 reject 而成死代码——本次让该分支**可达**。
-- 探针 `/tmp/probe-redis-hang.mjs`：
-  - 修复前：`RESULT=HANG 耗时=8007ms`
-  - 修复后：`RESULT=FAILED 耗时=1639ms error=Redis 连接失败，已重试 3 次`
-- 未做（刻意）：**不改** Redis 失败时的降级语义——网关仍降级为进程内缓存（既有逻辑），不改成阻断启动。
+- `REDIS_CONNECT_TIMEOUT_MS=5000`、`REDIS_INIT_TIMEOUT_MS=25000`、
+  `REDIS_MAX_CONNECT_RETRIES=3` 已接入平台配置及本地 / Compose / Helm 部署入口。
+- `RedisCache.init()` 与 `RedisWorkflowConcurrencyPort.connect()` 都有覆盖 Redis 握手的整体看门狗；
+  超时或重试耗尽会 `destroy()` 客户端，释放 socket 与后台定时器。首次连接仍有界重试。
+- 网关缓存首次失败继续降级为内存；运行期断线后关闭离线队列，读写快速转到进程内缓存并持续重连，
+  不再让三次重试把客户端永久关闭。Redis 恢复后自动切回，降级数据清空，避免旧值重新出现。
+- Agent 分布式工作流并发端口仍不降级为内存，首次连接失败按原语义终止启动。
+- 公共与鉴权健康接口均暴露缓存 `configured / active / status / reason`；Redis 降级时返回
+  `active=memory`、`status=degraded`，不再只有固定 `ok`。
+- `tests/startup-dependencies.test.ts` 覆盖 TCP 接受但握手不回、重试次数、连接句柄清理、
+  运行期断线内存读写、服务恢复和健康接口。另用独立真实 Redis 容器验证：停止期间读内存值，
+  固定地址重启后恢复 `active=redis`，并重新读到 Redis 原值。
+- 已知边界：启动即失败而降级到 `MemoryCache` 的实例需要进程重启后重试 Redis；
+  自动恢复覆盖的是曾成功连接后的运行期断线。降级期间 QPS 是单进程计数，健康状态必须按降级处理。
 
 ---
 
-### ◐ A3 — CI 触发范围与并发
+### ☑ A3 — CI 触发范围与并发
 
 **目标**：让功能分支的改动真正跑到 CI；同分支只保留最新提交的运行，不同分支互不影响。
 
@@ -202,7 +200,8 @@ on:
 **风险**：低。不要无依据加入 `paths:` 过滤或固定 8 GB Node 堆：monorepo 路径容易漏掉跨包依赖，
 内存也应在出现真实 OOM 后结合 Runner 限额调整。
 
-**实施记录（2026-12-08）**：◐ 已实施（改动已落工作区），**验收未完成**——需推送后真实触发。
+**实施记录（2026-12-08）**：☑ 已实施，功能分支触发、完整流水线与同 ref 取消语义均已实测；
+跨 ref 隔离仍由 `github.ref` 分组键保证，未单独向 `main` 推送实测。
 
 - `.github/workflows/ci.yml`：`push.branches` 由 `[main]` 改为 `[main, 'feat/**']`；
   新增 `workflow_dispatch:`；`jobs.verify` 下新增 `concurrency: { group: ci-${{ github.ref }}, cancel-in-progress: true }`。
@@ -305,17 +304,18 @@ on:
     `provider_definitions` 表只有 1 行（`minimax-coding`）；`smart-model` 的链不含 `minimax-public`（`router.ts:43-48`）。
   - 状态定为 **`blocked`**（环境阻断，不是产品缺陷），并写明两种解除方式**都需用户先确认**
     （配真实凭证会产生真实费用；或把演示环境指向 `minimax-public`，但要接受「不再跨厂商 failover」的语义变化）。
-- **R-02（CI 未在功能分支上真实跑过）**：状态 `待复验`，附 `gh` 复验命令与判定表。
-- **R-03（默认 `npm test` 静默跳过 55 项）**：状态 `open`。精确构成已实测：
-  44 项 PostgreSQL 存储契约 + 11 项 Redis 并发端口。
+- **R-02（功能分支 CI 触发与并发取消）**：已解决并归档。run `47981772125`（head `99fa9f2`）
+  9/9 步成功；同 ref 取消语义也已实测。新增测试类型检查步骤仍需在当前 HEAD 推送后复验。
+- **R-03（默认 `npm test` 静默跳过真实依赖测试）**：状态 `open`。当前默认跳过 **56 项**：
+  44 项 PostgreSQL 存储契约 + 11 项 Redis 并发端口 + 1 项真实 PG 锁等待。
 - **R-04（ChatBI Text2SQL 400）**：**本轮新发现的独立红项**。`scripts/e2e-check.sh` 实测 31/41，
   其中 10 项失败有 7 项属 R-01，另 **3 项是另一种失败模式**——dbgpt 侧
   `/api/controller/models` 返回 `[]`（**一个模型都没注册**，带不带 `healthy_only` 都是空），
   容器日志显示同一路径 2026-12-01 还是 200 OK、2026-12-08 已变成 400 Bad Request。
   与 R-01 **不是同一个根因**，单独登记。
-- **R-05（3 个 PostgreSQL 用例「假绿」）**：**本轮新发现的、比 R-03 更隐蔽的问题**。
+- **R-05（3 个 PostgreSQL 用例「假绿」）**：仍是比 R-03 更隐蔽的问题。
   `tests/workflow-store.test.ts:2007/2029/2053` 用 `if (!postgresUrl) return;` 提前返回，
-  vitest 计为 **passed** 但断言数为 0——「674 passed」里有 3 项是空的。
+  vitest 计为 **passed** 但断言数为 0——当前默认「706 passed」里仍有 3 项是空的。
   实测对照：同一文件无 PG 时 `48 passed | 44 skipped (92)`，有 PG 时 `92 passed (92)`。
 
 ---
@@ -337,7 +337,7 @@ on:
 |---|---|---|---|---|
 | `tests/workflow-package.test.ts` | `workflow-core → platform-core` 的类型导入 + 生产安装面 | manifest / 源码 / **构建产物** | 不管其余 5 个包之间；不管 webui 引包根；剥 `import type` 的正则无自检 | ❌ |
 | `scripts/verify-console-*.mjs`（9 个） | 浏览器端行为验收 | 运行时 | **不在 CI 里**；需 Keycloak + 全栈；不是结构守卫 | ❌ |
-| `.github/workflows/ci.yml` | build / vitest / npm audit / helm lint | 仓库 | **不含浏览器验收**；push 仅触发 `main`；不含真实 IdP / 商业模型 / 竞品服务；配置是否生效需实际触发验证 | ❌（需用真实 ref 触发验证） |
+| `.github/workflows/ci.yml` | build / typecheck（含 tests）/ vitest / npm audit / helm lint | 仓库 | **不含浏览器验收**；不含真实 IdP / 商业模型 / 竞品服务；新增 typecheck 步骤需在当前 HEAD 上实际触发验证 | ❌（本地已通过，待当前 HEAD 的真实 run） |
 
 `tests/policy.test.ts` 是**策略行为测试**：被 CI 的 `npm test` 执行时属于行为质量门禁，
 但不提供依赖方向等结构约束，不能拿它证明架构守卫已经覆盖。
@@ -352,29 +352,29 @@ on:
 **实施记录（2026-12-08）**：☑ 已完成。
 
 - 新建 `docs/guards.md`。先按本条要求**定义「门禁」**，再逐条登记。
-- **52 个测试文件全部登记，无遗漏**（脚本核对：52/52 命中；表格行 66 行，「已知盲区」列**无一行留空**）。
+- **53 个测试文件全部登记，无遗漏**（`docs/guards.md` 的 §二与 §三去重后为 53 个，「已知盲区」列无空行）。
 - 关键结论（与本条「不再用一次 grep 的结果下结论」对应）：
   - **真正在扫仓库结构的只有 3 个**：`tests/workflow-package.test.ts`（manifest + 源码 + **构建产物**）、
     `tests/start-all.test.ts`（读 `scripts/start-all.sh` 并在真实 bash 里执行）、
     `tests/demo-credentials.test.ts`（**用 `importlib` 真实执行 Python 脚本**，校验 JS 与 Python 的口令口径一致）。
-  - 其余 49 个是行为测试——**能挡功能回归，不能证明依赖方向没被改过**。
+  - 其余 50 个是行为测试——**能挡功能回归，不能证明依赖方向没被改过**。
     多数用到 `node:fs` 的地方只是为了 `mkdtempSync`/`rmSync`，不构成结构守卫。
   - `tests/policy.test.ts` 已按本条要求明确登记为**策略行为测试**，并写明
     「不能拿它证明架构守卫已经覆盖」。
 - 「判据自检」逐条给了 ✅ / ❌，**没有留「—」占位**（唯一无判据的是 `capture-console-pages.mjs`，
-  它是截图采集、没有断言，已如此标明）。统计：50 个测试文件 ✅、2 个 ❌
+  它是截图采集、没有断言，已如此标明）。统计：51 个测试文件 ✅、2 个 ❌
   （`workflow-package.test.ts`、`start-all.test.ts`）。
 - 补齐了本条表格里没有的两项发现：
   - `scripts/e2e-check.sh`（`npm run e2e`）是**一个 41 项断言的端到端门禁，但完全不在 CI 里**，
     本轮实测 31 通过 / 10 失败；
   - 9 个 `verify-console-*.mjs` 同样**不在 CI 里**，且失败时无法区分「权限错」与「模型不可用」。
-- §五 汇总 8 条盲区（G-1…G-8），每条给了影响与补法，并指回 Batch 1 的 B1。
+- §五 汇总当前盲区（G-1…G-10，另含 G-1b），每条给了影响与补法，并指回对应批次或后续复验。
 
 ---
 
 ## 3. Batch 1：可逆工程改动 + 设计输出
 
-### ☐ B1 — 分层依赖守卫 + webui 包根禁令
+### ☑ B1 — 分层依赖守卫 + webui 包根禁令
 
 **目标**：把依赖分层和「webui 不得引 platform-core 包根」变成会失败的测试。
 
@@ -417,6 +417,20 @@ apps/webui     ← @eap/platform-core/types, @eap/workflow-core/{condition,refs,
 - **反向验证**：临时在 `apps/webui/src/x.ts` 加一行 `import { uuid } from '@eap/platform-core';`，
   R6 必须变红；改回后变绿。（**这一条是必须的**——见第 0 节的元规则。）
 - `npx vitest run` 总数不减少。
+
+**实际达标情况（2026-12-08）**
+
+| 验收项 | 结果 | 证据 |
+|---|---|---|
+| 全部 7 条通过 | ✅ | `tests/arch-boundaries.test.ts` 10 个用例全过（7 条规则 + 3 条判据自检） |
+| 用 compiler API 而不是正则 | ✅ | `ts.createSourceFile` 解析真实 AST，覆盖 `import` / `import type` / `import 'x'` / `export * from` / `export { x } from` / `export type { x } from` / 动态 `import()` 七种形态 |
+| 无豁免清单，恒 0 断言 | ✅ | `FORBIDDEN` 表只列「不得依赖的包」，没有 baseline / allowlist |
+| **反向验证 R6** | ✅ | webui 加 `import { uuid } from '@eap/platform-core'` → R6 变红并报 `apps/webui/src/_probe-arch.ts → @eap/platform-core`；移除后 10/10 转绿 |
+| **反向验证 R1（额外做的）** | ✅ | R1 本次真的抓到了一个现存缺陷：`packages/platform-core/src/http/cors.ts:6` 用包根自我导入 `config`，构成 `index → cors → index` 循环依赖（模块求值期读 config，一旦 index 导出顺序变化就会踩到 TDZ）。已改为相对导入 `../config.js`；把该行改回包根导入 → R1 变红报 `packages/platform-core/src/http/cors.ts → @eap/platform-core` |
+| `npx vitest run` 总数不减少 | ✅ | 57 文件 / 762 用例（默认 706 passed + 56 skipped；真实 PG+Redis 下 762 全过） |
+
+> 本条同时补上了 B1 之外的**产品级修复**：那条包根自我导入不是「文档问题」，
+> 是真实的循环依赖隐患。已修并有反向验证兜住。
 
 **风险**：中。R7 的白名单会随 `workflow-core` 新增导出而需要更新——
 建议白名单写成「包根禁止 + 子路径按需显式列出」，并在该文件顶部写明「新增导出需同步本表」。
@@ -582,7 +596,7 @@ apps/webui     ← @eap/platform-core/types, @eap/workflow-core/{condition,refs,
 ### ☐ B6 — 双存储迁移方案与存量库接管设计（本批不执行迁移）
 
 **目标**：先回答「现有 SQLite / PG 数据如何无损失进入版本化迁移」，再写迁移器。
-**不得按原方案直接把现有 `addColumnIfMissing` 改名为 `V1` 后上线。**
+**不得按原方案直接把 `PgMetadataStore.init()` 内现有 DDL / 补列片段改名为 `V1` 后上线。**
 
 **本批交付**：
 1. 盘点 SQLite / PG 全量 schema、索引、约束和历史补列；确定共享迁移 ID / 顺序、方言脚本的组织方式。
@@ -864,15 +878,15 @@ Batch 2（架构与跨系统）
 
 | 门槛 | 结果 | 证据 |
 |---|---|---|
-| 标准 `npm run build` 通过 | ✅ | `npm run build` 退出码 0（6 个后端包 `tsc -b` + webui vite build） |
-| `npm test` 通过 | ✅ | 默认环境 `51 passed \| 1 skipped (52 文件)`、`674 passed \| 55 skipped (729)`——**用例数与基线一致，无减少** |
-| 新增失败不得靠跳过消除 | ✅ | 本轮**没有新增任何 skip**；反而补齐环境变量后 729/729 全过、0 skipped |
-| A3 落地后 CI 确实运行并通过 | ✅ **达成** | run `47981772125`（head_sha `99fa9f2`，2026-12-08T03:49:11Z）**9/9 步全部 success**——这是本仓库 **72 次 CI run 中的唯一一次 success**。过程：流水线原先从 2026-11-27 起就没绿过（20 次历史 run 全卡在 `npm test`），逐层剥开修了第 7 步（R-06 `.cache/` 目录缺失）与第 8 步（R-07 cross-spawn critical 漏洞），第 9 步 `helm lint` 随之首次执行并通过 |
+| 标准 `npm run build` 通过 | ✅ | 2026-12-08 复审补强后退出码 0（6 个后端包 `tsc -b` + webui vite build） |
+| `npm test` 通过 | ✅ | 默认环境 `56 passed \| 1 skipped (57 文件)`、`706 passed \| 56 skipped (762)`；独立真实 PG 16 + Redis 7 下 `57 passed (57 文件)`、`762 passed (762)` |
+| 新增失败不得靠跳过消除 | ✅ | 新增 `startup-dependencies` 8 项：7 项默认必跑；仅真实 PG 锁等待在缺 URL 时显式 skip，CI/真实 PG 下实际执行并通过。没有用 skip 隐藏失败 |
+| A3 落地后 CI 确实运行并通过 | ✅ **配置验收已达成** | 历史 run `47981772125`（head_sha `99fa9f2`）9/9 步 success；本轮补强改动尚未推送，不能把它写成新 HEAD 的 CI 结果 |
+| `tests/` 纳入类型门禁 | ✅ **本地已达成，远程待复验** | 新增 `tests/tsconfig.json` + `npm run typecheck` 追加 `tsc -p tests/tsconfig.json --noEmit`，CI 多跑一步 `npm run typecheck`。红-绿实测：测试里写 `const n: number = 'str'` → `tsc` 报 TS2322、`vitest` 照样 1 passed（此前 vitest 与 `tsc -b` 都放行）。门禁本身由 `tests/ci-gates.test.ts` 守卫，防止被悄悄拆掉 |
 
-> 补充一条本轮新增的事实：**默认跑 `npm test` 会静默跳过 55 项**（44 项 PG 存储契约 + 11 项 Redis
-> 并发端口），另有 **3 项「假绿」**（`tests/workflow-store.test.ts:2007/2029/2053` 用
-> `if (!postgresUrl) return;` 提前返回，被计为 passed 但断言数为 0）。
-> 因此「674 passed」并不等于「674 项真的验过了」。已登记 R-03 / R-05，补法进 Batch 1 的 B1。
+> 首轮实施时默认跳过 55 项（44 项 PG 存储契约 + 11 项 Redis 并发端口）；新增真实 PG 锁等待后，
+> 当前默认跳过数为 **56**。另有 **3 项「假绿」**仍用 `if (!postgresUrl) return;` 提前返回。
+> 因此默认 `706 passed` 仍不等于所有真实依赖用例都执行过，R-03 / R-05 保持 open。
 
 > 再补充一条本轮**实测出来**的、比上面更严重的事实：**CI 从仓库初始提交起就一直是红的**，
 > 20 次 run 全部卡在 `npm test`，根因是两个用例依赖了 gitignore 的 `.cache/` 目录
@@ -939,7 +953,7 @@ cd /opt/agent && npx tsc -b --pretty false --force
 # 后端 + 前端构建
 cd /opt/agent && npm run build
 
-# 单测（2026-12-08 基线：52 文件 = 51 passed + 1 skipped；729 用例 = 674 passed + 55 skipped）
+# 单测（当前默认：57 文件 = 56 passed + 1 skipped；762 用例 = 706 passed + 56 skipped）
 cd /opt/agent && npx vitest run
 
 # 聚焦测试
@@ -954,16 +968,16 @@ cd /opt/agent && bash scripts/start-all.sh start
 cd /opt/agent && bash scripts/start-all.sh stop
 ```
 
-**基线提醒**：approvals 3/6、stream 3/4 只是早期历史观测，本次文档复审没有重跑，
-不能继续断言当前根因或仍失败。出现新失败时，先保留精确环境与输出，再用相同依赖和命令做基线对照；
+**复验提醒**：approvals 3/6、stream 3/4 已在 05:33–05:42Z 复跑，仍受模型凭证环境阻断，
+详见 R-01；其余 7 个浏览器脚本通过。出现新失败时，先保留精确环境与输出，再用相同依赖和命令做基线对照；
 不要为排障擅自 stash 他人未提交改动，可使用独立工作树或明确保存、恢复方案。
 
 ---
 
 ## 附录 C：本文档的局限与待用户决策的点
 
-**已实测的**：所有文件路径、行号、依赖图、测试文件数、门禁内容、命令行为——
-均为 2026-12-08 在 `feat/workflow-v1`（基线 `25a9dad`）上的直接测量。
+**已实测的**：初始现状盘点基于 2026-12-08 的 `feat/workflow-v1`（基线 `25a9dad`）；
+实施后的测试数量、门禁内容与运行结果以第 7 节及 `docs/known-red-items.md` 的最新复验记录为准。
 
 **本轮已查实、不再存疑的**：
 - 两个 `main()` 的顶层 `catch` 都会 `process.exit(1)`，启动**抛错**不会静默（B4 已按此改写）；
@@ -974,9 +988,8 @@ cd /opt/agent && bash scripts/start-all.sh stop
 - B5 的存量工具副作用与审批归类尚未逐项确认；设计完成前不修改生产元数据。
 - B6 尚无 SQLite 对应迁移器、存量库 adopt 证据或旧库升级演练；禁止直接套用原 `V1` 方案。
 - C5 的一致性 SLA、C8 的下游幂等能力、C1 的误报 / 漏报均未实测。
-- 本轮（02:00 之后的复审）只修改文档，**未重跑**全量构建、单测、真实模型、Keycloak 或外部 MCP 验证。
-  单测基线是 **2026-12-08 00:07 的 `npx vitest run`**（52 文件 / 674 passed + 55 skipped，耗时 28.6s），
-  与基线提交 `25a9dad` 一致；此后无代码改动，该结果仍然成立。
+- 新增 CI `npm run typecheck` 步骤尚未在当前 HEAD 的真实 Actions 上运行；本地通过不等于远程 CI 通过。
+- 真实商业模型、外部 IdP / MCP 不因单测通过而视为验收完成；浏览器复验范围与模型凭证阻断见 R-01。
 
 **实施前需要确认的决策**：
 1. **优先级**：外部 IdP / 外部 MCP 是否是近期业务需求；否则先完成 C5、C7、C8 的安全可靠性底座。

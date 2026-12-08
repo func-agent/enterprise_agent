@@ -837,6 +837,93 @@ Agent Core 与 MCP Hub 的出网代码路径只有经网关一条。
 | MinIO | 开启版本化 |
 | 网关 | 内置 metrics 端点（`GET /metrics`），不建常驻监控栈 |
 
+### 多副本部署必须用共享缓存（`CACHE_KIND=redis`）
+
+`CACHE_KIND` 默认 `memory`，此时缓存与工作流并发计数都只存在于**单个进程内存**里。
+**2 副本及以上必须显式设 `CACHE_KIND=redis`**，否则：
+
+- 网关的 QPS 计数各副本互不可见 —— 全局限流实际放行 N 倍；
+- agent-core 不挂分布式并发端口，回退到进程内计数
+  （`packages/agent-core/src/main.ts` 按 `config.cache.kind` 决定是否注入
+  `RedisWorkflowConcurrencyPort`；`WorkflowService` 在缺省时用 `InMemoryWorkflowConcurrencyPort`），
+  同一租户可同时跑出 N 倍运行数，并发上限形同虚设。
+
+审批单与运行记录由 `MetadataStore` 持久化，不经过 Redis；多副本能否共享这些数据取决于
+`STORE_KIND` 与数据库 / 数据卷配置，而不是 `CACHE_KIND`。
+
+各形态的取值现状：
+
+| 形态 | 默认值 | 是否需要改 |
+|---|---|---|
+| Helm（`deploy/helm/templates/_helpers.tpl` 的 `eap.appEnv`） | 固定 `redis` | 不用改 |
+| 基础 Compose（`deploy/compose/docker-compose.yml`） | `memory` | 副本 ≥2 时必须在 `deploy/compose/.env` 里显式写 `CACHE_KIND=redis` |
+| 本机脚本（`scripts/start-all.sh`） | 随 `.env` | 同上 |
+
+改完**不要只看环境变量**，用 `GET /healthz` 的 `eap.cache.configured` 确认实际生效值是 `redis`
+（`configured` 报的是运行时读到的配置，`active` 报的是此刻真正在用的缓存实现）。
+
+### 存储后端与错配守卫（`STORE_KIND`）
+
+`STORE_KIND` 有两个档位，**名字容易误解**：
+
+| 档位 | 实际引擎 | 用途 |
+|---|---|---|
+| `metadata` | SQLite（`STORE_SQLITE_PATH`） | 开发 / 单机 POC |
+| `postgres` | PostgreSQL（`POSTGRES_URL`） | 生产 |
+
+网关、Agent Core、MCP Hub **三个服务共用同一份元数据**，因此都用平台统一的
+`createMetadataStore()` 创建（`packages/platform-core/src/store/factory.ts`）。
+
+**错配必须启动失败**：选了 `STORE_KIND=postgres` 却没给 `POSTGRES_URL` 时，
+平台直接抛错退出，**不会静默回落到 SQLite**。
+
+原因很实际：静默回落时服务照常启动、健康检查照常返回 ok，但多副本各写各的本地文件，
+数据分裂要到跨副本查询对不上时才暴露 —— 那时已经很难回溯是哪次配置改动引起的。
+
+改完用 `GET /healthz` 的 `eap.store` 确认：
+
+```json
+"store": { "configured": "postgres", "backend": "postgres" }
+```
+
+- `configured` = 部署时写的档位（`metadata` / `postgres`）；
+- `backend` = **实际**在跑的引擎（`sqlite` / `postgres`）。
+
+启动日志也报实际值（网关 `网关上下文就绪`、Agent Core `Agent 元数据存储就绪`、
+MCP Hub `MCP Hub 全部就绪`），三者必须一致 —— 出现不同就说明配错了。
+
+> `eap.store.backend` 与 `eap.cache.active` 是同一套思路：请求值与实际值分开报，
+> 分叉时一眼能看出来。
+
+### 启动依赖时间预算与缓存降级
+
+| 变量 | 默认 | 说明 |
+|---|---:|---|
+| `PG_CONNECT_TIMEOUT_MS` | 5000 | PostgreSQL 单次建连与启动握手预算（毫秒） |
+| `PG_STATEMENT_TIMEOUT_MS` | 120000 | `init()` 事务内服务端单语句预算，覆盖锁等待与 DDL |
+| `PG_INIT_QUERY_TIMEOUT_MS` | 130000 | `init()` 客户端等待单条查询结果的预算；超时销毁该初始化连接 |
+| `PG_INIT_TIMEOUT_MS` | 180000 | 整个 `init()` 的总预算；错误带当前阶段，超时销毁连接，不留后台初始化 |
+| `REDIS_CONNECT_TIMEOUT_MS` | 5000 | Redis 单次 TCP 建连预算，不单独充当握手总预算 |
+| `REDIS_INIT_TIMEOUT_MS` | 25000 | Redis 首次连接、握手与有界重试的总预算 |
+| `REDIS_MAX_CONNECT_RETRIES` | 3 | 首次连接最大重试次数；运行期断线不受此次数限制 |
+
+PostgreSQL 的 statement/query 预算只作用于 schema 初始化，**不是运行期业务查询超时**。
+慢迁移需要按实际耗时调整上述值；初始化失败仍由两个服务入口的 `main().catch` 非零退出，
+不会在半初始化状态下开放 HTTP 端口。
+
+网关缓存与 Agent 工作流并发端口的降级语义不同：
+
+- 网关 `RedisCache` 首次连接失败时降级为进程内缓存；运行期断线也临时走内存，
+  同时持续重连。Redis 恢复后自动切回共享缓存，并清理降级期间的本机数据。
+- 降级期间 QPS 计数是**单进程**的，多副本合计限流精度不再等同于 Redis 正常时；
+  健康状态为 `degraded`，不能把进程内降级当成多副本一致性保障。
+- Agent 的分布式工作流并发端口首次连接失败会终止启动，**不降级成内存计数**。
+- `GET /healthz` 的 `eap.cache` 返回 `configured`、`active`、`status` 和降级原因；
+  例如 `configured=redis`、`active=memory`、`status=degraded` 表示服务可用但共享缓存不可用。
+
+对应故障注入测试为 `tests/startup-dependencies.test.ts`；无真实 PG 时仅跳过其中的服务端锁等待用例，
+TCP 无回包、Redis 重连与降级恢复测试不依赖外部服务。
+
 ### 9.4.0 工作流并发与恢复（AI 工作流 V1 阶段 B）
 
 | 变量 | 默认 | 说明 |
