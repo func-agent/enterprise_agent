@@ -1119,6 +1119,9 @@ export function adminRoutes(ctx: AppContext): Router {
         '# HELP eap_cost_usd_total 本月成本（USD）',
         `# TYPE eap_cost_usd_total counter`,
         `eap_cost_usd_total ${platform.costUsd}`,
+        '# HELP eap_unhandled_rejections_total 本进程未处理的 Promise rejection 累计次数',
+        `# TYPE eap_unhandled_rejections_total counter`,
+        `eap_unhandled_rejections_total ${ctx.rejections.stats().total}`,
       ].join('\n'),
     );
   });

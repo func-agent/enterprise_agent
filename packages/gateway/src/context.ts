@@ -26,6 +26,7 @@ import { AuditService } from './audit/service.js';
 import { McpRegistry } from './mcp/registry.js';
 import { TracingService } from './observability/tracing.js';
 import { KeycloakUserService } from './identity/user-admin.js';
+import { UnhandledRejectionTracker } from './unhandled-rejections.js';
 
 const log = createLogger('gateway');
 
@@ -46,6 +47,8 @@ export interface AppContext {
   auth: AuthService;
   tracing: TracingService;
   userAdmin: KeycloakUserService;
+  /** 未处理 rejection 的计数与限速日志（见 unhandled-rejections.ts）。 */
+  rejections: UnhandledRejectionTracker;
 }
 
 export async function createContext(): Promise<AppContext> {
@@ -146,5 +149,7 @@ export async function createContext(): Promise<AppContext> {
   return {
     store, objects, cache, providers, credentials, budget, policy, guardrails, audit,
     router, mcp, clients, auth, tracing, userAdmin: new KeycloakUserService(),
+    // 计数器必须在上下文里就位 —— main.ts 的 process 级 handler 要能直接用它。
+    rejections: new UnhandledRejectionTracker({ logger: log }),
   };
 }

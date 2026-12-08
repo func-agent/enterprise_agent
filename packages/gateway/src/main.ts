@@ -107,6 +107,10 @@ async function main() {
 
   const shutdown = async () => {
     log.info('正在关闭 agentgateway');
+    // 关停前把限速窗口里攒下的汇总刷出来 —— 否则最后几条 rejection
+    // 只有计数没有日志，人一关进程就再也看不到它们了。
+    ctx.rejections.flush();
+    ctx.rejections.dispose();
     await ctx.clients.closeAll();
     ctx.providers.stop();
     await ctx.credentials.stop();
@@ -121,8 +125,12 @@ async function main() {
   // 路由层已用 asyncHandler 把异步异常交给全局错误中间件，这里只兜住
   // 漏网的 rejection（第三方回调、定时任务等），记日志后继续服务，
   // 避免一次偶发异常把整个平台的 LLM 网关带下线。
+  //
+  // 计数与限速交给 tracker：完整堆栈只在窗口内第一条记一次，
+  // 其余只计数并在窗口末补一条汇总 —— 计数同时暴露到 /healthz 与 /metrics，
+  // 不再只留在文本日志里（见 unhandled-rejections.ts 的说明）。
   process.on('unhandledRejection', (reason) => {
-    log.error('未处理的 Promise rejection', { error: String((reason as Error)?.stack ?? reason) });
+    ctx.rejections.record(reason);
   });
 }
 

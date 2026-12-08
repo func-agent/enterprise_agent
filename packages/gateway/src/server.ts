@@ -53,6 +53,10 @@ export function createServer(ctx: AppContext) {
           configured: config.store.kind,
           backend: ctx.store.kind,
         },
+        // 未处理 rejection 的计数：**只给数字，不给错误文本** ——
+        // /healthz 是免鉴权的存活探针，错误堆栈不能从这里漏出去。
+        // 需要细节的运维走鉴权后的 /metrics 与日志。
+        unhandledRejections: ctx.rejections.stats(),
       },
     });
   });
