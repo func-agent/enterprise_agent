@@ -4,11 +4,20 @@
  *
  * 循环：思考 → 工具调用 → 观察 → 再思考，直至得出结论或达到最大迭代数。
  */
-import { createLogger, uuid, type Identity, type MessageRecord, type MetadataStore, type ToolSpec } from '@eap/platform-core';
+import {
+  config,
+  createLogger,
+  uuid,
+  type Identity,
+  type MessageRecord,
+  type MetadataStore,
+  type ToolSpec,
+} from '@eap/platform-core';
 import type { GatewayClient } from './gateway-client.js';
 import { Toolkit } from './toolkit.js';
 import type { HitlManager } from './hitl.js';
 import { MiddlewareChain, metricsMiddleware, type AgentContext, type AgentResult } from './middleware.js';
+import { appendVerificationBlock, verifyAnswerCitations } from './evidence.js';
 
 const log = createLogger('agent:runtime');
 
@@ -36,6 +45,18 @@ export const AGENT_SYSTEM_PROMPT = `你是企业 AI Agent 助手，服务于企�
 - 先给结论，再给依据。
 - 涉及数据的结论必须附上具体数值与口径；涉及文档的结论必须附上来源。
 - 使用中文回答。`;
+
+/**
+ * 证据链开启时追加的系统提示（Batch 2 / C1）。
+ *
+ * **只在开关打开时拼进去** —— 默认关闭时不该让模型看到「必须标注 evidence ID」
+ * 的要求（没有签发方，模型只能编）。
+ */
+export const EVIDENCE_SYSTEM_PROMPT = `
+## 来源标注（强制）
+- 文档类结论的依据必须来自 knowledge.search 的返回内容，并按 evidence:<ID> 形式标注来源 ID。
+- 只能引用工具结果【可引用来源】块里列出的 ID；不要自己编 ID，也不要给出没有 ID 的来源。
+- 未检索到或工具报错时，如实说明「未检索到」，不要给出任何来源标注。`;
 
 export interface RunOptions {
   identity: Identity;
@@ -149,6 +170,33 @@ export class AgentRuntime {
     return this.execute(opts, emit);
   }
 
+  /**
+   * 核验答案里的引用并附上核验块（Batch 2 / C1）。
+   *
+   * **开关关闭时原样返回** —— 证据链默认关闭（待评测）。
+   *
+   * **核验失败不阻断回答** —— 首版只做提示、不硬阻断：
+   * 拿不到核验结论时宁可原样返回，也不把用户的答案吞掉。
+   */
+  private async verifyCitations(answer: string, opts: RunOptions): Promise<string> {
+    if (!config.evidence.enabled) return answer;
+    try {
+      const verification = await verifyAnswerCitations({
+        answer,
+        store: this.store,
+        identity: opts.identity,
+        sessionId: opts.sessionId,
+      });
+      return appendVerificationBlock(answer, verification.block);
+    } catch (err) {
+      log.warn('引用核验失败（不阻断回答）', {
+        sessionId: opts.sessionId,
+        error: String(err),
+      });
+      return answer;
+    }
+  }
+
   private async execute(opts: RunOptions, emit?: AgentEventEmitter): Promise<AgentResult> {
     const traceId = uuid().replace(/-/g, '');
     const maxIterations = opts.maxIterations ?? this.opts.maxIterations;
@@ -160,7 +208,12 @@ export class AgentRuntime {
       this.opts.maxHistoryChars ?? 32_000,
     );
     const messages: any[] = [
-      { role: 'system', content: AGENT_SYSTEM_PROMPT },
+      {
+        role: 'system',
+        content: config.evidence.enabled
+          ? AGENT_SYSTEM_PROMPT + EVIDENCE_SYSTEM_PROMPT
+          : AGENT_SYSTEM_PROMPT,
+      },
       ...history
         .filter((m) => m.role !== 'system')
         .map((m) => ({
@@ -259,8 +312,9 @@ export class AgentRuntime {
 
         // —— 无工具调用 → 最终答案
         if (!resp.toolCalls.length) {
+          const content = await this.verifyCitations(resp.content, opts);
           const result: AgentResult = {
-            content: resp.content,
+            content,
             iterations: iteration,
             toolCalls: toolCallTrace,
             traceId,
@@ -269,7 +323,7 @@ export class AgentRuntime {
             id: uuid(),
             sessionId: opts.sessionId,
             role: 'assistant',
-            content: resp.content,
+            content,
             createdAt: new Date().toISOString(),
             traceId,
           });
@@ -376,13 +430,14 @@ export class AgentRuntime {
         signal: opts.signal,
       });
 
-      const finalContent =
+      const rawFinalContent =
         finalResp.content.trim() ||
         '已达到最大工具调用轮次，但模型未输出最终答案。已完成的工具调用结果：\n' +
           toolCallTrace
             .filter((t) => t.ok)
             .map((t, i) => `${i + 1}. ${t.name}：${(t.output ?? '').slice(0, 300)}`)
             .join('\n');
+      const finalContent = await this.verifyCitations(rawFinalContent, opts);
 
       await this.store.appendMessage({
         id: uuid(),

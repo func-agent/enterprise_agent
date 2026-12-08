@@ -7,7 +7,9 @@
  */
 import { z } from 'zod';
 import {
+  canViewKnowledgeDoc,
   createLogger,
+  CLEARANCE,
   SqliteMetadataStore,
   uuid,
   type Identity,
@@ -20,7 +22,13 @@ import type { TeiClient } from '../retrieval/tei.js';
 
 const log = createLogger('mcp:knowledge');
 
-const CLEARANCE: Record<SensitivityLevel, number> = { public: 0, internal: 1, confidential: 2 };
+/**
+ * 密级 → clearance 的口径来自 `platform-core`（`CLEARANCE`），**唯一来源**。
+ *
+ * 这里**不再自己抄一份** —— 证据链的引用侧要用同一份规则重新判定可见性，
+ * 两份口径漂移就会出现「检索时看不见、引用时看得见」的说不清的边界。
+ * 同理，可见性判定走 `canViewKnowledgeDoc`，检索侧与引用侧共用同一份实现。
+ */
 
 /** 网关透传的用户上下文（见 5.2 透传用户上下文） */
 export interface ToolCtx {
@@ -180,12 +188,16 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           }
         }
 
-        const visible = all.filter((d) => {
-          if (d.tenantId !== ctx.tenant_id) return false;
-          if (CLEARANCE[d.sensitivity] > clearance) return false;
-          if (d.deptId === 'all' || searchDepts.has(d.deptId)) return true;
-          return false;
-        });
+        const visible = all.filter((d) =>
+          canViewKnowledgeDoc(
+            {
+              tenantId: ctx.tenant_id,
+              deptIds: [...searchDepts],
+              sensitivity: ctx.sensitivity,
+            },
+            d,
+          ),
+        );
 
         if (visible.length === 0) {
           return textResult('未检索到权限范围内的文档。', { count: 0, hits: [] });
@@ -235,8 +247,15 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         const depts = ctxDepartments(ctx);
         // 列表同样要按密级过滤：只按部门过滤会让低密级用户
         // 看到本部门「绝密」文档的标题与存在性（见 8.1 数据分级）。
-        const docs = (await store.listKnowledgeDocs(ctx.tenant_id)).filter(
-          (d) => (d.deptId === 'all' || depts.has(d.deptId)) && CLEARANCE[d.sensitivity] <= clearance,
+        const docs = (await store.listKnowledgeDocs(ctx.tenant_id)).filter((d) =>
+          canViewKnowledgeDoc(
+            {
+              tenantId: ctx.tenant_id,
+              deptIds: [...depts],
+              sensitivity: ctx.sensitivity,
+            },
+            d,
+          ),
         );
         return textResult(
           docs.map((d) => `${d.id} | ${d.title} | 部门 ${d.deptId} | 密级 ${d.sensitivity}`).join('\n') || '暂无文档',

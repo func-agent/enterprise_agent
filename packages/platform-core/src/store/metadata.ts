@@ -16,6 +16,7 @@ import type {
   ProviderCredential,
   ProviderDefinition,
 } from '../types.js';
+import type { EvidenceRecord } from '../evidence.js';
 import {
   SQLITE_WORKFLOW_SCHEMA,
   assertWorkflowLockVersion,
@@ -183,6 +184,36 @@ export interface AuthEpochRecord {
   updatedAt: string;
 }
 
+/**
+ * 把一行证据记录转成 `EvidenceRecord`。
+ *
+ * **空值统一转成 `undefined`**（不是 `null`）——
+ * 上层判断「有没有这个字段」用的是 `undefined`，混进 `null` 会让
+ * 「旧知识版本」这类判定出现第三种真相。
+ */
+export function toEvidenceRecord(row: Record<string, unknown>): EvidenceRecord {
+  const str = (v: unknown): string | undefined =>
+    v === null || v === undefined ? undefined : String(v);
+  return {
+    id: String(row.id),
+    tenantId: String(row.tenant_id),
+    userId: String(row.user_id),
+    sessionId: str(row.session_id),
+    runId: str(row.run_id),
+    toolCallId: str(row.tool_call_id),
+    docId: String(row.doc_id),
+    docTitle: str(row.doc_title),
+    docSensitivity: str(row.doc_sensitivity),
+    contentHash: String(row.content_hash),
+    snippet: str(row.snippet),
+    knowledgeVersion: str(row.knowledge_version),
+    scope: String(row.scope),
+    emptyResult: row.empty_result === null || row.empty_result === undefined ? undefined : Boolean(row.empty_result),
+    toolError: row.tool_error === null || row.tool_error === undefined ? undefined : Boolean(row.tool_error),
+    createdAt: String(row.created_at),
+  };
+}
+
 export interface MetadataStore extends WorkflowStore {
   /**
    * **实际**在跑的存储引擎。
@@ -290,6 +321,20 @@ export interface MetadataStore extends WorkflowStore {
   setAuthEpochFingerprint(tenantId: string, userId: string, fingerprint: string): Promise<void>;
   /** 列出所有有撤权记录的用户 —— 对账任务用它决定要核对谁。 */
   listAuthEpochs(): Promise<AuthEpochRecord[]>;
+
+  // 知识检索证据链（Batch 2 / C1）
+  /** 落一条证据记录。 */
+  createEvidence(record: EvidenceRecord): Promise<EvidenceRecord>;
+  /** 按 ID 取一条证据记录。 */
+  getEvidence(id: string): Promise<EvidenceRecord | undefined>;
+  /** 按归属 / 文档列出证据记录。 */
+  listEvidence(filter: {
+    tenantId?: string;
+    userId?: string;
+    sessionId?: string;
+    runId?: string;
+    docId?: string;
+  }): Promise<EvidenceRecord[]>;
 }
 
 const SCHEMA = `
@@ -364,6 +409,20 @@ CREATE TABLE IF NOT EXISTS auth_epochs (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (tenant_id, user_id)
 );
+-- 知识检索证据链（Batch 2 / C1）：服务端签发的证据记录。
+-- 只存元数据与片段摘要，**不存完整正文**。
+CREATE TABLE IF NOT EXISTS evidence_records (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  session_id TEXT, run_id TEXT, tool_call_id TEXT,
+  doc_id TEXT NOT NULL, doc_title TEXT, doc_sensitivity TEXT,
+  content_hash TEXT NOT NULL, snippet TEXT, knowledge_version TEXT,
+  scope TEXT NOT NULL,
+  empty_result INTEGER, tool_error INTEGER,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence_records(tenant_id, session_id);
+CREATE INDEX IF NOT EXISTS idx_evidence_doc ON evidence_records(doc_id);
 ${SQLITE_WORKFLOW_SCHEMA}
 `;
 
@@ -1787,5 +1846,74 @@ export class SqliteMetadataStore implements MetadataStore {
       fingerprint: r.fingerprint === null || r.fingerprint === undefined ? undefined : String(r.fingerprint),
       updatedAt: String(r.updated_at),
     }));
+  }
+
+  // ── 知识检索证据链（Batch 2 / C1）────────────────────────────
+
+  async createEvidence(record: EvidenceRecord): Promise<EvidenceRecord> {
+    // 幂等：同 ID 重复签发不报错、不覆盖（证据 ID 不可复用）。
+    this.db
+      .prepare(
+        `INSERT INTO evidence_records
+           (id,tenant_id,user_id,session_id,run_id,tool_call_id,
+            doc_id,doc_title,doc_sensitivity,content_hash,snippet,knowledge_version,scope,
+            empty_result,tool_error,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO NOTHING`,
+      )
+      .run(
+        record.id,
+        record.tenantId,
+        record.userId,
+        record.sessionId ?? null,
+        record.runId ?? null,
+        record.toolCallId ?? null,
+        record.docId,
+        record.docTitle ?? null,
+        record.docSensitivity ?? null,
+        record.contentHash,
+        record.snippet ?? null,
+        record.knowledgeVersion ?? null,
+        record.scope,
+        record.emptyResult === undefined ? null : record.emptyResult ? 1 : 0,
+        record.toolError === undefined ? null : record.toolError ? 1 : 0,
+        record.createdAt,
+      );
+    const stored = await this.getEvidence(record.id);
+    if (!stored) throw new Error('证据记录写入失败');
+    return stored;
+  }
+
+  async getEvidence(id: string): Promise<EvidenceRecord | undefined> {
+    const row = this.db.prepare('SELECT * FROM evidence_records WHERE id=?').get(id) as any;
+    if (!row) return undefined;
+    return toEvidenceRecord(row);
+  }
+
+  async listEvidence(filter: {
+    tenantId?: string;
+    userId?: string;
+    sessionId?: string;
+    runId?: string;
+    docId?: string;
+  }): Promise<EvidenceRecord[]> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    const add = (column: string, value: string | undefined) => {
+      if (value === undefined) return;
+      where.push(`${column}=?`);
+      params.push(value);
+    };
+    add('tenant_id', filter.tenantId);
+    add('user_id', filter.userId);
+    add('session_id', filter.sessionId);
+    add('run_id', filter.runId);
+    add('doc_id', filter.docId);
+    const sql =
+      `SELECT * FROM evidence_records` +
+      (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
+      ` ORDER BY created_at DESC, id ASC`;
+    const rows = this.db.prepare(sql).all(...(params as any[])) as any[];
+    return rows.map((r) => toEvidenceRecord(r));
   }
 }

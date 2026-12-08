@@ -10,6 +10,8 @@ export * from './store/object.js';
 export * from './store/pg.js';
 export * from './store/factory.js';
 export * from './auth/epoch.js';
+export * from './evidence.js';
+export * from './knowledge.js';
 export * from './auth/dev-token.js';
 export * from './auth/service-token.js';
 export * from './http/cors.js';

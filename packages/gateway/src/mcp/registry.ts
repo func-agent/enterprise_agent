@@ -12,7 +12,20 @@
  *   8) 返回值脱敏
  *   9) 审计（记录 user + tool + data_scope）
  */
-import { createLogger, identityDepartmentIds, type Identity, type ToolSpec } from '@eap/platform-core';
+import {
+  buildEvidenceRecords,
+  config,
+  createLogger,
+  digest,
+  identityDepartmentIds,
+  randomId,
+  renderEvidenceBlock,
+  type EvidenceDocState,
+  type EvidenceRecord,
+  type Identity,
+  type KnowledgeHit,
+  type ToolSpec,
+} from '@eap/platform-core';
 import type { McpClientManager } from '@eap/mcp-hub';
 import type { MetadataStore } from '@eap/platform-core';
 import type { PolicyEngine } from '../policy/engine.js';
@@ -21,6 +34,37 @@ import type { AuditService, WorkflowAuditContext } from '../audit/service.js';
 import type { BudgetService } from '../llm/budget.js';
 
 const log = createLogger('gateway:mcp');
+
+/**
+ * 证据链覆盖的工具（Batch 2 / C1 最小版）。
+ *
+ * **只覆盖知识检索一条链** —— 路线图明确「不做通用答案类型识别」，
+ * 扩展到其它工具前还需要 B5 的副作用与审批分类。
+ */
+const EVIDENCE_TOOL_NAMES = new Set(['knowledge.search']);
+
+/** 从结构化结果里取检索命中 —— 只认 `hits` 数组，别的形状一律当没有命中。 */
+export function extractKnowledgeHits(structured: unknown): KnowledgeHit[] {
+  if (!structured || typeof structured !== 'object') return [];
+  const hits = (structured as Record<string, unknown>).hits;
+  if (!Array.isArray(hits)) return [];
+  const out: KnowledgeHit[] = [];
+  for (const item of hits) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const docId = String(rec.docId ?? rec.doc_id ?? '');
+    if (!docId) continue;
+    out.push({
+      docId,
+      title: typeof rec.title === 'string' ? rec.title : undefined,
+      deptId: typeof rec.deptId === 'string' ? rec.deptId : undefined,
+      sensitivity: typeof rec.sensitivity === 'string' ? rec.sensitivity : undefined,
+      score: typeof rec.score === 'number' ? rec.score : undefined,
+      snippet: typeof rec.snippet === 'string' ? rec.snippet : undefined,
+    });
+  }
+  return out;
+}
 
 /** 入参脱敏（审计留痕用） */
 function redactArgs(args: Record<string, unknown>): Record<string, unknown> {
@@ -284,6 +328,33 @@ export class McpRegistry {
     const masked = this.guardrails.maskOutput(result.content);
     const maskedStructured = this.guardrails.maskStructured(result.structured);
 
+    // —— 8.5) 证据签发（Batch 2 / C1）
+    //
+    // 顺序刻意放在脱敏**之后**：命中片段必须是已脱敏的那份，
+    // 否则证据块会把未脱敏正文带进模型上下文（也带进证据记录）。
+    let evidenceRecords: EvidenceRecord[] = [];
+    if (config.evidence.enabled && EVIDENCE_TOOL_NAMES.has(toolName)) {
+      try {
+        evidenceRecords = await this.issueEvidence({
+          identity,
+          sessionId: params.sessionId,
+          runId: params.workflow?.runId,
+          toolCallId: randomId(),
+          hits: extractKnowledgeHits(maskedStructured.value),
+          toolError: result.isError === true,
+        });
+      } catch (err) {
+        // 签发失败**不阻断工具调用** —— 工具结果本身是有效的，
+        // 只是拿不到可引用的 ID。降级为「本次没有引用 ID」。
+        log.warn('证据签发失败（不阻断工具调用）', {
+          serverId,
+          tool: toolName,
+          error: String(err),
+        });
+      }
+    }
+    const evidenceBlock = renderEvidenceBlock(evidenceRecords);
+
     // —— 9) 审计：记录 user + tool + data_scope
     await this.audit.record({
       workflow: params.workflow,
@@ -307,12 +378,80 @@ export class McpRegistry {
       },
     });
 
+    const structured =
+      evidenceRecords.length && maskedStructured.value && typeof maskedStructured.value === 'object'
+        ? {
+            ...(maskedStructured.value as Record<string, unknown>),
+            evidence: evidenceRecords.map((r) => ({
+              id: r.id,
+              docId: r.docId,
+              docTitle: r.docTitle,
+              valid: !r.emptyResult && !r.toolError,
+            })),
+          }
+        : maskedStructured.value;
+
     return {
       ok: !result.isError,
-      content: masked.text,
-      structured: maskedStructured.value,
+      content: evidenceBlock ? `${masked.text}\n\n${evidenceBlock}` : masked.text,
+      structured,
       isError: result.isError,
       traceId,
     };
+  }
+
+  /**
+   * 为一次检索签发证据记录（Batch 2 / C1）。
+   *
+   * **签发权必须在服务端** —— 模型只能拿到 ID，拿不到签发权。
+   * 每条记录都钉住了：租户、用户、会话、运行、工具调用、
+   * 文档 ID、内容 hash、知识版本与 ACL 范围。
+   */
+  private async issueEvidence(input: {
+    identity: Identity;
+    sessionId?: string;
+    runId?: string;
+    toolCallId: string;
+    hits: KnowledgeHit[];
+    toolError: boolean;
+  }): Promise<EvidenceRecord[]> {
+    const tenantId = input.identity.tenantId;
+    // 文档现读 —— 内容 hash 必须来自**真实文档**，
+    // 不能采信命中自带的字段（那是 MCP Server 自己说的）。
+    const docs = new Map<string, EvidenceDocState>();
+    if (input.hits.length) {
+      const list = await this.store.listKnowledgeDocs(tenantId);
+      const wanted = new Set(input.hits.map((h) => h.docId));
+      const selected = list.filter((d) => wanted.has(d.id));
+      const hashed = await Promise.all(
+        selected.map(async (doc) => ({
+          id: doc.id,
+          state: {
+            contentHash: await digest(doc.content),
+            knowledgeVersion: doc.updatedAt,
+            deptId: doc.deptId,
+            sensitivity: doc.sensitivity,
+            title: doc.title,
+          } satisfies EvidenceDocState,
+        })),
+      );
+      for (const item of hashed) docs.set(item.id, item.state);
+    }
+
+    const records = buildEvidenceRecords({
+      tenantId,
+      userId: input.identity.userId,
+      sessionId: input.sessionId,
+      runId: input.runId,
+      toolCallId: input.toolCallId,
+      hits: input.hits,
+      docs,
+      toolError: input.toolError,
+      maxSnippetChars: config.evidence.maxSnippetChars,
+    });
+    for (const record of records) {
+      await this.store.createEvidence(record);
+    }
+    return records;
   }
 }

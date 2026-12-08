@@ -16,8 +16,10 @@ import type {
   TraceRecord,
   VirtualModel,
 } from '../types.js';
+import type { EvidenceRecord } from '../evidence.js';
 import {
   clampAuditLimit,
+  toEvidenceRecord,
   type AuditListFilter,
   type AuthEpochRecord,
   type KnowledgeDoc,
@@ -164,6 +166,20 @@ CREATE TABLE IF NOT EXISTS auth_epochs (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (tenant_id, user_id)
 );
+-- 知识检索证据链（Batch 2 / C1）：服务端签发的证据记录。
+-- 只存元数据与片段摘要，**不存完整正文**。
+CREATE TABLE IF NOT EXISTS evidence_records (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  session_id TEXT, run_id TEXT, tool_call_id TEXT,
+  doc_id TEXT NOT NULL, doc_title TEXT, doc_sensitivity TEXT,
+  content_hash TEXT NOT NULL, snippet TEXT, knowledge_version TEXT,
+  scope TEXT NOT NULL,
+  empty_result BOOLEAN, tool_error BOOLEAN,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence_records(tenant_id, session_id);
+CREATE INDEX IF NOT EXISTS idx_evidence_doc ON evidence_records(doc_id);
 ${PG_WORKFLOW_SCHEMA}
 `;
 
@@ -1707,5 +1723,76 @@ export class PgMetadataStore implements MetadataStore {
       fingerprint: row.fingerprint === null || row.fingerprint === undefined ? undefined : String(row.fingerprint),
       updatedAt: new Date(String(row.updated_at)).toISOString(),
     };
+  }
+
+  // ── 知识检索证据链（Batch 2 / C1）────────────────────────────
+
+  async createEvidence(record: EvidenceRecord): Promise<EvidenceRecord> {
+    // 幂等：同 ID 重复签发不报错、不覆盖（证据 ID 不可复用）。
+    const r = await this.pool.query(
+      `INSERT INTO evidence_records
+         (id,tenant_id,user_id,session_id,run_id,tool_call_id,
+          doc_id,doc_title,doc_sensitivity,content_hash,snippet,knowledge_version,scope,
+          empty_result,tool_error,created_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)
+       ON CONFLICT (id) DO NOTHING
+       RETURNING *`,
+      [
+        record.id,
+        record.tenantId,
+        record.userId,
+        record.sessionId ?? null,
+        record.runId ?? null,
+        record.toolCallId ?? null,
+        record.docId,
+        record.docTitle ?? null,
+        record.docSensitivity ?? null,
+        record.contentHash,
+        record.snippet ?? null,
+        record.knowledgeVersion ?? null,
+        record.scope,
+        record.emptyResult ?? null,
+        record.toolError ?? null,
+        record.createdAt,
+      ],
+    );
+    if (r.rows.length) return toEvidenceRecord(r.rows[0]);
+    // ON CONFLICT 命中 → 取已存在的那条（内容必须一致，否则是 ID 复用）。
+    const existing = await this.getEvidence(record.id);
+    if (!existing) throw new Error('证据记录写入失败');
+    return existing;
+  }
+
+  async getEvidence(id: string): Promise<EvidenceRecord | undefined> {
+    const r = await this.pool.query('SELECT * FROM evidence_records WHERE id=$1', [id]);
+    if (!r.rows.length) return undefined;
+    return toEvidenceRecord(r.rows[0]);
+  }
+
+  async listEvidence(filter: {
+    tenantId?: string;
+    userId?: string;
+    sessionId?: string;
+    runId?: string;
+    docId?: string;
+  }): Promise<EvidenceRecord[]> {
+    const where: string[] = [];
+    const params: unknown[] = [];
+    const add = (column: string, value: string | undefined) => {
+      if (value === undefined) return;
+      params.push(value);
+      where.push(`${column}=$${params.length}`);
+    };
+    add('tenant_id', filter.tenantId);
+    add('user_id', filter.userId);
+    add('session_id', filter.sessionId);
+    add('run_id', filter.runId);
+    add('doc_id', filter.docId);
+    const sql =
+      `SELECT * FROM evidence_records` +
+      (where.length ? ` WHERE ${where.join(' AND ')}` : '') +
+      ` ORDER BY created_at DESC, id ASC`;
+    const r = await this.pool.query(sql, params);
+    return r.rows.map((row) => toEvidenceRecord(row));
   }
 }

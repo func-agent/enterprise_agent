@@ -263,6 +263,27 @@ export const config = {
     customRulesFile: env('GUARDRAILS_CUSTOM_RULES_FILE', ''),
   },
 
+  evidence: {
+    /**
+     * **知识检索证据链**开关（Batch 2 / C1）。
+     *
+     * 开启后：检索成功时服务端签发 `evidence:<id>` 记录，
+     * 模型只能引用这些 ID；输出层按 ID 回服务端重新校验，
+     * 通过才把真实片段附到答案上（首版只提示、不硬阻断）。
+     *
+     * **默认关闭是「待评测」的保守选择，不是永久产品决策** ——
+     * 路线图要求「先建立样本，测误报 / 漏报后再决定默认开关」。
+     * 评测集（`tests/evidence-eval.test.ts`）跑出误报率之前，
+     * 默认开着等于把未测过的判定直接暴露给用户。
+     */
+    enabled: bool('EVIDENCE_ENABLED', false),
+    /**
+     * 证据片段的最大长度（字符）—— 证据记录**只存摘要，不存完整正文**。
+     * 片段过长会让「凭据保存必要元数据与摘要，不复制完整敏感正文」这条要求失效。
+     */
+    maxSnippetChars: num('EVIDENCE_MAX_SNIPPET_CHARS', 400),
+  },
+
   policy: {
     /** Cedar/CEL 策略文件路径 */
     policyFile: env('POLICY_FILE', ''),
