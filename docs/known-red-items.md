@@ -189,7 +189,7 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 
 | 字段 | 内容 |
 | --- | --- |
-| **状态** | `open`（已部分复验：触发范围达成；但该 run 失败，根因见 R-06；concurrency 语义仍未验证） |
+| **状态** | `resolved`（触发范围与 concurrency 取消语义均已验证；跨 ref 隔离为结构保证、未实测） |
 | **首次观测** | 2026-12-08（A3 改造前的现状：`.github/workflows/ci.yml` 的 `push.branches` 只有 `[main]`，功能分支推送完全不触发） |
 | **最近观测** | 2026-12-08，A3 已改工作流文件，**但工作流尚未推送，因此没有真实运行结果** |
 | **提交** | 待提交（A3 改动目前只在工作区） |
@@ -516,14 +516,14 @@ npx vitest run tests/workflow-store.test.ts 2>&1 | grep -E "Tests "
 `concurrency: { group: ci-${{ github.ref }}, cancel-in-progress: true }` 的行为是：
 **同一 ref 的新 push 会取消同组还在跑的旧 run；不同 ref 不互相影响。**
 
-| 验证项 | 做法 | 期望 |
-| --- | --- | --- |
-| 同 ref 取消 | 连续推送两个提交，间隔短于一次 CI 的耗时（本地实测一次 CI 约 100 秒） | 先推的那个 run 变成 `cancelled`，后推的正常跑完 |
-| 跨 ref 隔离 | 在另一个分支上触发一次 | 不影响本分支的 run |
+| 验证项 | 做法 | 期望 | 实测（2026-12-08） |
+| --- | --- | --- | --- |
+| 同 ref 取消 | 连续推送两个提交，间隔短于一次 CI 的耗时（实测一次 CI 约 100 秒） | 先推的那个 run 变成 `cancelled`，后推的正常跑完 | ✅ run `47982335953`（sha `26a323f`）在 `in_progress` 时被新推送取消，结论 `cancelled`；新 run `47982450635`（sha `74a9cb9`）正常执行 |
+| 跨 ref 隔离 | 在另一个分支上触发一次 | 不影响本分支的 run | ⚠️ **未实测**——分组键是 `ci-${{ github.ref }}`，不同 ref 必然落到不同组，**这是结构保证而非实测结论**；实测需要往 `main` 推送，本轮不做 |
 
 > `workflow_dispatch` 需要 API token，本机只有 SSH 推送权限，**无法手动触发**，
 > 所以只能用「连续两次真实推送」来验证——这也符合 A3「不为了验收制造空提交」的要求：
-> 两次推送都带真实内容。
+> 两次推送都带真实内容（一次记 CI 变绿，一次记门禁台账）。
 
 ---
 
