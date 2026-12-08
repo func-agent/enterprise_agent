@@ -516,7 +516,7 @@ npx vitest run tests/workflow-store.test.ts 2>&1 | grep -E "Tests "
 
 | 字段 | 内容 |
 | --- | --- |
-| **状态** | `open` → **根因已定位并修复，待复验**（修复已随下一次推送提交，CI 结果待确认） |
+| **状态** | `open` → **根因已定位并修复，已验证**（`npm test` 步骤在 CI 上已 success；流水线随后在第 8 步 `npm audit` 失败，见 R-07） |
 | **首次观测** | 2026-11-27（仓库初始提交 `d55751cc` 的 CI run 就是失败的） |
 | **最近观测** | 2026-12-08 03:26Z（run `47978764356`，功能分支首次触发，同样失败在同一步骤） |
 | **提交** | 问题先于本轮存在；修复见「修复内容」 |
@@ -621,6 +621,109 @@ gh run watch
 | --- | --- |
 | `npm test` 步骤 success，整体 completed/success | 转 `resolved` |
 | 仍有失败步骤 | 看新的失败注解，继续登记新条目 |
+
+### 首次变绿记录
+
+> **已验证**：run `47980538251` 的第 7 步 `npm test` **success**——本条根因确已消除。
+> 该 run 随后在第 8 步 `npm audit --omit=dev` 失败（见 R-07），**不属本条**。
+
+---
+
+## R-07 —— `npm audit --omit=dev` 检出 1 个 critical 漏洞（cross-spawn，传递依赖）
+
+| 字段 | 内容 |
+| --- | --- |
+| **状态** | `open` → **已修复，待复验** |
+| **首次观测** | 2026-12-08 03:39Z（run `47980538251`，第 8 步 `npm audit --omit=dev`） |
+| **最近观测** | 2026-12-08 |
+| **提交** | 问题先于本轮存在（自初始提交起就在依赖树里） |
+| **环境** | GitHub Actions / `ubuntu-latest` / node 22 |
+
+### 为什么现在才暴露
+
+**这 20 次历史 run 全部先死在第 7 步 `npm test`**，第 8 步 `npm audit` **一次都没跑到过**。
+是 R-06 的修复让流水线往前走了一步，才把这层暴露出来。
+
+> 这是一条通用教训：**流水线里靠后的步骤可能从来没被执行过**，
+> 所以「前一步修好了」不等于「整条流水线是好的」——后面还可能压着别的坑。
+
+### 精确命令
+
+```bash
+cd /opt/agent
+npm audit --omit=dev --json | python3 -c "
+import sys, json
+d = json.load(sys.stdin)
+print(d['metadata']['vulnerabilities'])
+for name, v in d.get('vulnerabilities', {}).items():
+    print(name, v.get('severity'), v.get('range'), 'fixAvailable=', v.get('fixAvailable'))
+"
+npm ls cross-spawn --omit=dev --all
+```
+
+### 实际失败摘要
+
+```
+cross-spawn  7.0.0 - 7.1.0
+Severity: critical
+cross-spawn: Command injection on Windows when spawning batch files - https://github.com/advisories/GHSA-ghv9-86vm-4v8m
+cross-spawn: Argument injection on Windows via backslashes before a double quote - https://github.com/advisories/GHSA-m6qr-m48x-3xhh
+cross-spawn: Command injection on Windows when the command is not a plain program name or path - https://github.com/advisories/GHSA-w3gc-668g-rf8f
+1 critical severity vulnerability
+```
+
+### 根因证据与假设
+
+**根因证据**：
+
+1. 依赖链（`npm ls cross-spawn --omit=dev --all`）：
+   ```
+   enterprise-ai-agent-platform@1.0.0
+   └─┬ @eap/mcp-hub@1.0.0 -> ./packages/mcp-hub
+     └─┬ @modelcontextprotocol/sdk@1.32.2
+       └── cross-spawn@7.0.6
+   ```
+2. 安装版本 `7.0.6` 落在三条公告的受影响区间内（`>=7.0.0 <7.1.0` / `>=7.0.4 <7.1.0` / `>=7.0.0 <7.1.1`），
+   修复版本为 **≥ 7.1.1**。
+3. 三条公告都是 **Windows 专属**（命令注入 / 参数注入），本平台运行在 Linux——
+   **但 CI 的门禁不看平台**，任何 critical 都会让 `npm audit` 退出码非 0、步骤失败。
+4. 本仓库**已经用 `overrides` 做安全钉版本**（`decode-uri-component: 0.5.1`、
+   `fast-xml-parser: 5.12.1` 都是同类），所以本次沿用同一约定而不是另起机制。
+
+**假设**：
+
+- 三条公告虽为 Windows 专属，但 `cross-spawn` 也被用于本平台运行时的子进程调用，
+  升级到 7.1.2 的行为变化（若有）**没有单独验证**——只验证了「全套测试仍全过」。
+- `npm audit` 本身**会因网络抖动而失败**：本轮实测连续 3 次调用里，前 2 次报
+  `npm error audit endpoint returned an error`（退出码 1），第 3 次才正常返回。
+  **这意味着 CI 的第 8 步存在「因端点不可达而假红」的风险**，本条无法区分 CI 那次失败
+  到底是真漏洞还是端点抖动。修掉真漏洞后该风险仍在，属 Batch 1 的 B7（生产准入）议题。
+
+### 修复内容
+
+根 `package.json` 的 `overrides` 增加 `"cross-spawn": "7.1.2"`，并用 `npm update cross-spawn`
+刷新 lockfile。
+
+**验证**：
+
+| 检查 | 结果 |
+| --- | --- |
+| `npm ls cross-spawn --omit=dev --all` | `cross-spawn@7.1.2 overridden` |
+| `npm ci`（CI 的安装路径） | 退出码 0，815 packages，lockfile 与 package.json 一致 |
+| `npm audit --omit=dev` | **found 0 vulnerabilities**（退出码 0） |
+| `npx vitest run`（真实 PG + 真实 Redis） | 52 文件 / 729 用例全过 |
+| `helm lint deploy/helm` / `helm template eap deploy/helm` | 均退出码 0 |
+
+### 复验方式
+
+```bash
+npm audit --omit=dev          # 期望 exit 0 + found 0 vulnerabilities
+```
+
+| 结果 | 判定 |
+| --- | --- |
+| 审计 0 漏洞且流水线全绿 | 转 `resolved` |
+| 报 `audit endpoint returned an error` | 端点抖动，不是漏洞问题；按 Batch 1 的 B7 处理（给该步骤加重试或降级为告警） |
 
 ### 首次变绿记录
 

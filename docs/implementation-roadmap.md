@@ -860,7 +860,7 @@ Batch 2（架构与跨系统）
 | 标准 `npm run build` 通过 | ✅ | `npm run build` 退出码 0（6 个后端包 `tsc -b` + webui vite build） |
 | `npm test` 通过 | ✅ | 默认环境 `51 passed \| 1 skipped (52 文件)`、`674 passed \| 55 skipped (729)`——**用例数与基线一致，无减少** |
 | 新增失败不得靠跳过消除 | ✅ | 本轮**没有新增任何 skip**；反而补齐环境变量后 729/729 全过、0 skipped |
-| A3 落地后 CI 确实运行并通过 | ◐ **部分达成** | 功能分支**已能触发** CI（run `47978764356`，event=`push`，head_sha=`120e5b1`）→ 触发范围这一半达成。但该 run **失败**：失败根因是这条流水线**从 2026-11-27 起就没绿过**（20 次历史 run 全部卡在 `npm test`），已定位并修复，见 R-06。concurrency 取消语义仍未验证 |
+| A3 落地后 CI 确实运行并通过 | ◐ **部分达成** | 功能分支**已能触发** CI（run `47978764356`、`47980538251`，event=`push`）→ 触发范围这一半达成。流水线原先**从 2026-11-27 起就没绿过**（20 次历史 run 全卡在 `npm test`）。逐层剥开后已修两层：第 7 步 `npm test`（R-06，`.cache/` 目录缺失）现已 success；第 8 步 `npm audit --omit=dev`（R-07，cross-spawn critical 漏洞）已修待复验；第 9 步 `helm lint` 本地已验证通过。concurrency 取消语义仍未验证 |
 
 > 补充一条本轮新增的事实：**默认跑 `npm test` 会静默跳过 55 项**（44 项 PG 存储契约 + 11 项 Redis
 > 并发端口），另有 **3 项「假绿」**（`tests/workflow-store.test.ts:2007/2029/2053` 用
@@ -872,6 +872,10 @@ Batch 2（架构与跨系统）
 > （本地有、CI 的干净 checkout 没有 → `mkdtemp` ENOENT）。
 > 这意味着「本地测试全过」**从来不是** CI 绿的证据。已修（R-06），
 > 结构性补法（CI 里加一步「干净 checkout 跑测试」）进 Batch 1 的 B1。
+>
+> 还有一条同源的教训：**流水线里靠后的步骤可能从来没被执行过**。
+> `npm test` 修好后，`npm audit` 才第一次跑起来，随即又红（cross-spawn critical，R-07，已修）。
+> 所以「前一步绿了」不等于「整条流水线是好的」——本次是逐层剥到第 9 步才看清全貌。
 
 **Batch 1 结束**
 - 新增门禁做过反向验证，并记录判据覆盖与盲区；B2 的真实浏览器尺寸检查不得伪装成 Node 单测通过。

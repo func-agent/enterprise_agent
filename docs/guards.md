@@ -44,7 +44,7 @@
 | `on.push.branches: [main, 'feat/**']` + `workflow_dispatch` | 让功能分支也进 CI | — | **没有 `paths:` 过滤是刻意的**：monorepo 跨包依赖多，路径过滤容易漏掉跨包改动。代价是纯文档改动也会跑一遍全量 CI | ✅ |
 | `services: postgres:16` + `redis:7-alpine` | 给 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL` 提供真实依赖 | — | **CI 侧这两个变量是设了的**，所以 CI 会跑满 729 项；**本地默认不设 → 静默跳过 55 项**（见 `docs/known-red-items.md` R-03）。这是 CI 与本地之间的覆盖差异 | ❌ —— 没有「本地跑测试时缺这两个变量要告警」的机制。补法：`vitest.config.ts` 在缺变量时打 warning 或加 `test:full` 脚本 |
 | `npm run build`（`tsc -b` 6 个包 + webui vite build） | 类型检查与构建 | 全部 TS/TSX | **只证明能编译**，不证明运行时行为正确；也不证明 webui 的 6 个 `FIELD_CLASS` 焦点样式真的生效 | ✅ —— 编译器就是判据 |
-| `npm audit --omit=dev` | 生产依赖漏洞 | npm registry | `--omit=dev` 意味着 **devDependencies 完全不查**；npm registry 的 advisory 覆盖度不如 GitHub Advisory Database；**审计结果不阻断**——`npm audit` 退出码非 0 时该 step 会失败，但 `|| true` 之类的绕过在当前 workflow 里没有，行为正确 | ❌ —— 没有「审计结果与历史基线对比」的机制，无法区分「新增漏洞」与「既有漏洞一直红」 |
+| `npm audit --omit=dev` | 生产依赖漏洞 | npm registry | `--omit=dev` 意味着 **devDependencies 完全不查**；npm registry 的 advisory 覆盖度不如 GitHub Advisory Database；**审计结果不阻断**——`npm audit` 退出码非 0 时该 step 会失败，但 `|| true` 之类的绕过在当前 workflow 里没有，行为正确；**该步骤会因 advisory 端点网络抖动而假红**（实测 3 次调用里前 2 次报 `audit endpoint returned an error`，退出码 1）；**这一层在 2026-12-08 之前从未被执行过**——20 次历史 run 全死在它前面一步 `npm test` | ❌ —— 没有「审计结果与历史基线对比」的机制，无法区分「新增漏洞」与「既有漏洞一直红」；也没有对端点抖动的重试。补法：Batch 1 的 B7 给该步骤加重试或降级为告警 |
 
 ---
 
