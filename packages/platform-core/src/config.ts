@@ -78,6 +78,26 @@ export const config = {
      * 不入库、不进版本库；为空时禁止通过控制台写入凭证（fail closed）。
      */
     credentialMasterKey: env('EAP_CREDENTIAL_MASTER_KEY', ''),
+    /**
+     * 凭证主密钥**文件路径**（Batch 2 / C3）。
+     *
+     * 为什么要有文件形态：环境变量会出现在 `/proc/<pid>/environ`、
+     * 容器编排的明文配置与进程列表里；密钥文件可以限制权限（0600）。
+     *
+     * **与 `EAP_CREDENTIAL_MASTER_KEY` 同时配置会报「来源歧义」** ——
+     * 两处都配却不知道用哪把，比只配一处更危险。
+     */
+    credentialMasterKeyFile: env('EAP_CREDENTIAL_MASTER_KEY_FILE', ''),
+    /**
+     * **历史**主密钥文件路径列表（逗号分隔）—— 轮换期的双读用。
+     *
+     * 换密钥的顺序是：① 把旧密钥路径加进来 → ② 重启（新写入用新密钥，
+     * 旧密文照读）→ ③ 跑重加密命令把存量迁到 v2 → ④ 观察一个备份恢复窗口
+     * → ⑤ 才把旧密钥移除。
+     *
+     * 移除时机由**备份恢复窗口**决定，不是「迁完就删」。
+     */
+    credentialPreviousKeyFiles: list('EAP_CREDENTIAL_PREVIOUS_KEY_FILES', []),
   },
 
   auth: {

@@ -144,8 +144,15 @@ export interface ReadinessFacts {
   /** 对象存储档位：fs / minio；minio 时给出可达性。 */
   objectStoreKind: string;
   objectStoreReachable: boolean | null;
-  /** 凭证主密钥是否配置（**只传布尔值，不传密钥本身**）。 */
+  /** 凭证主密钥是否可用（**只传布尔值，不传密钥本身**）。 */
   masterKeyConfigured: boolean;
+  /**
+   * 主密钥不合格时的**原因类别**（`too_short` / `invisible_characters` …）。
+   *
+   * **只有类别，没有密钥、也没有密钥的长度或前缀** ——
+   * 就绪报告本身不能成为密钥的侧信道。
+   */
+  masterKeyProblem?: string;
   /** 控制台凭证写入能力是否可用。 */
   credentialWriteEnabled: boolean;
   /** 出网代理是否配置。 */
@@ -377,8 +384,8 @@ export function evaluateReadiness(facts: ReadinessFacts): ReadinessReport {
           '凭证主密钥已配置',
           production ? 'blocker' : 'warning',
           production
-            ? '未配置 EAP_CREDENTIAL_MASTER_KEY：控制台无法加密保存厂商凭证。'
-            : '未配置凭证主密钥（非生产口径，按 warning 记录）。',
+            ? `凭证主密钥不可用（原因类别：${facts.masterKeyProblem ?? 'unknown'}）：控制台无法加密保存厂商凭证。`
+            : `凭证主密钥不可用（原因类别：${facts.masterKeyProblem ?? 'unknown'}）（非生产口径，按 warning 记录）。`,
         ),
   );
 

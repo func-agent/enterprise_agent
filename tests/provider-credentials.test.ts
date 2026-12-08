@@ -3,26 +3,29 @@ import { describe, expect, it, vi } from 'vitest';
 // 主密钥必须在 config 模块被求值**之前**注入 —— config 是模块级常量，
 // 导入后再设环境变量不会生效，所以这里用 vi.hoisted。
 vi.hoisted(() => {
-  process.env.EAP_CREDENTIAL_MASTER_KEY = 'unit-test-master-key-0123456789';
+  // 长度必须 ≥ 32（Batch 2 / C3 的主密钥形态门槛）
+  process.env.EAP_CREDENTIAL_MASTER_KEY = 'unit-test-master-key-0123456789abc';
 });
 
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { SqliteMetadataStore, decryptSecret, encryptSecret, maskSecret } from '@eap/platform-core';
 import { CredentialService } from '../packages/gateway/src/llm/credentials.js';
+import { resolveMasterKey } from '../packages/gateway/src/llm/master-key.js';
 import { CredentialResolver, ProviderRegistry } from '../packages/gateway/src/llm/providers.js';
 import { adminRoutes } from '../packages/gateway/src/routes/admin.js';
 import type { Identity } from '@eap/platform-core';
 import { mutableConfig } from './helpers/mutable-config.js';
 
-const MASTER_KEY = 'unit-test-master-key-0123456789';
+const MASTER_KEY = 'unit-test-master-key-0123456789abc';
 
 describe('凭证加解密', () => {
   it('加解密可逆，且密文不含明文', () => {
     const plain = 'sk-test-abcdefghijklmnop';
     const cipher = encryptSecret(plain, MASTER_KEY);
     expect(cipher).not.toContain(plain);
-    expect(cipher.startsWith('v1:')).toBe(true);
+    // 密文格式是 v2（带 key id）—— Batch 2 / C3 起新写入一律带 kid。
+    expect(cipher.startsWith('v2:')).toBe(true);
     expect(decryptSecret(cipher, MASTER_KEY)).toBe(plain);
   });
 
@@ -34,7 +37,8 @@ describe('凭证加解密', () => {
   it('密文被篡改时解密失败而不是给出垃圾明文', () => {
     const cipher = encryptSecret('sk-test-abcdefghijklmnop', MASTER_KEY);
     const parts = cipher.split(':');
-    const tampered = [parts[0], parts[1], parts[2], `${parts[3]}A`].join(':');
+    // v2 格式是 `v2:<kid>:<iv>:<tag>:<cipher>` —— 篡改最后一段。
+    const tampered = [parts[0], parts[1], parts[2], parts[3], `${parts[4]}A`].join(':');
     expect(decryptSecret(tampered, MASTER_KEY)).toBeUndefined();
   });
 
@@ -120,17 +124,11 @@ describe('凭证服务（落库 + 视图）', () => {
   it('没有主密钥时拒绝写入（fail closed）', async () => {
     const store = new SqliteMetadataStore(':memory:');
     await store.init();
-    const service = new CredentialService(store);
-    const original = process.env.EAP_CREDENTIAL_MASTER_KEY;
-    // CredentialService 直接读 config，这里改 config 字段模拟缺主密钥
-    const config = (await import('@eap/platform-core')).config;
-    const cfg = mutableConfig(config);
-
-    const saved = config.gateway.credentialMasterKey;
-    cfg.gateway.credentialMasterKey = '';
+    // 主密钥状态在**构造时**快照（Batch 2 / C3）——
+    // 轮换靠重启生效，运行中不该重新读盘。
+    // 所以这里显式传「缺失」状态，而不是改 config（改了也不影响已构造的服务）。
+    const service = new CredentialService(store, { status: 'missing', previousProblems: [] });
     await expect(service.set('openai', 'sk-x', 'u-admin')).rejects.toThrow(/主密钥/);
-    cfg.gateway.credentialMasterKey = saved;
-    if (original === undefined) delete process.env.EAP_CREDENTIAL_MASTER_KEY;
     await store.close();
   });
 });
@@ -154,6 +152,7 @@ describe('厂商凭证管理接口', () => {
     const ctx = {
       store,
       credentials,
+      masterKey: resolveMasterKey(),
       providers,
       budget: { summary: async () => ({}) },
       audit: {

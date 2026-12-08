@@ -794,7 +794,10 @@ export function adminRoutes(ctx: AppContext): Router {
     if (!assertAdmin(req, res)) return;
     res.json({
       data: ctx.credentials.list(),
-      masterKeyConfigured: !!config.gateway.credentialMasterKey,
+      // 主密钥不可用时禁止写入 —— 界面据此禁用输入框并给出原因
+      masterKeyConfigured: ctx.masterKey.status === 'ok',
+      // 只给**原因类别**，不给密钥、也不给密钥的长度或前缀
+      masterKeyProblem: ctx.masterKey.status === 'ok' ? undefined : ctx.masterKey.problem,
     });
   }));
 

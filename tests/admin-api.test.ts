@@ -195,6 +195,8 @@ describe('管理接口接入策略引擎', () => {
       router: { listVirtualModels: async () => [] },
       providers: { describe: () => [] },
       credentials: { list: () => [] },
+      // 凭证主密钥状态（Batch 2 / C3）—— 管理接口会读它的 status/problem
+      masterKey: { status: 'ok' as const, previousProblems: [] },
       mcp: { call: async () => ({ ok: true, content: 'ok', traceId: 'trace' }) },
     };
     const app = express();

@@ -14,8 +14,8 @@
 import {
   config,
   createLogger,
-  decryptSecret,
-  encryptSecret,
+  decryptSecretWithRing,
+  encryptSecretWithRing,
   maskSecret,
   type MetadataStore,
   type ProviderCredential,
@@ -23,6 +23,7 @@ import {
 } from '@eap/platform-core';
 
 import { credentialStorageKey, providerEnvPrefix } from './provider-config.js';
+import { resolveMasterKey, type MasterKeyState } from './master-key.js';
 
 const log = createLogger('gateway:credentials');
 
@@ -59,7 +60,15 @@ export class CredentialService {
   private timer?: NodeJS.Timeout;
   private providerLookup?: (provider: string) => { baseUrl: string } | undefined;
 
-  constructor(private readonly store: MetadataStore) {}
+  /**
+   * @param store 元数据存储
+   * @param masterKey 主密钥状态（Batch 2 / C3）—— 不可用时**写入禁用、读取降级**。
+   *   默认从配置解析（环境变量 / 密钥文件），网关启动时由 `createContext` 显式传入。
+   */
+  constructor(
+    private readonly store: MetadataStore,
+    private readonly masterKey: MasterKeyState = resolveMasterKey(),
+  ) {}
 
   setProviderLookup(lookup: (provider: string) => { baseUrl: string } | undefined): void {
     this.providerLookup = lookup;
@@ -75,7 +84,7 @@ export class CredentialService {
     this.timer.unref?.();
     log.info('厂商凭证服务就绪', {
       providers: [...this.snapshot.keys()],
-      masterKeyConfigured: !!config.gateway.credentialMasterKey,
+      masterKeyConfigured: this.masterKey.status === 'ok',
     });
   }
 
@@ -89,11 +98,14 @@ export class CredentialService {
   /**
    * 从库里重新加载全部控制台凭证。
    *
-   * 解密失败（主密钥不对 / 密文被篡改）的记录会被跳过并告警 ——
+   * 解密失败（主密钥不对 / kid 不在环里 / 密文被篡改）的记录会被跳过并告警 ——
    * 宁可回落到环境变量，也不要拿一把错误的 key 去打厂商接口。
+   *
+   * **v1 / v2 双读**：轮换期环里有旧钥匙，旧的 v1 密文照读（见 `decryptSecretWithRing`）。
    */
   async refresh(): Promise<void> {
-    if (!config.gateway.credentialMasterKey) {
+    const ring = this.masterKey.ring;
+    if (!ring) {
       // 没有主密钥 = 读不出任何控制台凭证（fail closed）。
       // 不清空快照会让旧明文继续被使用，主密钥缺失时必须立刻失效。
       if (this.snapshot.size) {
@@ -106,7 +118,7 @@ export class CredentialService {
     try {
       const rows = await this.store.listProviderCredentials();
       for (const row of rows) {
-        const plain = decryptSecret(row.secretCipher, config.gateway.credentialMasterKey);
+        const plain = decryptSecretWithRing(row.secretCipher, ring);
         if (!plain) {
           log.warn('控制台凭证解密失败，已忽略', { provider: row.provider });
           continue;
@@ -140,19 +152,24 @@ export class CredentialService {
    * 写入（控制台）—— 加密落库 + 立即刷新快照。
    *
    * 写入后**不需要重启网关**：快照当场更新，后续请求立刻用新 key。
+   *
+   * **写入永远用当前密钥**（密钥环的 `current`）——
+   * 历史密钥只用于读，绝不用于写（否则轮换就白做了）。
    */
   async set(provider: string, plainKey: string, updatedBy: string, account = 'default'): Promise<ProviderCredentialView> {
-    const masterKey = config.gateway.credentialMasterKey;
-    if (!masterKey) {
+    const ring = this.masterKey.ring;
+    if (!ring) {
       throw new CredentialError(
-        '未配置凭证主密钥 EAP_CREDENTIAL_MASTER_KEY，禁止通过控制台写入厂商凭证',
+        this.masterKey.status === 'missing'
+          ? '未配置凭证主密钥 EAP_CREDENTIAL_MASTER_KEY（或 EAP_CREDENTIAL_MASTER_KEY_FILE），禁止通过控制台写入厂商凭证'
+          : `凭证主密钥不可用（${this.masterKey.problem ?? 'unknown'}），禁止通过控制台写入厂商凭证`,
         503,
       );
     }
     const storageKey = credentialStorageKey(provider, account);
     const row: ProviderCredential = {
       provider: storageKey,
-      secretCipher: encryptSecret(plainKey, masterKey),
+      secretCipher: encryptSecretWithRing(plainKey, ring),
       source: 'console',
       updatedAt: new Date().toISOString(),
       updatedBy,

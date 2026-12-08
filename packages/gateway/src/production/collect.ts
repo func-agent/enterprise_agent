@@ -121,9 +121,11 @@ export async function collectReadinessFacts(ctx: AppContext): Promise<ReadinessF
     cacheStatus: cacheHealth.status,
     objectStoreKind: ctx.objects.kind,
     objectStoreReachable,
-    masterKeyConfigured: !!config.gateway.credentialMasterKey,
+    masterKeyConfigured: ctx.masterKey.status === 'ok',
+    // 主密钥不合格时的**原因类别**（不含密钥本身）。
+    masterKeyProblem: ctx.masterKey.status === 'ok' ? undefined : ctx.masterKey.problem,
     // 控制台写入能力：主密钥在位才算能加密保存。
-    credentialWriteEnabled: !!config.gateway.credentialMasterKey,
+    credentialWriteEnabled: ctx.masterKey.status === 'ok',
     egressProxyConfigured: !!config.gateway.egressProxyUrl?.trim(),
     enabledModels,
     retrievalKind,
