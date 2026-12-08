@@ -91,6 +91,28 @@ for u in "$GATEWAY/healthz" "$AGENT/healthz"; do
   assert_status "$u" 200 "$code"
 done
 
+# 健康接口必须能报出**实际**在跑的存储引擎。
+# 档位 configured=metadata 落地是 SQLite、configured=postgres 落地是 PostgreSQL；
+# 两者对不上就说明配错了（例如配了 PG 却没有连接串）。
+GW_HEALTH="$(curl -s "$GATEWAY/healthz")"
+STORE_CONFIGURED="$(printf '%s' "$GW_HEALTH" | jget eap.store.configured)"
+STORE_BACKEND="$(printf '%s' "$GW_HEALTH" | jget eap.store.backend)"
+case "$STORE_CONFIGURED" in
+  postgres) EXPECTED_BACKEND=postgres ;;
+  metadata) EXPECTED_BACKEND=sqlite ;;
+  *)        EXPECTED_BACKEND='' ;;
+esac
+if [ -n "$STORE_BACKEND" ]; then
+  ok "健康接口回报存储后端（configured=$STORE_CONFIGURED / backend=$STORE_BACKEND）"
+else
+  bad "健康接口回报存储后端" "eap.store.backend 为空"
+fi
+if [ -n "$EXPECTED_BACKEND" ] && [ "$STORE_BACKEND" = "$EXPECTED_BACKEND" ]; then
+  ok "存储后端与配置档位一致（$STORE_CONFIGURED → $STORE_BACKEND）"
+else
+  bad "存储后端与配置档位一致" "configured=$STORE_CONFIGURED，期望 backend=$EXPECTED_BACKEND，实际=${STORE_BACKEND:-（空）}"
+fi
+
 # ---------- 1. 鉴权 ----------
 head_ "鉴权中间件（4.1 / 7.1）"
 code=$(curl -s -o /dev/null -w '%{http_code}' "$GATEWAY/v1/models")

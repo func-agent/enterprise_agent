@@ -6,6 +6,10 @@ import { config, SqliteMetadataStore, type AuditEvent, type Identity, type Metad
 import { GuardrailService } from '../packages/gateway/src/guardrails/index.js';
 import { McpRegistry } from '../packages/gateway/src/mcp/registry.js';
 import { AuditService, type AuditInput } from '../packages/gateway/src/audit/service.js';
+import { mutableConfig } from './helpers/mutable-config.js';
+
+/** 可变视图：运行时仍是同一个 config 对象，只放开类型层的 readonly。 */
+const cfg = mutableConfig(config);
 
 const identity: Identity = {
   tenantId: 't-1',
@@ -83,7 +87,7 @@ describe('数据出口脱敏', () => {
       utimesSync(file, at, at);
     };
     try {
-      config.guardrails.customRulesFile = file;
+      cfg.guardrails.customRulesFile = file;
       writeRules('SECRET-\\d+');
       touch(Date.now());
       const service = new GuardrailService();
@@ -99,7 +103,7 @@ describe('数据出口脱敏', () => {
       expect(service.maskPii('NEW-123').text).toContain('[自定义]');
       expect(service.scanPii('NEW-123').some((hit) => hit.rule === 'custom')).toBe(true);
     } finally {
-      config.guardrails.customRulesFile = previous;
+      cfg.guardrails.customRulesFile = previous;
       rmSync(dir, { recursive: true, force: true });
     }
   });

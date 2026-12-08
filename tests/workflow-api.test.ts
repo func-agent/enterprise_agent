@@ -18,7 +18,7 @@ import {
   type ToolSpec,
   type WorkflowRunRecord,
 } from '../packages/platform-core/src/index.js';
-import type { WorkflowDefinition } from '@eap/workflow-core';
+import type { LlmNodeConfig, WorkflowDefinition } from '@eap/workflow-core';
 import { adminRoutes } from '../packages/gateway/src/routes/admin.js';
 
 const users: Record<string, Identity> = {
@@ -780,7 +780,9 @@ describe('B 阶段工作流 REST / SSE', () => {
     expect((await debug.json() as any).error).toBe('debug_forbidden');
 
     const huge = llmDefinition();
-    huge.nodes[1].config.userPrompt = ['x'.repeat(1024 * 1024 + 16)];
+    // 节点配置是联合类型，这里要往 LLM 节点塞超长提示词，先按成员类型取。
+    const hugeConfig = huge.nodes[1].config as LlmNodeConfig;
+    hugeConfig.userPrompt = ['x'.repeat(1024 * 1024 + 16)];
     const tooLarge = await api('/api/workflows', 'POST', 'owner', {
       name: '超大定义', visibility: 'private', definition: huge,
     });

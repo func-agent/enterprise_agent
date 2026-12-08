@@ -7,6 +7,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DEFAULT_POLICIES, PolicyEngine, type Policy } from '../packages/gateway/src/policy/engine.js';
 import { config, type Identity } from '@eap/platform-core';
+import { mutableConfig } from './helpers/mutable-config.js';
+
+/** 可变视图：运行时仍是同一个 config 对象，只放开类型层的 readonly。 */
+const cfg = mutableConfig(config);
 
 function identity(over: Partial<Identity> = {}): Identity {
   return {
@@ -221,11 +225,11 @@ describe('策略持久化（重启后不丢）', () => {
     dir = mkdtempSync(join(tmpdir(), 'eap-policy-'));
     file = join(dir, 'policies.json');
     original = config.policy.policyFile;
-    (config.policy as { policyFile: string }).policyFile = file;
+    cfg.policy.policyFile = file;
   });
 
   afterEach(() => {
-    (config.policy as { policyFile: string }).policyFile = original;
+    cfg.policy.policyFile = original;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -273,7 +277,7 @@ describe('策略持久化（重启后不丢）', () => {
   });
 
   it('写盘失败时保留当前运行时策略，不先切换到未持久化的新策略', () => {
-    config.policy.policyFile = join(dir, 'missing', 'policies.json');
+    cfg.policy.policyFile = join(dir, 'missing', 'policies.json');
     const engine = new PolicyEngine();
     const before = engine.list();
     expect(() => engine.replaceAll([])).toThrow('策略持久化失败');

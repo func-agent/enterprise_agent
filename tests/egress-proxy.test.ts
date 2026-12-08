@@ -16,6 +16,10 @@ import type { AddressInfo } from 'node:net';
 // 这里也必须用包名引入，否则改的是另一份 config 对象，断言不生效
 import { config } from '@eap/platform-core';
 import { egressFetch, assertEgressProxyConfigured } from '../packages/gateway/src/llm/egress.js';
+import { mutableConfig } from './helpers/mutable-config.js';
+
+/** 可变视图：运行时仍是同一个 config 对象，只放开类型层的 readonly。 */
+const cfg = mutableConfig(config);
 
 /** 监听一个随机端口的 http server */
 async function listen(handler: (req: any, res: any) => void): Promise<{ server: Server; port: number }> {
@@ -40,7 +44,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  config.gateway.egressProxyUrl = originalProxy;
+  cfg.gateway.egressProxyUrl = originalProxy;
   await Promise.all(
     servers.map((s) => new Promise<void>((resolve) => s.close(() => resolve()))),
   );
@@ -54,7 +58,7 @@ describe('出网代理 egressFetch', () => {
       res.end('direct');
     });
     servers.push(server);
-    config.gateway.egressProxyUrl = '';
+    cfg.gateway.egressProxyUrl = '';
 
     const res = await egressFetch(`http://127.0.0.1:${port}/hello`);
     expect(await res.text()).toBe('direct');
@@ -75,7 +79,7 @@ describe('出网代理 egressFetch', () => {
     });
     servers.push(proxy.server);
 
-    config.gateway.egressProxyUrl = `http://127.0.0.1:${proxy.port}`;
+    cfg.gateway.egressProxyUrl = `http://127.0.0.1:${proxy.port}`;
 
     const res = await egressFetch(`http://127.0.0.1:${target.port}/hello`);
     const body = await res.text();
@@ -90,7 +94,7 @@ describe('出网代理 egressFetch', () => {
     });
     servers.push(target.server);
 
-    config.gateway.egressProxyUrl = `http://127.0.0.1:${await closedPort()}`;
+    cfg.gateway.egressProxyUrl = `http://127.0.0.1:${await closedPort()}`;
 
     // 代理不可达 → 必须抛错；直连成功说明回落了，是安全缺陷
     await expect(egressFetch(`http://127.0.0.1:${target.port}/hello`)).rejects.toThrow();
@@ -99,18 +103,18 @@ describe('出网代理 egressFetch', () => {
 
 describe('出网代理启动守卫 assertEgressProxyConfigured', () => {
   it('本地/开发环境不要求代理', () => {
-    config.gateway.egressProxyUrl = '';
+    cfg.gateway.egressProxyUrl = '';
     expect(() => assertEgressProxyConfigured('local')).not.toThrow();
     expect(() => assertEgressProxyConfigured('dev')).not.toThrow();
   });
 
   it('生产环境漏配代理时拒绝启动', () => {
-    config.gateway.egressProxyUrl = '';
+    cfg.gateway.egressProxyUrl = '';
     expect(() => assertEgressProxyConfigured('production')).toThrow(/出网代理/);
   });
 
   it('生产环境配置了代理则放行', () => {
-    config.gateway.egressProxyUrl = 'http://127.0.0.1:15000';
+    cfg.gateway.egressProxyUrl = 'http://127.0.0.1:15000';
     expect(() => assertEgressProxyConfigured('production')).not.toThrow();
   });
 });

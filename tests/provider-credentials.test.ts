@@ -13,6 +13,7 @@ import { CredentialService } from '../packages/gateway/src/llm/credentials.js';
 import { CredentialResolver, ProviderRegistry } from '../packages/gateway/src/llm/providers.js';
 import { adminRoutes } from '../packages/gateway/src/routes/admin.js';
 import type { Identity } from '@eap/platform-core';
+import { mutableConfig } from './helpers/mutable-config.js';
 
 const MASTER_KEY = 'unit-test-master-key-0123456789';
 
@@ -123,10 +124,12 @@ describe('凭证服务（落库 + 视图）', () => {
     const original = process.env.EAP_CREDENTIAL_MASTER_KEY;
     // CredentialService 直接读 config，这里改 config 字段模拟缺主密钥
     const config = (await import('@eap/platform-core')).config;
+    const cfg = mutableConfig(config);
+
     const saved = config.gateway.credentialMasterKey;
-    config.gateway.credentialMasterKey = '';
+    cfg.gateway.credentialMasterKey = '';
     await expect(service.set('openai', 'sk-x', 'u-admin')).rejects.toThrow(/主密钥/);
-    config.gateway.credentialMasterKey = saved;
+    cfg.gateway.credentialMasterKey = saved;
     if (original === undefined) delete process.env.EAP_CREDENTIAL_MASTER_KEY;
     await store.close();
   });

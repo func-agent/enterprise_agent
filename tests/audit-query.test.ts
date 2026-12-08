@@ -124,6 +124,7 @@ describe('审计检索维度与游标分页', () => {
     await store.appendTrace({
       traceId: 'trace-target', tenantId: 't-1', userId: 'u-1', name: '目标调用',
       ts: '2026-11-27T00:00:00.000Z', promptTokens: 10, completionTokens: 5, costUsd: 0.01,
+      metadata: {},
     });
 
     const objects = new FsObjectStore(join(tmpdir(), `eap-audit-empty-${Date.now()}`));

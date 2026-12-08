@@ -5,6 +5,10 @@ import { describe, expect, it, afterEach } from 'vitest';
 import { SignJWT } from 'jose';
 import { AuthService } from '../packages/auth-middleware/src/index.js';
 import { config, identityFromClaims, signDevToken } from '@eap/platform-core';
+import { mutableConfig } from './helpers/mutable-config.js';
+
+/** 可变视图：运行时仍是同一个 config 对象，只放开类型层的 readonly。 */
+const cfg = mutableConfig(config);
 
 const service = new AuthService();
 
@@ -137,17 +141,17 @@ describe('服务间静态凭证', () => {
   const originalTokens = config.auth.serviceTokens;
 
   afterEach(() => {
-    config.auth.serviceTokens = originalTokens;
+    cfg.auth.serviceTokens = originalTokens;
   });
 
   it('未配置时不接受任何静态凭证', () => {
-    config.auth.serviceTokens = [];
+    cfg.auth.serviceTokens = [];
     const svc = new AuthService();
     expect(svc.verifyServiceToken('anything')).toBeUndefined();
   });
 
   it('命中时返回服务身份，且角色受限于平台内置角色', () => {
-    config.auth.serviceTokens = ['tok-abc123:manager:t-x:dept-y:confidential'];
+    cfg.auth.serviceTokens = ['tok-abc123:manager:t-x:dept-y:confidential'];
     const svc = new AuthService();
     const identity = svc.verifyServiceToken('tok-abc123');
     expect(identity?.role).toBe('manager');
@@ -160,7 +164,7 @@ describe('服务间静态凭证', () => {
   });
 
   it('非法角色降级为 employee，不能提权', () => {
-    config.auth.serviceTokens = ['tok-xyz:superuser'];
+    cfg.auth.serviceTokens = ['tok-xyz:superuser'];
     const svc = new AuthService();
     const identity = svc.verifyServiceToken('tok-xyz');
     expect(identity?.role).toBe('employee');
@@ -168,7 +172,7 @@ describe('服务间静态凭证', () => {
   });
 
   it('未带规格时使用默认身份', () => {
-    config.auth.serviceTokens = ['tok-plain'];
+    cfg.auth.serviceTokens = ['tok-plain'];
     const svc = new AuthService();
     const identity = svc.verifyServiceToken('tok-plain');
     expect(identity?.role).toBe('employee');
@@ -183,7 +187,9 @@ describe('主体标识回退（user_id 不得塌缩）', () => {
    * 所有用户会塌缩成同一个 user_id='unknown'，审计日志与审批单将无法区分操作者。
    */
   it('JWT 含 sub 时 userId 取 sub', async () => {
-    const token = await signDevToken({ sub: 'uuid-abc', role: 'employee' });
+    const token = await signDevToken({
+      sub: 'uuid-abc', tenant_id: 't-default', role: 'employee', dept_id: 'dept-general', sensitivity: 'internal',
+    });
     const identity = await service.verify(token);
     expect(identity.userId).toBe('uuid-abc');
   });

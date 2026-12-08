@@ -55,7 +55,14 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: npm run build
+      # `npm run build` 只编译 6 个包与 webui，**不覆盖 `tests/`** ——
+      # 测试目录曾经完全不受类型检查（写 `const n: number = 'str'` 也能过）。
+      # 这一步把 `tests/` 纳入类型门禁。
+      - run: npm run typecheck
       - run: npm test
+      # 启动期故障注入：错配必须失败即退出、Redis 不可达必须降级继续。
+      # 探针跑的是 dist 产物，必须在 build 之后。
+      - run: node scripts/probe-startup-failure.mjs
       - run: npm audit --omit=dev
       - name: Validate Helm chart
         run: |

@@ -278,7 +278,7 @@ describe('节点级超时与重试策略可配', () => {
     };
     const executor = runtime({
       'tool:1': ({ config }) => {
-        received = config.args?.items;
+        received = (config.args as { items?: unknown } | undefined)?.items;
         return { kind: 'success', output: { ok: true } };
       },
       'output:1': ({ config }) => ({ kind: 'success', output: (config.fields ?? {}) as Record<string, unknown> }),

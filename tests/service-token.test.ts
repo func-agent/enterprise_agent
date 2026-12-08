@@ -9,6 +9,10 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 // 否则测试改的是 dist 里的另一份 config 对象，断言不会生效
 import { config } from '../packages/platform-core/src/config.js';
 import { serviceToken, resetServiceTokenCache } from '../packages/platform-core/src/auth/service-token.js';
+import { mutableConfig } from './helpers/mutable-config.js';
+
+/** 可变视图：运行时仍是同一个 config 对象，只放开类型层的 readonly。 */
+const cfg = mutableConfig(config);
 
 const originalDevMode = config.auth.devMode;
 const originalClientId = config.auth.serviceClientId;
@@ -34,19 +38,19 @@ beforeEach(() => {
 
 afterEach(() => {
   globalThis.fetch = realFetch;
-  config.auth.devMode = originalDevMode;
-  config.auth.serviceClientId = originalClientId;
-  config.auth.serviceClientSecret = originalClientSecret;
-  config.auth.baseUrl = originalBaseUrl;
+  cfg.auth.devMode = originalDevMode;
+  cfg.auth.serviceClientId = originalClientId;
+  cfg.auth.serviceClientSecret = originalClientSecret;
+  cfg.auth.baseUrl = originalBaseUrl;
   resetServiceTokenCache();
 });
 
 describe('服务账号令牌', () => {
   it('生产模式走 client_credentials 换取真令牌', async () => {
-    config.auth.devMode = false;
-    config.auth.serviceClientId = 'eap-agent';
-    config.auth.serviceClientSecret = 'secret-xyz';
-    config.auth.baseUrl = 'http://127.0.0.1:8082';
+    cfg.auth.devMode = false;
+    cfg.auth.serviceClientId = 'eap-agent';
+    cfg.auth.serviceClientSecret = 'secret-xyz';
+    cfg.auth.baseUrl = 'http://127.0.0.1:8082';
 
     const token = await serviceToken();
     expect(token).toBe('svc-token-1');
@@ -58,9 +62,9 @@ describe('服务账号令牌', () => {
   });
 
   it('令牌在有效期内被缓存，不重复申请', async () => {
-    config.auth.devMode = false;
-    config.auth.serviceClientId = 'eap-agent';
-    config.auth.serviceClientSecret = 'secret-xyz';
+    cfg.auth.devMode = false;
+    cfg.auth.serviceClientId = 'eap-agent';
+    cfg.auth.serviceClientSecret = 'secret-xyz';
 
     const a = await serviceToken();
     const b = await serviceToken();
@@ -69,9 +73,9 @@ describe('服务账号令牌', () => {
   });
 
   it('并发调用只触发一次令牌申请', async () => {
-    config.auth.devMode = false;
-    config.auth.serviceClientId = 'eap-agent';
-    config.auth.serviceClientSecret = 'secret-xyz';
+    cfg.auth.devMode = false;
+    cfg.auth.serviceClientId = 'eap-agent';
+    cfg.auth.serviceClientSecret = 'secret-xyz';
 
     const [a, b, c] = await Promise.all([serviceToken(), serviceToken(), serviceToken()]);
     expect(a).toBe(b);
@@ -80,22 +84,22 @@ describe('服务账号令牌', () => {
   });
 
   it('未配置服务账号凭据时明确报错（不做静默降级）', async () => {
-    config.auth.devMode = false;
-    config.auth.serviceClientId = '';
-    config.auth.serviceClientSecret = '';
+    cfg.auth.devMode = false;
+    cfg.auth.serviceClientId = '';
+    cfg.auth.serviceClientSecret = '';
     await expect(serviceToken()).rejects.toThrow(/KEYCLOAK_SERVICE_CLIENT_ID/);
   });
 
   it('Keycloak 返回错误时抛出可诊断的异常', async () => {
-    config.auth.devMode = false;
-    config.auth.serviceClientId = 'eap-agent';
-    config.auth.serviceClientSecret = 'bad';
+    cfg.auth.devMode = false;
+    cfg.auth.serviceClientId = 'eap-agent';
+    cfg.auth.serviceClientSecret = 'bad';
     nextResponse = { status: 401, body: '{"error":"invalid_client"}' };
     await expect(serviceToken()).rejects.toThrow(/HTTP 401/);
   });
 
   it('开发模式退回本地自签令牌，不打 Keycloak', async () => {
-    config.auth.devMode = true;
+    cfg.auth.devMode = true;
     const token = await serviceToken();
     expect(token.split('.')).toHaveLength(3);
     expect(fetchCalls).toHaveLength(0);

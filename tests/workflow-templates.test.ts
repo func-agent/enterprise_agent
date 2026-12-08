@@ -23,6 +23,7 @@ import {
 } from '../packages/agent-core/src/index.js';
 import { SqliteMetadataStore, type Identity, type ToolSpec } from '../packages/platform-core/src/index.js';
 import { validateDefinition, type WorkflowDefinition } from '@eap/workflow-core';
+import { nodeConfig } from './helpers/node-config.js';
 
 const users: Record<string, Identity> = {
   owner: { tenantId: 't-1', userId: 'u-owner', role: 'employee', deptId: 'd-1', sensitivity: 'internal', scopes: [], claims: {} },
@@ -168,11 +169,11 @@ describe('D-3 模板市场', () => {
       expect(JSON.stringify(slots)).not.toContain('mcp/read');
       // 定义里三类资源都变成了占位符。
       const nodes = new Map(definition.nodes.map((node) => [node.id, node.config]));
-      expect(nodes.get('ask')!.model).toEqual({ $slot: 'model-1' });
-      expect(nodes.get('kb')!.knowledgeScope).toEqual({ $slot: 'knowledge-1' });
-      expect(nodes.get('write')!.serverId).toEqual({ $slot: 'tool-2' });
-      expect(nodes.get('write')!.tool).toEqual({ $slot: 'tool-2' });
-      expect((nodes.get('act')!.allowedTools as unknown[])[0]).toEqual({ $slot: 'tool-1' });
+      expect(nodeConfig(nodes.get('ask')).model).toEqual({ $slot: 'model-1' });
+      expect(nodeConfig(nodes.get('kb')).knowledgeScope).toEqual({ $slot: 'knowledge-1' });
+      expect(nodeConfig(nodes.get('write')).serverId).toEqual({ $slot: 'tool-2' });
+      expect(nodeConfig(nodes.get('write')).tool).toEqual({ $slot: 'tool-2' });
+      expect((nodeConfig(nodes.get('act')).allowedTools as unknown[])[0]).toEqual({ $slot: 'tool-1' });
       // 模板定义在校验层是合法的（占位符放行）。
       expect(validateDefinition(definition, { allowTemplateSlots: true }).ok).toBe(true);
       // 但作为普通工作流定义就是非法的 —— 未绑定完不能发布或运行。
@@ -316,10 +317,10 @@ describe('D-3 模板市场', () => {
       const definition = version.data.definition as WorkflowDefinition;
       expect(definition.name).toBe('装出来的流程');
       const config = new Map(definition.nodes.map((node) => [node.id, node.config]));
-      expect(config.get('ask')!.model).toBe('smart-model');
-      expect(config.get('write')!.serverId).toBe('mcp');
-      expect(config.get('write')!.tool).toBe('read');
-      expect((config.get('act')!.allowedTools as unknown[])[0]).toBe('mcp/read');
+      expect(nodeConfig(config.get('ask')).model).toBe('smart-model');
+      expect(nodeConfig(config.get('write')).serverId).toBe('mcp');
+      expect(nodeConfig(config.get('write')).tool).toBe('read');
+      expect((nodeConfig(config.get('act')).allowedTools as unknown[])[0]).toBe('mcp/read');
     });
 
     it('升级只生成新草稿，已发布版本与运行不受影响', async () => {

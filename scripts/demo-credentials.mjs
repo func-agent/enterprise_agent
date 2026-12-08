@@ -25,7 +25,12 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-/** 解析 KEY=VALUE 形式的 env 文件（忽略整行注释、空行与行尾注释）。 */
+/**
+ * 解析 KEY=VALUE 形式的 env 文件（忽略整行注释、空行与行尾注释）。
+ *
+ * @param {string} path env 文件路径
+ * @returns {Record<string, string>} 键值映射；文件不存在时返回空对象
+ */
 export function parseEnvFile(path) {
   const out = {};
   if (!existsSync(path)) return out;

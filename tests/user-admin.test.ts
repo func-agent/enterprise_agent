@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { SqliteMetadataStore, type Identity } from '@eap/platform-core';
+import type { AuditInput } from '../packages/gateway/src/audit/service.js';
 import { adminRoutes } from '../packages/gateway/src/routes/admin.js';
 import { gatewayErrorHandler } from '../packages/gateway/src/error-handler.js';
 import { KeycloakUserError, KeycloakUserService, type ManagedUser } from '../packages/gateway/src/identity/user-admin.js';
@@ -24,7 +25,7 @@ describe('用户与权限管理接口', () => {
   let server: ReturnType<express.Express['listen']>;
   let baseUrl: string;
   let users: ManagedUser[];
-  let audits: { reason: string; detail: unknown }[];
+  let audits: AuditInput[];
   let service: {
     list: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
@@ -69,7 +70,7 @@ describe('用户与权限管理接口', () => {
     const ctx = {
       store,
       userAdmin: service,
-      audit: { record: async (event) => { audits.push(event); }, list: async () => [], reconstruct: async () => ({}) },
+      audit: { record: async (event: AuditInput) => { audits.push(event); }, list: async () => [], reconstruct: async () => ({}) },
       budget: { summary: async () => ({}) },
       policy: { list: () => [], replaceAll: () => undefined, evaluate: () => ({ allowed: true, effect: 'allow' as const, matched: [], reason: 'test' }) },
       router: { listVirtualModels: async () => [] },
