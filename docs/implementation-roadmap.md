@@ -525,6 +525,7 @@ apps/webui     ← @eap/platform-core/types, @eap/workflow-core/{condition,refs,
 | **反向验证⑥**：`.code-name` 字号改 10px | ✅ 变红：`10px`（4 个页签 213 处）—— 字号这一侧同样能被抓住 |
 | R3 元守卫 | ✅ `tests/ui-tokens.test.ts` 另有 6 个用例守住 R3 脚本**本身**：被删、被放宽阈值、未登记都会变红 |
 | 全量测试不减少 | ✅ **58 文件 / 776 用例**（默认 720 passed + 56 skipped；真实 PG 16 + Redis 7 下 **776 全过**） |
+| **当前 HEAD 的 CI 真实复验** | ✅ run `48048221287`（head_sha `e0f9991`）**11/11 步全 success** —— 逐 step 核对：`npm run build` / `npm run typecheck` / `npm test` / `probe-startup-failure.mjs` / `npm audit` / `helm lint` **全部执行且成功**，不是只看总状态 |
 
 **未执行 / 已知盲区**：
 - **窄屏视口（375px）与弹窗/抽屉内部元素未测** —— 脚本只量侧栏 10 个页签的已渲染状态，
