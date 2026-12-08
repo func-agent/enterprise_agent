@@ -21,8 +21,8 @@
 - 只能在本地手动跑、失败也挡不住任何合入的脚本（本文档单列在 §四，并标注「不在 CI」）
 - 只是「跑一下看看」的一次性验证
 
-> **测试数量 ≠ 结构覆盖证明。** 61 个测试文件里，**只有 10 个真正在扫仓库结构**（见 §二）。
-> 其余 50 个是行为测试：它们能挡住功能回归，**不能**拿它们证明「依赖方向没人动过」。
+> **测试数量 ≠ 结构覆盖证明。** 62 个测试文件里，**只有 11 个真正在扫仓库结构**（见 §二）。
+> 其余 51 个是行为测试：它们能挡住功能回归，**不能**拿它们证明「依赖方向没人动过」。
 
 ## 判据自检一栏的读法
 
@@ -49,12 +49,12 @@
 
 ---
 
-## 二、结构守卫（真正在扫仓库结构的，共 9 个）
+## 二、结构守卫（真正在扫仓库结构的，共 11 个）
 
 | 门禁文件 | 覆盖什么 | 扫描范围 | 已知盲区 | 判据自检 |
 |---|---|---|---|---|
 | `tests/workflow-package.test.ts` | ① `packages/workflow-core/package.json` 里 `@eap/platform-core` 只能在 `devDependencies`（且版本锁 `1.0.0`）；② workflow-core 源码里对 `@eap/platform-core` **只做类型导入**；③ **构建产物 `dist/**/*.js` 里不出现 `@eap/platform-core`** | manifest / 源码 / **构建产物** | ① **只管 `workflow-core → platform-core` 这一条边**，其余 5 个包之间（gateway→agent-core、mcp-hub→…）**全不管**；② 不管 webui 引包根（`@eap/workflow-core` 包根在 webui 里已清零，但**无守卫**）；③ 源码扫描用 `readdir` **非递归**，只扫 `src/` 顶层文件——**今天 `workflow-core/src` 没有子目录，所以现在不漏**；一旦有人加 `src/foo/bar.ts` 就会静默漏扫；④ 只认 `import … from '@eap/platform-core'`，**漏** `export … from`、`import '@eap/platform-core'`（副作用导入）与动态 `import()`；⑤ 产物扫描**找不到 `dist/` 时直接 `return` 静默通过**——CI 里 `npm run build` 在 `npm test` 之前所以有效，**本地不构建就等于这条守卫是空跑**；⑥ 只查 `.js`，不查 `.cjs` / `.mjs` | ❌ —— 剥 `import type` 的正则（`/import\s+type\s+[^;]*?from\s+'[^']+';/g`）要求**单引号 + 结尾分号**，双引号或无分号的写法不会被剥离（这会误报变红，属保守侧）；但「`readdir` 非递归」与「dist 不存在就跳过」两处是**静默漏过**，没有任何自检。**补法**：改用 `readdir(dir, { recursive: true })`；`dist/` 不存在时改成 `expect(exists).toBe(true)` 而非 `return`；加一条「故意插入违规 import 能被抓住」的变异用例 |
-| `tests/start-all.test.ts` | ① `scripts/start-all.sh` 里 `require_port_free` / `wait_service` 的行为契约（端口被占用必须失败且**说清「旧实例已停、新实例未起」**；非健康响应不能冒充就绪）；② 进程名带空格时不能掩盖僵尸状态；③ **MCP 三端口与回环桥都纳入预检和就绪检查** | **脚本源码 + 真实 bash 执行**（把脚本里的函数段抽出来 `source` 进子 shell 实跑） | ① 只截取 `# 端口是否可连接` 到 `case ` 之间的函数段，**脚本其余部分不在覆盖内**；② 用 `spawnSync('bash', ['-c', 'source "$1"…'])` 跑，**依赖 bash 与 python3 都在 PATH**；③ 断言用的是 `expect(source.match(/require_port_free mcp-/g)).toHaveLength(3)` 这类**正则计数**——脚本里多写一行注释就可能让计数变化，**没有「故意写错能被抓」的变异用例**；④ 不覆盖 macOS / 无 `python3` 的环境 | ❌ —— 判据是正则计数与字符串包含，匹配规则本身无自检。**补法**：加一条「把 `require_port_free mcp-` 改成 2 行后该断言必须失败」的变异用例 |
+| `tests/start-all.test.ts` | ① `scripts/start-all.sh` 里 `require_port_free` / `wait_service` 的行为契约（端口被占用必须失败且**说清「旧实例已停、新实例未起」**；非健康响应不能冒充就绪）；② 进程名带空格时不能掩盖僵尸状态；③ **MCP 三端口与回环桥都纳入预检和就绪检查** | **脚本源码 + 真实 bash 执行**（把脚本里的函数段抽出来 `source` 进子 shell 实跑） | ① 只截取 `# 端口是否可连接` 到 `case ` 之间的函数段，**脚本其余部分不在覆盖内**；② 用 `spawnSync('bash', ['-c', 'source "$1"…'])` 跑，**依赖 bash 与 python3 都在 PATH**；③ 断言用的是 `expect(source.match(/require_port_free mcp-/g)).toHaveLength(3)` 这类**正则计数**——脚本里多写一行注释就可能让计数变化，**没有「故意写错能被抓」的变异用例**；④ 不覆盖 macOS / 无 `python3` 的环境；⑤ **2026-12-08 之前**用「固定 100ms」同步子进程变僵尸，判据只在够快的机器上成立（R-10，CI run `48063633965` 红） | ✅ —— **正反成对**：「少一个 MCP 端口预检时计数判据必须变红」补上了正则计数的自检；「慢机器上子进程还没退出，僵尸判据也必须成立」补上了时序判据的自检。**反向验证已实测**：把同步方式换回固定等待 → 变红 `expected [ 'Z', 'X' ] to include 'S'` |
 | `tests/demo-credentials.test.ts` | 演示账号口令的**跨语言口径一致性**：JS 侧（`scripts/demo-credentials.sh`）与 Python 侧（`scripts/keycloak-admin.py`、`scripts/config-ragflow-models.py`、`scripts/ragflow-sso.py`）推导出**同一个口令变量名**；env 文件解析、取值优先级（进程 → Compose → 根 env）、旧变量 `KC_PWD` 的归属主账号口径 | **真实执行 Python 脚本**（`importlib.util.spec_from_file_location`）与 shell 源码 | ① 只覆盖**口令变量名与取值来源**这一条线，不覆盖脚本的其它副作用；② Python 侧断言靠 `exec` 一段内联 Python 代码，**Python 版本差异**（如 3.9 vs 3.12 的 `dict` 行为）可能改变结果；③ 不覆盖 Windows 环境；④ 只用临时目录里的副本，**不校验仓库里真实的 `.env` 是否与脚本口径一致** | ✅ —— 正反成对：既断言「能取到正确口令」，也断言「取不到时明确报错」「旧变量归属正确」 |
 | `tests/ci-gates.test.ts` | **类型门禁接线守卫**：`npm run typecheck` 脚本必须包含 `tests/tsconfig.json` 与 `--noEmit`；`.github/workflows/ci.yml` 必须真的执行 `npm run typecheck`；`tests/tsconfig.json` 必须 `noEmit` 且 `include` 覆盖 `**/*.ts` | manifest / workflow 文件 / tsconfig（**仓库结构**） | ① 只守「接线」，**不证明 `tsc` 本身判据正确**（那由编译器负责）；② 用字符串包含判断 CI 步骤，改写命令形态（如 `npm run typecheck -- --pretty false`）会误判变红；③ 不检查 `vitest.config.ts` 的 `include` 是否覆盖新测试文件 | ✅ —— **正反成对**：每条判据既断言「接线正确时通过」，也断言「接线被拆掉 / 命令形态相近时必须判失败」（`npm run typecheck-extra`、`npm run build` 都不得被误认成 typecheck 步骤；`include` 退回 `**/*.test.ts` 时必须能说明孤儿 helper 会漏检） |
 | `tests/store-backend.test.ts` | ① 存储后端选择的契约：档位 `metadata` 落地 SQLite、档位 `postgres` 落地 PostgreSQL、**`STORE_KIND=postgres` 但缺 `POSTGRES_URL` 时必须启动失败**（不静默回落）、调用方给的 SQLite 路径不能把 PG 后端偷换掉；② **三个服务入口（网关 / Agent Core / MCP Hub）必须走 `createMetadataStore()`**，不得再出现各自内联的 `kind === 'postgres' && …` 写法 | 行为 + **三个服务入口的源码** | ① 只覆盖**选择逻辑**，不连真实 PG；② 不覆盖 `OBJECT_STORE_KIND` 等其它轴的同类错配；③ 源码扫描是**字符串判据** —— 改个写法（如解构出 `kind` 再比较）就绕过了 | ✅ —— 正反成对：既断言「配对时选对后端、配错时抛错」，也断言「三个入口都走工厂」，并有一条反向对照证明判据能抓住旧的内联写法 |
@@ -64,6 +64,7 @@
 
 | `tests/agents-doc.test.ts` | **根 `AGENTS.md` 指针守卫（Batch 1 / B3）**：① `AGENTS.md` 引用的**每个真实路径都存在**（占位符除外）；② `AGENTS.md` 里的**依赖方向图与仓库实际一致**；③ `AGENTS.local.md` **在 `.gitignore` 里**；④ 启动步骤分级表与交付记录 9 个必填字段**没被删掉**；⑤ webui alias 配置与文档说法一致 | `AGENTS.md` + `.gitignore` + `apps/webui/tsconfig.json` + 6 个包的源码 | ① 只查 `AGENTS.md` 自己，**不查 `AGENTS.local.md` 的内容**（那是不入库的本机文件，机器之间本来就不同）；② 依赖方向的校验是「platform-core 不依赖任何 `@eap/*`」+「workflow-core 只做类型引用」两条，**不是完整的依赖矩阵**（完整矩阵由 `tests/arch-boundaries.test.ts` 守）；③ 不检查 `AGENTS.md` 里**命令**是否真能跑通（那要真跑一遍） | ✅ —— **正反成对**：每条判据既有「现状正确时通过」，也有「现状被破坏时必须失败」的对照。**反向验证已实测**：把 `docs/guards.md` 改成 `docs/guards-renamed.md` → 守卫变红并**指名缺失路径**；从 `.gitignore` 移除 `AGENTS.local.md` → 守卫变红；还原后均转绿 |
 | `tests/production-readiness.test.ts` | **生产准入判据自检（Batch 1 / B7）**：readiness 报告的每一项在各种部署形态下的结论 | `packages/gateway/src/production/readiness.ts` 的**纯函数**（只读 facts，不碰 IO） | ① 只测**判定逻辑**，不测真实部署下的采集（采集要起服务，另由端到端实测覆盖）；② 「示例密钥」「浏览器 HTTPS」「Provider 出网白名单」三条判据**尚未纳入**（已在路线图记为遗留） | ✅ —— **正反成对**：正常商业模型配置无 blocker、危险生产配置被阻断、未启用可选依赖不误报、每条都有理由、不打印密钥、空 facts 不能静默报 ready；含针对 TEI 口径的两条反向用例 |
+| `tests/timing-guards.test.ts` | **判据不得依赖机器速度（Batch 1 / R-10 的形态守卫）**：凡观察进程状态（`/proc` 读取、`process_alive`、`processState`）的测试，不得用「固定时长的等待」去同步状态变化 —— 必须轮询到状态成立为止。阈值 50ms：低于它的一次性同步等待抓不到，≥它的轮询间隔会被误伤 | `tests/*.test.ts` 全部源码（62 个文件） | ① 50ms 阈值是**启发式**，不是判定依据本身；② 只看「等待之后的 12 行」，把同步等待与状态读取隔开写就抓不到；③ 只认字面量时长（`setTimeout(resolve, SOME_CONST)` 抓不到）；④ 只扫 `tests/` 顶层 | ✅ —— **正反成对**：既扫全仓判现状，又用构造源码证明「写死 100ms 的同步等待」会被抓住、「轮询间隔」与「不涉及进程状态的等待」不会被误伤；**反向验证已实测**：换回旧文件 → 守卫变红并指名第 78 行 |
 
 > **这九个之外，`tests/` 下其余 52 个文件都不读仓库结构。**
 > 多数用到 `node:fs` 的地方（`audit-query` / `chatbi-seed` / `data-protection` / `keycloak-sync` /
@@ -71,7 +72,7 @@
 
 ---
 
-## 三、行为质量门禁（58 行 + §二 的 10 个 − 7 行重复 = 61 个测试文件逐个登记）
+## 三、行为质量门禁（59 行 + §二 的 11 个 − 8 行重复 = 62 个测试文件逐个登记）
 
 > 全部由 `npm test`（`vitest run`）执行，因此**全部在 CI 内**。
 > 共同盲区：`vitest.config.ts` 的 `include: ['tests/**/*.test.ts']` —— **`apps/webui` 与 `packages/` 内部
@@ -146,7 +147,7 @@
 | `tests/workflow-ui.test.ts` | 阶段 C 前端纯函数与事件流（直接 import `apps/webui` 源码） | **只测纯函数**，不测渲染与交互——渲染层靠 `scripts/verify-console-*.mjs`，而那些不在 CI | ✅ |
 | `tests/workflow-package.test.ts` | 见 §二（产物级结构守卫） | 见 §二 | ❌ |
 
-### 平台、基础设施与端到端接口（16 个；`start-all.test.ts` 见 §二）
+### 平台、基础设施与端到端接口（17 个；`start-all.test.ts` 见 §二）
 
 | 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
 |---|---|---|---|
@@ -165,6 +166,7 @@
 | `tests/runtime-isolation.test.ts` | Agent 工具目录运行隔离、历史窗口、审批号传递 | 只测**进程内**隔离，不覆盖多副本并发下的工具目录隔离 | ✅ |
 | `tests/sha256.test.ts` | SHA-256 纯 JS 实现 | 只验证实现自洽，**不与 Node 内置 `crypto` 交叉比对** | ✅ |
 | `tests/start-all.test.ts` | 见 §二（脚本契约守卫） | 见 §二 | ❌ |
+| `tests/timing-guards.test.ts` | 见 §二（判据不得依赖机器速度） | 见 §二 | ✅ |
 | `tests/ci-gates.test.ts` | 见 §二（类型门禁接线守卫） | 见 §二 | ✅ |
 | `tests/ui-tokens.test.ts` | 见 §二（UI 令牌门禁 + R3 元守卫） | 见 §二 | ✅ |
 | `tests/agents-doc.test.ts` | 见 §二（`AGENTS.md` 指针守卫） | 见 §二 | ✅ |
@@ -213,6 +215,7 @@
 | G-10 | **流水线里靠后的步骤可能从来没被执行过** | `npm test` 修好后，`npm audit` 才第一次跑起来并又检出 critical（R-07）；第 9 步 `helm lint` 同理。「前一步绿了」不等于「整条流水线是好的」 | CI 跑通后**逐 step 确认结论**，别只看总状态；把「每个 step 是否至少执行过一次」纳入验收 | B7 |
 | G-11 | **R3 浏览器尺寸检查只覆盖侧栏 10 个页签的已渲染状态** | 弹窗、抽屉、下拉菜单里的元素（要交互才出现）与窄屏断点下的布局**完全没有被量过**——窄屏下控件更挤，触控目标不达标的概率反而更高 | 脚本增加「打开弹窗后再量」的遍历；或补一份窄屏视口（375px）的专项检查 | C 批 |
 | G-12 | **R3 脚本不在 CI，且它自己也不在 CI** | 它需要 Keycloak + 全栈运行。**门禁存在这件事本身**由 `tests/ui-tokens.test.ts` 的元守卫看守（脚本被删或阈值被放宽会变红），但「脚本被改了但没人跑」仍然挡不住 | 挂 nightly runner；本地发布前清单 | C 批 |
+| G-13 | **判据可能只在「够快的机器」上成立** —— 机器速度差异与「文件是否存在」一样，会让本地绿、CI 红 | 本仓库 **2026-12-08 踩过一次（R-10）**：`tests/start-all.test.ts` 用「等固定 100ms」同步「子进程变僵尸」，实测该转换要 **84–215ms**，慢机器上必然把「还活着」误判成「不是僵尸」 → CI run `48063633965` 的 `npm test` 红，**后面 3 个 step 全部 skipped** | ① 状态同步一律**轮询到条件成立**，不写固定等待；② `tests/timing-guards.test.ts` 守住「观察进程状态的测试不得用固定等待同步」；③ **CI 里没有「让机器变慢」的步骤** —— 慢机器只由测试内部模拟，真实 runner 的速度差异**仍未被门禁覆盖**（本条仍未闭合） | B 批 |
 
 ---
 
@@ -220,15 +223,15 @@
 
 | 判据自检 | 数量 | 清单 |
 |---|---|---|
-| ✅ | **59 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
-| ❌ | **2 个测试文件** + CI 的 3 项 | `tests/workflow-package.test.ts`、`tests/start-all.test.ts`；CI 的「当前 HEAD 的 typecheck 步骤未实测」「跨 ref 隔离未实测」「缺 PG/Redis 变量无告警」 |
+| ✅ | **61 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
+| ❌ | **1 个测试文件** + CI 的 3 项 | `tests/workflow-package.test.ts`；CI 的「当前 HEAD 的 typecheck 步骤未实测」「跨 ref 隔离未实测」「缺 PG/Redis 变量无告警」 |
 | — （无判据） | 1 个 | `scripts/capture-console-pages.mjs`（截图采集，无断言） |
 
-> 61 个测试文件全部登记，无遗漏（脚本核对：登记去重后 61 == 磁盘上 61 个 `tests/*.test.ts`）：
-> §二 收录 10 个结构守卫；§三 列出 58 行，
+> 62 个测试文件全部登记，无遗漏（脚本核对：登记去重后 62 == 磁盘上 62 个 `tests/*.test.ts`）：
+> §二 收录 11 个结构守卫；§三 列出 59 行，
 > 其中 `workflow-package.test.ts` / `start-all.test.ts` / `demo-credentials.test.ts` / `ci-gates.test.ts`
-> / `ui-tokens.test.ts` / `agents-doc.test.ts` / `production-readiness.test.ts`
-> 七行是「见 §二」的指引行，与 §二 重复计数——去重后恰好 61 个唯一文件（58 + 10 − 7 = 61）。
+> / `ui-tokens.test.ts` / `agents-doc.test.ts` / `production-readiness.test.ts` / `timing-guards.test.ts`
+> 八行是「见 §二」的指引行，与 §二 重复计数——去重后恰好 62 个唯一文件（59 + 11 − 8 = 62）。
 >
 > **R3 浏览器尺寸检查（`scripts/verify-console-touch-targets.mjs`）的判据自检 —— 4 组反向验证全部实测变红**：
 >
