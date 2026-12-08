@@ -837,6 +837,57 @@ Agent Core 与 MCP Hub 的出网代码路径只有经网关一条。
 | MinIO | 开启版本化 |
 | 网关 | 内置 metrics 端点（`GET /metrics`），不建常驻监控栈 |
 
+### 凭证主密钥轮换（Batch 2 / C3）
+
+**什么时候做**：定期轮换，或怀疑密钥泄露。
+**前提**：先确认备份策略 —— 备份里可能还有用旧密钥加密的快照（见第 6 步）。
+
+**六步，顺序不能换**：
+
+```bash
+# ── ① 旧密钥落文件（0600）。用 printf 而不是 echo —— echo 会多一个换行，
+#      而密钥末尾的换行会被判为「形态不合格」并拒绝启动（这是故意的：
+#      trim 掉会让派生出的密钥变化，存量密文就报废了）。
+printf '%s' "$OLD_MASTER_KEY" > /etc/eap/credential-master-old.key
+chmod 600 /etc/eap/credential-master-old.key
+
+# ── ② 新密钥落文件（0600）
+printf '%s' "$NEW_MASTER_KEY" > /etc/eap/credential-master.key
+chmod 600 /etc/eap/credential-master.key
+
+# ── ③ 配置：把旧密钥挂进「历史密钥」，新密钥作为当前密钥
+#    EAP_CREDENTIAL_MASTER_KEY_FILE=/etc/eap/credential-master.key
+#    EAP_CREDENTIAL_PREVIOUS_KEY_FILES=/etc/eap/credential-master-old.key
+
+# ── ④ 重启网关。新写入用新密钥（v2），旧密文照读（v1/v2 双读）。
+#    这一步之后平台是**可用的** —— 轮换没有停机窗口。
+
+# ── ⑤ 试运行（只看不动）
+npx tsx scripts/rotate-master-key.ts --to-file /etc/eap/credential-master.key \
+  --from-file /etc/eap/credential-master-old.key --dry-run
+
+# ── ⑥ 真正执行。解不开的行会被跳过并逐行报告，**绝不覆盖**。
+npx tsx scripts/rotate-master-key.ts --to-file /etc/eap/credential-master.key \
+  --from-file /etc/eap/credential-master-old.key
+```
+
+**退出码**：0 = 全部迁完或已迁过；**2 = 有行没迁成**（看逐行报告，别忽略）；
+1 = 命令本身出错。
+
+**旧密钥什么时候退役**：**备份恢复窗口到期之后**，不是「迁完就删」。
+备份里可能还有用旧密钥加密的快照 —— 提前删掉密钥，那些备份就再也解不开了。
+
+**排查**：
+
+| 现象 | 原因 |
+|---|---|
+| 启动报 `ambiguous_source` | `EAP_CREDENTIAL_MASTER_KEY` 与 `EAP_CREDENTIAL_MASTER_KEY_FILE` 同时配了 —— 只留一处 |
+| 启动报 `file_permissions_too_open` | 密钥文件权限不是 0600 → `chmod 600` |
+| 启动报 `leading_or_trailing_whitespace` | 文件末尾多一个换行 → 用 `printf '%s'` 重写 |
+| 启动报 `invisible_characters` | 文件里混进了 BOM / 零宽字符 → 重新写文件 |
+| 控制台写入 503 | 主密钥不可用 → 看就绪报告里的**原因类别**（不泄露密钥本身） |
+| 轮换报告里有 `undecryptable` | 那一行用的钥匙既不是旧钥也不是新钥 —— **保留原样**，从备份恢复后人工处理 |
+
 ### 多副本部署必须用共享缓存（`CACHE_KIND=redis`）
 
 `CACHE_KIND` 默认 `memory`，此时缓存与工作流并发计数都只存在于**单个进程内存**里。
