@@ -215,8 +215,10 @@ on:
   原有的 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL` 会**整块消失**。
   已合并为单个 `env:` 块。
 - **验收缺口（未完成）**：本条要求「功能分支或手动触发的 CI 确实运行并通过」。
-  工作流尚未推送，Actions 端没有任何 run —— **这一条不达标**。已登记为
-  `docs/known-red-items.md` 的 R-02（状态：待复验），并给出 `gh run list` / `gh workflow run` 的复验命令。
+  推送 `120e5b1` 后**功能分支首次触发了 CI**（run `47978764356`，event=`push`），
+  但该 run **失败**——失败根因不在本次改动，而是**这条流水线从 2026-11-27 起就没绿过**
+  （20 次历史 run 全部卡在 `npm test`）。根因已定位并修复，见 `docs/known-red-items.md` 的 R-06。
+  concurrency 取消语义**仍未验证**（`workflow_dispatch` 需要 API token，本机只有 SSH 推送权限）。
 - 按本条要求「**不为了验收制造空提交**」，未制造空提交。
 
 ---
@@ -858,12 +860,18 @@ Batch 2（架构与跨系统）
 | 标准 `npm run build` 通过 | ✅ | `npm run build` 退出码 0（6 个后端包 `tsc -b` + webui vite build） |
 | `npm test` 通过 | ✅ | 默认环境 `51 passed \| 1 skipped (52 文件)`、`674 passed \| 55 skipped (729)`——**用例数与基线一致，无减少** |
 | 新增失败不得靠跳过消除 | ✅ | 本轮**没有新增任何 skip**；反而补齐环境变量后 729/729 全过、0 skipped |
-| A3 落地后 CI 确实运行并通过 | ❌ **未达标** | 工作流未推送，Actions 端无 run。见 R-02。**Batch 1 因此暂不启动** |
+| A3 落地后 CI 确实运行并通过 | ◐ **部分达成** | 功能分支**已能触发** CI（run `47978764356`，event=`push`，head_sha=`120e5b1`）→ 触发范围这一半达成。但该 run **失败**：失败根因是这条流水线**从 2026-11-27 起就没绿过**（20 次历史 run 全部卡在 `npm test`），已定位并修复，见 R-06。concurrency 取消语义仍未验证 |
 
 > 补充一条本轮新增的事实：**默认跑 `npm test` 会静默跳过 55 项**（44 项 PG 存储契约 + 11 项 Redis
 > 并发端口），另有 **3 项「假绿」**（`tests/workflow-store.test.ts:2007/2029/2053` 用
 > `if (!postgresUrl) return;` 提前返回，被计为 passed 但断言数为 0）。
 > 因此「674 passed」并不等于「674 项真的验过了」。已登记 R-03 / R-05，补法进 Batch 1 的 B1。
+
+> 再补充一条本轮**实测出来**的、比上面更严重的事实：**CI 从仓库初始提交起就一直是红的**，
+> 20 次 run 全部卡在 `npm test`，根因是两个用例依赖了 gitignore 的 `.cache/` 目录
+> （本地有、CI 的干净 checkout 没有 → `mkdtemp` ENOENT）。
+> 这意味着「本地测试全过」**从来不是** CI 绿的证据。已修（R-06），
+> 结构性补法（CI 里加一步「干净 checkout 跑测试」）进 Batch 1 的 B1。
 
 **Batch 1 结束**
 - 新增门禁做过反向验证，并记录判据覆盖与盲区；B2 的真实浏览器尺寸检查不得伪装成 Node 单测通过。

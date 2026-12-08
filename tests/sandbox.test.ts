@@ -55,9 +55,13 @@ describe('SQL 语句级校验', () => {
 
 describe('SQL worker 资源上限', () => {
   it('调用方超大 LIMIT 也不能突破 maxRows，空结果仍返回列信息', async () => {
-    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { mkdtempSync, mkdirSync, rmSync } = await import('node:fs');
     const { join } = await import('node:path');
     const { default: Database } = await import('better-sqlite3');
+    // `.cache/` 在 .gitignore 里，CI 的全新 checkout **不存在**这个目录；
+    // mkdtemp 要求父目录已存在，否则直接 ENOENT。
+    // 这行不能删——删了本地（有 .cache/）照样绿，CI 才红。
+    mkdirSync(join(process.cwd(), '.cache'), { recursive: true });
     const dir = mkdtempSync(join(process.cwd(), '.cache', 'sandbox-test-'));
     const file = join(dir, 'test.db');
     const db = new Database(file);

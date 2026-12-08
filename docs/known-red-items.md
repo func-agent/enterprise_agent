@@ -189,7 +189,7 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 
 | 字段 | 内容 |
 | --- | --- |
-| **状态** | `待复验` |
+| **状态** | `open`（已部分复验：触发范围达成；但该 run 失败，根因见 R-06；concurrency 语义仍未验证） |
 | **首次观测** | 2026-12-08（A3 改造前的现状：`.github/workflows/ci.yml` 的 `push.branches` 只有 `[main]`，功能分支推送完全不触发） |
 | **最近观测** | 2026-12-08，A3 已改工作流文件，**但工作流尚未推送，因此没有真实运行结果** |
 | **提交** | 待提交（A3 改动目前只在工作区） |
@@ -504,7 +504,127 @@ npx vitest run tests/workflow-store.test.ts 2>&1 | grep -E "Tests "
 
 ### 首次变绿记录
 
-> 尚未变绿。
+> **2026-12-08 已首次变绿（部分）**：推送 `120e5b1` 后，功能分支首次触发了 CI
+> （run `47978764356`，event=`push`，head_sha=`120e5b1`）——「触发范围」这一半达成。
+> 但该 run **失败**（`npm test` 步骤），失败根因见 **R-06**。
+> concurrency 取消语义**仍未验证**（`workflow_dispatch` 需要 API token，本机只有 SSH 推送权限），
+> 因此本条整体状态从「待复验」改为 **`open`**。
+
+---
+
+## R-06 —— CI 自初始提交起就一直是红的（`npm test` 步骤），根因是本地环境比 CI 宽松
+
+| 字段 | 内容 |
+| --- | --- |
+| **状态** | `open` → **根因已定位并修复，待复验**（修复已随下一次推送提交，CI 结果待确认） |
+| **首次观测** | 2026-11-27（仓库初始提交 `d55751cc` 的 CI run 就是失败的） |
+| **最近观测** | 2026-12-08 03:26Z（run `47978764356`，功能分支首次触发，同样失败在同一步骤） |
+| **提交** | 问题先于本轮存在；修复见「修复内容」 |
+| **环境** | GitHub Actions / `ubuntu-latest` / node 22 / `postgres:16` + `redis:7-alpine` |
+
+### 精确命令
+
+```bash
+# 看这个仓库的 CI 历史（公开仓库，无需 token）
+curl -s "https://api.github.com/repos/func-agent/enterprise_agent/actions/runs?per_page=20" \
+  | python3 -c "import sys,json;[print(r['head_branch'], r['head_sha'][:8], r.get('conclusion'), r['created_at']) for r in json.load(sys.stdin)['workflow_runs']]"
+
+# 看某次 run 失败在哪一步
+curl -s "https://api.github.com/repos/func-agent/enterprise_agent/actions/runs/<run_id>/jobs" \
+  | python3 -c "import sys,json;[print(s['name'], s.get('conclusion')) for j in json.load(sys.stdin)['jobs'] for s in j['steps']]"
+
+# 拿失败注解（这个不需要 token，日志需要）
+curl -s "https://api.github.com/repos/func-agent/enterprise_agent/check-runs/<check_run_id>/annotations"
+
+# 本地复现「CI 条件」：把 .cache/ 藏起来（它是 gitignore 的，CI 全新 checkout 没有）
+cd /opt/agent && mv .cache /tmp/.cache-backup
+npx vitest run tests/sandbox.test.ts tests/chatbi-seed.test.ts   # → 2 failed (ENOENT)
+mv /tmp/.cache-backup .cache
+```
+
+### 实际失败摘要
+
+CI 的 **20 次历史 run（2026-11-27 起）全部失败，且全部卡在同一个步骤 `Run npm test`**——
+包括仓库的初始提交 `d55751cc`。也就是说这个仓库的 CI **从来没有绿过**。
+
+失败注解（run `47978764356`）：
+
+```
+tests/sandbox.test.ts:61
+  SQL worker 资源上限 > 调用方超大 LIMIT 也不能突破 maxRows，空结果仍返回列信息
+  Error: ENOENT: no such file or directory, mkdtemp '/home/runner/work/enterprise_agent/enterprise_agent/.cache/sandbox-test-XXXXXX'
+
+tests/chatbi-seed.test.ts:9
+  ChatBI 演示数据初始化 > 服务重启保留已有数据，不重复 DROP/SEED
+  Error: ENOENT: no such file or directory, mkdtemp '/home/runner/work/enterprise_agent/enterprise_agent/.cache/chatbi-seed-XXXXXX'
+```
+
+### 根因证据与假设
+
+**根因证据**：
+
+1. 两个失败用例都调用 `mkdtempSync(join(process.cwd(), '.cache', ...))`
+   （`tests/sandbox.test.ts:61`、`tests/chatbi-seed.test.ts:9`）。
+   `mkdtemp` **要求父目录已存在**。
+2. `.cache/` 在 `.gitignore:17` 里 → **CI 的全新 checkout 里没有这个目录**。
+3. 本机**有** `.cache/`（我为了 Chromium 的 `LD_LIBRARY_PATH` 建过），
+   所以同一个用例**本地一直绿**——这正是「本地绿、CI 红」的成因。
+4. 本地复现：把 `.cache/` 移走再跑这两个文件 →
+   ```
+   × SQL worker 资源上限 > ... → ENOENT: no such file or directory, mkdtemp '/opt/agent/.cache/sandbox-test-XXXXXX'
+   × ChatBI 演示数据初始化 > ... → ENOENT: no such file or directory, mkdtemp '/opt/agent/.cache/chatbi-seed-XXXXXX'
+   Test Files  2 failed (2)
+   ```
+   与 CI 的报错**逐字一致**（只有路径前缀不同）。
+5. 排除项（都实测过，均不是原因）：
+   - PostgreSQL 版本：本地 `16.16` 与 CI 的 `postgres:16` 同版本；
+   - Redis 版本：本地 `7.4.12` 与 CI 的 `redis:7-alpine` 同代；
+   - 依赖版本：`redis` npm 包 `6.3.1`，与 `package-lock.json` 一致；
+   - 用 `postgres:16` + `redis:7-alpine` 容器（CI 同款镜像）跑全套：**52 文件 / 729 用例全过**——
+     只要 `.cache/` 还在就绿。
+
+**假设**：
+
+- 「本地环境比 CI 宽松」这类差异**可能还有别的实例**（例如本地多出来的工具、缓存目录、
+  环境变量）。本轮只定位到 `.cache/` 这一处，**没有做全量排查**。
+  补法：B1 加一条「在干净 checkout（`git clone` 到临时目录）里跑测试」的 CI 步骤，
+  从结构上消除「本地多出来的东西」。
+
+### 影响面
+
+- **CI 作为门禁一直是失效的**：20 次 run 全红，但因为 workflow 只在 `main` 上触发
+  （功能分支推送根本不跑，见 A3），且没人盯，红色状态被长期忽略。
+- 本地开发的「测试全过」**不能**作为 CI 绿的证据——这正是本条最值得记下的一点。
+
+### 修复内容
+
+两个文件各加一行 `mkdirSync(join(process.cwd(), '.cache'), { recursive: true });`，
+让测试自己保证临时目录存在，并在注释里写明「删了这行本地照样绿、CI 才红」。
+
+**红-绿验证**：
+
+| 步骤 | 结果 |
+| --- | --- |
+| 红：`.cache/` 移走 + 未修复 | `2 failed` — `ENOENT: ... mkdtemp '/opt/agent/.cache/sandbox-test-XXXXXX'`（与 CI 逐字一致） |
+| 绿：`.cache/` 仍不存在 + 已修复 | `2 passed (12)`，且 `.cache/` 被测试自己建出来 |
+| 绿：全套 + CI 同款容器 | 52 文件 / 729 用例全过 |
+
+### 复验方式
+
+```bash
+# 推送后确认 CI 变绿
+gh run list --workflow=ci --branch feat/workflow-v1 --limit 3
+gh run watch
+```
+
+| 结果 | 判定 |
+| --- | --- |
+| `npm test` 步骤 success，整体 completed/success | 转 `resolved` |
+| 仍有失败步骤 | 看新的失败注解，继续登记新条目 |
+
+### 首次变绿记录
+
+> 待下一次推送后的 CI run 确认。
 
 ---
 

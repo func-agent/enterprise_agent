@@ -39,7 +39,7 @@
 
 | 门禁 | 覆盖什么 | 扫描范围 | 已知盲区 | 判据自检 |
 |---|---|---|---|---|
-| `.github/workflows/ci.yml` | `npm ci` → `npm run build` → `npm test` → `npm audit --omit=dev` → `helm lint` + `helm template` | 整个仓库 | **不含浏览器验收**（9 个 `verify-console-*.mjs` 与 `e2e-check.sh` 都不在 CI）；不含真实 IdP / 商业模型 / 竞品服务；**不含 `npm run e2e`**；`npm audit` 只查生产依赖，查不到 devDependencies 的漏洞 | ❌ —— workflow 本身**未在 `feat/workflow-v1` 上实际跑过**（触发范围 A3 才刚改，未推送）。补法：推送后用 `gh run list --workflow=ci --branch feat/workflow-v1` 确认真实 run，并连推两次验证 concurrency 取消语义 |
+| `.github/workflows/ci.yml` | `npm ci` → `npm run build` → `npm test` → `npm audit --omit=dev` → `helm lint` + `helm template` | 整个仓库 | **不含浏览器验收**（9 个 `verify-console-*.mjs` 与 `e2e-check.sh` 都不在 CI）；不含真实 IdP / 商业模型 / 竞品服务；**不含 `npm run e2e`**；`npm audit` 只查生产依赖，查不到 devDependencies 的漏洞；**2026-12-08 之前这条流水线从未绿过**——20 次历史 run 全部卡在 `npm test`，根因见 R-06 | ❌ —— workflow 本身**未在 `feat/workflow-v1` 上跑过并通过**（触发范围 A3 才刚改；已触发一次但失败，根因见 R-06）。补法：推送后用 `gh run list --workflow=ci --branch feat/workflow-v1` 确认真实 run 变绿 |
 | `jobs.verify.concurrency` | 同 ref 只保留最新一次运行 | — | 取消掉的那次不再产出结论——**旧代码的失败会被直接抹掉**，需要历史结论时得去 Actions 历史里翻 | ✅ —— 分组键就是 `github.ref`，语义唯一 |
 | `on.push.branches: [main, 'feat/**']` + `workflow_dispatch` | 让功能分支也进 CI | — | **没有 `paths:` 过滤是刻意的**：monorepo 跨包依赖多，路径过滤容易漏掉跨包改动。代价是纯文档改动也会跑一遍全量 CI | ✅ |
 | `services: postgres:16` + `redis:7-alpine` | 给 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL` 提供真实依赖 | — | **CI 侧这两个变量是设了的**，所以 CI 会跑满 729 项；**本地默认不设 → 静默跳过 55 项**（见 `docs/known-red-items.md` R-03）。这是 CI 与本地之间的覆盖差异 | ❌ —— 没有「本地跑测试时缺这两个变量要告警」的机制。补法：`vitest.config.ts` 在缺变量时打 warning 或加 `test:full` 脚本 |
@@ -109,7 +109,7 @@
 | `tests/knowledge.test.ts` | 分词、召回前过滤、**知识库写操作的部门与密级授权**、文档列表的部门与密级过滤 | 授权用桩身份，**不覆盖真实部门树与密级叠加的组合** | ✅ |
 | `tests/knowledge-api.test.ts` | 知识文档可见性、知识库路由、**审批通过后执行知识库写入** | 不覆盖审批撤销后的回滚 | ✅ |
 | `tests/infinity-rebuild.test.ts` | Infinity 重建表自愈：维度不符时确实重建表、重建成功后 `onRebuild` 被调用、重建回调内部再触发重建不死循环 | **用 express 起一个假 Infinity 服务**（不连真实实例），所以真实 Infinity 引擎的维度语义与真实建表 DDL 是否兼容**完全没被验证**；且假服务与客户端由同一方实现，**存在共模错误**——若客户端的维度判断与假服务的假设同错，测试仍会绿 | ✅ |
-| `tests/chatbi-seed.test.ts` | ChatBI 演示数据初始化：**服务重启保留已有数据，不重复 DROP/SEED** | 只测幂等性，**不测 Text2SQL 实际链路**——ChatBI 的模型通路当前是坏的（R-04），但这个测试不会红 | ✅ |
+| `tests/chatbi-seed.test.ts` | ChatBI 演示数据初始化：**服务重启保留已有数据，不重复 DROP/SEED** | 只测幂等性，**不测 Text2SQL 实际链路**——ChatBI 的模型通路当前是坏的（R-04），但这个测试不会红；同样存在 gitignore 的 `.cache/` 目录依赖（R-06，已修） | ✅ |
 
 ### MCP（2 个）
 
@@ -151,7 +151,7 @@
 | `tests/webui-agui.test.ts` | Web AG-UI 错误状态适配 | 不覆盖流式渲染的视觉正确性 | ✅ |
 | `tests/observability.test.ts` | Trace → Langfuse 属性映射、OTLP 导出 | **不覆盖 Langfuse 实际可达**（用桩） | ✅ |
 | `tests/egress-proxy.test.ts` | 出网代理 `egressFetch`、启动守卫 `assertEgressProxyConfigured` | 不覆盖 Envoy 的真实 TLS 解密与 SNI 拦截 | ✅ |
-| `tests/sandbox.test.ts` | SQL 语句级校验（放行 SELECT / 拒绝 INSERT、UPDATE、DDL、多语句；**字符串字面量中的分号不误判**）、SQL worker 资源上限 | **只覆盖语法层校验**，不覆盖**授权层**（谁能查哪些表）——那在 `policy.test.ts` | ✅ |
+| `tests/sandbox.test.ts` | SQL 语句级校验（放行 SELECT / 拒绝 INSERT、UPDATE、DDL、多语句；**字符串字面量中的分号不误判**）、SQL worker 资源上限 | **只覆盖语法层校验**，不覆盖**授权层**（谁能查哪些表）——那在 `policy.test.ts`；测试的临时目录原本建在 gitignore 的 `.cache/` 下，**CI 全新 checkout 没这个目录 → ENOENT**，2026-12-08 才修（R-06）。同类「本地比 CI 宽松」的差异**只排查了这一处**，其它地方未做全量排查 | ✅ |
 | `tests/runtime-isolation.test.ts` | Agent 工具目录运行隔离、历史窗口、审批号传递 | 只测**进程内**隔离，不覆盖多副本并发下的工具目录隔离 | ✅ |
 | `tests/sha256.test.ts` | SHA-256 纯 JS 实现 | 只验证实现自洽，**不与 Node 内置 `crypto` 交叉比对** | ✅ |
 | `tests/start-all.test.ts` | 见 §二（脚本契约守卫） | 见 §二 | ❌ |
@@ -192,6 +192,7 @@
 | G-6 | **CI workflow 本身从未在功能分支上真实跑过** | 「CI 是门禁」目前只是配置意图，不是事实 | 推送后用 `gh run list` 确认真实 run；见 R-02 | R-02 |
 | G-7 | **判据自检普遍缺失** | 结构性断言（正则计数、字符串包含、源码匹配）写错时守卫会**静默放行** | 给每个结构守卫加一条「故意写错能被抓住」的变异用例 | B1 |
 | G-8 | **`npm audit` 只查生产依赖** | devDependencies 的漏洞完全不在视野内 | 单独跑一次 `npm audit`（含 dev）作为 nightly，不阻断 | C 批 |
+| G-9 | **本地环境比 CI 宽松**——CI 跑在干净 checkout 上，本地跑在开发机上 | 本地全绿、CI 全红，且**这种差异可以长期不被发现**：本仓库的 CI 从 2026-11-27 起连续 20 次全红（R-06） | CI 加一步「`git clone` 到临时目录再 `npm ci && npm test`」，从结构上消除本地多出来的东西 | B1 |
 
 ---
 
