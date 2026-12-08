@@ -39,7 +39,7 @@
 
 | 门禁 | 覆盖什么 | 扫描范围 | 已知盲区 | 判据自检 |
 |---|---|---|---|---|
-| `.github/workflows/ci.yml` | `npm ci` → `npm run build` → `npm test` → `npm audit --omit=dev` → `helm lint` + `helm template` | 整个仓库 | **不含浏览器验收**（9 个 `verify-console-*.mjs` 与 `e2e-check.sh` 都不在 CI）；不含真实 IdP / 商业模型 / 竞品服务；**不含 `npm run e2e`**；`npm audit` 只查生产依赖，查不到 devDependencies 的漏洞；**2026-12-08 之前这条流水线从未绿过**——20 次历史 run 全部卡在 `npm test`，根因见 R-06 | ❌ —— workflow 本身**未在 `feat/workflow-v1` 上跑过并通过**（触发范围 A3 才刚改；已触发一次但失败，根因见 R-06）。补法：推送后用 `gh run list --workflow=ci --branch feat/workflow-v1` 确认真实 run 变绿 |
+| `.github/workflows/ci.yml` | `npm ci` → `npm run build` → `npm test` → `npm audit --omit=dev` → `helm lint` + `helm template` | 整个仓库 | **不含浏览器验收**（9 个 `verify-console-*.mjs` 与 `e2e-check.sh` 都不在 CI）；不含真实 IdP / 商业模型 / 竞品服务；**不含 `npm run e2e`**；`npm audit` 只查生产依赖，查不到 devDependencies 的漏洞；**2026-12-08 之前这条流水线从未绿过**——20 次历史 run 全部卡在 `npm test`，根因见 R-06 | ❌ —— 触发范围已验证：run `47981772125`（head_sha `99fa9f2`，2026-12-08T03:49:11Z）**9/9 步全 success**，是本仓库 72 次 run 中唯一一次 success。concurrency 取消语义另行验证 |
 | `jobs.verify.concurrency` | 同 ref 只保留最新一次运行 | — | 取消掉的那次不再产出结论——**旧代码的失败会被直接抹掉**，需要历史结论时得去 Actions 历史里翻 | ✅ —— 分组键就是 `github.ref`，语义唯一 |
 | `on.push.branches: [main, 'feat/**']` + `workflow_dispatch` | 让功能分支也进 CI | — | **没有 `paths:` 过滤是刻意的**：monorepo 跨包依赖多，路径过滤容易漏掉跨包改动。代价是纯文档改动也会跑一遍全量 CI | ✅ |
 | `services: postgres:16` + `redis:7-alpine` | 给 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL` 提供真实依赖 | — | **CI 侧这两个变量是设了的**，所以 CI 会跑满 729 项；**本地默认不设 → 静默跳过 55 项**（见 `docs/known-red-items.md` R-03）。这是 CI 与本地之间的覆盖差异 | ❌ —— 没有「本地跑测试时缺这两个变量要告警」的机制。补法：`vitest.config.ts` 在缺变量时打 warning 或加 `test:full` 脚本 |
@@ -193,6 +193,7 @@
 | G-7 | **判据自检普遍缺失** | 结构性断言（正则计数、字符串包含、源码匹配）写错时守卫会**静默放行** | 给每个结构守卫加一条「故意写错能被抓住」的变异用例 | B1 |
 | G-8 | **`npm audit` 只查生产依赖** | devDependencies 的漏洞完全不在视野内 | 单独跑一次 `npm audit`（含 dev）作为 nightly，不阻断 | C 批 |
 | G-9 | **本地环境比 CI 宽松**——CI 跑在干净 checkout 上，本地跑在开发机上 | 本地全绿、CI 全红，且**这种差异可以长期不被发现**：本仓库的 CI 从 2026-11-27 起连续 20 次全红（R-06） | CI 加一步「`git clone` 到临时目录再 `npm ci && npm test`」，从结构上消除本地多出来的东西 | B1 |
+| G-10 | **流水线里靠后的步骤可能从来没被执行过** | `npm test` 修好后，`npm audit` 才第一次跑起来并又检出 critical（R-07）；第 9 步 `helm lint` 同理。「前一步绿了」不等于「整条流水线是好的」 | CI 跑通后**逐 step 确认结论**，别只看总状态；把「每个 step 是否至少执行过一次」纳入验收 | B7 |
 
 ---
 
