@@ -1140,12 +1140,14 @@ Provider 出网目标与代理白名单一致；控制台凭证写入与主密�
    边界检查只认 ASCII 空白，BOM / NBSP 各自归自己的类别。
 2. **`\p{Zs}` 包含普通 ASCII 空格** —— 内部含普通空格的密钥被误判成「非 ASCII 空白」。
    → 改成逐字符判断并跳过 ASCII 空格。
-3. **网关 34 条管理路由里有 28 条没包 `asyncHandler`** —— Express 4 不接管 async handler
-   抛出的 rejected promise，于是**任何异步失败都会让请求永久挂起**（实测 20 秒超时，
-   而不是返回 500）。这是既有缺陷，本轮在改动 `admin.ts` 时被触发。
-   → 全部路由补包 `asyncHandler`，并新增**形态守卫**
+3. **网关 34 条管理路由里有 28 条没包 `asyncHandler`**，另有 13 条在 auth / chat / knowledge / mcp 里 ——
+   Express 4 不接管 async handler 抛出的 rejected promise，于是**任何异步失败都会让请求永久挂起**
+   （实测 20 秒超时，而不是返回 500）。这是既有缺陷，本轮在改动 `admin.ts` 时被触发。
+   → 全部 **41 条**路由补包 `asyncHandler`，并新增**形态守卫**
    `tests/gateway-async-routes.test.ts`：扫全部路由注册，
    找出「async handler 但没包 asyncHandler」的（不靠具体文件名，靠形态）。
+   → 这个修复与 C3 功能**分成两个提交**（`465d6b9` / `1bb9205`）：
+   守卫本身不依赖 C3，混在一个提交里会让「C3 的改动」与「既有缺陷的修复」互相遮蔽。
 
 **已知边界（不掩盖）**：
 - **Secret 管理器取钥未实现** —— 本轮只支持「权限受限的本机文件」。
@@ -1186,6 +1188,12 @@ kid 段**不参与 GCM 认证**（认证标签只覆盖 iv 之后的密文），
 | 带 `WORKFLOW_TEST_POSTGRES_URL` + `WORKFLOW_TEST_REDIS_URL` | **70 文件 / 1004 用例全绿**（0 skipped） |
 | `npm run typecheck` | 通过 |
 | `npm run build` | 通过 |
+| **CI 真实复验** | run `48109440027`（head_sha `05e5289`）**11/11 步全 success** —— 逐 step 核对：`npm ci` / `npm run build` / `npm run typecheck` / `npm test` / `probe-startup-failure.mjs` / `npm audit` / `helm lint` **全部执行且成功**，不是只看总状态 |
+| **干净 checkout 复验** | 提交 `465d6b9`（asyncHandler 修复）单独在**独立 git worktree**里验证：`node_modules` 与 `@eap/*` 全部指向工作树自身（不是开发机那份），`tsc -b` 与 tests typecheck 通过、全量 **69 文件 / 955 用例全绿** |
+
+> ⚠ 复验时踩到一个坑，值得记下来：**删了 `dist/` 却留下 `tsconfig.tsbuildinfo`** 时，
+> `tsc -b` 会判定「已是最新」而**跳过产物生成**并返回 0 —— 也就是**假绿**。
+> 干净 checkout 复验必须 `dist` 与 `tsbuildinfo` **一起删**，否则验证的是空气。
 
 76 项 skipped 的构成（`--reporter=json` 逐文件统计，非估算）：workflow-store 44 + redis-concurrency 11 +
 evidence 7 + **master-key-rotation 7** + auth-epoch 6 + startup-dependencies 1。
@@ -1517,7 +1525,7 @@ Batch 2（架构与跨系统）
 | C2 门控契约文档 | ✅ **已实施** | `docs/gating-contract.md`（5 路径 × 8 门控 = 40 格，无空格子）+ `tests/gating-contract.test.ts`（机检守卫）。3 组反向验证实测变红。**CI 复验**：run `48081362447`（head_sha `bfb928a`）**11/11 步全 success**。**盘点出 8 条缺口，其中 5 条是「缺代码」**（含控制台写入绕过二次校验、检索后端与 OTLP 导出不过出网守卫）。 |
 | C5 撤权 epoch | ✅ **已实施** | 权威源=平台库；判定用标准 `iat` 与 `revoked_at` 比对（**不改 Keycloak realm**）；两条撤权路径（平台侧改权立即 / 直接改 Keycloak 走对账）；窗口写进 `docs/security.md`。4 组反向验证实测变红。**CI 复验**：run `48075419389`（head_sha `877c1a3`）**11/11 步全 success**。**遗留**：真实 Keycloak 与多副本传播未实测；已建立的 SSE 流不掐断 |
 | C1 知识检索证据链（最小版） | ✅ **已实施** | 判 ID 不判语义：服务端在检索成功时签发 `evidence:<id>`，模型只能引用；输出层按 ID 回服务端**重新校验**并下钻真实片段。可见性口径从 mcp-hub **下沉**到 platform-core（检索侧与引用侧同源）。评测集 **17 条样本 / 9 类别**：误报 **0** · 漏报 **0** · 原因不符 **0**。7 组反向验证实测变红。**CI 复验**：run `48093532917`（head_sha `9efc03c`）**11/11 步全 success**。**默认关闭**（`EVIDENCE_ENABLED=false`，待评测的保守选择）。**遗留**：未做真实模型端到端；无清理机制；只覆盖 `knowledge.search` 一条链；工作流节点输出层未接引用校验（门控契约缺口第 9 条） |
-| C3 主密钥轮换 | ✅ **已实施** | 密钥环（当前 + 历史）+ 密文加 kid（`v1:<iv>:<tag>:<ct>` → `v2:<kid>:<iv>:<tag>:<ct>`）；kid = SHA-256 前 16 位（确定性 / 不可逆 / 非密钥本身）。校验**只判断不修改**（不许 trim —— trim 会让派生密钥变化、存量密文全报废）。三态判定：**旧钥能解→换新锁 · 新钥能解→幂等跳过 · 两边都解不开→不猜不写、逐行报告**；重加密前先验明文有效性。轮换命令**只接受文件路径**（`--to` / `--from` / `--new-key` / `--old-key` 直接拒绝）。**8 组反向验证实测变红**（其中第 4 组先暴露了判据本身恒绿，加固后重跑才变红 —— 见 C3 节）。**顺带修掉既有缺陷**：网关 28 条管理路由 + 13 条其它路由没包 `asyncHandler`（Express 4 会让异步失败**永久挂起**，实测 20 秒超时而非 500），已全部补包并加形态守卫。**验证**：**70 文件 / 1004 用例全绿**（默认 928 passed + 76 skipped；真实 PG 16 + Redis 7 下 **1004/1004**）。**遗留**：未在真实生产库跑过一次完整轮换；未实测多副本滚动与备份恢复；Secret 管理器取钥未实现 |
+| C3 主密钥轮换 | ✅ **已实施** | 密钥环（当前 + 历史）+ 密文加 kid（`v1:<iv>:<tag>:<ct>` → `v2:<kid>:<iv>:<tag>:<ct>`）；kid = SHA-256 前 16 位（确定性 / 不可逆 / 非密钥本身）。校验**只判断不修改**（不许 trim —— trim 会让派生密钥变化、存量密文全报废）。三态判定：**旧钥能解→换新锁 · 新钥能解→幂等跳过 · 两边都解不开→不猜不写、逐行报告**；重加密前先验明文有效性。轮换命令**只接受文件路径**（`--to` / `--from` / `--new-key` / `--old-key` 直接拒绝）。**8 组反向验证实测变红**（其中第 4 组先暴露了判据本身恒绿，加固后重跑才变红 —— 见 C3 节）。**顺带修掉既有缺陷**：网关 28 条管理路由 + 13 条其它路由没包 `asyncHandler`（Express 4 会让异步失败**永久挂起**，实测 20 秒超时而非 500），已全部补包并加形态守卫。**验证**：**70 文件 / 1004 用例全绿**（默认 928 passed + 76 skipped；真实 PG 16 + Redis 7 下 **1004/1004**）。**CI 复验**：run `48109440027`（head_sha `05e5289`）**11/11 步全 success**。**遗留**：未在真实生产库跑过一次完整轮换；未实测多副本滚动与备份恢复；Secret 管理器取钥未实现 |
 
 **Batch 1 尚未完成（进入 Batch 2 前必须补）**：
 
