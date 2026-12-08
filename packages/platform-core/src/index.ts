@@ -8,6 +8,7 @@ export * from './store/metadata.js';
 export * from './store/workflow.js';
 export * from './store/object.js';
 export * from './store/pg.js';
+export * from './store/factory.js';
 export * from './auth/dev-token.js';
 export * from './auth/service-token.js';
 export * from './http/cors.js';

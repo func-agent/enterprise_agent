@@ -166,6 +166,15 @@ export function clampAuditLimit(limit: number | undefined, fallback = 100): numb
 }
 
 export interface MetadataStore extends WorkflowStore {
+  /**
+   * **实际**在跑的存储引擎。
+   *
+   * 与 `config.store.kind`（运维请求的档位）不是一回事：档位 `metadata` 落地是 SQLite，
+   * 档位 `postgres` 落地是 PostgreSQL。这里报的是真实实例，
+   * 启动日志与 `/healthz` 都用它，避免「配置写 postgres、实际跑 SQLite」时日志说反话。
+   */
+  readonly kind: 'sqlite' | 'postgres';
+
   init(): Promise<void>;
   close(): Promise<void>;
 
@@ -300,6 +309,9 @@ ${SQLITE_WORKFLOW_SCHEMA}
 `;
 
 export class SqliteMetadataStore implements MetadataStore {
+  /** 实际引擎 —— 与 `config.store.kind` 的 `metadata` 档位对应。 */
+  readonly kind = 'sqlite' as const;
+
   private db: Database.Database;
 
   constructor(private readonly file: string) {

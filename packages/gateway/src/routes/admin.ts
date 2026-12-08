@@ -1098,11 +1098,9 @@ export function adminRoutes(ctx: AppContext): Router {
     }
   }));
 
-  // —— 健康与指标（见 11.1 监控：网关内置 metrics 端点，临时抓取排查）
-  router.get('/healthz', (_req: Request, res: Response) => {
-    res.json({ ok: true, service: 'agentgateway', ts: new Date().toISOString() });
-  });
-
+  // —— 指标（见 11.1 监控：网关内置 metrics 端点，临时抓取排查）
+  // 注意：存活探针 `/healthz` 由 server.ts 统一注册（免鉴权，带 authMode 与缓存降级状态），
+  // 这里不再重复注册，避免同一路径出现两套返回结构。
   router.get('/metrics', async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const month = new Date().toISOString().slice(0, 7);

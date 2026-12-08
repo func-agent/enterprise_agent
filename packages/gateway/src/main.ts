@@ -110,6 +110,7 @@ async function main() {
     await ctx.clients.closeAll();
     ctx.providers.stop();
     await ctx.credentials.stop();
+    await ctx.cache.close();
     await ctx.store.close();
     process.exit(0);
   };

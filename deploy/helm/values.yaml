@@ -18,6 +18,16 @@ global:
   # 存储类（留空使用集群默认 StorageClass）
   storageClass: ""
 
+# 启动依赖预算（毫秒）；Redis 重试次数只约束首次连接，运行期缓存会持续重连。
+startup:
+  pgConnectTimeoutMs: 5000
+  pgStatementTimeoutMs: 120000
+  pgInitQueryTimeoutMs: 130000
+  pgInitTimeoutMs: 180000
+  redisConnectTimeoutMs: 5000
+  redisInitTimeoutMs: 25000
+  redisMaxConnectRetries: 3
+
 # —— 镜像仓（离线环境填 Harbor 地址，见 README「离线镜像仓接入」）
 imageRegistry: ""
 # 例：imageRegistry: harbor.corp.example.com/eap

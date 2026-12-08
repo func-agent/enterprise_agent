@@ -3,7 +3,9 @@
  * 仅开发/内网 POC 使用；生产建议由出网代理或 Ingress 统一处理。
  */
 import type { NextFunction, Request, Response } from 'express';
-import { config } from '@eap/platform-core';
+// 同包内一律用相对路径。走包根会造成 `index → cors → index` 的循环依赖，
+// 一旦 index.ts 的导出顺序变化，这里就会在模块求值期读到未初始化的 config。
+import { config } from '../config.js';
 
 const ALLOWED_ORIGINS = (
   process.env.CORS_ALLOWED_ORIGINS ??

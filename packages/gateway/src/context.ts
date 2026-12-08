@@ -4,12 +4,11 @@
 import {
   config,
   createLogger,
+  createMetadataStore,
   FsObjectStore,
   MemoryCache,
   MinioObjectStore,
-  PgMetadataStore,
   RedisCache,
-  SqliteMetadataStore,
   type Cache,
   type MetadataStore,
   type ObjectStore,
@@ -51,10 +50,8 @@ export interface AppContext {
 
 export async function createContext(): Promise<AppContext> {
   // —— 存储（生产 PostgreSQL 16，开发 SQLite，接口一致）
-  const store: MetadataStore =
-    config.store.kind === 'postgres' && config.store.postgresUrl
-      ? new PgMetadataStore(config.store.postgresUrl)
-      : new SqliteMetadataStore(config.store.sqlitePath);
+  // 走平台统一的工厂：配了 PG 却没给连接串时**启动直接失败**，不静默回落 SQLite。
+  const store: MetadataStore = createMetadataStore();
   await store.init();
 
   const objects: ObjectStore =
@@ -81,7 +78,7 @@ export async function createContext(): Promise<AppContext> {
     await cache.init();
   } catch (err) {
     log.warn('缓存初始化失败，降级为进程内缓存', { error: String(err) });
-    cache = new MemoryCache();
+    cache = new MemoryCache('Redis 初始化失败，当前使用进程内缓存');
     await cache.init();
   }
 
@@ -138,7 +135,8 @@ export async function createContext(): Promise<AppContext> {
   const auth = new AuthService();
 
   log.info('网关上下文就绪', {
-    store: config.store.kind,
+    // 报**实际**引擎（store.kind），不是配置里的请求值 —— 两者不一致时日志不能骗人。
+    store: store.kind,
     objectStore: objects.kind,
     cache: cache.kind,
     providers: providers.list(),

@@ -12,6 +12,7 @@ const log = createLogger('agent:workflow:redis');
 export interface RedisWorkflowClient {
   connect(): Promise<void>;
   quit(): Promise<void>;
+  destroy(): void;
   on(event: 'error', listener: (error: unknown) => void): void;
   set(key: string, value: string, options: { NX: true; PX: number }): Promise<unknown>;
   eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
@@ -180,8 +181,10 @@ export interface RedisWorkflowConcurrencyOptions {
   lockMs?: number;
   retryMs?: number;
   now?: () => number;
-  /** Redis 连接超时（毫秒）。 */
+  /** 单次建连与握手等待上限。 */
   connectTimeoutMs?: number;
+  /** 首次连接、握手和有界重试的总预算。 */
+  initTimeoutMs?: number;
   /** 连接失败时的重试次数；超过后直接失败，不再无限重连。 */
   maxConnectRetries?: number;
 }
@@ -236,7 +239,24 @@ export class RedisWorkflowConcurrencyPort implements RebuildableWorkflowConcurre
       },
     }) as unknown as RedisWorkflowClient;
     client.on('error', (error) => log.warn('工作流 Redis 连接错误', { error: String(error) }));
-    await client.connect();
+    const initTimeoutMs = positive(options.initTimeoutMs, 25_000);
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        client.connect(),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error(`工作流 Redis 初始化总超时（${initTimeoutMs}ms）`)),
+            initTimeoutMs,
+          );
+        }),
+      ]);
+    } catch (error) {
+      client.destroy();
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     return new RedisWorkflowConcurrencyPort(client, options);
   }
 

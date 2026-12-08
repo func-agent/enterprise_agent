@@ -121,12 +121,12 @@ async function main() {
 
   // 知识库元数据存储 —— 必须与网关用同一份（STORE_KIND 切换 PG / SQLite），
   // 否则 MCP 侧看到的知识库与网关侧不一致。
-  const { SqliteMetadataStore, PgMetadataStore, config } = await import('@eap/platform-core');
+  // 走平台统一的工厂：配了 PG 却没给连接串时**启动直接失败**，不静默回落 SQLite。
+  const { createMetadataStore } = await import('@eap/platform-core');
   type KnowledgeDoc = import('@eap/platform-core').KnowledgeDoc;
-  const store =
-    config.store.kind === 'postgres' && config.store.postgresUrl
-      ? new PgMetadataStore(config.store.postgresUrl)
-      : new SqliteMetadataStore(process.env.STORE_SQLITE_PATH ?? `${dataDir}/platform.db`);
+  const store = createMetadataStore({
+    sqlitePath: process.env.STORE_SQLITE_PATH ?? `${dataDir}/platform.db`,
+  });
   await store.init();
 
   // —— Infinity 检索引擎 + TEI 本地嵌入（可选，见 4.2）
@@ -251,7 +251,9 @@ async function main() {
     tools: createBusinessTools(),
   });
 
-  log.info('MCP Hub 全部就绪', { dataDir });
+  // 报**实际**引擎（store.kind），与网关的启动日志口径一致 ——
+  // 三者共用同一份元数据，日志里出现不同引擎就说明配错了。
+  log.info('MCP Hub 全部就绪', { dataDir, store: store.kind });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -8,8 +8,7 @@ import {
   config,
   corsMiddleware,
   createLogger,
-  PgMetadataStore,
-  SqliteMetadataStore,
+  createMetadataStore,
   uuid,
   type MetadataStore,
 } from '@eap/platform-core';
@@ -34,11 +33,10 @@ import { WorkflowEventBroker } from './workflow/events.js';
 const log = createLogger('agent:main');
 
 async function main() {
-  const store: MetadataStore =
-    config.store.kind === 'postgres' && config.store.postgresUrl
-      ? new PgMetadataStore(config.store.postgresUrl)
-      : new SqliteMetadataStore(config.store.sqlitePath);
+  // 走平台统一的工厂：配了 PG 却没给连接串时**启动直接失败**，不静默回落 SQLite。
+  const store: MetadataStore = createMetadataStore();
   await store.init();
+  log.info('Agent 元数据存储就绪', { store: store.kind });
 
   const gateway = new GatewayClient(config.gateway.apiRoot);
   const toolkit = new Toolkit();
@@ -55,7 +53,11 @@ async function main() {
   const auth = new AuthService();
   const lifecycle = new SessionLifecycle();
   const workflowConcurrency = config.cache.kind === 'redis'
-    ? await RedisWorkflowConcurrencyPort.connect(config.cache.redisUrl)
+    ? await RedisWorkflowConcurrencyPort.connect(config.cache.redisUrl, {
+        connectTimeoutMs: config.cache.redisConnectTimeoutMs,
+        initTimeoutMs: config.cache.redisInitTimeoutMs,
+        maxConnectRetries: config.cache.redisMaxConnectRetries,
+      })
     : undefined;
   const workflows = new WorkflowService({
     store,

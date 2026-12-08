@@ -253,16 +253,32 @@ export const config = {
   },
 
   store: {
-    /** metadata | postgres */
+    /**
+     * 存储后端档位：`metadata` | `postgres`。
+     *
+     * **名字容易误解**：`metadata` 指「元数据存储」这个职责档位，落地实现是 **SQLite**
+     * （开发 / 单机 POC）；`postgres` 才落地 PostgreSQL（生产）。
+     * 实际引擎看 `MetadataStore.kind`（`sqlite` / `postgres`），不是这个字段。
+     *
+     * 选了 `postgres` 就必须给 `POSTGRES_URL`：缺连接串时平台**启动直接失败**，
+     * 不静默回落 SQLite（多副本会各写各的本地库）。见 `store/factory.ts`。
+     */
     kind: env('STORE_KIND', 'metadata') as 'metadata' | 'postgres',
     sqlitePath: env('STORE_SQLITE_PATH', './data/platform.db'),
     postgresUrl: env('POSTGRES_URL', ''),
+    pgConnectTimeoutMs: positiveInt('PG_CONNECT_TIMEOUT_MS', 5_000),
+    pgStatementTimeoutMs: positiveInt('PG_STATEMENT_TIMEOUT_MS', 120_000),
+    pgInitQueryTimeoutMs: positiveInt('PG_INIT_QUERY_TIMEOUT_MS', 130_000),
+    pgInitTimeoutMs: positiveInt('PG_INIT_TIMEOUT_MS', 180_000),
   },
 
   cache: {
     /** memory | redis */
     kind: env('CACHE_KIND', 'memory') as 'memory' | 'redis',
     redisUrl: env('REDIS_URL', 'redis://127.0.0.1:6379'),
+    redisConnectTimeoutMs: positiveInt('REDIS_CONNECT_TIMEOUT_MS', 5_000),
+    redisInitTimeoutMs: positiveInt('REDIS_INIT_TIMEOUT_MS', 25_000),
+    redisMaxConnectRetries: positiveInt('REDIS_MAX_CONNECT_RETRIES', 3),
     /** 工具目录缓存 TTL（秒） */
     toolCatalogTtlSeconds: num('CACHE_TOOL_CATALOG_TTL', 30),
     /** 会话热数据 TTL（秒） */

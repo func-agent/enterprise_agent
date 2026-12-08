@@ -4,7 +4,8 @@
  * 与 SqliteMetadataStore 接口完全一致，通过 STORE_KIND=postgres 切换。
  * Schema 与 SQLite 版保持同构，差异仅在类型与占位符。
  */
-import { Pool, type PoolClient } from 'pg';
+import { Pool, type PoolClient, type QueryConfig } from 'pg';
+import { config } from '../config.js';
 import type {
   Application,
   ApprovalRequest,
@@ -72,18 +73,16 @@ import {
   type WorkflowVisibility,
 } from './workflow.js';
 
-/**
- * PostgreSQL 建连超时（毫秒）—— 约束 TCP 建连，不约束查询。
- * 覆盖「端口有人监听但握手不回」「路由黑洞丢包」这类会无限挂住的形态。
- */
-const PG_CONNECT_TIMEOUT_MS = 5_000;
+export interface PgMetadataStoreOptions {
+  connectTimeoutMs?: number;
+  statementTimeoutMs?: number;
+  initQueryTimeoutMs?: number;
+  initTimeoutMs?: number;
+}
 
-/**
- * 启动期事务内的语句超时（毫秒）。
- * 只作用于 `init()` 的 DDL 事务（含 advisory lock 等待），不设到 Pool 全局，
- * 因此运行时的业务查询不受这个时间预算影响。
- */
-const PG_STATEMENT_TIMEOUT_MS = 120_000;
+function positiveTimeout(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
 
 const PG_SCHEMA = `
 CREATE TABLE IF NOT EXISTS tenants (
@@ -159,77 +158,133 @@ ${PG_WORKFLOW_SCHEMA}
 `;
 
 export class PgMetadataStore implements MetadataStore {
-  private pool: Pool;
+  /** 实际引擎 —— 与 `config.store.kind` 的 `postgres` 档位对应。 */
+  readonly kind = 'postgres' as const;
 
-  constructor(connectionString: string) {
-    // 建连超时：防止「TCP 建连既不建立也不拒绝」（防火墙丢包、路由黑洞）时
-    // connect() 永不 settle —— 那种形态下进程表现为「活着、端口没监听、
-    // 日志停在上一条、退出码也没有」。node-postgres 默认无超时，必须显式设。
-    // 注意：这只约束**建连**；「连上了但服务端不回包」由 init() 内的
-    // statement_timeout 覆盖（见下）。
+  private pool: Pool;
+  private readonly connectTimeoutMs: number;
+  private readonly statementTimeoutMs: number;
+  private readonly initQueryTimeoutMs: number;
+  private readonly initTimeoutMs: number;
+
+  constructor(connectionString: string, options: PgMetadataStoreOptions = {}) {
+    this.connectTimeoutMs = positiveTimeout(options.connectTimeoutMs, config.store.pgConnectTimeoutMs);
+    this.statementTimeoutMs = positiveTimeout(options.statementTimeoutMs, config.store.pgStatementTimeoutMs);
+    this.initQueryTimeoutMs = positiveTimeout(options.initQueryTimeoutMs, config.store.pgInitQueryTimeoutMs);
+    this.initTimeoutMs = positiveTimeout(options.initTimeoutMs, config.store.pgInitTimeoutMs);
     this.pool = new Pool({
       connectionString,
       max: 10,
-      connectionTimeoutMillis: PG_CONNECT_TIMEOUT_MS,
+      connectionTimeoutMillis: Math.min(this.connectTimeoutMs, this.initTimeoutMs),
     });
   }
 
   async init(): Promise<void> {
-    const client = await this.pool.connect();
+    let client: PoolClient | undefined;
+    let released = false;
     let destroyClient = false;
-    try {
-      await client.query('BEGIN');
-      // 事务内语句超时。放在拿锁**之前**，是为了同时覆盖两种等待：
-      //   1) 多副本并发启动时等 advisory lock；
-      //   2) 拿到锁后执行 DDL / 补列时卡在某条语句上。
-      // 120s 远大于任何合理等待（DDL 通常 <1s），只在真正异常时才触发；
-      // 超时会让事务进入失败状态并抛出明确错误，而不是让启动永远挂住。
-      // 刻意**不**设在 Pool 全局：运行时业务查询不应被启动期的时间预算误伤。
-      //
-      // 用 `set_config(..., true)` 而不是 `SET LOCAL statement_timeout = '...'`：
-      // 后者要把值拼进 SQL 文本，这里走绑定参数，不需要拼字符串。
-      await client.query(`SELECT set_config('statement_timeout', $1, true)`, [
-        `${PG_STATEMENT_TIMEOUT_MS}ms`,
-      ]);
-      // 串行化本平台的多副本 DDL；唯一索引冲突等真实错误继续抛出，不能靠吞 23505 回避。
-      await client.query('SELECT pg_advisory_xact_lock(1163155543)');
-      for (const stmt of PG_SCHEMA.split(';')) {
-        const sql = stmt.trim();
-        if (sql) await client.query(sql);
-      }
-      // 轻量迁移：新增列（老库兼容）。IF NOT EXISTS 不会令事务进入失败状态。
-      await this.addColumnIfMissing(client, 'workflow_runs', 'missing_refs', 'JSONB');
-      // 重放来源列：人工恢复中断运行时，新运行要记住自己重放自哪条运行。
-      await this.addColumnIfMissing(client, 'workflow_runs', 'recovered_from', 'TEXT');
-      await this.addColumnIfMissing(client, 'workflow_versions', 'last_modified_by', 'TEXT');
-      // 送审时刻列：待审队列按它排序，老库补列后历史记录回落到版本创建时间。
-      await this.addColumnIfMissing(client, 'workflow_versions', 'submitted_at', 'TIMESTAMPTZ');
-      await this.addColumnIfMissing(client, 'workflow_step_runs', 'missing_refs', 'JSONB');
-      await this.addColumnIfMissing(client, 'workflow_step_runs', 'llm_calls', 'INTEGER NOT NULL DEFAULT 0 CHECK (llm_calls >= 0)');
-      await this.addColumnIfMissing(client, 'workflow_step_runs', 'tool_calls', 'INTEGER NOT NULL DEFAULT 0 CHECK (tool_calls >= 0)');
-      await this.addColumnIfMissing(client, 'workflow_step_runs', 'transient_retries', 'INTEGER CHECK (transient_retries >= 0)');
-      await this.addColumnIfMissing(client, 'workflow_step_runs', 'repair_attempts', 'INTEGER CHECK (repair_attempts >= 0)');
-      await this.addColumnIfMissing(client, 'workflows', 'dept_id', 'TEXT');
-      // 模板来源列：装自模板的工作流要记住模板版本与来源校验和（见 12.2、12.3）。
-      await this.addColumnIfMissing(client, 'workflows', 'source_template_id', 'TEXT');
-      await this.addColumnIfMissing(client, 'workflows', 'source_template_version', 'INTEGER');
-      await this.addColumnIfMissing(client, 'workflows', 'source_checksum', 'TEXT');
-      await client.query('COMMIT');
-    } catch (error) {
-      try {
-        await client.query('ROLLBACK');
-      } catch {
+    let timedOut = false;
+    let stage = 'connect';
+    let timer: NodeJS.Timeout | undefined;
+    const release = (destroy = false) => {
+      if (!client || released) return;
+      released = true;
+      client.release(destroy);
+    };
+    const onClientError = () => {
+      // node-postgres 会把同一错误交给活动查询；这里只防止 EventEmitter 未处理 error 直接终止进程。
+    };
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
         destroyClient = true;
+        release(true);
+        reject(new Error(`PostgreSQL 初始化总超时（${this.initTimeoutMs}ms，阶段 ${stage}）`));
+      }, this.initTimeoutMs);
+    });
+    const initialization = (async () => {
+      client = await this.pool.connect();
+      client.on('error', onClientError);
+      if (timedOut) {
+        release(true);
+        return;
       }
-      throw error;
+      const query = async (text: string, values?: unknown[]) => {
+        try {
+          const queryConfig: QueryConfig<unknown[]> & { query_timeout: number } = {
+            text,
+            values,
+            query_timeout: this.initQueryTimeoutMs,
+          };
+          return await client!.query(queryConfig);
+        } catch (error) {
+          if (error instanceof Error && error.message === 'Query read timeout') destroyClient = true;
+          throw error;
+        }
+      };
+      /**
+       * 补列（老库兼容）。
+       *
+       * 表名与列名都是内部常量，不来自外部输入 —— 这里拼 SQL 不会造成注入。
+       */
+      const addColumn = async (table: string, column: string, type: string) => {
+        stage = `add_column ${table}.${column}`;
+        await query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${type}`);
+      };
+      try {
+        stage = 'BEGIN';
+        await query('BEGIN');
+        stage = 'set_config statement_timeout';
+        await query(`SELECT set_config('statement_timeout', $1, true)`, [`${this.statementTimeoutMs}ms`]);
+        stage = 'advisory_lock';
+        await query('SELECT pg_advisory_xact_lock(1163155543)');
+        const statements = PG_SCHEMA.split(';');
+        for (let index = 0; index < statements.length; index++) {
+          const sql = statements[index].trim();
+          if (!sql) continue;
+          stage = `schema_statement_${index + 1}`;
+          await query(sql);
+        }
+        await addColumn('workflow_runs', 'missing_refs', 'JSONB');
+        await addColumn('workflow_runs', 'recovered_from', 'TEXT');
+        await addColumn('workflow_versions', 'last_modified_by', 'TEXT');
+        await addColumn('workflow_versions', 'submitted_at', 'TIMESTAMPTZ');
+        await addColumn('workflow_step_runs', 'missing_refs', 'JSONB');
+        await addColumn('workflow_step_runs', 'llm_calls', 'INTEGER NOT NULL DEFAULT 0 CHECK (llm_calls >= 0)');
+        await addColumn('workflow_step_runs', 'tool_calls', 'INTEGER NOT NULL DEFAULT 0 CHECK (tool_calls >= 0)');
+        await addColumn('workflow_step_runs', 'transient_retries', 'INTEGER CHECK (transient_retries >= 0)');
+        await addColumn('workflow_step_runs', 'repair_attempts', 'INTEGER CHECK (repair_attempts >= 0)');
+        await addColumn('workflows', 'dept_id', 'TEXT');
+        await addColumn('workflows', 'source_template_id', 'TEXT');
+        await addColumn('workflows', 'source_template_version', 'INTEGER');
+        await addColumn('workflows', 'source_checksum', 'TEXT');
+        stage = 'COMMIT';
+        await query('COMMIT');
+      } catch (error) {
+        const failedStage = stage;
+        if (!timedOut && !destroyClient) {
+          stage = 'ROLLBACK';
+          try {
+            await query('ROLLBACK');
+          } catch {
+            destroyClient = true;
+          }
+        }
+        stage = failedStage;
+        throw error;
+      }
+    })();
+    try {
+      await Promise.race([initialization, deadline]);
+    } catch (error) {
+      if (timedOut) throw error;
+      const detail = error instanceof Error ? error.message : String(error);
+      throw new Error(`PostgreSQL 初始化失败（阶段 ${stage}）：${detail}`, { cause: error });
     } finally {
-      client.release(destroyClient);
+      if (timer) clearTimeout(timer);
+      release(destroyClient);
+      if (client && !destroyClient) client.removeListener('error', onClientError);
     }
-  }
-
-  /** 表名与列名都是内部常量，不来自外部输入。 */
-  private async addColumnIfMissing(client: PoolClient, table: string, column: string, type: string): Promise<void> {
-    await client.query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${type}`);
   }
 
   async close(): Promise<void> {

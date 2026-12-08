@@ -1,28 +1,19 @@
-/**
- * 缓存抽象 —— 对应 3.1 存储组件 Redis 7（会话 / 队列 / 缓存）。
- *
- * 生产用 Redis（多网关副本共享缓存），单机开发用进程内实现，接口一致。
- */
+import { config } from './config.js';
 import { createLogger } from './logger.js';
 
 const log = createLogger('platform:cache');
 
-/**
- * Redis 建连超时（毫秒）—— 单次连接尝试的上限。
- * node-redis 默认也是 5000，这里显式写出，避免默认值变化后静默失去边界。
- */
-const REDIS_CONNECT_TIMEOUT_MS = 5_000;
-
-/**
- * Redis 建连最大重试次数 —— 超过即让 `init()` 抛错，把决定权交回调用方。
- * 与 `packages/agent-core/src/workflow/redis-concurrency.ts` 的默认值一致。
- */
-const REDIS_MAX_CONNECT_RETRIES = 3;
+export interface CacheHealth {
+  active: 'memory' | 'redis';
+  status: 'ok' | 'degraded';
+  reason?: string;
+}
 
 export interface Cache {
   readonly kind: string;
   init(): Promise<void>;
   close(): Promise<void>;
+  health(): CacheHealth;
   get<T>(key: string): Promise<T | undefined>;
   set(key: string, value: unknown, ttlSeconds?: number): Promise<void>;
   del(key: string): Promise<void>;
@@ -30,15 +21,47 @@ export interface Cache {
   incr(key: string, ttlSeconds?: number): Promise<number>;
 }
 
+export interface RedisCacheOptions {
+  connectTimeoutMs?: number;
+  initTimeoutMs?: number;
+  maxConnectRetries?: number;
+}
+
+function positive(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+}
+
+async function settleWithin<T>(operation: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 /** 进程内缓存（单机开发 / 降级） */
 export class MemoryCache implements Cache {
   readonly kind = 'memory';
   private store = new Map<string, { value: unknown; expiresAt: number }>();
 
+  constructor(private readonly degradedReason?: string) {}
+
   async init(): Promise<void> {}
 
   async close(): Promise<void> {
     this.store.clear();
+  }
+
+  health(): CacheHealth {
+    return this.degradedReason
+      ? { active: 'memory', status: 'degraded', reason: this.degradedReason }
+      : { active: 'memory', status: 'ok' };
   }
 
   async get<T>(key: string): Promise<T | undefined> {
@@ -71,60 +94,102 @@ export class MemoryCache implements Cache {
   }
 }
 
-/** Redis 缓存（生产） */
+/** Redis 缓存；运行期断线时使用进程内缓存，重连后恢复共享缓存。 */
 export class RedisCache implements Cache {
   readonly kind = 'redis';
   private client: any = null;
+  private readonly fallback = new MemoryCache();
+  private readonly connectTimeoutMs: number;
+  private readonly initTimeoutMs: number;
+  private readonly maxConnectRetries: number;
+  private closed = false;
 
-  constructor(private readonly url: string) {}
+  constructor(private readonly url: string, options: RedisCacheOptions = {}) {
+    this.connectTimeoutMs = positive(options.connectTimeoutMs, config.cache.redisConnectTimeoutMs);
+    this.initTimeoutMs = positive(options.initTimeoutMs, config.cache.redisInitTimeoutMs);
+    this.maxConnectRetries = positive(options.maxConnectRetries, config.cache.redisMaxConnectRetries);
+  }
 
   async init(): Promise<void> {
     const { createClient } = await import('redis');
+    this.closed = false;
+    let hasConnected = false;
     const client = createClient({
       url: this.url,
+      disableOfflineQueue: true,
       socket: {
-        connectTimeout: REDIS_CONNECT_TIMEOUT_MS,
-        // 连接不通时**有界重试**，而不是无限退避重连。
-        //
-        // 为什么不设上限会出事：node-redis 默认的 reconnectStrategy 对
-        // ECONNREFUSED 这类错误返回退避延时（上限 2s）并**永远重试**，
-        // 于是 `client.connect()` 永远不 settle → `init()` 永远不返回。
-        // 调用方（网关启动）里那段「初始化失败就降级为进程内缓存」的 catch
-        // 因此永远走不到，进程表现为「活着、端口没监听、日志停在上一条」。
-        // socket.connectTimeout 只约束单次尝试，**不能替代这里的重试上限**。
-        reconnectStrategy: (retries: number) => (
-          retries >= REDIS_MAX_CONNECT_RETRIES
-            ? new Error(`Redis 连接失败，已重试 ${retries} 次`)
-            : Math.min(200 * (retries + 1), 2_000)
-        ),
+        connectTimeout: this.connectTimeoutMs,
+        reconnectStrategy: (retries: number) => {
+          if (this.closed) return false;
+          if (!hasConnected && retries >= this.maxConnectRetries) {
+            return new Error(`Redis 连接失败，已重试 ${retries} 次`);
+          }
+          return Math.min(200 * (retries + 1), 2_000);
+        },
       },
     });
     client.on('error', (err: unknown) => log.warn('Redis 连接错误', { error: String(err) }));
-    try {
-      await client.connect();
-    } catch (err) {
-      // 半开的 client 要显式销毁：否则残留 socket 与后台重连定时器会继续跑。
-      try {
+    client.on('ready', () => {
+      if (this.closed) {
         client.destroy();
-      } catch {
-        /* 销毁失败不影响降级路径 */
+        return;
       }
+      const recovered = hasConnected;
+      hasConnected = true;
+      void this.fallback.close();
+      if (recovered) log.info('Redis 缓存已恢复，进程内降级数据已清理');
+    });
+    try {
+      await settleWithin(
+        client.connect(),
+        this.initTimeoutMs,
+        `Redis 初始化总超时（${this.initTimeoutMs}ms）`,
+      );
+      this.client = client;
+      log.info('Redis 缓存已连接', { url: this.url.replace(/\/\/[^@]*@/, '//***@') });
+    } catch (err) {
+      client.destroy();
       throw err;
     }
-    this.client = client;
-    log.info('Redis 缓存已连接', { url: this.url.replace(/\/\/[^@]*@/, '//***@') });
+  }
+
+  health(): CacheHealth {
+    return this.client?.isReady
+      ? { active: 'redis', status: 'ok' }
+      : { active: 'memory', status: 'degraded', reason: 'Redis 不可用，当前使用进程内缓存' };
   }
 
   async close(): Promise<void> {
-    if (this.client) {
-      await this.client.quit().catch(() => undefined);
-      this.client = null;
+    this.closed = true;
+    const client = this.client;
+    this.client = null;
+    if (!client) return;
+    try {
+      await settleWithin(client.quit(), 1_000, 'Redis 关闭超时');
+    } catch {
+      // 关闭仍须释放 socket 和重连定时器。
+    } finally {
+      client.destroy();
+    }
+    await this.fallback.close();
+  }
+
+  private async request<T>(operation: (client: any) => Promise<T>, fallback: () => Promise<T>): Promise<T> {
+    const client = this.client;
+    if (!client?.isReady) return fallback();
+    try {
+      return await operation(client);
+    } catch (error) {
+      if (!client.isReady) return fallback();
+      throw error;
     }
   }
 
   async get<T>(key: string): Promise<T | undefined> {
-    if (!this.client) return undefined;
-    const raw = await this.client.get(key);
+    const raw = await this.request(
+      (client) => client.get(key),
+      () => this.fallback.get<string>(key),
+    );
     if (raw === null || raw === undefined) return undefined;
     try {
       return JSON.parse(raw) as T;
@@ -134,28 +199,38 @@ export class RedisCache implements Cache {
   }
 
   async set(key: string, value: unknown, ttlSeconds?: number): Promise<void> {
-    if (!this.client) return;
     const raw = JSON.stringify(value);
-    if (ttlSeconds && ttlSeconds > 0) {
-      await this.client.set(key, raw, { EX: ttlSeconds });
-    } else {
-      await this.client.set(key, raw);
-    }
+    await this.request(
+      async (client) => {
+        if (ttlSeconds && ttlSeconds > 0) {
+          await client.set(key, raw, { EX: ttlSeconds });
+        } else {
+          await client.set(key, raw);
+        }
+      },
+      () => this.fallback.set(key, raw, ttlSeconds),
+    );
   }
 
   async del(key: string): Promise<void> {
-    if (!this.client) return;
-    await this.client.del(key);
+    await this.request(
+      (client) => client.del(key),
+      () => this.fallback.del(key),
+    );
   }
 
   async incr(key: string, ttlSeconds?: number): Promise<number> {
-    if (!this.client) throw new Error('Redis 未连接');
-    if (!ttlSeconds) return this.client.incr(key);
-    return Number(await this.client.eval(
-      `local n = redis.call('INCR', KEYS[1])
-       if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
-       return n`,
-      { keys: [key], arguments: [String(ttlSeconds)] },
+    return Number(await this.request(
+      async (client) => {
+        if (!ttlSeconds) return client.incr(key);
+        return client.eval(
+          `local n = redis.call('INCR', KEYS[1])
+           if n == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+           return n`,
+          { keys: [key], arguments: [String(ttlSeconds)] },
+        );
+      },
+      () => this.fallback.incr(key, ttlSeconds),
     ));
   }
 }

@@ -95,6 +95,20 @@ storageClassName: {{ $sc | quote }}
     secretKeyRef:
       name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "eap.fullname" .)) }}
       key: redis-url
+- name: PG_CONNECT_TIMEOUT_MS
+  value: {{ .Values.startup.pgConnectTimeoutMs | quote }}
+- name: PG_STATEMENT_TIMEOUT_MS
+  value: {{ .Values.startup.pgStatementTimeoutMs | quote }}
+- name: PG_INIT_QUERY_TIMEOUT_MS
+  value: {{ .Values.startup.pgInitQueryTimeoutMs | quote }}
+- name: PG_INIT_TIMEOUT_MS
+  value: {{ .Values.startup.pgInitTimeoutMs | quote }}
+- name: REDIS_CONNECT_TIMEOUT_MS
+  value: {{ .Values.startup.redisConnectTimeoutMs | quote }}
+- name: REDIS_INIT_TIMEOUT_MS
+  value: {{ .Values.startup.redisInitTimeoutMs | quote }}
+- name: REDIS_MAX_CONNECT_RETRIES
+  value: {{ .Values.startup.redisMaxConnectRetries | quote }}
 - name: KEYCLOAK_ISSUER
   valueFrom:
     configMapKeyRef:

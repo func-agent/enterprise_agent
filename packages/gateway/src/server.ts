@@ -42,6 +42,17 @@ export function createServer(ctx: AppContext) {
       eap: {
         authMode: config.auth.devMode ? 'dev' : 'oidc',
         issuer: config.auth.issuer.length > 0 ? config.auth.issuer : null,
+        cache: {
+          configured: config.cache.kind,
+          ...ctx.cache.health(),
+        },
+        // 存储：configured 是运维写的档位（metadata=SQLite / postgres=PG），
+        // backend 是**实际**在跑的引擎。两者不一致说明配错了，
+        // 必须能一眼看出来，不能只靠启动日志。
+        store: {
+          configured: config.store.kind,
+          backend: ctx.store.kind,
+        },
       },
     });
   });

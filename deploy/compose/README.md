@@ -262,12 +262,16 @@ TEI_IMAGE=harbor.corp.example.com/eap/ghcr.io_huggingface_text-embeddings-infere
 
 ## 六、已知限制与注意事项
 
+网关、agent-core 与 MCP Hub 已统一接收 `STORE_KIND` / `POSTGRES_URL`：默认
+`STORE_KIND=metadata`，三者通过 `platform-data` 卷共用 SQLite；改成 `postgres` 后三者共用
+PostgreSQL。MCP Hub 的服务端代码不实例化共享缓存，因此不需要注入无效的 `CACHE_KIND` /
+`REDIS_URL`；Redis 仍由网关与工作流并发端口使用。
+
 以下是**基础 Compose 尚未修复的部署缺口**，不能只靠文档或 `docker compose config` 视为已经解决：
 
-1. **平台存储与缓存未接通**：模板把 `STORE_KIND` 写成代码不支持的 `sqlite`（代码支持
-   `metadata | postgres`），agent-core 与 MCP Hub 也没有接收 `STORE_KIND` / `POSTGRES_URL`；
-   网关没有接收 `CACHE_KIND` / `REDIS_URL`。因此启动 PostgreSQL、Redis 不等于平台正在使用它们，
-   需要修正 compose 的环境注入，而不是只改 `.env`。
+1. **默认 `CACHE_KIND=memory`，多副本必须显式改**：单副本没问题；副本 ≥2 时
+   QPS 限流与工作流并发上限会按副本数放大（agent-core 回退到进程内并发端口）。
+   详见 `../../docs/operations.md` 的「多副本部署必须用共享缓存」。
 2. **OIDC 服务账号未对齐**：MCP Hub 的默认 `KEYCLOAK_SERVICE_CLIENT_SECRET` 是
    `CHANGE_ME_service_client_secret`，与导入 realm 的服务账号密钥不一致；模板也未显式列出
    该配置。`AUTH_DEV_MODE=false` 时内部回调会因此失败。
