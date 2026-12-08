@@ -192,6 +192,32 @@ describe('启动依赖时间预算与缓存降级', () => {
       expect(body.eap.cache).toMatchObject({ active: 'memory', status: 'degraded', reason: '测试降级' });
       // 存储同样报「配置的档位 + 实际引擎」，两个字段必须都在。
       expect(body.eap.store).toMatchObject({ configured: 'metadata', backend: 'sqlite' });
+      // 未处理 rejection 的计数也在健康面里（只有数字，没有错误文本）。
+      expect(body.eap.unhandledRejections).toMatchObject({ total: 0 });
+      expect(JSON.stringify(body.eap.unhandledRejections)).not.toContain('error');
+    } finally {
+      server.close();
+      await once(server, 'close');
+    }
+  });
+
+  it('存活探针不能因为可选观测字段缺失就 500', async () => {
+    // /healthz 是编排系统的存活探针：它 500 会被判定成「进程已死」并重启，
+    // 比它本来要报的问题严重得多。所以任何可选字段缺失都必须降级而不是抛错。
+    const app = createServer({
+      cache: new MemoryCache('测试降级'),
+      store: { kind: 'sqlite' },
+      // 刻意**不给** rejections
+    } as unknown as AppContext);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const address = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${address.port}/healthz`);
+      expect(response.status).toBe(200);
+      const body = await response.json();
+      expect(body.ok).toBe(true);
+      expect(body.eap.unhandledRejections).toMatchObject({ total: 0 });
     } finally {
       server.close();
       await once(server, 'close');

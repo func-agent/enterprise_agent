@@ -18,6 +18,7 @@ import {
   type ManagedUserUpdate,
 } from '../identity/user-admin.js';
 import { asyncHandler } from '../async-handler.js';
+import { buildReadinessReport } from '../production/collect.js';
 import type { Policy } from '../policy/engine.js';
 import { DEFAULT_POLICIES } from '../policy/engine.js';
 
@@ -1124,6 +1125,16 @@ export function adminRoutes(ctx: AppContext): Router {
         `eap_unhandled_rejections_total ${ctx.rejections.stats().total}`,
       ].join('\n'),
     );
+  });
+
+  // —— 生产准入 / readiness 报告（B7）
+  // 与 /healthz 的分工：/healthz 是**存活**探针（免鉴权、恒定 ok、只给数字），
+  // readiness 回答的是「能不能上生产」——逐项给结论与理由，需要鉴权。
+  router.get('/readiness', async (req: Request, res: Response) => {
+    if (!assertAdmin(req, res)) return;
+    const report = await buildReadinessReport(ctx);
+    // 有 blocker 时用 503：让探针/编排能直接据此判定「暂时别把流量打进来」。
+    res.status(report.ready ? 200 : 503).json(report);
   });
 
   return router;

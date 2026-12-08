@@ -56,7 +56,10 @@ export function createServer(ctx: AppContext) {
         // 未处理 rejection 的计数：**只给数字，不给错误文本** ——
         // /healthz 是免鉴权的存活探针，错误堆栈不能从这里漏出去。
         // 需要细节的运维走鉴权后的 /metrics 与日志。
-        unhandledRejections: ctx.rejections.stats(),
+        //
+        // 刻意用可选链：存活探针**不能因为一个可选观测字段缺失就 500**。
+        // 探针 500 = 编排系统判定进程已死并重启它，比它本来要报的问题严重得多。
+        unhandledRejections: ctx.rejections?.stats?.() ?? { total: 0, logged: 0, suppressed: 0, lastAt: null },
       },
     });
   });
