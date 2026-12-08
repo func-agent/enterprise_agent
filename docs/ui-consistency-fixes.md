@@ -1,7 +1,11 @@
 # 界面一致性整改说明
 
 本轮整改把平台界面收敛到同一套令牌化设计语言。改动覆盖 `apps/webui`（React 19 + Vite + Tailwind v4）与
-`deploy/compose/ragflow/nginx` 的两个静态页，45 个文件。
+`deploy/compose/ragflow/nginx` 的两个静态页。两个提交合计触及 61 个文件：
+`apps/webui/src` 45、`packages/` 4、`deploy/compose` 2、`scripts/` 5、构建配置 4、本文件 1。
+
+- `0b0f936` 界面一致性整改：语义色令牌化并统一控件、空态与标题层级 —— 第 1–17 条
+- `25a9dad` 残留问题整改：全局动效降级、触控目标达标、弹层统一与契约单一来源 —— 第 18–22 条
 
 ## 一、令牌基座
 
@@ -26,37 +30,76 @@
 
 ## 二、逐条对照
 
-| # | 问题 | 处理 | 位置 |
-| --- | --- | --- | --- |
-| 1 | 画布状态徽标无暗色变体 | 四态改用语义令牌；「执行中」并入主色 | `components/workflow/WorkflowCanvas.tsx` |
-| 2 | 画布端口写死白边 | 端口边框跟随卡片底色 | `components/workflow/WorkflowCanvas.tsx` |
-| 3 | 侧边栏描边阴影从不生效 | `hsl(var(--sidebar-border))` → `var(--sidebar-border)`（令牌是 oklch，包 hsl 会被整条丢弃） | `components/ui/sidebar.tsx` |
-| 3b | 同机制在 reasoning 渐变上 | 改用 `color-mix(in oklab, …)` | `components/assistant-ui/reasoning.tsx` |
-| 4 | 按钮被 24px 图标撑高 | 全站 25 个 lucide 图标补显式尺寸（`.btn` 用 size-4，`btn-sm` 用 size-3.5）；过滤行加 `items-center` 防止按钮被字段拉高 | 全站 + `pages/AuditPage.tsx`、`pages/KnowledgePage.tsx` |
-| 5 | 字号阶梯断裂 | 62 处 `text-[10px]/[11px]` 全部归到 `text-xs`（12px），全站无小于 12px 的可见文字 | 全站 |
-| 6 | 语义色没有令牌 | 硬编码色阶 130 处清零，改语义令牌 | 全站 + `styles.css` |
-| 7 | 两套按钮体系焦点视觉不同 | `.btn` 补 `focus-visible:ring-[3px] focus-visible:ring-ring/50`；表单控件的第二套焦点写法（`ring-2 ring-primary/20`）统一成平台标准 | `styles.css`、6 个 `FIELD_CLASS` |
-| 8 | 空态 / 加载态三套写法 | `EmptyState` / `Loading` 加 `compact` 变体，5 处纯文字空态与 Suspense 兜底改用共享组件 | `components/ui.tsx`、`pages/WorkflowRunPage.tsx`、`components/AppSidebar.tsx`、`components/workflow/NodeConfigForm.tsx`、`App.tsx` |
-| 9 | 术语混用 | 兜底标题「新任务」→「新对话」；对话页副标题与输入框提示改为「需求 / 问题或需求」 | `App.tsx`、`components/AppSidebar.tsx`、`pages/ChatPage.tsx`、`components/assistant-ui/thread.tsx` |
-| 10 | 残留英文与图标线宽不一 | 「Add Attachment」「Update」「Remove file」「Attachment preview」「Toggle Sidebar」等中文化；附件加号图标 20px/1.5px → 16px/2px | `components/assistant-ui/attachment.tsx`、`thread.tsx`、`components/ui/sidebar.tsx` |
-| 11 | 标题层级跳级 | 页面 h1 → 区块 h2 → 子区块 h3；无 PageHead 的两个工作流页补 `sr-only` h1；消息体内 markdown 标题整体下移两级（h1→h3 …） | `components/ui.tsx`、`pages/KnowledgePage.tsx`、`pages/WorkflowEditorPage.tsx`、`components/workflow/NodeConfigForm.tsx`、`components/ApprovalCard.tsx`、`components/assistant-ui/markdown-text.tsx` |
-| 12 | 对话页标题大小倒挂 | 空态标题 30px → 18px，低于页面 h1（20px） | `components/assistant-ui/thread.tsx` |
-| 13 | 画布节点配色自成一套 | 八个节点类型改用 `--node-*` 令牌 | `workflow/nodeCatalog.ts`、`components/workflow/WorkflowCanvas.tsx` |
-| 14 | RAGFlow SSO 是第三套界面语言 | 两个静态页改为令牌驱动（`prefers-color-scheme` 双主题、`color-scheme: light dark`），按钮/卡片圆角与字号对齐控制台 | `deploy/compose/ragflow/nginx/login-sso.html`、`logout-done.html` |
-| 15 | 同一控件两套实现 | `.page`→`PageShell`、`.seg`→`Segmented`、`.detail-grid`→`DetailGrid`、`.json-block`→`JsonBlock`、`.chip`→`Badge`；失去使用者的 8 个语义类从 `styles.css` 删除 | 7 个页面 + `styles.css` |
-| 16 | 死代码藏第三套会话列表样式 | 删除 `components/assistant-ui/thread-list.tsx`、`threadlist-sidebar.tsx`（只被彼此引用） | 同左 |
-| 17 | 圆角与阴影档位不统一 | 卡片容器统一 `rounded-lg + shadow-sm`，浮层统一 `rounded-lg + shadow-lg`，表单控件 `shadow-xs`；仅内嵌侧边栏容器保留 `rounded-xl`（布局容器，不是卡片） | 全站 |
+> **两列的读法**：
+> **刻意不做** = 本次评估过、但主动放弃的方案，以及放弃的理由。写出来是为了让后来者知道
+> 「这条路走过、为什么不选」，而不是过几个月再提一遍同一个方案。
+> **未执行** = 本次**没有做**的验证动作。写出来是为了避免把「改了」当成「验证过了」——
+> 本表是改动清单，不是验收报告；实际跑了什么见 §三。
+> 两列都不允许留空。留空等于把「没想到」和「没做」混成一句话。
+
+| # | 问题 | 处理 | 刻意不做 | 未执行 | 位置 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 画布状态徽标无暗色变体 | 四态改用语义令牌；「执行中」并入主色 | 不为每个状态各写一组 `dark:` 补丁——那只会把「只补了一半」的风险搬到另一种形式 | 未做对比度的自动化回归（4.01:1 → 8.46:1 是一次性人工测算，无断言守住） | `components/workflow/WorkflowCanvas.tsx` |
+| 2 | 画布端口写死白边 | 端口边框跟随卡片底色 | 不用半透明白色叠加——暗色下仍偏亮，且会压过卡片自身描边 | 未做画布截图像素级对比（结论取自 DOM 计算样式） | `components/workflow/WorkflowCanvas.tsx` |
+| 3 | 侧边栏描边阴影从不生效 | `hsl(var(--sidebar-border))` → `var(--sidebar-border)`（令牌是 oklch，包 hsl 会被整条丢弃） | 不把令牌体系整体从 oklch 改成 hsl——会牵动全站上百处色阶，爆炸半径远大于本条 | 未加 lint 守卫防止 `hsl(var(--…))` 再次出现（当前全站仅 1 处文本命中，在注释里，见 §四） | `components/ui/sidebar.tsx` |
+| 3b | 同机制在 reasoning 渐变上 | 改用 `color-mix(in oklab, …)` | 不用双层 `background-image` 叠加——层序难维护，暗色下容易出脏边 | 未在 Safari / Firefox 交叉验证 `color-mix` 的实际渲染（实测仅 Chromium） | `components/assistant-ui/reasoning.tsx` |
+| 4 | 按钮被 24px 图标撑高 | 全站 25 个 lucide 图标补显式尺寸（`.btn` 用 size-4，`btn-sm` 用 size-3.5）；过滤行加 `items-center` 防止按钮被字段拉高 | 不把所有按钮压到 24px——主按钮 32px 是既有规格，压平会破坏信息层级 | 未做按钮高度的自动断言（结论来自一次性 DOM 测量） | 全站 + `pages/AuditPage.tsx`、`pages/KnowledgePage.tsx` |
+| 5 | 字号阶梯断裂 | 62 处 `text-[10px]/[11px]` 全部归到 `text-xs`（12px），全站无小于 12px 的可见文字 | 不保留 10/11px 作为「次要信息」阶梯——上一轮的断层正是这类「局部例外」累积出来的 | 未加 CI 扫描阻止 `text-[Npx]` 重新出现（当前全站 0 处，见 §四） | 全站 |
+| 6 | 语义色没有令牌 | 硬编码色阶 130 处清零，改语义令牌 | 不做色阶到令牌的机械全量替换——那会把纯装饰色也塞进语义色族，破坏「四角色不可互替」 | 未加 lint 守卫（当前全站仅 2 处 `border-emerald-400` 文本命中，均在「不要这样写」的注释里） | 全站 + `styles.css` |
+| 7 | 两套按钮体系焦点视觉不同 | `.btn` 补 `focus-visible:ring-[3px] focus-visible:ring-ring/50`；表单控件的第二套焦点写法（`ring-2 ring-primary/20`）统一成平台标准 | 不靠浏览器默认 outline 兜底——`.btn` 显式 `outline-none` 已经把它去掉了，默认值根本不参与 | 未做全站 Tab 序遍历的焦点环截图断言 | `styles.css`、6 个 `FIELD_CLASS` |
+| 8 | 空态 / 加载态三套写法 | `EmptyState` / `Loading` 加 `compact` 变体，5 处纯文字空态与 Suspense 兜底改用共享组件 | 不把所有加载态统一成同一种 spinner——骨架屏与进度条的语义不同 | 未加「禁止裸文本空态」的 lint 守卫 | `components/ui.tsx`、`pages/WorkflowRunPage.tsx`、`components/AppSidebar.tsx`、`components/workflow/NodeConfigForm.tsx`、`App.tsx` |
+| 9 | 术语混用 | 兜底标题「新任务」→「新对话」；对话页副标题与输入框提示改为「需求 / 问题或需求」 | 不改后端字段名与 API 契约——本条是展示层问题，改契约会把改动扩散到网关、审计与迁移 | 未核对后端返回文案中的同义表述（本次只扫了前端源码） | `App.tsx`、`components/AppSidebar.tsx`、`pages/ChatPage.tsx`、`components/assistant-ui/thread.tsx` |
+| 10 | 残留英文与图标线宽不一 | 「Add Attachment」「Update」「Remove file」「Attachment preview」「Toggle Sidebar」等中文化；附件加号图标 20px/1.5px → 16px/2px | 不翻译产品专名与协议标识（RAGFlow、OIDC 等），避免制造「中英混排」的新割裂 | 未做英文界面 / 多语言场景的验证（产品当前只有中文界面） | `components/assistant-ui/attachment.tsx`、`thread.tsx`、`components/ui/sidebar.tsx` |
+| 11 | 标题层级跳级 | 页面 h1 → 区块 h2 → 子区块 h3；无 PageHead 的两个工作流页补 `sr-only` h1；消息体内 markdown 标题整体下移两级（h1→h3 …） | 不给每个页面都补可见 h1——那会与页面已有标题重复；缺 h1 的两页改用 `sr-only` | 未做整站 heading outline 的自动导出与基线比对（结论来自人工遍历） | `components/ui.tsx`、`pages/KnowledgePage.tsx`、`pages/WorkflowEditorPage.tsx`、`components/workflow/NodeConfigForm.tsx`、`components/ApprovalCard.tsx`、`components/assistant-ui/markdown-text.tsx` |
+| 12 | 对话页标题大小倒挂 | 空态标题 30px → 18px，低于页面 h1（20px） | 不把空态标题放大到与 h1 齐平——那才是真正的倒挂 | 未在 390px 窄屏下单独实测该标题（窄屏实测只覆盖了字号下限与横向溢出） | `components/assistant-ui/thread.tsx` |
+| 13 | 画布节点配色自成一套 | 八个节点类型改用 `--node-*` 令牌 | 不直接复用 `success`/`warning`/`destructive` 语义色族——节点类型是分类维度，与状态维度正交；混用会让「红=失败」的约定失效 | 未做 8 种节点色在暗色主题下的对比度实测（实测只覆盖了状态徽标） | `workflow/nodeCatalog.ts`、`components/workflow/WorkflowCanvas.tsx` |
+| 14 | RAGFlow SSO 是第三套界面语言 | 两个静态页改为令牌驱动（`prefers-color-scheme` 双主题、`color-scheme: light dark`），按钮/卡片圆角与字号对齐控制台 | 不把 RAGFlow 页面收进 React 应用——会改部署拓扑与 nginx 路由，远超「界面一致性」的范围 | 未做 SSO 页深浅主题切换的自动化断言（该页由 nginx 直接投递，不在 Vite 作用域内） | `deploy/compose/ragflow/nginx/login-sso.html`、`logout-done.html` |
+| 15 | 同一控件两套实现 | `.page`→`PageShell`、`.seg`→`Segmented`、`.detail-grid`→`DetailGrid`、`.json-block`→`JsonBlock`、`.chip`→`Badge`；失去使用者的 8 个语义类从 `styles.css` 删除 | 不把旧类名保留为 `@deprecated` 别名继续对外——那会让两套实现长期并存，正是本条要消灭的状态 | 未加「禁止新增语义类」的 lint 守卫（→ B1） | 7 个页面 + `styles.css` |
+| 16 | 死代码藏第三套会话列表样式 | 删除 `components/assistant-ui/thread-list.tsx`、`threadlist-sidebar.tsx`（只被彼此引用） | 不做全仓库未使用文件的批量清理——超出本轮范围，且无法逐个确认外部引用方 | 未跑全仓死代码扫描器（结论基于 import 图人工追溯） | 同左 |
+| 17 | 圆角与阴影档位不统一 | 卡片容器统一 `rounded-lg + shadow-sm`，浮层统一 `rounded-lg + shadow-lg`，表单控件 `shadow-xs`；仅内嵌侧边栏容器保留 `rounded-xl`（布局容器，不是卡片） | 不把圆角统一成单一数值——布局容器与卡片的圆角语义不同，一刀切会让容器看起来像卡片 | 未做阴影档位的自动断言 | 全站 |
+| 18 | 全局动效无降级 | 新增全局 `@media (prefers-reduced-motion: reduce)`，覆盖全站 33 处动画（此前只有 3 处 shimmer 单独挂了 `motion-reduce:animate-none`） | 不用 `animation: none`——Radix Presence 靠 `animationend` 判断退场结束并卸载节点，`none` 会让事件永不触发，Dialog / Sheet / Popover 关闭后留下不可交互的空壳 | 未做浏览器端 `animationend` 的自动化断言（未验证降级后弹层是否仍能正常卸载） | `styles.css` |
+| 19 | 触控目标不达标（WCAG 2.2 SC 2.5.8） | 7 类元素全部提到 ≥24×24：Toast 关闭按钮、`.trace-detail` summary、UsersPage 搜索框、ProviderManager 行按钮、WorkflowsPage 标题按钮、两个 sidebar action | 不用「去掉 `md:after:hidden` 扩命中区」——那会在可见按钮外留一圈看不见的删除热区，点会话行右缘会误删 | 未做触屏真机实测；也未做「撤回修复后同一探针转红」的对照验证 | `Toast.tsx`、`UsersPage.tsx`、`ProviderManager.tsx`、`WorkflowsPage.tsx`、`AppSidebar.tsx` |
+| 20 | 弹层实现分裂（身份弹层用原生 `<details>`） | 换成 Radix Popover，与同文件的「最近对话」同一套实现 | 不手写原生 `<details>` 的关闭逻辑——跨导航、点外部、Escape 三类边界条件难以穷举（实测点外部与跨导航都不关闭） | 未覆盖屏幕阅读器下的焦点陷阱与焦点归还行为 | `components/AppSidebar.tsx` |
+| 21 | 契约在前端存在多份副本 | 新增 `@eap/workflow-core/*` 与 `@eap/platform-core/types` alias（tsconfig paths + vite resolve.alias + vitest resolve.alias）指到后端源码；节点类型、分支类型、角色、密级单一来源 | 不抽一个共享 npm 包——包入口 `index.ts` re-export 了带 `node:crypto` 的 `concurrency.ts`，浏览器打不进去 | 未加「webui 不得引包根」的 lint 守卫（→ G3 / B1） | `apps/webui/tsconfig.json`、`vite.config.ts`、`vitest.config.ts`、`packages/*/src` |
+| 22 | 三处元素无焦点指示 | Toast 关闭、退出登录、用户搜索框补焦点环（三者原本 `outline-none` 且无替代反馈） | 不靠浏览器默认 outline 兜底——这三处都显式去掉了 outline，必须给替代反馈 | 未做全站 `outline-none` 元素的逐个 Tab 实测；静态扫描结果见 §四 | `Toast.tsx`、`AppSidebar.tsx`、`UsersPage.tsx` |
 
 ## 三、验证
 
-- `npx tsc -b`（webui）零错误；`npx vite build` 成功。
-- `npx vitest run`：51 个测试文件通过（1 skipped），674 项通过（55 skipped）。
-- 仓库自带的 9 个控制台浏览器验收脚本全部通过（登录 / 管理页 / 审批 / 知识库 / 工作流 /
-  模型选择器 / 用户权限 / 输入框快捷键 / 流式对话）。
-- 另有一份针对性实测（1600×1000 与 390×844，浅色与暗色）：无小于 12px 的可见文字；
-  按钮高度只出现 32 / 24 两档；按钮内图标均有显式尺寸；键盘聚焦时 `.btn` 渲染
-  `0 0 0 3px` 的 `ring-ring/50` 焦点环；暗色下状态徽标底色不再出现近白块且文字对比度
-  ≥ 8.4:1；画布端口描边不再是纯白；标题层级无跳级；窄屏无横向溢出。
+### 自动化
+
+- `npx tsc -b`（webui 及各后端包）零错误；`npx vite build` 成功。
+- `npx vitest run`：**默认环境**（不设 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL`）52 个测试文件、
+  729 项中 674 通过 + 55 skipped；**补齐两个环境变量后**（真实 PostgreSQL + 真实 Redis 契约套件）
+  52 个文件、**729 项全部通过、0 skipped**。
+  55 个 skipped = 44 项 PostgreSQL 存储契约 + 11 项 Redis 并发端口；
+  另有 3 个 PostgreSQL 用例在默认环境下用 `if (!postgresUrl) return;` **提前返回**，被计为 passed 但断言数为 0。
+  默认跑 `npm test` 等于少跑这 55 项、并有 3 项空绿——见 `docs/guards.md` 的已知盲区与
+  `docs/known-red-items.md` 的 R-03 / R-05。
+- 9 个控制台浏览器验收脚本：7 个全通过，2 个有失败项（见下）。
+
+### 浏览器验收脚本的逐项结果
+
+> 这一节是**逐脚本**记录，不是「全部通过」。9 个脚本里有 2 个带失败项，
+> 原因与复验情况另见 `docs/known-red-items.md`。
+
+| 脚本 | 结果 | 备注 |
+| --- | --- | --- |
+| `verify-console-login.mjs` | 21/21 通过 | 身份触发器改为按 `aria-label` 定位，不再耦合标签名 |
+| `verify-console-workflows.mjs` | 148/148 通过 | 三处断言改为按 heading 角色匹配 |
+| `verify-console-knowledge.mjs` | 26/26 通过 | 同上 |
+| `verify-console-management-pages.mjs` | 全通过 | |
+| `verify-console-model-selector.mjs` | 全通过 | 「新建任务」→「新建对话」的陈旧断言一并更正 |
+| `verify-console-user-admin.mjs` | 全通过 | |
+| `verify-console-composer-shortcuts.mjs` | 全通过 | |
+| `verify-console-approvals.mjs` | **3/6 通过** | 失败 3 项，根因是本机无可用模型凭证 → 见 `docs/known-red-items.md` R-01 |
+| `verify-console-stream.mjs` | **3/4 通过** | 失败 1 项，同一根因 → `docs/known-red-items.md` R-01 |
+
+### 针对性实测
+
+1600×1000 与 390×844，浅色与暗色：无小于 12px 的可见文字；按钮高度只出现 32 / 24 两档；
+按钮内图标均有显式尺寸；键盘聚焦时 `.btn` 渲染 `0 0 0 3px` 的 `ring-ring/50` 焦点环；
+暗色下状态徽标底色不再出现近白块且文字对比度 ≥ 8.4:1；画布端口描边不再是纯白；
+标题层级无跳级；窄屏无横向溢出。
 
 ### 验收脚本同步调整
 
@@ -69,3 +112,20 @@
 
 另 `scripts/verify-console-model-selector.mjs` 仍在找「新建任务」按钮 —— 该文案在本轮之前
 就已改成「新建对话」，脚本属陈旧断言，一并更正。
+
+## 四、静态复查数据（2026-12-08）
+
+这一节是「改动落地后机器复查」的结果，与 §二 的「刻意不做 / 未执行」配套阅读：
+那些列里承诺过的守卫，如果这里出现非零命中，说明承诺没兑现。
+
+| 检查项 | 命令 | 2026-12-08 结果 |
+| --- | --- | --- |
+| `hsl(var(--…))` 包裹 oklch 令牌 | `grep -roE 'hsl\(var\(--' apps/webui/src` | 1 处文本命中，位于 `components/assistant-ui/reasoning.tsx:104` 的注释里，**无实际使用** |
+| 任意字号 `text-[Npx]` | `grep -roE 'text-\[[0-9]{1,2}px\]' apps/webui/src` | **0 处** |
+| 硬编码色阶 `*-{slate…rose}-[0-9]{2,3}` | 同式 grep（13 个前缀） | 2 处文本命中：`styles.css:92`、`workflow/nodeCatalog.ts:34`，**均在「不要这样写」的注释里** |
+| `outline-none` 元素 | `grep -ro 'outline-none' apps/webui/src` | 28 处文本命中，分布在 22 个文件；`focus-visible` 52 处、`focus-within` 8 处 |
+| 契约副本 | `grep -rn '@eap/workflow-core' apps/webui/src` | 已全部改为 alias 指后端源码；**「webui 不得引包根」的 lint 守卫仍未加**（→ B1） |
+
+> `outline-none` 一行只统计数量，不下「全部有替代焦点指示」的结论。
+> 第 22 条只补了 3 处，**全站 28 处 `outline-none` 的逐个 Tab 实测仍未做**——
+> 这是本轮已知且未闭合的缺口。

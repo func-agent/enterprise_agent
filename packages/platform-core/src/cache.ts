@@ -7,6 +7,18 @@ import { createLogger } from './logger.js';
 
 const log = createLogger('platform:cache');
 
+/**
+ * Redis 建连超时（毫秒）—— 单次连接尝试的上限。
+ * node-redis 默认也是 5000，这里显式写出，避免默认值变化后静默失去边界。
+ */
+const REDIS_CONNECT_TIMEOUT_MS = 5_000;
+
+/**
+ * Redis 建连最大重试次数 —— 超过即让 `init()` 抛错，把决定权交回调用方。
+ * 与 `packages/agent-core/src/workflow/redis-concurrency.ts` 的默认值一致。
+ */
+const REDIS_MAX_CONNECT_RETRIES = 3;
+
 export interface Cache {
   readonly kind: string;
   init(): Promise<void>;
@@ -68,9 +80,37 @@ export class RedisCache implements Cache {
 
   async init(): Promise<void> {
     const { createClient } = await import('redis');
-    const client = createClient({ url: this.url });
+    const client = createClient({
+      url: this.url,
+      socket: {
+        connectTimeout: REDIS_CONNECT_TIMEOUT_MS,
+        // 连接不通时**有界重试**，而不是无限退避重连。
+        //
+        // 为什么不设上限会出事：node-redis 默认的 reconnectStrategy 对
+        // ECONNREFUSED 这类错误返回退避延时（上限 2s）并**永远重试**，
+        // 于是 `client.connect()` 永远不 settle → `init()` 永远不返回。
+        // 调用方（网关启动）里那段「初始化失败就降级为进程内缓存」的 catch
+        // 因此永远走不到，进程表现为「活着、端口没监听、日志停在上一条」。
+        // socket.connectTimeout 只约束单次尝试，**不能替代这里的重试上限**。
+        reconnectStrategy: (retries: number) => (
+          retries >= REDIS_MAX_CONNECT_RETRIES
+            ? new Error(`Redis 连接失败，已重试 ${retries} 次`)
+            : Math.min(200 * (retries + 1), 2_000)
+        ),
+      },
+    });
     client.on('error', (err: unknown) => log.warn('Redis 连接错误', { error: String(err) }));
-    await client.connect();
+    try {
+      await client.connect();
+    } catch (err) {
+      // 半开的 client 要显式销毁：否则残留 socket 与后台重连定时器会继续跑。
+      try {
+        client.destroy();
+      } catch {
+        /* 销毁失败不影响降级路径 */
+      }
+      throw err;
+    }
     this.client = client;
     log.info('Redis 缓存已连接', { url: this.url.replace(/\/\/[^@]*@/, '//***@') });
   }

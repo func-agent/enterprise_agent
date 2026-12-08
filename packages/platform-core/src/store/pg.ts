@@ -72,6 +72,19 @@ import {
   type WorkflowVisibility,
 } from './workflow.js';
 
+/**
+ * PostgreSQL 建连超时（毫秒）—— 约束 TCP 建连，不约束查询。
+ * 覆盖「端口有人监听但握手不回」「路由黑洞丢包」这类会无限挂住的形态。
+ */
+const PG_CONNECT_TIMEOUT_MS = 5_000;
+
+/**
+ * 启动期事务内的语句超时（毫秒）。
+ * 只作用于 `init()` 的 DDL 事务（含 advisory lock 等待），不设到 Pool 全局，
+ * 因此运行时的业务查询不受这个时间预算影响。
+ */
+const PG_STATEMENT_TIMEOUT_MS = 120_000;
+
 const PG_SCHEMA = `
 CREATE TABLE IF NOT EXISTS tenants (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, models JSONB NOT NULL DEFAULT '[]',
@@ -149,7 +162,16 @@ export class PgMetadataStore implements MetadataStore {
   private pool: Pool;
 
   constructor(connectionString: string) {
-    this.pool = new Pool({ connectionString, max: 10 });
+    // 建连超时：防止「TCP 建连既不建立也不拒绝」（防火墙丢包、路由黑洞）时
+    // connect() 永不 settle —— 那种形态下进程表现为「活着、端口没监听、
+    // 日志停在上一条、退出码也没有」。node-postgres 默认无超时，必须显式设。
+    // 注意：这只约束**建连**；「连上了但服务端不回包」由 init() 内的
+    // statement_timeout 覆盖（见下）。
+    this.pool = new Pool({
+      connectionString,
+      max: 10,
+      connectionTimeoutMillis: PG_CONNECT_TIMEOUT_MS,
+    });
   }
 
   async init(): Promise<void> {
@@ -157,6 +179,18 @@ export class PgMetadataStore implements MetadataStore {
     let destroyClient = false;
     try {
       await client.query('BEGIN');
+      // 事务内语句超时。放在拿锁**之前**，是为了同时覆盖两种等待：
+      //   1) 多副本并发启动时等 advisory lock；
+      //   2) 拿到锁后执行 DDL / 补列时卡在某条语句上。
+      // 120s 远大于任何合理等待（DDL 通常 <1s），只在真正异常时才触发；
+      // 超时会让事务进入失败状态并抛出明确错误，而不是让启动永远挂住。
+      // 刻意**不**设在 Pool 全局：运行时业务查询不应被启动期的时间预算误伤。
+      //
+      // 用 `set_config(..., true)` 而不是 `SET LOCAL statement_timeout = '...'`：
+      // 后者要把值拼进 SQL 文本，这里走绑定参数，不需要拼字符串。
+      await client.query(`SELECT set_config('statement_timeout', $1, true)`, [
+        `${PG_STATEMENT_TIMEOUT_MS}ms`,
+      ]);
       // 串行化本平台的多副本 DDL；唯一索引冲突等真实错误继续抛出，不能靠吞 23505 回避。
       await client.query('SELECT pg_advisory_xact_lock(1163155543)');
       for (const stmt of PG_SCHEMA.split(';')) {

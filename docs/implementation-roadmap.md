@@ -1,0 +1,967 @@
+# 实施路线图：把五份调研结论变成可执行改动
+
+> **输入**：五份竞品文档 `docs/agentscope-comparison.md`、`docs/customer-work-comparison.md`、
+> `docs/synapse-comparison.md`、`docs/smartdock-comparison.md`、`docs/nanzi-comparison.md`；
+> 外部身份补充输入为 `docs/external-idp-integration.md`。
+>
+> **状态**：**计划文档，尚未实施**。本文列出的每一项改动**都还没有落地**，
+> 仓库代码与基线提交 `25a9dad` 一致。
+>
+> **分支**：`feat/workflow-v1`　**编制日期**：2026-12-08
+
+---
+
+## 0. 这份文档怎么用
+
+- **分三批**。Batch 0 是低爆炸半径、可快速回退的改动，**不等于零设计决策**；
+  Batch 1 包含可逆工程改动和必须先完成的设计输出；Batch 2 涉及架构或跨系统契约，评审后才实施。
+- **每条包含**：目标 / 依据 / 改动范围 / 验收 / 风险 / 依赖。文件行号是 2026-12-08 的定位辅助，
+  实施前必须重读代码，不能按旧行号机械打补丁。
+- **状态列用 `☐`**。实施时逐条勾，不要一次性铺开；工期数字均是原始粗估，不是承诺，
+  本复审撤回「两行修复」「半天完成」等忽略联调、迁移演练与回滚的表述。
+- **每批结束必须过验收门槛**（见第 7 节），不达标不进下一批。
+
+> **一条元规则**：本轮调研里我自己犯过一次「grep 写错就下结论」的错
+> （详见 `docs/smartdock-comparison.md` P0-6：误判本仓库「无架构守卫」，
+> 实际 `tests/workflow-package.test.ts` 早就在做产物级守卫）。
+> 所以本路线图里**每条验收都写明「怎么确认」**，不接受「看起来没问题」。
+
+---
+
+## 0.1 五个对比对象的统一口径
+
+| 对比对象 | 主要借鉴 | 不直接照搬 | 本次证据边界 |
+|---|---|---|---|
+| AgentScope 官方 Python / TS / Studio / Runtime | 消息内容块、上下文压缩、事件与权限契约 | 替换现有治理层、重复引入流式协议、开放本地 shell / MCP 直连 | 2026-11-19 快照；本仓库流式等现状已于 2026-12-08 复核，未重新查询上游最新版 |
+| customer_work | access epoch、审批 / 执行分离、Outbox、配置与知识生命周期 | Java / Nacos 全套栈、客服垂直流程、缓存绕过入站安全检查 | 2026-12-07 源码包 + 定向源码阅读；未做完整业务 / 部署 / 测试审计 |
+| Synapse | 独立验收与复验、方向性依赖守卫、迁移纪律、资源归属契约 | 直接引入 Workspace / 自定义角色、把页面和 durable control 当成运行能力 | 源码包 + 守卫 / 契约 / 部署文档定向核查；业务运行表现未实测 |
+| SmartDock | 判据自检、双向棘轮、产物级断言、密钥迁移三态 | RuoYi / Sa-Token 基座、来源不明的依赖、以测试数量证明质量 | 源码包 + 关键测试与密钥迁移实现；未运行其完整服务与测试 |
+| NanZi | 可信证据、门控矩阵、交付记录、启动故障模式 | 四值权限枚举、完整反幻觉门禁、两套互不相认的迁移链、密码代理 SSO | 2026-12-08 补拉 codeload 全量包（5,474 文件 / 79.6 MB）后重新核对；commit `0297fb1d`；**运行表现仍未实测** |
+
+**许可边界**：本仓库根 `LICENSE` 是 Apache-2.0，不是私有许可。SmartDock 为 Apache-2.0 + NOTICE，
+NanZi 在原始快照中标注 MIT，复用代码前仍需重新核对随附许可；
+Synapse **无顶层 LICENSE**（仅有 Web 部分的 `apps/web/LICENSE`，上游 MIT），
+默认只借设计。AgentScope 各仓库按各自 LICENSE 与 NOTICE 处理。
+
+**【2026-12-08 复审更正】** customer_work 的许可**已在源码包中确认**：
+根 `LICENSE` 为 **Apache License 2.0**（10,578 字节 / 190 行）。
+GitHub API 报 `NOASSERTION` 是**自动识别失败**，不是「无许可」——
+这一点必须以仓库内文件为准，不能只信 API 的 `license` 字段。
+因此 customer_work **可以借鉴实现**（须保留许可声明与 NOTICE 义务），
+此前「未确认许可、默认只借设计」的表述作废。
+
+**跨栈思路可借不等于代码可复制，源码可读也不等于许可已确认**——
+但反过来说，**API 说 `NOASSERTION` 也不等于无许可**，必须去仓库里翻 `LICENSE`。
+
+**统一采用原则**：优先补现有平台的安全与可靠性，再补工程门禁，最后扩展 EvalOps、Workspace、
+多智能体等产品面。星标、文件数、迁移数和报告数都不是实施优先级。
+
+---
+
+## 1. 现状盘点（本地源码核查；运行结果另标日期）
+
+| # | 缺口 | 实测证据 | 来源 | 批次 | 量 |
+|---|---|---|---|---|---|
+| G1 | 无根 `AGENTS.md` / `CLAUDE.md` | `/opt/agent` 根目录只有 `README.md` | SmartDock §0 / customer_work §3.1 | **B3** | 评审后估算 |
+| G2 | 架构守卫只覆盖 1 条边 | `tests/workflow-package.test.ts` 仅管 `workflow-core → platform-core`；6 个包之间零约束 | SmartDock P0-6 | **B1** | 评审后估算 |
+| G3 | webui 可以引 platform-core 包根 | `packages/platform-core/src/index.ts` 14 行 `export *` 含 `crypto.ts:18`、`ids.ts:1` 的 `node:crypto` | Synapse P0-2 / SmartDock P0-6 | **B1** | 评审后估算 |
+| G4 | 无版本化迁移 | 无 `migrations/` 目录；仅 `deploy/compose/postgres/init/01-init-databases.sql`；`pg.ts:167-182` 只有 `addColumnIfMissing` | customer_work §3.4 / NanZi P1-3 | **B6 设计 → C7 实施** | 评审后估算 |
+| G5 | 无主密钥轮换路径 | `grep -rn "rotat\|reencrypt\|migrat" packages/` → 零命中；`crypto.ts:46-48` 的 `deriveKey` 不 trim | SmartDock P1-3 | **C3** | 评审后估算 |
+| G6 | UI 规则无门禁 | 最小字号 / 语义色 / 三级阴影 / 24px 触控目标仅存在于会话约定；上一轮 7 个探针在 `/tmp`，不受版本控制且可能因清理丢失 | SmartDock P1-1 | **B2** | 评审后估算 |
+| G7 | 历史红项缺复验状态 | approvals 3/6、stream 3/4 是早期观测；本次未重跑，不能继续断言当前根因 | SmartDock P2-1 | **A5** | 评审后估算 |
+| G8 | 交付记录缺「刻意不做 / 未执行」 | `docs/ui-consistency-fixes.md` 为「问题 / 处理 / 位置」三列表 | NanZi P0-3 | **A4** | 评审后估算 |
+| G9 | CI 不触发当前分支 | `.github/workflows/ci.yml:4-6` push 仅 `main`；`feat/workflow-v1` 单独 push 不跑 | SmartDock P0-3 | **A3** | 评审后估算 |
+| G10 | 启动依赖缺完整时间预算 | PG Pool 未配置建连 / 查询超时；`RedisCache` 未配置连接超时与有界重连；不同初始化步骤的降级语义不同 | NanZi P0-4 | **A1/A2/B4** | 需测试后估算 |
+| G11 | 工具副作用与审批契约需规范化 | `ToolSpec` 已有 `requiresConfirmation` + `readOnly`；不能用一个四值枚举同时替代副作用、审批与 deny | NanZi P1-1 | **B5（先设计）** | 1d 设计起 |
+| G12 | 工具结果未形成可信证据链 | 网关已有 structured / isError / traceId；主 Agent 只回灌文本，缺来源、版本和声明绑定 | NanZi P0-1 | **C1** | 先做一条链 |
+| G13 | 无门控契约文档 | `docs/` 有 `security.md`/`api.md`/`architecture.md`，但 `policy/engine.ts` 与 `hitl.ts` 从未在文档里并列 | NanZi P0-2 | **C2** | 评审后估算 |
+| G14 | 撤权后旧 token 仍可用 | `docs/security.md:114` 自述；`realm-eap.json:21` `accessTokenLifespan: 1800` | customer_work P0-1 | **C5** | 先定一致性 SLA |
+| G15 | 外部 MCP 缺可验证传输身份与出网语义 | 内部调用已有参数 `__ctx`；连接头只有 `x-mcp-server`，工具策略 egress 固定 `local` | NanZi P1-2 | **C4** | 按需立项 |
+| G16 | 外部 IdP 未接入 | 接入前有属性缺失、账号关联、HTTPS 与映射验证前置条件；不是五项纯配置一起改 | 独立文档 | **C6** | 分阶段 |
+| G17 | 无提示词版本化 | `workflow-core/src/types.ts:117` 的 `systemPrompt` 内联，无草稿库 / 归档 / 真相源映射 | NanZi P1-4 | 暂缓 | — |
+| G18 | 无原型先行环节 | 上轮改 22 个前端文件未走原型；用户是看到结果后才提 5 项残留 | NanZi P1-5 | 按需 | — |
+| G19 | queued 运行无持久接管者，审批执行状态未分离 | `WorkflowService` 用内存 `active` 驱动；启动恢复不接管 queued；运行幂等不等于下游写入幂等 | customer_work P0-2/P0-3 | **C8** | 架构项 |
+| G20 | 生产配置缺统一准入报告 | `AUTH_DEV_MODE` 默认 true；已有局部 fail-closed，但缺统一阻断 / 警告清单与 readiness 口径 | customer_work P1-6 | **B7** | 评审后估算 |
+
+**总计**：不再写「3 小时 + 5 天 + 12 天」的确定承诺。Batch 0 先做低爆炸半径项；
+Batch 1 交付可逆改动与设计；Batch 2 按依赖评审。任何数据库、身份、密钥和外部 MCP 改动
+都必须额外计入测试环境、备份恢复和回滚演练。
+
+---
+
+## 2. Batch 0：低爆炸半径改动（仍需聚焦验证）
+
+### ☑ A1 — 数据库连接超时
+
+**目标**：消除「进程活着、端口没监听、日志停在上一条、没有任何报错」这个启动静默挂死形态
+（NanZi `app/core/startup_guard.py` 把它写成了最值钱的一段注释）。
+
+**依据**：NanZi P0-4；`docs/nanzi-comparison.md` §P0-4。
+
+**改动范围**：`packages/platform-core/src/store/pg.ts` 及其配置、启动测试。
+
+不能用一个 `statement_timeout` 宣称解决所有挂死：
+- `connectionTimeoutMillis` 只管建连与启动握手；服务端 `statement_timeout` 只管语句执行；
+  客户端 `query_timeout` 管等待结果，但不一定取消服务端正在执行的语句。
+- 先盘点正常查询、审计导出和迁移耗时，再把三类预算做成可配置值。连接失败要释放 Pool / 资源。
+- 对必须成功的 schema 初始化，可增加整体启动看门狗：超时记录当前阶段并非零退出。
+  **不能超时后让 DDL 在后台继续、HTTP 端口同时开放**。
+
+**验收**：
+- 分别模拟拒绝连接、TCP 接受但不回包、查询执行过慢；每种都在配置的总预算内给出明确阶段错误；
+- 必须成功的初始化不开放 HTTP 端口，进程非零退出；正常 PG 契约测试与启动路径通过；
+- 聚焦测试至少跑 `tests/workflow-store.test.ts`、`tests/workflow-api.test.ts`，交付前再跑标准 build + test。
+
+**风险**：中。全局语句超时可能截断合法长查询或迁移；客户端超时也不等于服务端事务已取消，
+需要验证重试是否会造成并发迁移或重复副作用。
+
+**实施记录（2026-12-08）**：☑ 已实施，红-绿验证通过。
+
+- `packages/platform-core/src/store/pg.ts`：新增 `PG_CONNECT_TIMEOUT_MS = 5_000`（Pool 的
+  `connectionTimeoutMillis`，node-postgres 默认无超时）与 `PG_STATEMENT_TIMEOUT_MS = 120_000`。
+- `init()` 在 `BEGIN` 之后、**拿 advisory lock 之前**执行
+  `SELECT set_config('statement_timeout', $1, true)`（走绑定参数，不拼 SQL 文本）。
+  **刻意不设 Pool 全局**：全局设会让多副本并发启动时等 `pg_advisory_xact_lock` 的副本被误伤而启动失败。
+- 探针 `/tmp/probe-pg-init.mjs`（对照组裸 Pool / 实验组真实 `PgMetadataStore`，同打黑洞地址
+  `192.0.2.1:5432`）：
+  - 对照组：`RESULT=HANG 耗时>8008ms` —— 修复前的挂死形态
+  - 实验组：`RESULT=FAILED 耗时=5008ms error=Connection terminated due to connection timeout`
+- 全量回归：补齐 PG 环境变量后 `npx vitest run` → **52 文件 / 729 用例全过、0 skipped**。
+- 遗留（属 B4，不在本条范围）：**运行时**业务查询仍无 `statement_timeout`；本条只约束建连与
+  `init()` 的 DDL 事务。
+
+---
+
+### ☑ A2 — Redis 客户端超时对齐
+
+**目标**：消除同一仓库内两处 Redis 客户端行为不一致。
+
+**依据**：`packages/agent-core/src/workflow/redis-concurrency.ts:227` 已有 `connectTimeout: 5_000`；
+`packages/platform-core/src/cache.ts:71` 没有。
+
+**改动范围**：`packages/platform-core/src/cache.ts`、网关缓存初始化与 Agent 工作流 Redis 配置。
+
+- `connectTimeout` 与 `reconnectStrategy` 一起配置，限制次数和总时间预算；只有单次连接超时时，
+  默认无限重连仍会让启动永久等待。
+- 网关 `createContext()` 已有「Redis 初始化失败 → MemoryCache」降级，应保留并验证失败客户端被关闭。
+- Agent 的 `RedisWorkflowConcurrencyPort` 是分布式并发语义，不可静默改成单进程内存；
+  配置为 Redis 但连接失败时应按现有策略非零退出。
+
+**验收**：模拟不可达与间歇断连。网关在有限预算内明确降级并暴露缓存状态；
+Agent 不错误开放分布式工作流能力；测试覆盖重连次数、定时器与连接句柄清理。
+
+**风险**：中。有界重连会改变故障时的启动时序，必须区分可降级缓存与不可降级并发端口。
+
+**实施记录（2026-12-08）**：☑ 已实施，红-绿验证通过。
+
+- `packages/platform-core/src/cache.ts`：新增 `REDIS_CONNECT_TIMEOUT_MS = 5_000` 与
+  `REDIS_MAX_CONNECT_RETRIES = 3`（与 `packages/agent-core/src/workflow/redis-concurrency.ts:227`
+  的既有默认值一致）。
+- `RedisCache.init()`：`createClient({ url, socket: { connectTimeout, reconnectStrategy } })`，
+  `reconnectStrategy` 达 3 次后返回 `new Error('Redis 连接失败，已重试 N 次')`；
+  `await client.connect()` 包 try/catch，失败时显式 `client.destroy()` 再抛。
+- **本条比原计划多改了一处**：只加 `connectTimeout` **不够**。`connectTimeout` 只约束**单次**尝试，
+  node-redis v6 默认的 `reconnectStrategy` 对 ECONNREFUSED 会无限退避重试（上限 2s），
+  `connect()` 永不 settle。必须**同时**设有界 `reconnectStrategy`。
+- 根因闭环：`packages/gateway/src/context.ts:80-87` 早已写了「Redis 初始化失败 → 降级为进程内缓存」的
+  catch，但因 `init()` 永不 reject 而成死代码——本次让该分支**可达**。
+- 探针 `/tmp/probe-redis-hang.mjs`：
+  - 修复前：`RESULT=HANG 耗时=8007ms`
+  - 修复后：`RESULT=FAILED 耗时=1639ms error=Redis 连接失败，已重试 3 次`
+- 未做（刻意）：**不改** Redis 失败时的降级语义——网关仍降级为进程内缓存（既有逻辑），不改成阻断启动。
+
+---
+
+### ◐ A3 — CI 触发范围与并发
+
+**目标**：让功能分支的改动真正跑到 CI；同分支只保留最新提交的运行，不同分支互不影响。
+
+**依据**：SmartDock P0-3（`skipTests` 默认 true 是「门禁默认不开」的典型）。
+
+**改动**：`.github/workflows/ci.yml:3-7`
+
+```yaml
+on:
+  push:
+    branches: [main, 'feat/**']
+  pull_request:
+  workflow_dispatch:
+```
+
+并在 `jobs.verify` 下补（这是 job 级配置，不与现有 `env` 重复定义）：
+
+```yaml
+    concurrency:
+      group: ci-${{ github.ref }}
+      cancel-in-progress: true
+```
+
+**验收**：通过下一次真实功能分支推送或 `workflow_dispatch` 触发，Actions 出现 `verify` 且完成；
+再连续触发同 ref 两次，只取消同组旧运行，另一分支运行不受影响。**不为了验收制造空提交。**
+
+**风险**：低。不要无依据加入 `paths:` 过滤或固定 8 GB Node 堆：monorepo 路径容易漏掉跨包依赖，
+内存也应在出现真实 OOM 后结合 Runner 限额调整。
+
+**实施记录（2026-12-08）**：◐ 已实施（改动已落工作区），**验收未完成**——需推送后真实触发。
+
+- `.github/workflows/ci.yml`：`push.branches` 由 `[main]` 改为 `[main, 'feat/**']`；
+  新增 `workflow_dispatch:`；`jobs.verify` 下新增 `concurrency: { group: ci-${{ github.ref }}, cancel-in-progress: true }`。
+- **按本条自己的风险条目撤掉了一处**：初版改动加了 `env: NODE_OPTIONS: --max-old-space-size=8192`，
+  但本条明写「不要无依据加入固定 8 GB Node 堆」，且**没有任何 OOM 证据**支撑该数字 → 已移除。
+- 本地可验证的部分：YAML 解析通过；用 `/tmp/check-wf-schema.py` 做结构校验
+  （重复键检测、未知 job 键、concurrency 形状、trigger 形状、step 形状），并跑了 3 组反向对照确认该校验会真的失败。
+- **过程中发现并修掉一个真问题**：初版把 `NODE_OPTIONS` 写成了第二个 job 级 `env:` 块。
+  PyYAML 的 `safe_load` 对重复键**静默取最后一个**——实测 `env` 只剩 `BOGUS_UNKNOWN`，
+  原有的 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL` 会**整块消失**。
+  已合并为单个 `env:` 块。
+- **验收缺口（未完成）**：本条要求「功能分支或手动触发的 CI 确实运行并通过」。
+  工作流尚未推送，Actions 端没有任何 run —— **这一条不达标**。已登记为
+  `docs/known-red-items.md` 的 R-02（状态：待复验），并给出 `gh run list` / `gh workflow run` 的复验命令。
+- 按本条要求「**不为了验收制造空提交**」，未制造空提交。
+
+---
+
+### ☑ A4 — 交付记录补两个字段
+
+**目标**：让「我为什么没做那件事」和「我这次没跑什么」变成可审计的一等公民。
+
+**依据**：NanZi P0-3（`tests/CHECKLIST.md` 实测「刻意不做」42 次、「未执行」158 次）。
+
+**改动**：`docs/ui-consistency-fixes.md` 的「逐条对照」表新增两列，
+并在表上方补一行说明；后续所有变更记录沿用同一格式：
+
+| # | 问题 | 处理 | **刻意不做** | **未执行** | 位置 |
+
+**本轮可直接补录的素材**（上一轮已经在对话里说过，只是没落纸）：
+
+| 项 | 刻意不做 | 未执行 |
+|---|---|---|
+| 触控目标 | 不用「去掉 `md:after:hidden` 扩命中区」——会在可见按钮外留看不见的删除热区 | 未做「撤回修复再变红」的对照验证 |
+| 动效降级 | 不用 `animation: none`——Radix Presence 靠 `animationend` 卸载节点，`none` 会让 Dialog/Sheet/Popover 关闭后留下空壳 | 未做浏览器端 `animationend` 的自动化断言 |
+| 契约下沉 | 不抽共享包——包入口 `index.ts` re-export 了带 `node:crypto` 的 `concurrency.ts`，浏览器打不进去 | 未加「webui 不得引包根」的守卫（→ G3 / B1） |
+
+**验收**：表里每一行的「未执行」非空；写文档时**禁止**用「测试全部通过」这种让人误以为是全量的说法。
+
+**风险**：无。
+
+**实施记录（2026-12-08）**：☑ 已完成。
+
+- `docs/ui-consistency-fixes.md` 的「逐条对照」表从 4 列扩到 6 列，新增 **「刻意不做」** 与 **「未执行」**；
+  表上方补了两列的读法说明，并明确「两列都不允许留空」。
+- 表的覆盖范围从第 1–17 条扩到 **第 1–22 条**：补齐了 `25a9dad` 那次提交对应的 5 类残留问题
+  （动效降级 / 触控目标 / 弹层统一 / 契约单一来源 / 焦点指示）。
+- **修正了一处错误表述**：原文 §三 写「9 个控制台浏览器验收脚本全部通过」。
+  实测只有 7 个通过，`verify-console-approvals.mjs`（3/6）与 `verify-console-stream.mjs`（3/4）带失败项。
+  已改为逐脚本列表，并写明「这一节是逐脚本记录，不是『全部通过』」。
+- 新增 §四「静态复查数据」：把「刻意不做 / 未执行」里承诺过的守卫做成机器复查
+  （`hsl(var(--…))` 1 处命中且在注释里、`text-[Npx]` 0 处、硬编码色阶 2 处命中且都在
+  「不要这样写」的注释里、`outline-none` 28 处 / 22 个文件），并明写「`outline-none` 一行只统计数量，
+  不下『全部有替代焦点指示』的结论」。
+
+---
+
+### ☑ A5 — 已知红项台账
+
+**目标**：让「已知红」变成有出处的记录，而不是每次重新排查。
+
+**依据**：SmartDock P2-1（他们实测 `Au03ThinkingTierTest` 自初始提交 `2f1e616` 起 3 条红，
+长期无人发现，因为探针组不在任何常规门禁里）。
+
+**改动**：新建轻量 `docs/known-red-items.md` 或并入验收台账，字段至少包括：
+状态（open / blocked / 待复验 / resolved）、首次与最近观测、提交和环境、精确命令、实际失败摘要、
+**根因证据与假设分栏**、复验方式、首次变绿记录。
+
+早期 approvals 3/6、stream 3/4 只能先登记为「历史观测，待复验」；本次没有重跑，
+不得把「当前没有可用模型 Provider」写成已确认现状。若运行会触发真实模型费用或外部写入，
+先确认环境再执行，不能为了填表直接跑生产。
+
+**验收**：每条 open 项都能用同一命令复现；环境阻断与产品失败分开；修复后记录首次变绿并归档，
+不让已解决项永久占据开放列表。
+
+**风险**：无。台账用于跟踪，不会替代测试本身。
+
+**实施记录（2026-12-08）**：☑ 已完成，且**本轮真的重跑了**——因此结果比原计划更确定。
+
+- 新建 `docs/known-red-items.md`，字段按本条要求齐备：状态 / 首次与最近观测 / 提交与环境 /
+  精确命令 / 实际失败摘要 / **根因证据与假设分栏** / 复验方式 / 首次变绿记录。
+- **R-01（模型 Provider 无凭证）**：原计划登记为「历史观测，待复验」；本轮按「顺序执行、避免并发干扰」
+  重跑了 `verify-console-approvals.mjs`（3/6）与 `verify-console-stream.mjs`（3/4），
+  **复现出与历史完全一致的数字**，并把根因从「环境没有可用 Provider」升级为**可定位的机制**：
+  - 证据：`data/logs/gateway.log` 里带时间戳的 Failover 链
+    （`minimax → minimax/MiniMax-M3 → deepseek/DeepSeek-chat → openai/gpt-4o → none`，
+    每一步都因「账号 default 未配置可用凭证」失败，最终 500）；
+  - 证据：`packages/gateway/src/llm/providers.ts:130-136` 的三级凭证来源全部落空，
+    `:991` 会补一个 `apiKey: ''` 的 `default` 账号，`:551-553` 因此抛错；
+  - 证据：数据库实测 `provider_credentials` 表**只有 1 行**（`minimax-public`），
+    `provider_definitions` 表只有 1 行（`minimax-coding`）；`smart-model` 的链不含 `minimax-public`（`router.ts:43-48`）。
+  - 状态定为 **`blocked`**（环境阻断，不是产品缺陷），并写明两种解除方式**都需用户先确认**
+    （配真实凭证会产生真实费用；或把演示环境指向 `minimax-public`，但要接受「不再跨厂商 failover」的语义变化）。
+- **R-02（CI 未在功能分支上真实跑过）**：状态 `待复验`，附 `gh` 复验命令与判定表。
+- **R-03（默认 `npm test` 静默跳过 55 项）**：状态 `open`。精确构成已实测：
+  44 项 PostgreSQL 存储契约 + 11 项 Redis 并发端口。
+- **R-04（ChatBI Text2SQL 400）**：**本轮新发现的独立红项**。`scripts/e2e-check.sh` 实测 31/41，
+  其中 10 项失败有 7 项属 R-01，另 **3 项是另一种失败模式**——dbgpt 侧
+  `/api/controller/models` 返回 `[]`（**一个模型都没注册**，带不带 `healthy_only` 都是空），
+  容器日志显示同一路径 2026-12-01 还是 200 OK、2026-12-08 已变成 400 Bad Request。
+  与 R-01 **不是同一个根因**，单独登记。
+- **R-05（3 个 PostgreSQL 用例「假绿」）**：**本轮新发现的、比 R-03 更隐蔽的问题**。
+  `tests/workflow-store.test.ts:2007/2029/2053` 用 `if (!postgresUrl) return;` 提前返回，
+  vitest 计为 **passed** 但断言数为 0——「674 passed」里有 3 项是空的。
+  实测对照：同一文件无 PG 时 `48 passed | 44 skipped (92)`，有 PG 时 `92 passed (92)`。
+
+---
+
+### ☑ A6 — 门禁清点表
+
+**目标**：把「我们到底有哪些门禁、各自覆盖什么、盲区在哪」写成文件，
+**不再用一次 grep 的结果下结论**。
+
+**依据**：SmartDock P0-6（本轮我自己犯的错）。
+
+**改动**：新建 `docs/guards.md`，逐条登记。
+
+**先定义「门禁」**：进入 CI、nightly 或发布准入，失败后能**阻止某类改动合入或发布**的检查。
+它既包括验证功能与契约的**行为质量门禁**，也包括依赖方向、manifest、产物等**结构守卫**。
+功能测试被 `npm test` 必跑时同样能阻止合入，只是不能据此证明结构退化已被覆盖。
+
+| 门禁文件 | 覆盖什么 | 扫描范围 | 已知盲区 | 判据自检 |
+|---|---|---|---|---|
+| `tests/workflow-package.test.ts` | `workflow-core → platform-core` 的类型导入 + 生产安装面 | manifest / 源码 / **构建产物** | 不管其余 5 个包之间；不管 webui 引包根；剥 `import type` 的正则无自检 | ❌ |
+| `scripts/verify-console-*.mjs`（9 个） | 浏览器端行为验收 | 运行时 | **不在 CI 里**；需 Keycloak + 全栈；不是结构守卫 | ❌ |
+| `.github/workflows/ci.yml` | build / vitest / npm audit / helm lint | 仓库 | **不含浏览器验收**；push 仅触发 `main`；不含真实 IdP / 商业模型 / 竞品服务；配置是否生效需实际触发验证 | ❌（需用真实 ref 触发验证） |
+
+`tests/policy.test.ts` 是**策略行为测试**：被 CI 的 `npm test` 执行时属于行为质量门禁，
+但不提供依赖方向等结构约束，不能拿它证明架构守卫已经覆盖。
+
+（其余测试文件逐个过一遍，分别登记行为覆盖与结构守卫，不把测试数量当成结构覆盖证明。）
+
+**验收**：表中每条都有「已知盲区」一栏，且**非空或明写「无已知未覆盖区」**；
+需要判据自检的检查若暂未实现，必须像上表一样写明 ❌ 与补法，不允许留「—」占位。
+
+**风险**：无。
+
+**实施记录（2026-12-08）**：☑ 已完成。
+
+- 新建 `docs/guards.md`。先按本条要求**定义「门禁」**，再逐条登记。
+- **52 个测试文件全部登记，无遗漏**（脚本核对：52/52 命中；表格行 66 行，「已知盲区」列**无一行留空**）。
+- 关键结论（与本条「不再用一次 grep 的结果下结论」对应）：
+  - **真正在扫仓库结构的只有 3 个**：`tests/workflow-package.test.ts`（manifest + 源码 + **构建产物**）、
+    `tests/start-all.test.ts`（读 `scripts/start-all.sh` 并在真实 bash 里执行）、
+    `tests/demo-credentials.test.ts`（**用 `importlib` 真实执行 Python 脚本**，校验 JS 与 Python 的口令口径一致）。
+  - 其余 49 个是行为测试——**能挡功能回归，不能证明依赖方向没被改过**。
+    多数用到 `node:fs` 的地方只是为了 `mkdtempSync`/`rmSync`，不构成结构守卫。
+  - `tests/policy.test.ts` 已按本条要求明确登记为**策略行为测试**，并写明
+    「不能拿它证明架构守卫已经覆盖」。
+- 「判据自检」逐条给了 ✅ / ❌，**没有留「—」占位**（唯一无判据的是 `capture-console-pages.mjs`，
+  它是截图采集、没有断言，已如此标明）。统计：50 个测试文件 ✅、2 个 ❌
+  （`workflow-package.test.ts`、`start-all.test.ts`）。
+- 补齐了本条表格里没有的两项发现：
+  - `scripts/e2e-check.sh`（`npm run e2e`）是**一个 41 项断言的端到端门禁，但完全不在 CI 里**，
+    本轮实测 31 通过 / 10 失败；
+  - 9 个 `verify-console-*.mjs` 同样**不在 CI 里**，且失败时无法区分「权限错」与「模型不可用」。
+- §五 汇总 8 条盲区（G-1…G-8），每条给了影响与补法，并指回 Batch 1 的 B1。
+
+---
+
+## 3. Batch 1：可逆工程改动 + 设计输出
+
+### ☐ B1 — 分层依赖守卫 + webui 包根禁令
+
+**目标**：把依赖分层和「webui 不得引 platform-core 包根」变成会失败的测试。
+
+**依据**：Synapse P0-2（99 行纯 stdlib `ast`）；SmartDock P0-6（我方已有的窄口径守卫）。
+
+**改动**：新建 `tests/arch-boundaries.test.ts`。
+
+**规则（依据实测依赖图，方向全部指向内层）**：
+
+```
+platform-core  ← （无内部依赖）
+workflow-core  ← platform-core
+auth-middleware← platform-core
+mcp-hub        ← platform-core
+agent-core     ← platform-core, workflow-core, auth-middleware
+gateway        ← platform-core, auth-middleware, mcp-hub
+apps/webui     ← @eap/platform-core/types, @eap/workflow-core/{condition,refs,types,validate}
+```
+
+| 规则 | 断言 |
+|---|---|
+| R1 | `platform-core` 不得 import 任何其它 `@eap/*` 包 |
+| R2 | `workflow-core` 不得 import `agent-core` / `gateway` / `mcp-hub` / `auth-middleware` |
+| R3 | `auth-middleware` 不得 import `workflow-core` / `agent-core` / `gateway` / `mcp-hub` |
+| R4 | `mcp-hub` 不得 import `workflow-core` / `agent-core` / `gateway` |
+| R5 | `agent-core` 不得 import `gateway` / `mcp-hub` |
+| R6 | **`apps/webui` 不得 import `@eap/platform-core` 包根**，只能 import `@eap/platform-core/types` |
+| R7 | `apps/webui` 不得 import `@eap/workflow-core` 包根，只能 import白名单子路径 |
+
+**实现要求**：
+- 用 `typescript` 的 compiler API（本仓库已有该 devDependency）而不是正则——
+  正则漏掉 `export * from`、`export { x } from '...'` 与 `import type` 的区别。
+- **必须带判据自检**（SmartDock P0-1）：钉一组「必须报 / 必须过」的样本，
+  至少覆盖 `export * from`、`import type`、`export { x } from` 三种形态。
+- **不要**引入基线/豁免清单——我们的依赖图本来就干净，直接「恒 0」断言
+  （这是 SmartDock 的第三种收尾方式，我们已经在 `workflow-package.test.ts` 用过一次）。
+
+**验收**：
+- 全部 7 条通过；
+- **反向验证**：临时在 `apps/webui/src/x.ts` 加一行 `import { uuid } from '@eap/platform-core';`，
+  R6 必须变红；改回后变绿。（**这一条是必须的**——见第 0 节的元规则。）
+- `npx vitest run` 总数不减少。
+
+**风险**：中。R7 的白名单会随 `workflow-core` 新增导出而需要更新——
+建议白名单写成「包根禁止 + 子路径按需显式列出」，并在该文件顶部写明「新增导出需同步本表」。
+
+---
+
+### ☐ B2 — UI 令牌 / 字号 / 触控目标门禁
+
+**目标**：把上一轮靠 `/tmp` 探针手工验证的规则，变成仓库里的常驻门禁。
+
+**依据**：SmartDock P1-1（`tokens.test.ts` 及其三个盲区）；本轮实测我方踩中了其中第 3 个。
+
+**改动**：新建 `tests/ui-tokens.test.ts`。
+
+**扫描范围（关键：必须覆盖我方踩过的那个盲区）**：
+
+| 来源 | 对方的做法 | 我方必须补的 |
+|---|---|---|
+| `.vue` / `.scss` 的 `<style>` 块 | ✅ 扫 | 我方无 SCSS，跳过 |
+| **`.ts` / `.tsx` 的内联 style 对象** | ❌ 不扫（他们的盲区） | ✅ **必须扫**——`apps/webui/src/workflow/canvas.ts:91` 的 `labelStyle: { fontSize: 11 }` 就是这么漏掉的 |
+| Tailwind 任意值类名 | 未覆盖 | ✅ 必须扫：`text-[11px]`、`rounded-[7px]`、`text-[0.7rem]` |
+
+**规则**：
+- R1 字号：任何字面量 px 小于 **12** 即违规（`text-xs` 是最小档）。
+- R2 圆角：白名单 2 / 4 / 8 / 12 / 999（px），百分比放行。
+- R3 触控目标：交互元素的渲染尺寸 ≥ 24×24 px。
+- R4 语义色族四角色不可互替（`--{族}` / `-surface` / `-border` / `-solid`）。
+
+**实现要求（照抄对方的三个盲区并写进文件顶部）**：
+- 只查以数字开头的字面量 → `var(--任意名字)` 会放行（我方令牌是 CSS 变量，
+  所以这条**正是我们要依赖的**——要写清楚「本门禁不校验令牌变量名」）；
+- R3（触控目标）**必须用真实渲染值**，不能读 HTML 属性——
+  上一轮踩过「压缩后 CSS 的 grep 形式」和「正则只认 `rgba()`」两个测量坑；
+  DOM 断言要用 `getComputedStyle` 的实际值。
+
+**验收**：
+- 全部通过；
+- **反向验证**：临时把某个字号改成 `text-[11px]`，R1 必须变红；
+- **正向验证**：把 `canvas.ts:91` 曾经的 `fontSize: 11` 形态放进一个临时文件，R1 必须命中
+  （**这是对我方真实盲区的定向验证**，不做这条就等于门禁没测到点子上）。
+
+**风险**：中。R3（触控目标）需要真实浏览器上下文，
+在 `environment: 'node'` 的 vitest 里做不了——
+建议 R3 复用 `scripts/verify-console-*.mjs` 的 Playwright 路径，
+或者把 R3 单列为下一批（见第 7 节的门槛）。
+
+---
+
+### ☐ B3 — 根 `AGENTS.md`
+
+**目标**：把本轮所有「靠会话传递」的约束变成仓库里的文件。
+
+**依据**：customer_work §3.1（`AGENTS.md` 21 行指针 + `CLAUDE.md` 1,226 行权威 +
+`CLAUDE.local.md` 放本机信息）；SmartDock 根 `AGENTS.md`（52 KB）；NanZi `AGENTS.md`（6.9 KB）。
+
+**改动**：新建根 `AGENTS.md`。正文只写四节约定，开头提供入门文档指针，不要复制成手册：
+
+- 安装与启动指向 `README.md` 的快速开始；
+- 账号与登录指向 `docs/access.md`；
+- 服务启停、健康检查与故障处理指向 `docs/operations.md`；
+- 本机端口、容器和凭据来源路径只放 `AGENTS.local.md`，不放口令或令牌。
+
+四节正文如下：
+
+1. **技术栈与关键边界**
+   - monorepo 布局；哪些包是底座、哪些依赖谁
+   - 契约单一来源（前端 alias 直读后端源码）——**写清为什么不能指包入口**（`node:crypto`）
+   - **禁止** `git add -A` / `git add .`；只 add 自己的文件
+   - 聚焦测试用于快速定位；交付前必须运行项目标准 `npm run build` 与 `npm test`
+   - 真实外部服务 / 浏览器套件按改动相关性执行；未跑时写清原因、费用或环境限制
+2. **测试范围对照表**
+   - 改了 `packages/<pkg>/src/<x>.ts` → 跑 `tests/<x>.test.ts` 及引用它的测试
+   - 改了 `apps/webui/src/<x>.tsx` → 跑对应 `tests/*.test.ts` + 相关浏览器脚本
+   - 改了 `packages/*/src/store/*` → 追加 `tests/workflow-store.test.ts`、`tests/workflow-resilience.test.ts`
+   - 公共模块或跨包契约变更必须放大回归范围并说明
+   - 聚焦测试不替代交付前标准 build + test；完整浏览器 / 外部服务套件单独列明覆盖与未覆盖
+3. **交付记录格式**
+   - 需求来源 / 根因 / 改法 / **刻意不做** / 行为变化 / 验证（精确条数）/ **未执行** / 状态 / 日期
+   - 指向 `docs/ui-consistency-fixes.md` 的实际表格
+4. **Git 与 PR 约定**
+   - 分支策略、提交前自查 `git diff --cached`、PR 描述分段（概要每条 ≤ 40 字）
+
+**同时新建 `AGENTS.local.md` 并加进 `.gitignore`**：
+本机专属信息（容器名、端口占用、凭据来源路径、IDE 坑）放这里。
+**这条是从 customer_work 直接抄的**——我们目前每次都要重新交代容器与端口，就是因为没有这个分层。
+
+**验收**：一个新会话从 `AGENTS.md` + `AGENTS.local.md` 的入口和文档指针出发，
+应当能完成「装依赖 → 起服务 → 改一处代码 → 跑对应测试 → 写交付记录 → 提交」全流程，
+不需要额外口头交代本机环境；具体命令以被引用的权威文档为准，不在多个文件中复制。
+
+**风险**：低。**注意别写成 SmartDock 那种 52 KB 手册**——
+他们的规模来自长期的踩坑积累，我们现在只有 6 个已确认缺口，
+写太长会立刻开始漂移。先写四节，以后按需加。
+
+---
+
+### ☐ B4 — 启动步骤分级与「失败即退出」
+
+**目标**：启动不再可能「活着但不服务」，也不再有「半初始化状态对外服务」。
+
+**依据**：NanZi P0-4 的两条边界：
+（1）`asyncio.wait_for` 只能中断真正的 await 点，同步阻塞调用会堵住事件循环本身；
+（2）超时**取消**协程，所以只适合可重入、幂等的旁路步骤，
+「失败就不该把服务起起来」的初始化**不要包进来**。
+
+**【2026-12-08 实测修正】** 我原本担心「顶层 catch 吞掉启动异常」——
+**不成立**。两个入口都已经是对的：
+
+- `packages/agent-core/src/main.ts` 末尾：`main().catch((err) => { log.error('agent-core 启动失败', …); process.exit(1); })`
+- `packages/gateway/src/main.ts` 末尾：`main().catch((err) => { log.error('网关启动失败', …); process.exit(1); })`
+
+**所以 B4 不是代码改动，是「把已经做对的行为写成规矩」**——
+真正的剩余问题是 **A1/A2 的「挂住」**：抛错会退出，但**卡住不会**。
+`await store.init()` 若卡在一次永不返回的 PG 查询上，`main()` 永不 resolve，
+进程活着、端口没监听、日志停在上一条、**退出码也不会有**。
+
+**改动**：
+1. A1/A2 落地后，「不可达依赖」从「挂死」变成「在配置的启动预算内明确失败或降级」——这是 B4 的主体。
+2. 在 `AGENTS.md`（B3）的「技术栈与关键边界」中补**启动步骤分级表**：
+
+   | 级别 | 语义 | 失败时 |
+   |---|---|---|
+   | 必须成功 | 迁移、schema 初始化 | **进程退出（非 0）**，不对外服务（现有 `main().catch` 已是此行为，写进约定） |
+   | 可降级 | Redis 缓存、可选 Provider 探测 | 打 WARN 继续服务，能力标记为不可用 |
+   | 幂等旁路 | 健康探测、预热 | 加超时，超时记 ERROR 后放弃 |
+
+3. **记录一个需要可观测的既有行为**：`packages/gateway/src/main.ts` 的
+   `process.on('unhandledRejection', …)` 是记日志后继续服务。排障时应关联该日志、请求 traceId 和
+   具体功能失败；**没有日志证据时不能把它归因成 stream 或其他验收失败的原因**。
+   另需评估是否增加带速率的告警，避免漏网 rejection 长期只留在文本日志里。
+
+**验收**：
+- 指向不存在的 PG 启动 gateway：在配置的 PG 启动预算内（预留少量调度与清理时间）**进程以非 0 退出**并打印明确错误，不硬编码 5 秒；
+- 断开 Redis（但 PG 正常）：gateway 在配置的降级预算内**正常服务**，缓存能力明确标记为不可用并暴露在健康状态中；
+- `AGENTS.md` 里能查到上面那张分级表。
+
+**风险**：低（A1/A2 是主要风险点，B4 本身几乎不改代码）。
+
+---
+
+### ☐ B5 — 工具副作用、审批与拒绝策略契约设计
+
+**目标**：保留现有兼容行为，明确三个正交维度；**不直接实施 `read / write / ask / dangerous`
+四值枚举替换**。
+
+**依据**：NanZi P1-1 提供分类思路，但它把副作用、人工决策和风险等级放在同一轴上。
+本仓库 `ToolSpec` 已有 `requiresConfirmation` 与 `readOnly`，二者不能无损地由该枚举派生。
+
+**本批只交付设计与兼容测试样例**：
+1. 副作用：只读 / 写入 / 未知；未知保持「不自动重试」的现有保守语义。
+2. 审批：继续使用 `requiresConfirmation`；平台注册表可收紧 MCP 自声明，不能被远端元数据放宽。
+3. 拒绝：由网关白名单与 CEL 最终决定。若引入 `dangerous` 标签，它只能触发 deny，不生成审批单。
+4. Agent 的 HITL 与网关执行闸门分别留测试；任何 schema 演进先双读旧元数据，再逐工具切写。
+5. 列出所有存量工具的当前分类、缺失值、重试策略和审批路径，评审后才进入实施批次。
+
+**验收样例**：只读但需确认、写入需审批、策略直接 deny、未知副作用不重试、远端伪造只读标记、
+审批重放。旧 API 字段与状态码不借重构改变。
+
+**风险**：高。错误默认值可能让写操作跳过审批或被自动重试；未评审前不得改生产工具元数据。
+
+---
+
+### ☐ B6 — 双存储迁移方案与存量库接管设计（本批不执行迁移）
+
+**目标**：先回答「现有 SQLite / PG 数据如何无损失进入版本化迁移」，再写迁移器。
+**不得按原方案直接把现有 `addColumnIfMissing` 改名为 `V1` 后上线。**
+
+**本批交付**：
+1. 盘点 SQLite / PG 全量 schema、索引、约束和历史补列；确定共享迁移 ID / 顺序、方言脚本的组织方式。
+2. `schema_migrations` 至少记录 version、checksum、applied_at；已应用文件缺失、checksum 改变、
+   数据库存在本地未知版本、乱序迁移都要显式失败，不能只比较最高版本号。
+3. 设计空库 baseline 与存量库 adopt：adopt 前必须做只读 schema diff，只有结构完全符合基线才登记；
+   不符合时生成显式修补迁移，不能靠 `IF NOT EXISTS` 静默吞掉差异。
+4. PG 保留事务锁并标识不能进事务的 DDL；SQLite 设计对应锁与事务。并发副本、迁移中断和备份恢复
+   都要有演练方案。破坏性改动走 expand → backfill → contract，并保留旧应用兼容窗口。
+5. 输出回滚方案与测试矩阵。应用回滚不等于数据库回滚，正式库不得用重新 baseline 代替迁移。
+
+**设计验收**：空库、上一版本、历史缺列库、结构漂移库、已应用文件被改 / 被删、多副本启动、
+SQLite 与 PG 两端均有可执行测试场景；有脱敏旧库副本和恢复点后才进入 C7 实施。
+
+**风险**：高。本项涉及真实数据结构与所有后续 Outbox / epoch 表设计，不能再列为「无架构决策的一行改动」。
+
+---
+
+### ☐ B7 — 生产配置准入与 readiness 报告
+
+**目标**：把现有局部 fail-closed 规则汇总成可检查、可审计的生产准入，不把「端口能监听」当成生产就绪。
+
+**范围**：生产关闭开发登录、示例密钥不得使用、Keycloak / JWKS 可达、浏览器 HTTPS、激活模型引用完整、
+Provider 出网目标与代理白名单一致；控制台凭证写入与主密钥状态分开报告。
+不要求本地推理：没有本地算力也可使用获批商业模型，涉密用户没有获批路径时明确拒绝该调用。
+
+**验收**：每项有 blocker / warning / not_applicable 与原因，不打印密钥；正常商业模型配置可启动，
+危险开发配置被阻断，未启用的可选依赖不误报 blocker。readiness 分项反映身份、数据库、检索、对象存储和模型，
+不能只返回固定 `ok`。
+
+---
+
+## 4. Batch 2：需要先出方案
+
+> 这些项涉及架构决策或跨系统契约，**先出方案、确认后再动手**。
+
+### ☐ C1 — 知识检索证据链（最小版）
+
+**目标**：先让知识类回答可追溯到真实工具结果，不直接建设泛化「反幻觉评分器」。
+
+**依据**：NanZi P0-1。当前网关已有 `ToolCallOutcome` 的 `structured / isError / traceId`，
+但主 Agent 只回灌文本；缺的是证据元数据与最终引用绑定，不是从零封装工具结果。
+
+**最小版范围**：
+- 只覆盖 `knowledge.search` / 文档检索一条链；由服务端根据成功工具结果创建证据记录，
+  绑定 tenant / user / session / run / tool call、文档 ID、内容 hash、知识版本与 ACL 范围。
+- 模型只能引用 evidence ID，不能自行签发；输出层可下钻真实片段，首版只做提示、不硬阻断。
+- 凭证保存必要元数据与摘要，不复制完整敏感正文；跨轮、跨用户复用和知识删除必须重新校验。
+- **不做**通用答案类型识别、词面指纹即判真、写工具自动签事实或无工具支撑的 public_web 类型。
+
+**评测与默认值**：先建立有 / 无依据、空结果、错误工具结果、跨轮引用和语义改写样本，
+测误报 / 漏报后再决定默认开关。默认关闭仅是待评测期间的保守选择，不是永久产品决策。
+
+**验收**：伪造 ID、跨用户复用、旧知识版本、空结果和 `isError` 都不能成为有效引用；
+正确改写原文不应仅因字面不同被误判。可追溯不等于逐句蕴含或业务正确。
+
+**前置依赖**：C2 门控契约；扩展到其他工具前还需 B5 的副作用与审批分类。
+
+---
+
+### ☐ C2 — 门控契约文档
+
+**目标**：让「哪些门控在哪些路径上必须存在」有一份权威表格。
+
+**依据**：NanZi P0-2（门控矩阵 + 每节「当前已知边界」+ 每节「测试映射」+ 验收规则）。
+
+**改动**：新建 `docs/gating-contract.md`，四件套：
+
+1. **门控矩阵**：行 = 路径（工作流节点执行 / 工具调用读 / 工具调用写 / 知识检索 / 出站调用 /
+   审批恢复），列 = 门控类别（路由意图 / 工具权限 / HITL / 数据密级 / 部门可见性 /
+   出站策略 / 证据真实性 / 中断恢复），格子填 **必须 / 不适用 / 弱 / 会话可选** + 当前状态。
+   **`不适用` 与 `当前缺口` 是一等公民。**
+2. **每节的当前已知边界**——照 NanZi 那样把「已知不覆盖的表面」写出来。
+3. **每节的测试映射**——契约条款 → 具体测试文件路径。**这是文档与测试之间缺失的那一环。**
+4. **验收规则**——新增或修改门控时，必须 ①同步矩阵 ②归类为必需/不适用/外部自管/当前缺口
+   ③**必须有正向和拦截路径两条测试**。
+
+**第一批只覆盖 5 条路径**，不求全。
+
+**验收**：矩阵里没有空格子；每条「必须」的门控都有对应测试文件且该测试存在。
+
+---
+
+### ☐ C3 — 主密钥轮换
+
+**目标**：换 `EAP_CREDENTIAL_MASTER_KEY` 不再等于「所有控制台凭证报废」。
+
+**依据**：SmartDock P1-3 + `EncryptKeyMigrationRunner.java`（208 行，三态判定实测）。
+
+**改动**（三条，按 SmartDock 的实现规格）：
+1. **启动期校验**：拒绝首尾空白、不可见 ASCII 和长度不足的新配置；
+   **不能直接 trim 后继续**，否则当前 v1 以原始字符串派生的密钥会改变，存量密文无法解密。
+   不健康状态只暴露原因类别，不泄露密钥。
+2. **密文格式加 key id**：`v1:<iv>:<tag>:<cipher>` → `v2:<kid>:<iv>:<tag>:<cipher>`，
+   解密时按 `kid` 选密钥。
+3. 一次性重加密命令通过权限受限的本机密钥文件路径或 Secret 管理器引用取钥，
+   **禁止用 `--from <old> --to <new>` 接收明文密钥**，避免进入 shell 历史和进程列表。
+   迁移采用三态判定：
+   - 旧钥能解 → 换新锁
+   - 新钥能解 → 已迁过，跳过
+   - **两边都解不开 → 不猜、不写，留给人看**（并逐行报告）
+   - 补加密历史明文前**先验明文有效性**（对方的 `isValid(plain, ValueKind)`）
+
+**验收**：
+- 在测试库上执行一次完整轮换，所有 `provider_credentials` 行可解密；
+- 人为把某行改成不可解的密文 → 轮换命令**跳过并报告该行**，绝不覆盖；
+- 全量回读与抽样真实解密通过；在线记录全部迁移后，仍按备份恢复窗口保留旧密钥，
+  备份到期或有可恢复的新密钥备份后再退役，不能立即删除；
+- 多副本滚动期间 v1 / v2 双读正常，失败可回到旧版本且不丢新写入凭证。
+
+**风险**：中。改动涉及存量密文的读取路径，
+**必须先支持 v1 与 v2 双读**，再切写入。
+
+---
+
+### ☐ C4 — 外部 MCP 的可验证身份与出网治理
+
+**目标**：外部 MCP 能验证调用者身份，同时平台不会把「工具调用」误当成永远不出域。
+
+**依据与现状**：内部调用已有网关注入的参数 `__ctx`；`mcp-hub/src/client.ts` 连接头只有
+`x-mcp-server`，网关工具策略的 egress 当前固定为 `local`。所以不是简单增加几个用户头，
+而是身份、目标与数据出域三项契约一起设计。
+
+**设计范围**：
+- 内部可信网保留 `__ctx`；外部 MCP 使用 audience 受限、短时效的签名断言或标准令牌交换，
+  校验 iss / aud / sub / iat / exp / jti，下游仍按自身授权判断。
+- 每个 MCP 至少有独立 audience 和连接凭证；签名私钥是否按服务隔离由威胁模型决定。
+  AES 只能加密保存密钥材料，不能代替签名算法。
+- 防重放状态由验证方维护，并明确 Redis 不可用时 fail-closed 还是限制能力；不保存用户 bearer token。
+- 精确主机 / TLS / DNS / 重定向白名单与数据密级检查必须同时落地，按真实目标计算 egress。
+
+**验收**：篡改 `__ctx`、错误 audience、过期、重放、跨租户、重定向到未授权主机均被拒；
+内部 MCP 既有部门 / 密级过滤不回归。
+
+---
+
+### ☐ C5 — 撤权 epoch
+
+**目标**：补上 `docs/security.md:114` 的缺口，并明确可兑现的撤权 SLA，而不是笼统承诺零延迟。
+
+**设计范围**：
+- 令牌携带 epoch 快照，服务端取得当前 epoch；旧版本拒绝，新版本只接受单调递增结果。
+- 校验放在共享 `auth-middleware` / `AuthService`，覆盖网关、Agent、工作流及 SSE 恢复路径。
+- 当前版本的存储必须支持原子递增；平台改用户与直接在 Keycloak 改用户都要有同步路径。
+  Keycloak 自定义属性、平台数据库或 Redis 的选择需写清权威源、冲突和故障语义。
+- 有缓存就有传播窗口。定义禁用、改密、角色 / 部门变化分别允许的 SLA；读取当前版本失败时，
+  对高风险操作 fail-closed。短期可先缩短 token 生命周期，但不能把它当作服务端撤权。
+
+**验收**：按约定 SLA 验证旧 token 失效，覆盖所有入口、直接 Keycloak 改权、并发改权、缓存宕机、
+乱序事件和重新登录；文档记录实际窗口，不写无法证明的「立即全平台生效」。
+
+---
+
+### ☐ C6 — 外部 IdP 接入（企微 / 钉钉 / 飞书）
+
+**目标**：复用 Keycloak Identity Broker，但不把缺失属性静默变成内部权限或商业模型出网许可。
+
+**必须先修正旧方案的方向**：
+1. `unmanagedAttributePolicy`、`dept_ids` mapper 与四个 claim 要用测试账号验证实际 token，
+   不能只看 realm JSON 保存成功。
+2. **不把未映射用户默认设为 `confidential`**：本平台没有本地推理算力，这只会让用户不可用，
+   并不能提供安全对话。未确认密级 / 路由的用户应进入受限状态，禁止商业模型外发并给出明确提示。
+3. 部门当前已经兜底 `dept-general`，目标不是再改成同一个值，而是无有效部门时只访问明确
+   `all` 的资源、禁止部门写入；需要代码时就修改身份契约，不再宣称应用侧绝对零改动。
+   `dept_ids` mapper 之外，普通员工的知识库控制台列表仍只读主部门，需统一使用 `identityDepartmentIds()`
+   并验证页面、检索与写入范围，不能只补 token 配置。
+4. First Broker Login 禁止无强验证自动关联高权限既有账号；生产回调与浏览器入口启用 HTTPS。
+5. 先选一个标准 OIDC Provider 做试点，验证登录、刷新、登出、RAGFlow、撤权与审计，再扩其他平台。
+   飞书等平台的验签、JWKS 与 scope 以当前官方文档和目标环境实测为准，不能直接照抄第三方配置。
+
+**验收**：属性缺失、邮箱冲突、涉密路由、跨部门读取 / 写入、离职禁用均有明确结果；
+没有获批外发路径时商业模型请求 fail-closed，而不是假装存在本地兜底。
+
+---
+
+### ☐ C7 — 数据库迁移实施（依赖 B6 评审）
+
+仅在 B6 的双存储方案、存量库 adopt、备份与回滚演练通过后实施。
+空库、上一版、结构漂移、checksum 改动、已应用文件缺失、多副本、SQLite / PG 两端均须通过；
+先脱敏副本后正式环境，迁移期间保持旧应用兼容，失败不得开放半初始化服务。
+
+---
+
+### ☐ C8 — 审批执行与持久工作流接管（依赖 C7）
+
+**目标**：解决 queued 无接管、审批通过与执行结果混合、外部写入恢复时可能重复的问题。
+
+**设计范围**：业务状态与 Outbox 同事务；Worker 有租约、fencing 和可观测投递状态；
+审批决策与 execution 状态分离；写工具把稳定幂等键传到真实下游并验证去重。
+请求结果不明进入人工核对，不把 running 中断运行无条件自动重放。队列不保存用户 bearer token，
+取出任务时重新校验当前权限；现有「已成功写节点禁止重放」安全约束保持不变。
+
+**验收**：在投递前、下游写入后回写前杀死进程，重复消息与旧 Worker 恢复均不造成重复业务写入；
+queued 有接管者，审批 / 执行 / 对账状态可查询，权限撤销后旧任务不能继续执行。
+
+---
+
+## 5. 贯穿三批的基础设施
+
+### 5.1 验收报告模板（Synapse 四段式）
+
+新建 `docs/verification/` 目录，每份验收报告固定四段：
+
+1. **Result** —— 一段话结论。
+2. **Evidence** —— 实际命令 + 精确输出（`5 passed in 0.64s`）+ 执行者 + 修了什么。
+3. **验证者可信度状态** —— **这一段是我们此前所有报告都缺的**。
+   当验证由子代理或外部工具执行时，必须写明：任务 ID、是否独立确认、
+   **执行者中断或失败时结论是否仍然采信**。
+   > NanZi 那轮我派了子代理，它因 token 上限中断、部分结论未经复核——
+   > 这类情况必须在这一段显式交代，而不是一句话带过。
+4. **Limits** —— 明确写**没验证什么**：
+   「只跑了聚焦测试，未跑全量、未跑 build、未跑 lint」。
+
+### 5.2 复验循环
+
+- 修复类改动走 **红 → 绿 → 撤回修复再红**（SmartDock P0-5）：
+  修前连跑 2 次都失败 → 修后同条件变绿 → **临时还原被修文件，确认又能变红**（取证后立即恢复，不进提交）。
+- 复验报告另存 `docs/verification/`，命名带 `-reacceptance` 后缀。
+
+### 5.3 变更台账格式
+
+按 NanZi P0-3 的字段结构（见 A4）：
+**需求来源 / 根因 / 改法 / 刻意不做 / 行为变化 / 验证（精确条数）/ 未执行 / 状态 / 日期**。
+
+**规模纪律**：不要做成单个巨型文件——
+NanZi 的 `tests/CHECKLIST.md` **7 周长了 2.1 MB**，最长一行 **13,069 字符**，
+P99 行长 4,157 字符，已不可维护（他们靠每月归档到 `docs/changelog/` 才勉强控制）。
+建议：**一条变更一个文件 + 每月一个索引**。
+
+---
+
+## 6. 明确不做 / 暂缓
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| 引入 OpenSpec 工具链 | **暂缓** | 我们还没有任何 EARS 格式的 spec，直接上 OpenSpec 是空转。先用第 5.3 节的台账格式 |
+| Agent 配置草稿 / 试用 / 发布与最小评测集 | **后续专项** | customer_work P1-2/P2-4；先冻结模型、Prompt、工具和知识版本，再用关键业务样例做前后对比，不直接上在线实验平台 |
+| KnowledgeOps 与知识不可变版本 | **后续专项** | 先定义来源同步、删除、索引失败和版本绑定；RAGFlow / Infinity 继续负责检索，不另造向量引擎 |
+| 数据保留、导出与删除回执 | **后续专项** | 先覆盖会话、工作流、审计 / Trace、MinIO 和 RAGFlow，区分业务删除与审计法定保留 |
+| AgentScope 内容块与语义压缩 | **按需评估** | 现有 AG-UI 保留；多模态或长上下文需求明确后单独设计，不恢复原「引入官方流式」任务 |
+| Workspace / 自定义角色体系 | **暂不引入** | 当前单租户 + 部门模型可满足主路径；先补资源授权矩阵，不为对标竞品增加组织层级 |
+| fork 上游框架带安全补丁 | **不做** | 我们是自研 TS 内核，没有上游框架可 fork |
+| 代码执行沙箱（Docker/K8s/E2B/SSH） | **不做** | 我们没有代码执行面；`mcp-hub` + Envoy 做的是出站管控。若将来要加「节点跑用户代码」再单独研究 |
+| 提示词版本化草稿库 | **暂缓** | P2 优先级；等 C2 的门控契约把提示词约束写清楚后再做 |
+| 原型先行流程 | **按交互复杂度采用** | 复杂界面先评审原型，小修复直接走现有测试与截图；不设随意的文件数门槛 |
+| 语义缓存 | **近期不做** | 若将来做，认证、归属、部门 / 密级、策略和注入检查不得被缓存绕过；命中仍须出站过滤并支持撤权 / 删除失效 |
+| `R<Map<string, unknown>>` 类弱类型返回 | **不适用** | 我们的 API 是 TypeScript + Zod 类型契约，不存在这个问题 |
+
+---
+
+## 7. 执行顺序与每批的验收门槛
+
+### 顺序
+
+```
+Batch 0（低爆炸半径）
+  A1 / A2（依赖时间预算）→ A3（CI）→ A4 / A5 / A6（工程记录）
+        ↓
+Batch 1（可逆实施 + 设计）
+  B1（守卫）→ B2（UI 静态门禁；浏览器尺寸检查单列）
+  B3（工程约定）→ B4（启动分级）→ B7（生产准入）
+  B5（工具契约设计）与 B6（双存储迁移设计）评审后才进入实施
+        ↓
+Batch 2（架构与跨系统）
+  C5（撤权）优先；C7（迁移实施）→ C8（持久执行 / Outbox）
+  C2（门控契约）→ C1（知识证据链）
+  C3（密钥轮换）、C6（外部 IdP）按安全与业务需求排期；C4（外部 MCP）有实际需求再立项
+```
+
+### 每批的门槛
+
+**Batch 0 结束**
+- 标准 `npm run build` 与 `npm test` 通过；测试数不减少，新增失败不得靠跳过消除。
+- 历史基线为 52 文件、729 用例（674 passed / 55 skipped），本次文档复审未重跑；
+  实施时以当次完整输出为准，不把旧数字写成最新结果。
+- A3 落地后，功能分支或手动触发的 CI 确实运行并通过。
+
+**Batch 0 实际达标情况（2026-12-08）**
+
+| 门槛 | 结果 | 证据 |
+|---|---|---|
+| 标准 `npm run build` 通过 | ✅ | `npm run build` 退出码 0（6 个后端包 `tsc -b` + webui vite build） |
+| `npm test` 通过 | ✅ | 默认环境 `51 passed \| 1 skipped (52 文件)`、`674 passed \| 55 skipped (729)`——**用例数与基线一致，无减少** |
+| 新增失败不得靠跳过消除 | ✅ | 本轮**没有新增任何 skip**；反而补齐环境变量后 729/729 全过、0 skipped |
+| A3 落地后 CI 确实运行并通过 | ❌ **未达标** | 工作流未推送，Actions 端无 run。见 R-02。**Batch 1 因此暂不启动** |
+
+> 补充一条本轮新增的事实：**默认跑 `npm test` 会静默跳过 55 项**（44 项 PG 存储契约 + 11 项 Redis
+> 并发端口），另有 **3 项「假绿」**（`tests/workflow-store.test.ts:2007/2029/2053` 用
+> `if (!postgresUrl) return;` 提前返回，被计为 passed 但断言数为 0）。
+> 因此「674 passed」并不等于「674 项真的验过了」。已登记 R-03 / R-05，补法进 Batch 1 的 B1。
+
+**Batch 1 结束**
+- 新增门禁做过反向验证，并记录判据覆盖与盲区；B2 的真实浏览器尺寸检查不得伪装成 Node 单测通过。
+- `docs/guards.md` 或等价权威清单已登记新门禁。
+- B5、B6 有评审后的契约、兼容、回滚和测试矩阵；未评审不进入 C7 或工具元数据迁移。
+- 根工程约定不替代标准构建与测试。
+
+**Batch 2 开始前**
+- 每项有单独方案（目标、机制、失败模式、已知边界、验收、回滚），确认后实施。
+- C3 / C6 涉及存量密文与登录态，C7 / C8 涉及真实数据与副作用，必须先在测试环境和备份恢复场景验证。
+- C5 必须给出可测量的撤权 SLA；C1 必须有误报 / 漏报评测。
+
+### 建议的第一步
+
+**先做 A3 + B1，再实施 A1/A2**：A3 让后续分支改动真正进入 CI；B1 用可自检的依赖守卫防止
+浏览器误引 Node 包根。A1/A2 需要真实故障注入与降级测试，不是「两行改动」。
+数据库、身份、密钥和外部 MCP 不应与这批低爆炸半径改动混在一次交付里。
+
+---
+
+## 附录 A：缺口 → 依据 → 落地项 映射
+
+| 缺口 | 依据（哪份文档哪一节） | 落地项 | 批次 |
+|---|---|---|---|
+| G1 无根 AGENTS.md | customer_work §3.1 / NanZi 附录 A | B3 | 1 |
+| G2 守卫只覆盖 1 条边 | SmartDock P0-6 / Synapse P0-2 | B1 | 1 |
+| G3 webui 可引包根 | Synapse P0-2 / SmartDock P0-6 | B1-R6/R7 | 1 |
+| G4 无版本化迁移 | customer_work §3.4 / NanZi P1-3 | B6 设计 → C7 实施 | 1 → 2 |
+| G5 无主密钥轮换 | SmartDock P1-3 | C3 | 2 |
+| G6 UI 规则无门禁 | SmartDock P1-1 | B2 | 1 |
+| G7 已知红项无追踪 | SmartDock P2-1 | A5 | 0 |
+| G8 交付记录缺字段 | NanZi P0-3 | A4 | 0 |
+| G9 CI 不触发分支 | SmartDock P0-3 | A3 | 0 |
+| G10 启动无超时 | NanZi P0-4 | A1/A2/B4 | 0/1 |
+| G11 工具契约需规范化 | NanZi P1-1 | B5 设计 | 1 |
+| G12 工具结果缺证据链 | NanZi P0-1 | C1 | 2 |
+| G13 无门控契约 | NanZi P0-2 | C2 | 2 |
+| G14 撤权旧 token 可用 | customer_work P0-1 | C5 | 2 |
+| G15 外部 MCP 身份与出网语义 | NanZi P1-2 | C4 | 2 |
+| G16 外部 IdP 未接 | 独立文档 | C6 | 2 |
+| G17 提示词无版本 | NanZi P1-4 | — | 暂缓 |
+| G18 无原型环节 | NanZi P1-5 | — | 按需 |
+| G19 工作流 / 审批缺持久接管 | customer_work P0-2/P0-3 | C8 | 2 |
+| G20 生产准入不完整 | customer_work P1-6 | B7 | 1 |
+
+---
+
+## 附录 B：验收命令速查
+
+```bash
+# 类型检查（前后端都要）
+cd /opt/agent && npx tsc -b --pretty false --force
+
+# 后端 + 前端构建
+cd /opt/agent && npm run build
+
+# 单测（2026-12-08 基线：52 文件 = 51 passed + 1 skipped；729 用例 = 674 passed + 55 skipped）
+cd /opt/agent && npx vitest run
+
+# 聚焦测试
+cd /opt/agent && npx vitest run tests/workflow-package.test.ts tests/arch-boundaries.test.ts
+
+# 浏览器验收（需 Keycloak + 全栈在跑）
+cd /opt/agent && node scripts/verify-console-login.mjs
+cd /opt/agent && node scripts/verify-console-workflows.mjs
+
+# 服务起停
+cd /opt/agent && bash scripts/start-all.sh start
+cd /opt/agent && bash scripts/start-all.sh stop
+```
+
+**基线提醒**：approvals 3/6、stream 3/4 只是早期历史观测，本次文档复审没有重跑，
+不能继续断言当前根因或仍失败。出现新失败时，先保留精确环境与输出，再用相同依赖和命令做基线对照；
+不要为排障擅自 stash 他人未提交改动，可使用独立工作树或明确保存、恢复方案。
+
+---
+
+## 附录 C：本文档的局限与待用户决策的点
+
+**已实测的**：所有文件路径、行号、依赖图、测试文件数、门禁内容、命令行为——
+均为 2026-12-08 在 `feat/workflow-v1`（基线 `25a9dad`）上的直接测量。
+
+**本轮已查实、不再存疑的**：
+- 两个 `main()` 的顶层 `catch` 都会 `process.exit(1)`，启动**抛错**不会静默（B4 已按此改写）；
+- `packages/gateway/src/main.ts` 的 `unhandledRejection` 是「记日志后继续服务」。
+
+**仍未验证 / 不得提前宣称完成的**：
+- B2 的 R3 必须使用真实浏览器布局与计算样式，不能由 Node 正则扫描证明；首版拆成静态规则 + Playwright 验收。
+- B5 的存量工具副作用与审批归类尚未逐项确认；设计完成前不修改生产元数据。
+- B6 尚无 SQLite 对应迁移器、存量库 adopt 证据或旧库升级演练；禁止直接套用原 `V1` 方案。
+- C5 的一致性 SLA、C8 的下游幂等能力、C1 的误报 / 漏报均未实测。
+- 本轮（02:00 之后的复审）只修改文档，**未重跑**全量构建、单测、真实模型、Keycloak 或外部 MCP 验证。
+  单测基线是 **2026-12-08 00:07 的 `npx vitest run`**（52 文件 / 674 passed + 55 skipped，耗时 28.6s），
+  与基线提交 `25a9dad` 一致；此后无代码改动，该结果仍然成立。
+
+**实施前需要确认的决策**：
+1. **优先级**：外部 IdP / 外部 MCP 是否是近期业务需求；否则先完成 C5、C7、C8 的安全可靠性底座。
+2. **C5**：epoch 权威存储、直接 Keycloak 改权的同步方式，以及禁用 / 改密 / 角色变化各自 SLA。
+3. **C6**：部门与密级的权威来源，以及属性缺失用户的受限界面和可用能力；不能选择虚构本地推理兜底。
+4. **C8**：真实业务系统是否提供持久幂等键、状态查询和对账接口；没有时不得自动重放不确定写入。
+5. **C1**：完成样本评测后再决定提示开关默认值，不需要现在凭直觉拍板。

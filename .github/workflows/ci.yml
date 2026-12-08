@@ -2,12 +2,23 @@ name: ci
 
 on:
   push:
-    branches: [main]
+    # 功能分支也要跑 CI：只在 main 上跑，等于「分支上的门禁不存在」。
+    # 之前 feat/workflow-v1 上的推送完全不触发本 workflow —— 门禁写了但不会执行，
+    # 比没有门禁更危险（它给人「有检查」的错觉）。
+    branches: [main, 'feat/**']
   pull_request:
+  # 手动触发：CI 跑挂了、或只改了文档想单独验证一次时用。
+  workflow_dispatch:
 
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # 同一分支的并发提交：只保留最新一次跑完，前一个直接取消。
+    # 取消而非排队，是为了让「刚推的代码」尽快拿到结果；
+    # 被取消的那次是旧代码，其结论已无意义。
+    concurrency:
+      group: ci-${{ github.ref }}
+      cancel-in-progress: true
     # A2 的验收标准是「SQLite/PostgreSQL 两端契约一致」，
     # 因此 CI 必须真的跑一遍 PostgreSQL，不能让 PG 分支被跳过。
     services:

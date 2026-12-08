@@ -1,0 +1,216 @@
+# 门禁清点表
+
+这份文件回答一个问题：**我们到底有哪些门禁、各自覆盖什么、盲区在哪。**
+
+写它的理由：我自己犯过一个错——用一次 `grep` 的结果就下结论说「本仓库没有架构守卫」，
+实际上 `tests/workflow-package.test.ts` 早就在做产物级的依赖面守卫。
+**一次 grep 只能告诉你「现在有没有」，不能告诉你「有没有人在管」。**
+所以这里逐条登记。
+
+## 什么算「门禁」
+
+进入 CI、nightly 或发布准入，**失败后能阻止某类改动合入或发布**的检查。
+
+它既包括：
+
+- **行为质量门禁** —— 验证功能与契约正确性的测试（被 `npm test` 必跑时同样能挡合入）
+- **结构守卫** —— 校验依赖方向、manifest、构建产物、脚本内容的检查
+
+**不算**门禁的：
+
+- 只能在本地手动跑、失败也挡不住任何合入的脚本（本文档单列在 §四，并标注「不在 CI」）
+- 只是「跑一下看看」的一次性验证
+
+> **测试数量 ≠ 结构覆盖证明。** 52 个测试文件里，**只有 3 个真正在扫仓库结构**（见 §二）。
+> 其余 49 个是行为测试：它们能挡住功能回归，**不能**拿它们证明「依赖方向没人动过」。
+
+## 判据自检一栏的读法
+
+| 记号 | 含义 |
+| --- | --- |
+| ✅ | 该检查**能自证失效**——断言里同时包含正反两例（既断言「该放行」也断言「该拒绝」），或判据本身唯一确定（结构扫描只有一种失败模式） |
+| ❌ | 判据只断言了单一方向，或判据依赖字符串 / 正则匹配而**该匹配本身没有自检**——匹配规则写错时守卫会静默放行 |
+
+**不允许留「—」。** 需要判据自检但暂未实现的，必须写明 ❌ 与补法。
+
+---
+
+## 一、CI 流水线本身
+
+| 门禁 | 覆盖什么 | 扫描范围 | 已知盲区 | 判据自检 |
+|---|---|---|---|---|
+| `.github/workflows/ci.yml` | `npm ci` → `npm run build` → `npm test` → `npm audit --omit=dev` → `helm lint` + `helm template` | 整个仓库 | **不含浏览器验收**（9 个 `verify-console-*.mjs` 与 `e2e-check.sh` 都不在 CI）；不含真实 IdP / 商业模型 / 竞品服务；**不含 `npm run e2e`**；`npm audit` 只查生产依赖，查不到 devDependencies 的漏洞 | ❌ —— workflow 本身**未在 `feat/workflow-v1` 上实际跑过**（触发范围 A3 才刚改，未推送）。补法：推送后用 `gh run list --workflow=ci --branch feat/workflow-v1` 确认真实 run，并连推两次验证 concurrency 取消语义 |
+| `jobs.verify.concurrency` | 同 ref 只保留最新一次运行 | — | 取消掉的那次不再产出结论——**旧代码的失败会被直接抹掉**，需要历史结论时得去 Actions 历史里翻 | ✅ —— 分组键就是 `github.ref`，语义唯一 |
+| `on.push.branches: [main, 'feat/**']` + `workflow_dispatch` | 让功能分支也进 CI | — | **没有 `paths:` 过滤是刻意的**：monorepo 跨包依赖多，路径过滤容易漏掉跨包改动。代价是纯文档改动也会跑一遍全量 CI | ✅ |
+| `services: postgres:16` + `redis:7-alpine` | 给 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL` 提供真实依赖 | — | **CI 侧这两个变量是设了的**，所以 CI 会跑满 729 项；**本地默认不设 → 静默跳过 55 项**（见 `docs/known-red-items.md` R-03）。这是 CI 与本地之间的覆盖差异 | ❌ —— 没有「本地跑测试时缺这两个变量要告警」的机制。补法：`vitest.config.ts` 在缺变量时打 warning 或加 `test:full` 脚本 |
+| `npm run build`（`tsc -b` 6 个包 + webui vite build） | 类型检查与构建 | 全部 TS/TSX | **只证明能编译**，不证明运行时行为正确；也不证明 webui 的 6 个 `FIELD_CLASS` 焦点样式真的生效 | ✅ —— 编译器就是判据 |
+| `npm audit --omit=dev` | 生产依赖漏洞 | npm registry | `--omit=dev` 意味着 **devDependencies 完全不查**；npm registry 的 advisory 覆盖度不如 GitHub Advisory Database；**审计结果不阻断**——`npm audit` 退出码非 0 时该 step 会失败，但 `|| true` 之类的绕过在当前 workflow 里没有，行为正确 | ❌ —— 没有「审计结果与历史基线对比」的机制，无法区分「新增漏洞」与「既有漏洞一直红」 |
+
+---
+
+## 二、结构守卫（真正在扫仓库结构的，共 3 个）
+
+| 门禁文件 | 覆盖什么 | 扫描范围 | 已知盲区 | 判据自检 |
+|---|---|---|---|---|
+| `tests/workflow-package.test.ts` | ① `packages/workflow-core/package.json` 里 `@eap/platform-core` 只能在 `devDependencies`（且版本锁 `1.0.0`）；② workflow-core 源码里对 `@eap/platform-core` **只做类型导入**；③ **构建产物 `dist/**/*.js` 里不出现 `@eap/platform-core`** | manifest / 源码 / **构建产物** | ① **只管 `workflow-core → platform-core` 这一条边**，其余 5 个包之间（gateway→agent-core、mcp-hub→…）**全不管**；② 不管 webui 引包根（`@eap/workflow-core` 包根在 webui 里已清零，但**无守卫**）；③ 源码扫描用 `readdir` **非递归**，只扫 `src/` 顶层文件——**今天 `workflow-core/src` 没有子目录，所以现在不漏**；一旦有人加 `src/foo/bar.ts` 就会静默漏扫；④ 只认 `import … from '@eap/platform-core'`，**漏** `export … from`、`import '@eap/platform-core'`（副作用导入）与动态 `import()`；⑤ 产物扫描**找不到 `dist/` 时直接 `return` 静默通过**——CI 里 `npm run build` 在 `npm test` 之前所以有效，**本地不构建就等于这条守卫是空跑**；⑥ 只查 `.js`，不查 `.cjs` / `.mjs` | ❌ —— 剥 `import type` 的正则（`/import\s+type\s+[^;]*?from\s+'[^']+';/g`）要求**单引号 + 结尾分号**，双引号或无分号的写法不会被剥离（这会误报变红，属保守侧）；但「`readdir` 非递归」与「dist 不存在就跳过」两处是**静默漏过**，没有任何自检。**补法**：改用 `readdir(dir, { recursive: true })`；`dist/` 不存在时改成 `expect(exists).toBe(true)` 而非 `return`；加一条「故意插入违规 import 能被抓住」的变异用例 |
+| `tests/start-all.test.ts` | ① `scripts/start-all.sh` 里 `require_port_free` / `wait_service` 的行为契约（端口被占用必须失败且**说清「旧实例已停、新实例未起」**；非健康响应不能冒充就绪）；② 进程名带空格时不能掩盖僵尸状态；③ **MCP 三端口与回环桥都纳入预检和就绪检查** | **脚本源码 + 真实 bash 执行**（把脚本里的函数段抽出来 `source` 进子 shell 实跑） | ① 只截取 `# 端口是否可连接` 到 `case ` 之间的函数段，**脚本其余部分不在覆盖内**；② 用 `spawnSync('bash', ['-c', 'source "$1"…'])` 跑，**依赖 bash 与 python3 都在 PATH**；③ 断言用的是 `expect(source.match(/require_port_free mcp-/g)).toHaveLength(3)` 这类**正则计数**——脚本里多写一行注释就可能让计数变化，**没有「故意写错能被抓」的变异用例**；④ 不覆盖 macOS / 无 `python3` 的环境 | ❌ —— 判据是正则计数与字符串包含，匹配规则本身无自检。**补法**：加一条「把 `require_port_free mcp-` 改成 2 行后该断言必须失败」的变异用例 |
+| `tests/demo-credentials.test.ts` | 演示账号口令的**跨语言口径一致性**：JS 侧（`scripts/demo-credentials.sh`）与 Python 侧（`scripts/keycloak-admin.py`、`scripts/config-ragflow-models.py`、`scripts/ragflow-sso.py`）推导出**同一个口令变量名**；env 文件解析、取值优先级（进程 → Compose → 根 env）、旧变量 `KC_PWD` 的归属主账号口径 | **真实执行 Python 脚本**（`importlib.util.spec_from_file_location`）与 shell 源码 | ① 只覆盖**口令变量名与取值来源**这一条线，不覆盖脚本的其它副作用；② Python 侧断言靠 `exec` 一段内联 Python 代码，**Python 版本差异**（如 3.9 vs 3.12 的 `dict` 行为）可能改变结果；③ 不覆盖 Windows 环境；④ 只用临时目录里的副本，**不校验仓库里真实的 `.env` 是否与脚本口径一致** | ✅ —— 正反成对：既断言「能取到正确口令」，也断言「取不到时明确报错」「旧变量归属正确」 |
+
+> **这三个之外，`tests/` 下其余 49 个文件都不读仓库结构。**
+> 多数用到 `node:fs` 的地方（`audit-query` / `chatbi-seed` / `data-protection` / `keycloak-sync` /
+> `policy` / `workflow-store`）只是为了 `mkdtempSync` / `rmSync` 建临时目录，不构成结构守卫。
+
+---
+
+## 三、行为质量门禁（51 行 + §二 的 3 个 = 52 个测试文件逐个登记）
+
+> 全部由 `npm test`（`vitest run`）执行，因此**全部在 CI 内**。
+> 共同盲区：`vitest.config.ts` 的 `include: ['tests/**/*.test.ts']` —— **`apps/webui` 与 `packages/` 内部
+> 都没有自己的测试目录**，前端与各后端包的单元测试目前只能靠从 `tests/` 顶层导入源码来写；
+> 此外 CI 里 `npm audit` 之后的 `helm lint` 失败也会挡住合入，但它与测试无关。
+
+### 认证与身份（5 个；`demo-credentials.test.ts` 见 §二）
+
+| 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
+|---|---|---|---|
+| `tests/auth.test.ts` | 开发态令牌、身份映射、Keycloak realm 角色映射、服务间静态凭证、**主体标识回退（user_id 不得塌缩）** | 不覆盖真实 Keycloak 的 token 校验（用桩）；不覆盖 token 过期与刷新 | ✅ |
+| `tests/oidc-identity.test.ts` | OIDC claim → 平台身份（直接 import `apps/webui` 源码） | 只覆盖 claim 映射，不覆盖前端渲染路径 | ✅ |
+| `tests/service-token.test.ts` | 服务账号令牌签发与校验 | 不覆盖服务账号的真实生命周期管理 | ✅ |
+| `tests/keycloak-sync.test.ts` | Keycloak 用户同步的口令契约：新用户随机口令、已有用户不覆盖、无口令账号补发一次性口令、**realm 里的 `${VAR}` 占位符必须解析成真值** | 用真实 Keycloak 写临时 realm，但**不覆盖已有用户口令轮换的完整链路** | ✅ |
+| `tests/demo-credentials.test.ts` | 见 §二（跨语言契约守卫） | 见 §二 | ✅ |
+| `tests/approval-permissions.test.ts` | 审批操作显示权限、管理页面访问权限（直接 import `apps/webui` 源码） | 只覆盖「谁能看 / 谁能点」的**前端判定**，不覆盖网关是否真的拒绝越权请求 | ✅ |
+
+### 策略、治理与脱敏（7 个）
+
+| 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
+|---|---|---|---|
+| `tests/policy.test.ts` | 策略引擎默认策略、自定义策略、**策略持久化（重启后不丢）** | **这是策略行为测试，不是结构守卫**——它不提供任何依赖方向约束，**不能**拿它证明「架构守卫已覆盖」；持久化只测 JSON 文件，不测数据库后端 | ✅ |
+| `tests/budget.test.ts` | 预算三级体系（platform / tenant / app） | 不覆盖预算的**并发扣减**竞态；不覆盖跨级联动的边界 | ✅ |
+| `tests/guardrails.test.ts` | PII 正则脱敏、Prompt 注入检测、数据分级与出网路由、出网分级对护栏的影响、工具返回值脱敏 | 正则规则是**自建样本**驱动的，**真实 PII 的召回率没有基准**；不覆盖非正则绕过（编码变形、分词混淆） | ✅ |
+| `tests/data-protection.test.ts` | MCP 文本 / 结构化结果 / 审计参数均不泄露原文；本地扫描热更新自定义规则；审计服务集中脱敏数据库与对象存储的 detail；**写工具必须带匹配审批且审批不能重放**；知识库覆盖与删除都带租户条件 | 脱敏规则的**漏脱敏**（false negative）没有对抗样本；对象存储脱敏只覆盖已知路径模式 | ✅ |
+| `tests/provider-security.test.ts` | Provider 安全默认值（鉴权头默认 `x-api-key` vs `Bearer`）、Provider 级配置可覆盖、混合本地与外部目标按外部级别执行护栏 | 只断言**默认值**；不覆盖已配置 provider 的实际出网请求头 | ✅ |
+| `tests/pricing.test.ts` | 模型计价表 | 不覆盖计价表与实际账单的一致性（无真实账单可比对） | ✅ |
+| `tests/expense-preaudit.test.ts` | 报销预审示例定义的结构合法性、输入校验、**制度依据断言**（接受同文档条款、拒绝跨文档拼接与虚构限额）、示例脚本可复现性 | 断言的是**演示资产**（`demo/expense-preaudit/workflow.definition.json`），不是真实业务规则；真实制度库的覆盖率不在此列 | ✅ |
+
+### LLM 与 Provider（5 个）
+
+| 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
+|---|---|---|---|
+| `tests/model-management.test.ts` | 模型配置校验、加权路由、模型管理 API | **不覆盖真实厂商的响应格式差异**（用桩） | ✅ |
+| `tests/virtual-models.test.ts` | 虚拟模型名唯一、`minimax` 只在 MiniMax 内降级、**Embedding 描述使用实际加载的 TEI 模型** | 只断言**定义**的形状，不验证链上每个 provider 的可用性（正是 R-01 的盲区） | ✅ |
+| `tests/provider-credentials.test.ts` | 凭证加解密、**凭证来源优先级**（控制台 > 环境变量 > OAuth）、凭证服务落库与视图、厂商凭证管理接口 | 不覆盖凭证**过期**与**轮换**；不覆盖多账号按权重分配 | ✅ |
+| `tests/provider-management.test.ts` | 自定义 Provider 参数校验、**动态 Provider 注册表与账号池**、自定义 Provider 管理 API | 不覆盖「注册了但连不上」的启动期行为 | ✅ |
+| `tests/embedding.test.ts` | TEI 适配器（响应格式兼容） | **只测解析，不测连通性**——TEI 挂掉时不会有测试变红 | ✅ |
+
+### 知识库与数据（4 个）
+
+| 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
+|---|---|---|---|
+| `tests/knowledge.test.ts` | 分词、召回前过滤、**知识库写操作的部门与密级授权**、文档列表的部门与密级过滤 | 授权用桩身份，**不覆盖真实部门树与密级叠加的组合** | ✅ |
+| `tests/knowledge-api.test.ts` | 知识文档可见性、知识库路由、**审批通过后执行知识库写入** | 不覆盖审批撤销后的回滚 | ✅ |
+| `tests/infinity-rebuild.test.ts` | Infinity 重建表自愈：维度不符时确实重建表、重建成功后 `onRebuild` 被调用、重建回调内部再触发重建不死循环 | **用 express 起一个假 Infinity 服务**（不连真实实例），所以真实 Infinity 引擎的维度语义与真实建表 DDL 是否兼容**完全没被验证**；且假服务与客户端由同一方实现，**存在共模错误**——若客户端的维度判断与假服务的假设同错，测试仍会绿 | ✅ |
+| `tests/chatbi-seed.test.ts` | ChatBI 演示数据初始化：**服务重启保留已有数据，不重复 DROP/SEED** | 只测幂等性，**不测 Text2SQL 实际链路**——ChatBI 的模型通路当前是坏的（R-04），但这个测试不会红 | ✅ |
+
+### MCP（2 个）
+
+| 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
+|---|---|---|---|
+| `tests/mcp-client.test.ts` | MCP 客户端会话失效处理 | **不覆盖 MCP server 不可达**（只覆盖会话过期） | ✅ |
+| `tests/mcp-ctx-passthrough.test.ts` | MCP 入参 schema 透传 | 只覆盖 schema 透传，不覆盖透传后被下游拒绝的行为 | ✅ |
+
+### 工作流（14 个；`workflow-package.test.ts` 见 §二）
+
+| 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
+|---|---|---|---|
+| `tests/workflow-dag.test.ts` | DAG 校验、受限引用、JSON Schema 最小子集、条件 AST 求值、限额、A1 不可信输入与边界回归，以及**四轮「复核修复回归」**（一元算子、平台上限小数、请求限额小数等） | 条件表达式只覆盖 CEL 的**最小子集**（`tests/cel.test.ts` 另测更全），DAG 里更深层的数据流（如跨节点副作用传播）不在覆盖内 | ✅ —— 「复核修复回归」各组都是**正反成对**（既断言该通过也断言该拒绝），判据能证伪 |
+| `tests/cel.test.ts` | CEL 字面量与路径访问（字符串 / 数字 / 布尔 / null、嵌套路径、数组下标）、逻辑与比较（`&&` `\|\|` 短路、`!` 取反、`in` 成员、三元、数值比较）、内置函数（`startsWith` / `endsWith` / `contains` / `matches` / `size` / `lower` / `upper` / `has`）、错误处理（非法字符抛错、未知函数抛错） | 只覆盖**表达式求值**；不覆盖 CEL 在策略引擎与条件节点两条使用路径上的**行为一致性**（同一表达式在两处可能因上下文不同而判定不同）；`matches` 用例未覆盖 ReDoS 风险的超长输入 | ✅ |
+| `tests/workflow-nodes.test.ts` | B1 真实节点端口适配 | 只覆盖端口形状，**不覆盖每种节点的真实执行语义** | ✅ |
+| `tests/workflow-runtime.test.ts` | A3 状态机与稳定拓扑、A3 工作流运行时 | 不覆盖长时间运行的资源泄漏 | ✅ |
+| `tests/workflow-store.test.ts` | **SQLite 与 PostgreSQL 双端**存储契约（租户隔离、可见范围、版本状态机、禁止自审、软删除终态等 44 项）、老库补列迁移、**多副本并发及重复 init() 幂等** | **默认环境下有 47 项 PG 依赖用例形同虚设**，且分成两种性质：44 项是 `describe.skip`（**可见的 skipped**），另 3 项（`:2007` / `:2029` / `:2053` 的 `if (!postgresUrl) return;`）是**提前 return，被计为 passed 但断言数为 0**——比跳过更隐蔽（见 R-05）；SQLite `:memory:` 与真实 PG 的**并发语义差异**（SQLite 单写者）未被对比 | ✅ |
+| `tests/workflow-api.test.ts` | B 阶段工作流 REST / SSE | 不覆盖真实浏览器端的 SSE 重连 | ✅ |
+| `tests/workflow-templates.test.ts` | D-3 模板市场、槽位抽取与绑定、模板目录与作用域、安装、模板版本迭代 | 不覆盖模板安装后的**实际执行** | ✅ |
+| `tests/workflow-recovery.test.ts` | B 阶段启动恢复与租约释放、阶段 D 中断运行的人工恢复 | 不覆盖**进程被 SIGKILL** 的硬崩溃场景 | ✅ |
+| `tests/workflow-resilience.test.ts` | 节点级超时与重试策略可配 | 不覆盖重试风暴下的退避行为 | ✅ |
+| `tests/workflow-hardening.test.ts` | HITL 中断收口、进程内并发端口的持有者语义、并发限额配置、部门范围口径 | 只测**进程内**并发端口；Redis 版在 `workflow-redis-concurrency.test.ts` | ✅ |
+| `tests/workflow-redis-concurrency.test.ts` | B 阶段 Redis 并发端口（真实 Redis） | **默认环境整套被静默跳过**（缺 `WORKFLOW_TEST_REDIS_URL`）；不覆盖 Redis 集群 / 哨兵模式 | ✅ |
+| `tests/workflow-gateway-context.test.ts` | B 阶段网关工作流审计上下文 | 不覆盖审计落库后的查询正确性（那在 `audit-query.test.ts`） | ✅ |
+| `tests/workflow-ui.test.ts` | 阶段 C 前端纯函数与事件流（直接 import `apps/webui` 源码） | **只测纯函数**，不测渲染与交互——渲染层靠 `scripts/verify-console-*.mjs`，而那些不在 CI | ✅ |
+| `tests/workflow-package.test.ts` | 见 §二（产物级结构守卫） | 见 §二 | ❌ |
+
+### 平台、基础设施与端到端接口（14 个；`start-all.test.ts` 见 §二）
+
+| 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
+|---|---|---|---|
+| `tests/admin-api.test.ts` | 管理接口授权与审批状态迁移、**管理接口接入策略引擎** | 不覆盖管理面**审计完整性** | ✅ |
+| `tests/audit-query.test.ts` | 审计检索维度与游标分页、审计归档保留期 | 不覆盖审计写入侧的**丢失**（只查不验写） | ✅ |
+| `tests/user-admin.test.ts` | 用户与权限管理接口、Keycloak 用户服务 | 不覆盖**真实 Keycloak** 的用户组同步 | ✅ |
+| `tests/session-api.test.ts` | 会话管理 API | 不覆盖会话过期后的并发清理 | ✅ |
+| `tests/agent-error-handling.test.ts` | Agent 内核异步错误处理 | 只覆盖异步错误，**不覆盖未捕获异常导致的进程崩溃** | ✅ |
+| `tests/gateway-client-stream.test.ts` | GatewayClient 流式错误处理 | 只有 1 个用例，覆盖面很窄 | ✅ |
+| `tests/agui.test.ts` | AG-UI 事件映射、RunAgentInput 解析、SSE 帧格式、POST `/ag-ui` 端点 | 不覆盖真实 SSE 长连接在浏览器端的表现 | ✅ |
+| `tests/webui-agui.test.ts` | Web AG-UI 错误状态适配 | 不覆盖流式渲染的视觉正确性 | ✅ |
+| `tests/observability.test.ts` | Trace → Langfuse 属性映射、OTLP 导出 | **不覆盖 Langfuse 实际可达**（用桩） | ✅ |
+| `tests/egress-proxy.test.ts` | 出网代理 `egressFetch`、启动守卫 `assertEgressProxyConfigured` | 不覆盖 Envoy 的真实 TLS 解密与 SNI 拦截 | ✅ |
+| `tests/sandbox.test.ts` | SQL 语句级校验（放行 SELECT / 拒绝 INSERT、UPDATE、DDL、多语句；**字符串字面量中的分号不误判**）、SQL worker 资源上限 | **只覆盖语法层校验**，不覆盖**授权层**（谁能查哪些表）——那在 `policy.test.ts` | ✅ |
+| `tests/runtime-isolation.test.ts` | Agent 工具目录运行隔离、历史窗口、审批号传递 | 只测**进程内**隔离，不覆盖多副本并发下的工具目录隔离 | ✅ |
+| `tests/sha256.test.ts` | SHA-256 纯 JS 实现 | 只验证实现自洽，**不与 Node 内置 `crypto` 交叉比对** | ✅ |
+| `tests/start-all.test.ts` | 见 §二（脚本契约守卫） | 见 §二 | ❌ |
+
+---
+
+## 四、不在 CI 的验收脚本
+
+> **这一节的脚本全部不在 CI 里，跑挂了挡不住任何合入。**
+> 它们需要 Keycloak + 全栈运行 + 可用的模型 Provider。
+
+| 脚本 | 覆盖什么 | 已知盲区 | 当前状态（2026-12-08） | 判据自检 |
+|---|---|---|---|---|
+| `scripts/e2e-check.sh`（`npm run e2e`） | 9 个板块、41 项断言：服务存活、鉴权中间件（401/403 越权）、**真实模型调用**、MCP 工具治理、护栏（注入 / PII / 涉密不出网）、ChatBI Text2SQL、Agent ReAct、审计与 Trace、预算、metrics | 断言用 `grep -qF` 匹配响应子串，**子串一改就误报**；**依赖真实模型**（`smart-model`）→ 当前环境 10 项失败；不覆盖 UI | **31 通过 / 10 失败**（10 项失败中 7 项源于模型无凭证（R-01），3 项源于 ChatBI Text2SQL 通路 400（R-04）） | ❌ —— 无变异用例；且它不在 CI，失败不挡合入 |
+| `scripts/verify-console-approvals.mjs` | 审批链路浏览器验收（21 处断言）：OIDC 登录、对话触发审批单、只读员工无批准/驳回按钮、列表分页、临时数据清理 | 需全栈 + 模型；**失败时无法区分「权限错」与「模型不可用」** | 3/6（R-01） | ❌ |
+| `scripts/verify-console-stream.mjs` | 流式对话浏览器验收（20 处断言） | 同上 | 3/4（R-01） | ❌ |
+| `scripts/verify-console-workflows.mjs` | 工作流页浏览器验收（149 处断言） | 不覆盖工作流的**真实执行**（只覆盖 UI 与接口） | 148/148 通过 | ❌ |
+| `scripts/verify-console-knowledge.mjs` | 知识库页浏览器验收（28 处断言） | 不覆盖文档**写入**的部门/密级判定 | 26/26 通过 | ❌ |
+| `scripts/verify-console-login.mjs` | 登录流程浏览器验收（23 处断言） | 不覆盖 IdP 侧的真实异常流 | 21/21 通过 | ❌ |
+| `scripts/verify-console-management-pages.mjs` | 管理页布局与权限浏览器验收（30 处断言） | 只验布局与可达性，不验数据正确性 | 全通过 | ❌ |
+| `scripts/verify-console-model-selector.mjs` | 模型选择器浏览器验收（13 处断言） | 不覆盖模型**调用**成功率 | 全通过 | ❌ |
+| `scripts/verify-console-user-admin.mjs` | 用户管理页浏览器验收（11 处断言） | 不覆盖真实 Keycloak 侧的权限收敛 | 全通过 | ❌ |
+| `scripts/verify-console-composer-shortcuts.mjs` | 输入框快捷键与提示位置浏览器验收（10 处断言） | 只覆盖 Chromium | 全通过 | ❌ |
+| `scripts/capture-console-pages.mjs` | 页面截图采集 | **不是断言型门禁**，只产出截图供人工看 | 未在 CI | — （截图无判据） |
+
+---
+
+## 五、盲区汇总（按严重度）
+
+| # | 盲区 | 影响 | 补法 | 归属 |
+|---|---|---|---|---|
+| G-1 | **默认 `npm test` 静默跳过 55 项真实 PG / Redis 契约**（44 项 PG 存储契约 + 11 项 Redis 并发端口） | 本地开发默认等于少验证了整套 PostgreSQL 存储契约与 Redis 并发端口 | `vitest.config.ts` 缺环境变量时打 warning；或加 `npm run test:full`；CI 保持现状 | R-03 / B1 |
+| G-1b | **3 个 PostgreSQL 用例在缺环境变量时「假绿」**（`if (!postgresUrl) return;`，被计为 passed 但断言数为 0） | 「674 passed」这个数字里有 3 项是空的——比静默跳过更隐蔽，因为它连 skipped 计数都不占 | 改成 `it.skipIf(!postgresUrl)`；并全仓排查同模式的提前 return | R-05 / B1 |
+| G-2 | **9 个浏览器验收脚本 + `e2e-check.sh` 全部不在 CI** | UI 回归与端到端回归挡不住任何合入 | 在有 Keycloak + 模型 Provider 的专用 runner 上挂 nightly；本地作为发布前清单 | B1 / C 批 |
+| G-3 | **webui 引包根无守卫** | 前端可能重新引入 `node:crypto` 依赖，导致浏览器构建失败或运行时报错 | 加 lint 守卫：`apps/webui/**` 不得 import `@eap/<pkg>` 包根 | B1 |
+| G-4 | **`workflow-package.test.ts` 的 `readdir` 非递归 + `dist` 不存在就跳过** | `workflow-core/src` 一旦出现子目录，依赖面守卫静默漏扫；本地不构建时产物检查空跑 | 改 `readdir(dir, { recursive: true })`；`dist` 缺失改成断言失败 | B1 |
+| G-5 | **依赖方向只管了 1 条边** | 其余 5 个包之间的依赖方向无人看守 | 扩展 `workflow-package.test.ts` 为通用的包依赖矩阵检查 | B1 |
+| G-6 | **CI workflow 本身从未在功能分支上真实跑过** | 「CI 是门禁」目前只是配置意图，不是事实 | 推送后用 `gh run list` 确认真实 run；见 R-02 | R-02 |
+| G-7 | **判据自检普遍缺失** | 结构性断言（正则计数、字符串包含、源码匹配）写错时守卫会**静默放行** | 给每个结构守卫加一条「故意写错能被抓住」的变异用例 | B1 |
+| G-8 | **`npm audit` 只查生产依赖** | devDependencies 的漏洞完全不在视野内 | 单独跑一次 `npm audit`（含 dev）作为 nightly，不阻断 | C 批 |
+
+---
+
+## 六、判据自检状态汇总
+
+| 判据自检 | 数量 | 清单 |
+|---|---|---|
+| ✅ | **50 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
+| ❌ | **2 个测试文件** + CI 的 2 项 | `tests/workflow-package.test.ts`、`tests/start-all.test.ts`、CI 的「workflow 未真实运行过」、CI 的「缺 PG/Redis 变量无告警」 |
+| — （无判据） | 1 个 | `scripts/capture-console-pages.mjs`（截图采集，无断言） |
+
+> 52 个测试文件全部登记，无遗漏：§二 收录 3 个结构守卫；§三 列出 51 行，
+> 其中 `workflow-package.test.ts` 与 `start-all.test.ts` 两行是「见 §二」的指引行，
+> 与 §二 重复计数——去重后恰好 52 个唯一文件（51 + 3 − 2 = 52）。
+
+---
+
+## 相关文档
+
+- 已知红项台账（R-01 模型凭证、R-02 CI 未跑过、R-03 静默跳过、R-04 ChatBI 通路、R-05 假绿用例）→ `docs/known-red-items.md`
+- 界面整改的「刻意不做 / 未执行」逐条记录 → `docs/ui-consistency-fixes.md`
+- Batch 0/1/2 的执行顺序与验收门槛 → `docs/implementation-roadmap.md`

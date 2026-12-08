@@ -1,0 +1,522 @@
+# 已知红项台账
+
+这份台账记录**当前确实是红的**东西，以及它们为什么红。
+目的是让「已知红」变成有出处的记录，而不是每次都从零排查一遍。
+
+## 怎么读这份台账
+
+**状态取值**：
+
+| 状态 | 含义 | 该做什么 |
+| --- | --- | --- |
+| `open` | 产品缺陷，代码问题，代码可以修 | 排期修复 |
+| `blocked` | 环境阻断——代码没错，缺的是凭证 / 依赖服务 / 外部条件 | 先解环境，不要改代码 |
+| `待复验` | 历史观测过，但最近一次没有复跑，结论未经本次确认 | 按「复验方式」重跑，再改状态 |
+| `resolved` | 已修复并复验变绿 | **归档到文末**，不要继续占据开放列表 |
+
+**每条 open / blocked / 待复验 项都必须写清**：
+
+1. 首次观测与最近观测的时间、提交与环境
+2. **精确命令**（别人照抄就能复现）
+3. **实际失败摘要**（贴真实输出，不转述）
+4. **根因证据**与**假设**分栏两列——证据是能指向具体文件 / 行号 / 日志的事实，
+   假设是还没被证实的那部分。两者混在一起写，就会把猜测当结论传下去。
+5. 复验方式
+
+> 这份台账**不替代测试本身**。它只回答「哪些红是已知的、为什么红、修没修」。
+> 门禁本身清点见 `docs/guards.md`。
+
+---
+
+## R-01 —— 控制台审批与流式对话验收失败（模型 Provider 无可用凭证）
+
+| 字段 | 内容 |
+| --- | --- |
+| **状态** | `blocked` —— 环境阻断，非产品代码缺陷 |
+| **首次观测** | 2026-12-07（`25a9dad` 提交信息记录：approvals 3/6、stream 3/4） |
+| **最近观测** | **2026-12-08 02:49–02:52Z**（本次顺序复跑，见「复验记录」） |
+| **提交** | `25a9dad`（HEAD `25a9dad`） |
+| **环境** | 本机全栈：webui 5173 / gateway 8080 / agent-core 8090 / Keycloak 8082 / PG 5432 / Redis 6379 / TEI 6380 |
+| **是否本次引入** | 否。`25a9dad` 与 `0b0f936` 的 stash 基线对照已确认两条提交都不引入该失败（见 commit message） |
+
+### 精确命令
+
+```bash
+cd /opt/agent
+export LD_LIBRARY_PATH=/opt/agent/.cache/chromium-libs
+
+# 两脚本必须顺序跑，不要并发——并发会互相干扰账号与临时数据
+node scripts/verify-console-approvals.mjs   # 期望 6 项中 3 项通过
+node scripts/verify-console-stream.mjs       # 期望 4 项中 3 项通过
+
+# 服务端证据
+tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
+```
+
+### 实际失败摘要（2026-12-08 02:52Z 顺序复跑）
+
+`verify-console-approvals.mjs` —— 通过 3 项，失败 3 项：
+
+```
+  ✅ 普通员工 OIDC 登录成功
+  ❌ 普通员工对话真实触发生成审批单（需人工确认的写工具） —— status=200
+  ❌ 对话页：普通员工只读，无批准/驳回按钮 —— approve=false reject=false readonly=false
+  ✅ 审批列表提供分页且每页最多 10 条
+  ❌ 验收脚本执行完成 —— locator.waitFor: Timeout 15000ms exceeded.
+  ✅ 临时数据兜底清理
+```
+
+`verify-console-stream.mjs` —— 通过 3 项，失败 1 项：
+
+```
+  ❌ 验收流程未抛异常 —— 对话运行失败：模型服务暂不可用
+    当前没有可用的模型 Provider，请联系管理员检查凭证、网络连接与 Failover 配置。
+```
+
+### 根因证据与假设
+
+**根因证据**（每条都能定位到具体文件 / 行号 / 日志）：
+
+1. 网关日志 `data/logs/gateway.log`，2026-12-08T02:49:55.549Z–.655Z（approvals 复跑窗口）
+   与 02:52:17.579Z–.668Z（stream 复跑窗口）：
+
+   ```json
+   {"scope":"gateway:router","message":"Failover 触发","from":"minimax/MiniMax-M3.1-Flash","to":"minimax/MiniMax-M3","reason":"minimax 账号 default 未配置可用凭证"}
+   {"scope":"gateway:router","message":"Failover 触发","from":"minimax/MiniMax-M3","to":"deepseek/DeepSeek-chat","reason":"minimax 账号 default 未配置可用凭证"}
+   {"scope":"gateway:router","message":"Failover 触发","from":"deepseek/DeepSeek-chat","to":"openai/gpt-4o","reason":"deepseek 账号 default 未配置可用凭证"}
+   {"scope":"gateway:router","message":"Failover 触发","from":"openai/gpt-4o","to":"none","reason":"openai 账号 default 未配置可用凭证"}
+   {"scope":"gateway:route:chat","message":"所有 Failover 目标均失败：openai 账号 default 未配置可用凭证","model":"smart-model","status":500}
+   ```
+
+2. `packages/gateway/src/llm/providers.ts:130-136` —— 凭证三级来源
+   （控制台 DB → 环境变量 → OAuth 凭证文件）在本机全部落空：
+
+   ```ts
+   resolve(provider: string, staticKey: string, account = 'default'): ResolvedCredential {
+     const dynamic = this.dynamic?.(provider, account);   // 优先级 1：控制台 DB
+     if (dynamic?.key) return { key: dynamic.key, ... };
+     if (staticKey) return { key: staticKey, ... };        // 优先级 2：环境变量
+     // 优先级 3：OAuth 凭证文件
+   ```
+
+3. `packages/gateway/src/llm/providers.ts:991` —— 没有环境变量 key 时，
+   代码会补一个**空 key 的 `default` 账号**，所以账号存在但 key 为空：
+
+   ```ts
+   if (!defaultKey) accounts.push({ alias: 'default', apiKey: '' });
+   ```
+
+4. `packages/gateway/src/llm/providers.ts:551-553` / `:773-776` —— key 为空即抛
+   「账号 default 未配置可用凭证」，与日志文案逐字一致。
+
+5. 数据库实测（2026-12-08）：
+   - `provider_credentials` 表**共 1 行**：`minimax-public`（`source=console`，2026-11-25 写入）
+   - `provider_definitions` 表**共 1 行**：`minimax-coding`
+   - `minimax` / `deepseek` / `openai` **两条表里都没有记录**，环境变量也没有 key
+
+6. `packages/gateway/src/llm/router.ts:43-48` —— `smart-model` 的 failover 链是代码里写死的
+   4 个云厂商，**不含** `minimax-public`：
+
+   ```ts
+   targets: [
+     { provider: 'minimax',  model: 'MiniMax-M3.1-Flash', role: 'primary', weight: 100 },
+     { provider: 'minimax',  model: 'MiniMax-M3',         role: 'fallback' },
+     { provider: 'deepseek', model: 'DeepSeek-chat',       role: 'fallback' },
+     { provider: 'openai',   model: 'gpt-4o',              role: 'fallback' },
+   ],
+   ```
+
+**假设**（尚未证实，不要当结论用）：
+
+- `minimax-public` 那条已存凭证**是否仍然有效**，本轮**没有验证**——
+  验证需要向 `api.minimax.cn` 发一次真实外部请求，按路线图「不能为了填表直接跑生产」的纪律，
+  本轮不执行。
+- `minimax-public` 的凭证若有效，是否可以把演示环境切到 `minimax-public` 虚拟模型以让这两个脚本变绿——
+  这属于**产品配置决策**，不是本台账能单方面定的。
+
+### 失败链条
+
+两个脚本的失败不是 4 个独立问题，是**一条链**：
+
+```
+无任何可用凭证
+  → /v1/chat/completions 对 smart-model 返回 500
+    → stream 脚本：对话运行失败 → 3/4
+    → approvals 脚本：①「对话真实触发生成审批单」失败（status=200 但没生成审批单）
+                     → ②「普通员工只读，无批准/驳回按钮」失败（审批单不存在，按钮自然不存在）
+                     → ③「等待审批单 article 可见」超时
+                    → 3/6
+```
+
+### 为什么不是产品缺陷
+
+`smart-model` 走的是**云厂商**通道，需要真实凭证；本机只有嵌入用的本地 TEI
+（`router.ts:107`，`embedding-model` 用它，不需要凭证）。
+「没有配置凭证」是部署状态，不是代码错误。
+**但有一个产品层观察**（不是缺陷，是待决策项）：本机唯一有凭证的 `minimax-public`
+不在 `smart-model` 的链里，所以即使有可用凭证，默认对话模型也够不着它。
+
+### 复验方式
+
+按上面的「精确命令」顺序跑。判定标准：
+
+| 结果 | 判定 |
+| --- | --- |
+| approvals 3/6、stream 3/4，且 `gateway.log` 出现 `所有 Failover 目标均失败` | 仍 `blocked`，环境未变 |
+| approvals 6/6、stream 4/4 | 转 `resolved`，把记录归档到文末并注明首次变绿时间与提交 |
+
+**同一根因的第三个受害者**：`scripts/e2e-check.sh`（`npm run e2e`）2026-12-08 实测 **31 通过 / 10 失败**，
+其中 10 项失败里有 **7 项**属本条（网关返回模型内容 / 平台扩展 / Trace ID / Agent 返回最终答案 /
+产生了工具调用 / 记录了迭代轮次 / 生成 trace_id），
+另 **3 项**属 R-04（ChatBI 的「返回了 SQL」/「标注了指标口径」/「返回图表规格」）。
+修好本条后，`e2e-check.sh` 的失败数应从 10 降到 3。
+
+### 解除阻断的两种方式（都需先确认，未擅自执行）
+
+1. **给 `smart-model` 链上的 provider 配凭证**（控制台写入 → 落 `provider_credentials` 表）。
+   需要真实 API key，会产生真实模型调用与费用 —— 需用户确认。
+2. **把演示环境的默认模型指向 `minimax-public`**（它已有凭证）。
+   需确认该凭证仍有效，且需接受「只走 MiniMax、不再跨厂商 failover」的产品语义变化。
+
+### 首次变绿记录
+
+> 尚未变绿。首次变绿后在此行追加：时间 / 提交 / 命令 / 输出摘要，
+> 并把条目从开放列表移到「已归档」。
+
+---
+
+## R-02 —— CI 未在 `feat/workflow-v1` 上实际运行过
+
+| 字段 | 内容 |
+| --- | --- |
+| **状态** | `待复验` |
+| **首次观测** | 2026-12-08（A3 改造前的现状：`.github/workflows/ci.yml` 的 `push.branches` 只有 `[main]`，功能分支推送完全不触发） |
+| **最近观测** | 2026-12-08，A3 已改工作流文件，**但工作流尚未推送，因此没有真实运行结果** |
+| **提交** | 待提交（A3 改动目前只在工作区） |
+| **环境** | GitHub Actions / `ubuntu-latest` |
+
+### 精确命令
+
+```bash
+# 1. 推送后确认触发
+git push origin feat/workflow-v1
+gh run list --workflow=ci --branch feat/workflow-v1 --limit 5
+
+# 2. 手动触发（workflow_dispatch，A3 已加上）
+gh workflow run ci --ref feat/workflow-v1
+gh run watch
+
+# 3. 并发语义验证：连续触发同一 ref 两次
+gh workflow run ci --ref feat/workflow-v1 && sleep 5 && gh workflow run ci --ref feat/workflow-v1
+gh run list --workflow=ci --branch feat/workflow-v1 --limit 5   # 期望：前一次 cancelled，后一次 completed
+```
+
+### 实际失败摘要
+
+**尚无运行结果**——工作流文件尚未推送到远端，Actions 端没有任何 run。
+这是「没跑过」，不是「跑挂了」。
+
+### 根因证据与假设
+
+**根因证据**：
+
+1. 改动前 `.github/workflows/ci.yml` 的 `on.push.branches` 只有 `[main]` —— 功能分支推送不触发，
+   已通过 `git log` + workflow 文件内容确认。
+2. A3 改动已落在工作区：`branches: [main, 'feat/**']` + `workflow_dispatch` +
+   `jobs.verify.concurrency`（本地 YAML 解析与结构校验通过）。
+
+**假设**：
+
+- GitHub Actions 是否真的按预期触发、Postgres / Redis service 容器能否在 runner 上正常起来、
+  `npm run build` 在 runner 的默认堆限制下会不会 OOM —— **都还没验证过**。
+  路线图 §A3 的风险条目明确写了「不要无依据加入固定 8 GB Node 堆」，
+  所以本次**没有**加 `NODE_OPTIONS`；如果 CI 真在 runner 上 OOM，
+  再按真实失败信息调整，而不是提前拍一个数。
+
+### 复验方式
+
+推送后跑上面的命令，判定标准：
+
+| 结果 | 判定 |
+| --- | --- |
+| `feat/workflow-v1` 上出现 `verify` 且 `completed` 成功 | 转 `resolved` |
+| 同 ref 连续两次触发，前一次 `cancelled`、后一次 `completed` | concurrency 语义验证通过 |
+| 另一个分支（如 `main`）的运行不受影响 | 分组隔离验证通过 |
+| 无 run 记录 | 触发配置未生效，回查 `on.push.branches` 写法 |
+
+### 首次变绿记录
+
+> 尚未变绿。
+
+---
+
+## R-03 —— 默认 `npm test` 少跑 55 个真实 PG / Redis 契约用例（静默跳过，非失败）
+
+| 字段 | 内容 |
+| --- | --- |
+| **状态** | `open`（属测试基础设施问题：不是红，是**看不见的绿**） |
+| **首次观测** | 2026-12-08 |
+| **最近观测** | 2026-12-08 |
+| **提交** | 现有 `25a9dad`（问题先于本轮存在） |
+| **环境** | 本机与 CI runner 均受影响 |
+
+### 精确命令
+
+```bash
+cd /opt/agent
+
+# 默认跑法：55 项被静默跳过
+npx vitest run 2>&1 | tail -5
+# → Tests  674 passed | 55 skipped (729)
+
+# 补齐环境变量后：全部执行
+WORKFLOW_TEST_POSTGRES_URL='postgres://eap:eap-local-password@127.0.0.1:5432/eap_workflow_test' \
+WORKFLOW_TEST_REDIS_URL='redis://127.0.0.1:6379' \
+npx vitest run 2>&1 | tail -5
+# → Tests  729 passed (729)
+```
+
+### 实际失败摘要
+
+不报错、不失败、**直接不执行**：
+
+- `tests/workflow-store.test.ts:143` —— `const suite = backend.available ? describe : describe.skip;`
+  （`available` 取决于 `process.env.WORKFLOW_TEST_POSTGRES_URL`，见 `:1825`）
+- `tests/workflow-redis-concurrency.test.ts:9` —— `const suite = url ? describe : describe.skip;`
+  （`url` 即 `process.env.WORKFLOW_TEST_REDIS_URL`，见 `:8`）
+
+### 根因证据与假设
+
+**根因证据**：
+
+1. 本地默认跑 `npx vitest run` → 55 skipped；补上两个环境变量 → 729 全过、0 skipped（2026-12-08 实测）。
+2. **55 个 skipped 的精确构成**（按文件实测）：
+
+   | 来源 | 数量 | 机制 |
+   | --- | --- | --- |
+   | `tests/workflow-store.test.ts` 的 PostgreSQL 存储契约套件 | **44** | `describe.skip`（`:143`） |
+   | `tests/workflow-redis-concurrency.test.ts` 整个套件 | **11** | `describe.skip`（`:9`） |
+
+   实测对照（同一文件，只变环境变量）：
+   ```
+   无 PG：Tests  48 passed | 44 skipped (92)
+   有 PG：Tests  92 passed (92)
+   ```
+3. CI 的 `.github/workflows/ci.yml` **确实**设置了这两个变量，且 `services:` 里真的起了
+   `postgres:16` 与 `redis:7-alpine` —— 所以 **CI 侧是跑全的**，缺口在本地开发默认路径。
+4. 风险面：44 项 PostgreSQL 契约覆盖租户隔离、可见范围、版本状态机、自审禁止、软删除终态等；
+   11 项 Redis 套件覆盖分布式并发端口的持有者语义。
+   本地默认跑等于**完全没验证**这两块。
+
+**假设**：
+
+- 是否应该在 `package.json` 里加一个 `test:full` 脚本、或在 `vitest.config.ts` 里
+  对缺环境变量时**打警告**（而不是静默 skip）—— 属于待决策，未擅自实施。
+
+### 复验方式
+
+跑上面的两条命令，对比 skipped 数：默认应为 55，显式设置环境变量后应为 0。
+
+### 首次变绿记录
+
+> 尚未变绿。修复后在此记录首次「默认跑法不再静默跳过」的时间与提交。
+
+---
+
+## R-04 —— ChatBI Text2SQL 通路 400（dbgpt 侧无任何已注册模型）
+
+| 字段 | 内容 |
+| --- | --- |
+| **状态** | `open`（**待定位**：失败点已定位在 dbgpt 侧，但「为什么没有模型」尚未查清） |
+| **首次观测** | 2026-12-08（`scripts/e2e-check.sh` 跑出 10 项失败，其中 3 项属此类） |
+| **最近观测** | 2026-12-08 10:59:38（北京时间） |
+| **提交** | 现有 `25a9dad`（问题先于本轮存在） |
+| **环境** | 本机全栈；ChatBI 走 `eapheavy-dbgpt` 容器（宿主端口 8097） |
+| **与 R-01 的关系** | **不同的失败模式**。R-01 是网关侧凭证缺失导致 500；本条是 dbgpt 侧 **400 Bad Request**，与凭证无关 |
+
+### 精确命令
+
+```bash
+cd /opt/agent
+source scripts/demo-credentials.sh
+PW="$(demo_password_for eap-demo)"
+TOKEN=$(curl -s --max-time 20 -X POST \
+  "http://127.0.0.1:8082/realms/enterprise/protocol/openid-connect/token" \
+  -H 'Content-Type: application/x-www-form-urlencoded' \
+  -d 'grant_type=password' -d 'client_id=eap-webui' \
+  -d "username=eap-demo" -d "password=$PW" \
+  | python3 -c 'import sys,json;print(json.load(sys.stdin).get("access_token",""))')
+
+# 触发 ChatBI
+curl -s -X POST "http://127.0.0.1:8080/v1/mcp/call" \
+  -H 'content-type: application/json' -H "Authorization: Bearer $TOKEN" \
+  -d '{"server_id":"chatbi","tool":"chatbi.query","arguments":{"question":"2024年11月华东区销售额是多少"}}'
+
+# 看 dbgpt 侧注册了哪些模型（关键）
+curl -s "http://127.0.0.1:8096/api/controller/models"          # 期望有模型，实际返回 []
+curl -s "http://127.0.0.1:8096/api/controller/models?model_name=smart-model%40llm"
+
+# 容器日志
+docker logs --tail 30 eapheavy-dbgpt 2>&1 | grep -E "chat/completions|controller/models"
+```
+
+### 实际失败摘要
+
+ChatBI 返回（`ok:true` 但内容是错误对象——**外层 ok 与内层 ok 不一致，容易被误判为成功**）：
+
+```json
+{"ok":true,
+ "content":"{\n  \"ok\": false,\n  \"error\": \"Text2SQL 调用失败：HTTP Error 400: Bad Request\"\n}",
+ "structured":{"ok":false,"error":"Text2SQL 调用失败：HTTP Error 400: Bad Request"},
+ "trace_id":"trace-1a2539878f8"}
+```
+
+dbgpt 容器日志（北京时间）：
+
+```
+2026-12-01 08:40:10  HTTP Request: POST http://172.18.0.11:8093/api/worker/generate "HTTP/1.1 200 OK"
+2026-12-01 08:40:10  INFO: 127.0.0.1 - "POST /api/v1/chat/completions HTTP/1.1" 200 OK      ← 当时是好的
+2026-12-08 10:59:38  HTTP Request: POST http://127.0.0.1:8001/api/worker/generate "HTTP/1.1 200 OK"
+2026-12-08 10:59:38  INFO: 127.0.0.1 - "POST /api/v1/chat/completions HTTP/1.1" 400 Bad Request   ← 现在坏的
+```
+
+### 根因证据与假设
+
+**根因证据**：
+
+1. **dbgpt 侧一个模型都没注册**：
+   ```
+   GET http://127.0.0.1:8096/api/controller/models                       → []
+   GET http://127.0.0.1:8096/api/controller/models?model_name=smart-model%40llm            → []
+   GET http://127.0.0.1:8096/api/controller/models?model_name=smart-model%40llm&healthy_only=true → []
+   ```
+   带不带 `healthy_only` 都是空数组 —— 说明**不是「模型不健康被过滤掉」，而是根本没注册**。
+2. worker 的 `/api/worker/generate` 返回 **200**，而对外的 `/api/v1/chat/completions` 返回 **400** ——
+   说明请求在**模型选择阶段**就被拒了，没有走到推理。
+3. ChatBI 的 MCP 入口 `8097` 由 `eapheavy-dbgpt` 容器提供，错误文案
+   「Text2SQL 调用失败：%s」出自 `deploy/compose/dbgpt/mcp_adapter.py:368`（Python `urllib` 的异常串）。
+4. **本仓库的 compose 并不管理这个容器**：`deploy/compose/docker-compose.yml` 里的 `db-gpt` 服务
+   名为 `eap-db-gpt`、映射宿主端口 **8099**；运行中的容器叫 **`eapheavy-dbgpt`**、
+   映射 **8094/8096/8097**，且 `Up 2 weeks`（未重启）。
+   → ChatBI 实际依赖的是**外部遗留的 dbgpt 实例**，它的模型注册不由本仓库配置。
+
+**假设**（未证实，不要当结论）：
+
+- `smart-model@llm` 这个模型注册是由**运行时 API 调用**或某个**未被本仓库纳管的初始化步骤**写入的；
+  容器没重启却丢了注册，说明注册可能存在**易失性**（如注册写进了 dbgpt 自己的元数据库并被清理，
+  或注册依赖一个已失效的外部进程）。
+- 也可能该模型本来就应由本平台在启动时通过 dbgpt 的模型管理 API 注册，
+  而**本仓库里没有这一步**（`deploy/compose/dbgpt/mcp_adapter.py` 里只见到调用方，没有注册方）。
+  **本轮没有逐一排查完这条路径**，不下结论。
+
+### 影响面
+
+- `scripts/e2e-check.sh` 的 ChatBI 段 3 项断言失败（返回了 SQL / 标注了指标口径 / 返回图表规格）。
+- `tests/chatbi-seed.test.ts` **不会因此变红**——它只测「重启不重复 DROP/SEED」的幂等性，
+  不碰 Text2SQL 链路。**这正是一个「看不见的盲区」**（已登记进 `docs/guards.md` §三）。
+- 控制台的知识库与工作流功能不受影响（走的是本仓库自研的 mcp-hub，不经 dbgpt）。
+
+### 复验方式
+
+跑上面的「精确命令」，判定标准：
+
+| 结果 | 判定 |
+| --- | --- |
+| `/api/controller/models` 仍返回 `[]`，chatbi 仍 400 | 仍 `open`，无进展 |
+| 模型列表非空但 chatbi 仍 400 | 根因下移一层（模型已注册但请求格式或鉴权不匹配） |
+| chatbi 返回 `ok:true` 且含 `SELECT` / `口径` / `chart` | 转 `resolved`，记录首次变绿 |
+
+### 首次变绿记录
+
+> 尚未变绿。
+
+---
+
+## R-05 —— 3 个 PostgreSQL 用例在默认环境下「假绿」（断言一条都没跑，却报 passed）
+
+| 字段 | 内容 |
+| --- | --- |
+| **状态** | `open` |
+| **首次观测** | 2026-12-08 |
+| **最近观测** | 2026-12-08 |
+| **提交** | 现有 `25a9dad`（问题先于本轮存在） |
+| **环境** | 本机与 CI runner 均受影响（CI 因设了环境变量而不受影响） |
+| **与 R-03 的关系** | 同一个根因（缺环境变量），但**更隐蔽**：R-03 是**静默跳过**（至少在计数里看得见），本条是**静默通过**（看不见） |
+
+### 精确命令
+
+```bash
+cd /opt/agent
+
+# 同一个文件，只变环境变量
+npx vitest run tests/workflow-store.test.ts 2>&1 | grep -E "Tests "
+# → Tests  48 passed | 44 skipped (92)
+
+WORKFLOW_TEST_POSTGRES_URL='postgres://eap:eap-local-password@127.0.0.1:5432/eap_workflow_test' \
+npx vitest run tests/workflow-store.test.ts 2>&1 | grep -E "Tests "
+# → Tests  92 passed (92)
+```
+
+### 实际失败摘要
+
+**不失败**——这正是问题所在。
+
+`tests/workflow-store.test.ts` 的「老库补列迁移」段里，3 个 PostgreSQL 用例用的是
+**函数体内的提前 return**，而不是 `it.skip`：
+
+- `:2006` `it('PostgreSQL：init() 补列后可以正常写入缺失引用')` → `:2007` `if (!postgresUrl) return;`
+- `:2028` `it('PostgreSQL：多副本并发及重复 init() 均成功，幂等约束仍然有效')` → `:2029` `if (!postgresUrl) return;`
+- `:2052` `it('PostgreSQL：幂等唯一索引建不上时 init() 必须报错，不能静默吞掉 23505')` → `:2053` `if (!postgresUrl) return;`
+
+注释写着「未提供专用测试库时跳过」——但 vitest 看到的是**一个正常结束的用例**，于是计为 **passed**。
+后果：**674 passed 这个数字里，有 3 项是「一条断言都没跑」的绿。**
+
+### 根因证据与假设
+
+**根因证据**：
+
+1. 源码：三处 `if (!postgresUrl) return;`（`:2007` / `:2029` / `:2053`），位于 `it()` 回调体内。
+2. 计数对照（2026-12-08 实测，同一文件、只变环境变量）：
+   ```
+   无 PG：Tests  48 passed | 44 skipped (92)
+   有 PG：Tests  92 passed (92)
+   ```
+   44 → 0 是 `describe.skip` 那一批（可见的 skipped）；
+   48 → 92 的差额里，这 3 个 PG 迁移用例在无 PG 时「通过」但断言数为 0。
+3. 对照组：`registerContract` 的 PostgreSQL 分支用的是 `describe.skip`（`:143`），
+   **同一文件里两种写法并存**——一处把跳过显式化，另一处把跳过伪装成通过。
+
+**假设**：
+
+- 是否还**有别的**测试文件用了同样的「提前 return 假装通过」写法 —— **本轮只逐个核对了
+  `workflow-store.test.ts` 与 `workflow-redis-concurrency.test.ts` 这两个带环境变量门控的文件**，
+  其余 50 个文件不读环境变量，理论上不会有同类问题，但**没有做全量排查**。
+  补法：全仓搜 `if (!process.env` / `if (!\w*Url) return` 这类模式，逐个确认。
+
+### 复验方式
+
+跑上面的两条命令。除计数外，还应检查**这 3 个用例在无 PG 时实际执行的断言数**：
+
+| 结果 | 判定 |
+| --- | --- |
+| 无 PG 时这 3 个用例的断言数为 0 | 仍 `open` |
+| 无 PG 时这 3 个用例被计为 skipped（而非 passed） | 转 `resolved` |
+
+### 首次变绿记录
+
+> 尚未变绿。
+
+---
+
+## 已归档
+
+> 已修复并复验变绿的条目移到这里。**不要让已解决项继续占据上面的开放列表**——
+> 开放列表只放还需要人做决定或还要写代码的东西。
+
+（暂无。）
+
+## 相关文档
+
+- 门禁清点（哪些检查真的在挡合入、各自盲区）→ `docs/guards.md`
+- 界面整改的「刻意不做 / 未执行」逐条记录 → `docs/ui-consistency-fixes.md`
+- Batch 0/1/2 的执行顺序与验收门槛 → `docs/implementation-roadmap.md`
