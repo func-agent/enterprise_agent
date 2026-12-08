@@ -223,6 +223,7 @@ POST /v1/mcp/call
 | DELETE | `/v1/admin/models/:name` | 删除虚拟模型；默认模型或仍被租户白名单引用时返回 409 | admin / platform-admin |
 | GET | `/v1/admin/agents` | 兼容的虚拟模型只读列表；管理操作统一使用 `/v1/admin/models` | admin / platform-admin |
 | GET | `/v1/admin/provider-definitions` | 内置与自定义 Provider 连接元数据，不含密钥 | admin / platform-admin |
+| GET | `/v1/admin/readiness` | **生产准入报告**（Batch 1 / B7）：逐项给 `ok` / `blocker` / `warning` / `not_applicable` **与原因**，分项覆盖身份、数据库、检索、对象存储、模型。**有 blocker 时返回 503**（便于编排直接判定「别把流量打进来」）。与 `/healthz` 的分工：后者是**存活**探针（免鉴权、恒定 ok、只给数字），前者回答「能不能上生产」。**不打印任何密钥** | admin / platform-admin |
 | POST | `/v1/admin/provider-definitions` | 新增 OpenAI / Anthropic 兼容 Provider；重名返回 409 | admin / platform-admin |
 | PUT | `/v1/admin/provider-definitions/:name` | 修改自定义 Provider；缩减账号池时检查模型引用并清理移除账号的控制台密钥 | admin / platform-admin |
 | PATCH | `/v1/admin/provider-definitions/:name` | 启停自定义 Provider `{ "enabled": false }` | admin / platform-admin |

@@ -70,7 +70,7 @@ async function resolveToken() {
 
 const token = await resolveToken();
 
-const res = await fetch(`${GATEWAY_URL}/readiness`, {
+const res = await fetch(`${GATEWAY_URL}/v1/admin/readiness`, {
   headers: { authorization: `Bearer ${token}` },
 });
 

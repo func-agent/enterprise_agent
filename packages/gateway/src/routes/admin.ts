@@ -1130,7 +1130,9 @@ export function adminRoutes(ctx: AppContext): Router {
   // —— 生产准入 / readiness 报告（B7）
   // 与 /healthz 的分工：/healthz 是**存活**探针（免鉴权、恒定 ok、只给数字），
   // readiness 回答的是「能不能上生产」——逐项给结论与理由，需要鉴权。
-  router.get('/readiness', async (req: Request, res: Response) => {
+  //
+  // 路径跟随管理面既有的 `/v1/admin/*` 约定（与 `/v1/admin/models` 等一致）。
+  router.get('/v1/admin/readiness', async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const report = await buildReadinessReport(ctx);
     // 有 blocker 时用 503：让探针/编排能直接据此判定「暂时别把流量打进来」。
