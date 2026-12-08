@@ -606,6 +606,15 @@ apps/webui     ← @eap/platform-core/types, @eap/workflow-core/{condition,refs,
 **未执行**：没有真的起一个「全新会话」按 `AGENTS.md` 从零跑一遍 ——
 本轮是同一个会话延续，等价性由「每条指针都实测存在 + 命令都实测可跑」保证。
 
+**⚠️ 本项在 CI 上翻过一次车，已修（R-09）**：
+指针守卫原本断言 `AGENTS.local.md` **存在** —— 但它按设计**不入库**，
+开发机上有、CI 的干净 checkout 里没有 → run `48057687155` 的 `npm test` 红，
+**后面 3 个 step 全部 skipped**。
+→ 断言改为「它**被 `.gitignore` 排除**」（这才是该守的性质），
+并用**真干净 checkout**（`git clone --depth 1` 到临时目录，不含 `.cache/`、`data/`、
+`AGENTS.local.md`）复跑全量：**61 文件 / 819 用例全过**。
+详见 `docs/known-red-items.md` R-09 —— 这是 G-9 盲区的第二次犯案（第一次是 R-06）。
+
 ---
 
 ### ☑ B4 — 启动步骤分级与「失败即退出」（2026-12-08 实测完成）

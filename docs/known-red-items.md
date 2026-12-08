@@ -780,6 +780,95 @@ curl -s http://127.0.0.1:8080/healthz | python3 -c "import sys,json;print(json.l
 
 ---
 
+## R-09（已归档）—— 守卫断言了「按设计不入库」的文件，本地绿 / CI 红
+
+| 字段 | 内容 |
+| --- | --- |
+| **状态** | `resolved` —— 断言改为「`AGENTS.local.md` 被 `.gitignore` 排除」，不再断言它存在 |
+| **首次观测** | 2026-12-08 12:13Z（CI run `48057687155` 的 `npm test` 步失败，**由 CI 跑出来的红**） |
+| **最近观测** | 2026-12-08 12:19Z（真干净 checkout 里全量 61 文件 / 819 用例全过） |
+| **提交** | 见「修复内容」 |
+| **环境** | 本机全栈：webui 5173 / gateway 8080 / agent-core 8090 / PG 5432 / Redis 6379 |
+
+### 为什么登记
+
+这是 **G-9 盲区（「本地环境比 CI 宽松」）的第二次犯案**，第一次是 R-06。
+两次的形态不同，但根子一样：**有一条判据只在开发机上成立**。
+
+R-06 是「测试依赖了 gitignore 的 `.cache/`」；
+R-09 是「守卫断言了 gitignore 的 `AGENTS.local.md`」。
+**凡是把「开发机上有什么」当成「仓库里有什么」的判据，都会在 CI 上翻车。**
+
+### 根因证据
+
+**根因证据**（每条都能定位到具体文件 / 行号）：
+
+1. `tests/agents-doc.test.ts`（修复前）断言
+   `expect(existsSync(repo('AGENTS.local.md'))).toBe(true)`。
+2. 但 `AGENTS.local.md` 是 B3 **按设计不入库**的本机专属文件，
+   已被写进 `.gitignore`（`AGENTS.md` 的本机信息分层）。
+3. 于是：**开发机上它存在 → 守卫绿；CI 的干净 checkout 里它不存在 → 守卫红**。
+4. 同一文件里还有第二条判据（`AGENTS.md` 引用的每个路径都存在）
+   把 `AGENTS.local.md` 也算进去了 —— 同样只在本地成立。
+5. 本地全量测试跑的是**开发机的工作区**，所以本地永远绿 —— 这正是它没被本地发现的原因。
+
+**假设**（未实测的部分）：
+
+- 本轮只发现这一处。本地全量绿 + CI 红，说明**可能还有别的「只在开发机成立」的判据**，
+  只是恰好没被本轮触及（见「未闭合」）。
+
+### 影响面
+
+- 本地：全绿，看不出任何问题。
+- CI：`npm test` 红 → **后面 3 个 step 全部 skipped**
+  （故障注入探针、`npm audit`、`helm lint` 都没跑）。
+  这是 G-10 记的那条教训的又一次实例：**一个步骤红了，靠后的步骤根本没执行**。
+
+### 修复内容
+
+1. 断言改为「`AGENTS.local.md` **被 `.gitignore` 排除**」——
+   这才是真正该守的性质（它**不该**入库），而不是「它存在」（那是机器属性）。
+2. 路径存在性检查里**显式排除**本地专属文件，并把这个排除写成
+   常量 `LOCAL_ONLY_PATHS` + 注释说明为什么。
+3. **用真干净 checkout 复跑全量**验证：`git clone` 到临时目录
+   （不含 `.cache/`、`data/`、`AGENTS.local.md`）→ 61 文件 / 819 用例全过。
+4. **新增第 5 条形态守卫**（`tests/agents-doc.test.ts`）：
+   扫全部 `tests/*.test.ts`，任何**断言了被 `.gitignore` 排除的路径存在**的写法
+   都会被判为违规。
+   —— 这条守卫不依赖任何具体文件名，**同类写法再出现一次就会被抓住**，
+   而不是等下一次 CI 红了才知道。
+
+   | 盲区 | 说明 |
+   | --- | --- |
+   | 变量拼装的写法无法静态判定 | 只认字面量形式 `existsSync(repo('…'))`；写成 `existsSync(repo(p))` 抓不到 |
+   | `git check-ignore` 依赖仓库根 | 守卫只在仓库内运行（CI 与本地都满足） |
+   | 只扫 `tests/` 顶层 | `tests/**` 的子目录本轮不存在，将来新增需扩 `listTestFiles()` |
+
+### 复验方式
+
+```bash
+# 真干净 checkout（复现 CI 的环境）
+rm -rf /tmp/clean && git clone --depth 1 --branch feat/workflow-v1 file:///opt/agent /tmp/clean
+cd /tmp/clean && ln -s /opt/agent/node_modules node_modules
+WORKFLOW_TEST_POSTGRES_URL='postgres://eap:eap-local-password@127.0.0.1:5432/eap_workflow_test' \
+WORKFLOW_TEST_REDIS_URL='redis://127.0.0.1:6379' npx vitest run
+```
+
+| 结果 | 判定 |
+| --- | --- |
+| 干净 checkout 里全量通过 | 保持 `resolved` |
+| 干净 checkout 里仍有失败 | 说明还有「只在开发机成立」的判据，本条重开 |
+
+### 未闭合
+
+- **G-9 的结构性补法仍未做**：CI 里没有「`git clone` 到临时目录再 `npm ci && npm test`」这一步。
+  本轮是**人工**做了干净 checkout 复跑才发现的 ——
+  下一次可能还是靠人工。已在 `docs/guards.md` G-9 记明。
+- **形态守卫的盲区见上表**：变量拼装的 `existsSync(repo(p))` 形式仍能绕过它。
+  这条盲区**写在文件顶部**，不是靠「守卫足够好」的自满掩盖过去的。
+
+---
+
 ## 已归档索引
 
 > 已解决项在标题中标记「已归档」，保留原 ID 和证据，不计入开放项。
@@ -788,6 +877,8 @@ curl -s http://127.0.0.1:8080/healthz | python3 -c "import sys,json;print(json.l
 - R-06：干净 checkout 缺 `.cache` 导致测试失败 —— 测试自行创建目录，CI `npm test` 已 success。
 - R-07：cross-spawn critical 漏洞 —— 固定 7.1.2，CI `npm audit --omit=dev` 已 success。
 - R-08：存储后端静默回落 SQLite —— 收敛到统一工厂，错配启动失败，日志与 `/healthz` 报实际引擎。
+- R-09：守卫断言了按设计不入库的 `AGENTS.local.md` —— 本地绿 / CI 红（run `48057687155`），
+  改为断言「被 `.gitignore` 排除」，并用真干净 checkout 复跑全量验证。
 
 ## 相关文档
 
