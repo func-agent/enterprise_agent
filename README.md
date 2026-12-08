@@ -338,6 +338,7 @@ node scripts/verify-console-user-admin.mjs
 - [访问与账号管理](docs/access.md)
 - [网络暴露](docs/network-access.md)
 - [安全设计](docs/security.md)
+- [门控契约](docs/gating-contract.md)
 - [部署与运维](docs/operations.md)
 - [Compose](deploy/compose/README.md) / [Helm](deploy/helm/README.md)
 - [出网代理](docs/egress-proxy.md) / [Harbor](docs/harbor.md)

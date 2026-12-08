@@ -15,6 +15,7 @@
 | 账号、角色、登录方式、取令牌 | `docs/access.md` |
 | 服务启停、健康检查、故障处理、部署 | `docs/operations.md` |
 | 门禁清单与已知盲区 | `docs/guards.md` |
+| 门控契约（哪条路径上必须有哪道门控） | `docs/gating-contract.md` |
 | 已知红项（R-01…） | `docs/known-red-items.md` |
 | 实施路线图与每批验收门槛 | `docs/implementation-roadmap.md` |
 | 本机环境（端口、容器、凭据来源） | `AGENTS.local.md`（不入库） |

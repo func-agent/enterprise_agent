@@ -21,7 +21,7 @@
 - 只能在本地手动跑、失败也挡不住任何合入的脚本（本文档单列在 §四，并标注「不在 CI」）
 - 只是「跑一下看看」的一次性验证
 
-> **测试数量 ≠ 结构覆盖证明。** 64 个测试文件里，**只有 11 个真正在扫仓库结构**（见 §二）。
+> **测试数量 ≠ 结构覆盖证明。** 65 个测试文件里，**只有 12 个真正在扫仓库结构**（见 §二）。
 > 其余 53 个是行为测试：它们能挡住功能回归，**不能**拿它们证明「依赖方向没人动过」。
 
 ## 判据自检一栏的读法
@@ -49,7 +49,7 @@
 
 ---
 
-## 二、结构守卫（真正在扫仓库结构的，共 11 个）
+## 二、结构守卫（真正在扫仓库结构的，共 12 个）
 
 | 门禁文件 | 覆盖什么 | 扫描范围 | 已知盲区 | 判据自检 |
 |---|---|---|---|---|
@@ -65,6 +65,7 @@
 | `tests/agents-doc.test.ts` | **根 `AGENTS.md` 指针守卫（Batch 1 / B3）**：① `AGENTS.md` 引用的**每个真实路径都存在**（占位符除外）；② `AGENTS.md` 里的**依赖方向图与仓库实际一致**；③ `AGENTS.local.md` **在 `.gitignore` 里**；④ 启动步骤分级表与交付记录 9 个必填字段**没被删掉**；⑤ webui alias 配置与文档说法一致 | `AGENTS.md` + `.gitignore` + `apps/webui/tsconfig.json` + 6 个包的源码 | ① 只查 `AGENTS.md` 自己，**不查 `AGENTS.local.md` 的内容**（那是不入库的本机文件，机器之间本来就不同）；② 依赖方向的校验是「platform-core 不依赖任何 `@eap/*`」+「workflow-core 只做类型引用」两条，**不是完整的依赖矩阵**（完整矩阵由 `tests/arch-boundaries.test.ts` 守）；③ 不检查 `AGENTS.md` 里**命令**是否真能跑通（那要真跑一遍） | ✅ —— **正反成对**：每条判据既有「现状正确时通过」，也有「现状被破坏时必须失败」的对照。**反向验证已实测**：把 `docs/guards.md` 改成 `docs/guards-renamed.md` → 守卫变红并**指名缺失路径**；从 `.gitignore` 移除 `AGENTS.local.md` → 守卫变红；还原后均转绿 |
 | `tests/production-readiness.test.ts` | **生产准入判据自检（Batch 1 / B7）**：readiness 报告的每一项在各种部署形态下的结论 | `packages/gateway/src/production/readiness.ts` 的**纯函数**（只读 facts，不碰 IO） | ① 只测**判定逻辑**，不测真实部署下的采集（采集要起服务，另由端到端实测覆盖）；② 「示例密钥」「浏览器 HTTPS」「Provider 出网白名单」三条判据**尚未纳入**（已在路线图记为遗留） | ✅ —— **正反成对**：正常商业模型配置无 blocker、危险生产配置被阻断、未启用可选依赖不误报、每条都有理由、不打印密钥、空 facts 不能静默报 ready；含针对 TEI 口径的两条反向用例 |
 | `tests/timing-guards.test.ts` | **判据不得依赖机器速度（Batch 1 / R-10 的形态守卫）**：凡观察进程状态（`/proc` 读取、`process_alive`、`processState`）的测试，不得用「固定时长的等待」去同步状态变化 —— 必须轮询到状态成立为止。阈值 50ms：低于它的一次性同步等待抓不到，≥它的轮询间隔会被误伤 | `tests/*.test.ts` 全部源码（62 个文件） | ① 50ms 阈值是**启发式**，不是判定依据本身；② 只看「等待之后的 12 行」，把同步等待与状态读取隔开写就抓不到；③ 只认字面量时长（`setTimeout(resolve, SOME_CONST)` 抓不到）；④ 只扫 `tests/` 顶层 | ✅ —— **正反成对**：既扫全仓判现状，又用构造源码证明「写死 100ms 的同步等待」会被抓住、「轮询间隔」与「不涉及进程状态的等待」不会被误伤；**反向验证已实测**：换回旧文件 → 守卫变红并指名第 78 行 |
+| `tests/gating-contract.test.ts` | **门控契约文档的守卫（Batch 2 / C2）**：`docs/gating-contract.md` 的门控矩阵**没有空格子**、状态词合法、每条「必须」的门控都引用了**真实存在**的测试文件、文档里出现的每个测试文件路径都存在 | `docs/gating-contract.md` + `tests/` 目录 | ① 只校验**格式与引用是否存在** —— 不校验「该门控是否真的生效」，也不校验引用的**行号**是否仍指向同一段代码（行号会随重构漂移）；② 「必须 / 弱 / 会话可选」是**人工判定**，机器不推导；③ 含 `*` 的 glob 不算文件引用（散文里的通配写法） | ✅ —— **正反成对**：既扫真实文档，又用构造出来的矩阵证明「空格子」「错状态词」「引用不存在的测试」「把必须改成不带测试」四类问题都会被抓住。**反向验证已实测**：留空格子 → 红；状态词写错 → 红；引用不存在的测试 → 2 条红 |
 
 > **这九个之外，`tests/` 下其余 52 个文件都不读仓库结构。**
 > 多数用到 `node:fs` 的地方（`audit-query` / `chatbi-seed` / `data-protection` / `keycloak-sync` /
@@ -72,7 +73,7 @@
 
 ---
 
-## 三、行为质量门禁（61 行 + §二 的 11 个 − 8 行重复 = 64 个测试文件逐个登记）
+## 三、行为质量门禁（62 行 + §二 的 12 个 − 9 行重复 = 65 个测试文件逐个登记）
 
 > 全部由 `npm test`（`vitest run`）执行，因此**全部在 CI 内**。
 > 共同盲区：`vitest.config.ts` 的 `include: ['tests/**/*.test.ts']` —— **`apps/webui` 与 `packages/` 内部
@@ -170,6 +171,7 @@
 | `tests/sha256.test.ts` | SHA-256 纯 JS 实现 | 只验证实现自洽，**不与 Node 内置 `crypto` 交叉比对** | ✅ |
 | `tests/start-all.test.ts` | 见 §二（脚本契约守卫） | 见 §二 | ❌ |
 | `tests/timing-guards.test.ts` | 见 §二（判据不得依赖机器速度） | 见 §二 | ✅ |
+| `tests/gating-contract.test.ts` | 见 §二（门控契约文档守卫） | 见 §二 | ✅ |
 | `tests/ci-gates.test.ts` | 见 §二（类型门禁接线守卫） | 见 §二 | ✅ |
 | `tests/ui-tokens.test.ts` | 见 §二（UI 令牌门禁 + R3 元守卫） | 见 §二 | ✅ |
 | `tests/agents-doc.test.ts` | 见 §二（`AGENTS.md` 指针守卫） | 见 §二 | ✅ |
@@ -226,15 +228,16 @@
 
 | 判据自检 | 数量 | 清单 |
 |---|---|---|
-| ✅ | **63 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
+| ✅ | **64 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
 | ❌ | **1 个测试文件** + CI 的 3 项 | `tests/workflow-package.test.ts`；CI 的「当前 HEAD 的 typecheck 步骤未实测」「跨 ref 隔离未实测」「缺 PG/Redis 变量无告警」 |
 | — （无判据） | 1 个 | `scripts/capture-console-pages.mjs`（截图采集，无断言） |
 
-> 64 个测试文件全部登记，无遗漏（脚本核对：登记去重后 64 == 磁盘上 64 个 `tests/*.test.ts`）：
-> §二 收录 11 个结构守卫；§三 列出 61 行，
+> 65 个测试文件全部登记，无遗漏（脚本核对：登记去重后 65 == 磁盘上 65 个 `tests/*.test.ts`）：
+> §二 收录 12 个结构守卫；§三 列出 62 行，
 > 其中 `workflow-package.test.ts` / `start-all.test.ts` / `demo-credentials.test.ts` / `ci-gates.test.ts`
 > / `ui-tokens.test.ts` / `agents-doc.test.ts` / `production-readiness.test.ts` / `timing-guards.test.ts`
-> 八行是「见 §二」的指引行，与 §二 重复计数——去重后恰好 64 个唯一文件（61 + 11 − 8 = 64）。
+> / `gating-contract.test.ts`
+> 九行是「见 §二」的指引行，与 §二 重复计数——去重后恰好 65 个唯一文件（62 + 12 − 9 = 65）。
 >
 > **R3 浏览器尺寸检查（`scripts/verify-console-touch-targets.mjs`）的判据自检 —— 4 组反向验证全部实测变红**：
 >
