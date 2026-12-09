@@ -160,22 +160,13 @@ packages/platform-core/src/store/migrations/
 - **ID 一经发布不可变**：改了脚本就是改了历史 → 必须新增一个迁移，
   而不是编辑旧的（否则 `checksum` 校验会失败）。
 
-#### ⚠ 迁移脚本的**形态限制**：语句按 `;` **朴素**切分
+#### 迁移脚本的**形态限制**（2026-12-09 第十三批**已取消**）
 
-`driver.ts` 的 `splitSqlStatements()` 就是 `sql.split(';')` —— 两端 driver
-**执行**迁移脚本时走的也是它。因此：
+**原来有限制**：语句按 `;` **朴素**切分（`sql.split(';')`），
+所以脚本里**不能**出现「字符串字面量内的分号」，也**不能**出现 `$$ … $$` 美元引号体 ——
+带触发器函数 / 带分号字符串的迁移**根本写不了**。
 
-> **脚本里不能出现「字符串字面量内的分号」，也不能出现 `$$ … $$` 美元引号体。**
-
-实测（第十一批的探针，同一段脚本被切成几段）：
-
-| 脚本 | 切分结果 | 后果 |
-|---|---|---|
-| `CREATE TABLE t (a TEXT DEFAULT 'x;y');` | 切成 **2 段**，两段都是**语法不完整**的 | 执行报错 |
-| `CREATE FUNCTION f() … AS $$ BEGIN UPDATE t SET x=1; END $$; LANGUAGE plpgsql;` | 切成 **3 段**，三段都不完整 | 执行报错 |
-| `DO $$ BEGIN UPDATE t SET x=1; END $$;` | 切成 **2 段**，都不完整 | 执行报错 |
-
-**端到端实测**（真的用 `PgMigrationDriver` 跑一遍）：
+实测（第十二批的端到端探针，真的用 `PgMigrationDriver` 跑过）：
 
 ```
 迁移失败 → execution_failed
@@ -184,21 +175,29 @@ packages/platform-core/src/store/migrations/
 版本记录条数 = 0
 ```
 
-（同一段脚本**先**被第十批的守卫拦成 `invalid_manifest` —— 因为 `$$` 里的 `UPDATE`
-被判成「改数据」；**补上声明**后才走到执行这一步、才暴露出切分问题。
-两道门**各自**都成立，顺序是「先声明、后执行」。）
+**第十三批把切分器换成了「认引号」的版本**，现在认得：
 
-**为什么先记下来、而不是现在改**：
+| 形态 | 处理 |
+|---|---|
+| **单引号字符串** `'…'`（`''` 转义） | 里面的分号**不算**分隔符 |
+| `E'…'` / `B'…'` / `X'…'` / `U&'…'` | **反斜杠也是转义**（`E'it\'s'` 不会提前结束） |
+| **双引号标识符** `"…"`（`""` 转义） | 里面的分号**不算**分隔符 |
+| **美元引号** `$$…$$` / `$tag$…$tag$` | 里面的分号**不算**分隔符（PG 专有） |
+| **行注释** `-- …` / **块注释** `/* … *`（**可嵌套**） | 里面的分号**不算**分隔符 |
 
-- 失败方向是**响亮**的（语法错误 → `execution_failed` → 版本记录**不登记** →
-  事务回滚，连前面的 DDL 也不留），**不是静默损坏** —— 这是安全的失败方向；
-- 要改就得写一个**懂引号的 SQL 切分器**（单引号 / 双引号 / 美元引号 / 注释），
-  那是一个**新组件**，得单独一批、单独反向验证、单独复核；
-- 当前 V1 的脚本**不受影响**（全是 `CREATE TABLE` / `CREATE INDEX`，无分号内嵌）。
+切出来的语句**原样保留**（注释、引号内容都不动）—— 它们要被**执行**。
+
+> ⚠ 仍然**不是**完整的 SQL 词法分析器：不做 `?` 占位符 / 运算符的区分，
+> 也不处理 MySQL 的 `#` 注释与反引号 —— **本仓只支持 SQLite 与 PostgreSQL**。
+> **没闭合**的引号 → 吞到结尾当一条语句 → **由数据库报错**（响亮地失败，不静默）。
+
+**落地**：`tests/sql-statement-splitting.test.ts`（**18 用例**，纯逻辑），
+其中一组是 **V1 冻结快照的回归守卫**：两端脚本切出来的每一条
+（去掉开头的注释后）都必须以 `CREATE` 开头、且**两端条数相同**（37 = 37）。
 
 ⚠ **连带影响**：第十批的 DML 识别（§10.6）**也用这个切分器** ——
-但它**先剥字符串字面量再切**，所以「字符串里的分号」**不会**把语句切碎
-（第十二批复核实测并修掉的误伤之一）。
+所以它现在是「**先切（认引号）→ 再剥字符串与注释 → 再看主关键字**」，
+「字符串里的分号」**不会**再把语句切碎（第十二批复核实测并修掉的误伤之一）。
 `$$ … $$` 里的 DML 仍是**保守命中**（宁可多要一次声明，不漏）。
 
 #### ⚠ 对原设计的一处**实现偏离**：用 `.ts` 导出 SQL，而不是 `.sql` 文件
@@ -547,7 +546,8 @@ backfill 之后回滚应用，**旧代码读旧列、新代码读新列**，两�
 + `tests/storage-migration-schema.test.ts`（场景 3 / 4 · 两端 · 25 用例）
 + `tests/storage-migration-legacy.test.ts`（旧库升级演练 · 两端 · 11 用例）
 + `tests/storage-migration-backup.test.ts`（真实备份 + 恢复演练 · 两端 + 版本判据纯逻辑 · 17 用例）
-+ `tests/migration-baseline.test.ts`（V1 冻结守卫 · 2 用例）。
++ `tests/migration-baseline.test.ts`（V1 冻结守卫 · 2 用例）
++ `tests/sql-statement-splitting.test.ts`（**认引号的语句切分** · 纯逻辑 · 18 用例）。
 
 > 数字随批次变 —— **以 §10.4 的现状地图为准**（那里有实测命令与日期）。
 
@@ -748,16 +748,17 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 | §6 中断与恢复（4 个演练） | 两端 driver 的事务边界 | `storage-migration-interrupt.test.ts` · **3** | **2 组** | ✅ |
 | §10.3 旧库升级演练（用**真实 `init()`** 造的存量库） | 现有 `init()` 路径 + adopt | `storage-migration-legacy.test.ts` · **11** | **2 组** | ✅ |
 | §3.2「V1 是冻结快照」（脚本**拒绝覆盖**） | `scripts/gen-migration-baseline.mjs` | `migration-baseline.test.ts` · **2** | **1 组** | ✅ |
+| §3.2 迁移脚本的**形态限制** → **认引号的语句切分器** | `driver.ts` 的 `splitSqlStatements()` | `sql-statement-splitting.test.ts` · **18** | **1 组** | ✅ |
 | §9 测试矩阵（11 场景） | 分散在上面 6 个文件 | 合计 **121 条** | — | ✅ 11/11 |
 | §9.2 「尾部版本记录被删」的检测缺口 | `schema/objects.ts` + `migrate.ts` | 已含在上面 5 个文件里 | （在 `storage-migration.test.ts` 的 **19 组**里） | ✅（主路径 + 列级） |
 | §9.2 「纯 backfill」—— 结构上**不可见** → 改用「声明 + 纪律」 | `plan.ts` 的 `definitionChangesData()` + `types.ts` 的 `dataSafety` | 已含在 `storage-migration.test.ts` 里 | （在同一个文件的 **19 组**里，本项占 **2 组**） | ✅（拦住「悄悄进发布包」）· ⚠ **拦不住「被重跑」** |
 | §8 真实备份 + 恢复演练（备份 → 灾难 → 恢复 → 迁移器行为正确） | 两端各自的**真实**备份手段（`VACUUM INTO` / `pg_dump -Fc` + `pg_restore`）+ 演练里的**客户端来源解析**（版本约束） | `storage-migration-backup.test.ts` · **17** | **6 组** | ✅ |
 
-**规模（实测，2026-12-09 第十一批后）**：实现 **19 个文件 / 3156 行**
+**规模（实测，2026-12-09 第十一批后）**：实现 **19 个文件 / 3315 行**
 （`packages/platform-core/src/store/migrations/`）+ 1 个生成脚本；
-测试 **7 个文件 / 4172 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
-`tests/helpers/migration-child.mjs`）；**37 组反向验证**；
-全量 **81 文件 / 1238 用例全绿**（真实 PG/Redis，0 skipped）。
+测试 **8 个文件 / 4334 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
+`tests/helpers/migration-child.mjs`）；**38 组反向验证**；
+全量 **82 文件 / 1256 用例全绿**（真实 PG/Redis，0 skipped）。
 
 #### 评审时最该盯的 6 个点
 
