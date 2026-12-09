@@ -6,7 +6,11 @@
  */
 import { readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
 import { config, createLogger } from '@eap/platform-core';
-import type { Identity } from '@eap/platform-core';
+import {
+  identityIsRestricted,
+  identityMissingAttributes,
+  type Identity,
+} from '@eap/platform-core';
 import { CelEngine } from './cel.js';
 
 const log = createLogger('gateway:policy');
@@ -85,6 +89,21 @@ export const DEFAULT_POLICIES: Policy[] = [
     description: '涉密数据禁止通过外部 MCP 出网（Batch 2 / C4）；域内 MCP 不受此限',
     action: { service: 'tool' },
     condition: "principal.sensitivity == 'confidential' && request.egress == 'external'",
+    enabled: true,
+  },
+  {
+    // Batch 2 / C6：外部 IdP 映射缺失的用户（身份属性未确认）**不得出网**。
+    //
+    // 为什么不能靠 `deny-confidential-egress`：那条只认 `confidential`，
+    // 而未映射用户的密级兜底是 `internal` —— 恰好**不**触发它，
+    // 于是「属性没配」的用户反而拿到了商业模型路由（这正是 C6 要修的 P0-1）。
+    //
+    // 这条判据独立于密级：只要属性没确认，就不准出网。
+    id: 'deny-unconfirmed-identity-egress',
+    effect: 'deny',
+    description: '身份属性未确认（外部 IdP 映射缺失）的用户禁止出网（Batch 2 / C6）；本地推理目标不受此限',
+    action: { service: 'llm' },
+    condition: "principal.attributesConfirmed == false && request.egress == 'external'",
     enabled: true,
   },
   {
@@ -265,6 +284,11 @@ export class PolicyEngine {
             deptId: identity.deptId,
             sensitivity: identity.sensitivity,
             scopes: identity.scopes,
+            // Batch 2 / C6：受限状态（身份属性未确认）暴露给策略，
+            // 让「未确认身份不得出网」可以写成一条**可见、可审计**的策略，
+            // 而不是散落在各处if 里。
+            attributesConfirmed: !identityIsRestricted(identity),
+            missingAttributes: identityMissingAttributes(identity),
           },
           request: {
             service: ctx.service,

@@ -6,6 +6,8 @@
 import {
   config,
   createLogger,
+  identityIsRestricted,
+  identityRestrictionMessage,
   monthKey,
   uuid,
   type ChatMessage,
@@ -372,12 +374,24 @@ export class LlmRouter {
     // 涉密主体只允许本地推理目标 —— Failover 链里的商业目标一律跳过（见 8.1 数据分级与路由）。
     // 策略层已保证：纯商业目标的虚拟模型对涉密主体是 deny，不会走到这里。
     const confidential = identity.sensitivity === 'confidential';
+    // ⚠ Batch 2 / C6：**受限身份**（属性未确认）同样不能走商业模型。
+    //
+    // 它与涉密主体的区别在于**理由与提示**：
+    // - 涉密：数据不能出网 → 只能走本地推理目标（没配本地目标就拒）；
+    // - 受限：用户身份属性没配，**不知道**能不能出网 → 一律不准出网。
+    //
+    // 两者都不能「换个目标就算了」—— 但提示口径必须不一样，
+    // 否则用户会以为是自己数据涉密，而真因是「属性没配，去找管理员」。
+    const restricted = identityIsRestricted(identity);
+    const localOnly = confidential || restricted;
     const targets = orderRouteTargets(
-      confidential ? vm.targets.filter((t) => isLocalProvider(t.provider)) : vm.targets,
+      localOnly ? vm.targets.filter((t) => isLocalProvider(t.provider)) : vm.targets,
       this.random,
     );
-    if (confidential && targets.length === 0) {
-      const reason = `虚拟模型 '${vm.name}' 无本地推理目标，涉密数据禁止出网（见 8.1）`;
+    if (localOnly && targets.length === 0) {
+      const reason = restricted
+        ? identityRestrictionMessage(identity)
+        : `虚拟模型 '${vm.name}' 无本地推理目标，涉密数据禁止出网（见 8.1）`;
       await this.audit.record({
         workflow: req.workflow,
         kind: 'llm',

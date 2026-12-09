@@ -16,7 +16,16 @@
  * 与 Agent 调用需确认工具走同一条 HITL 链路（见 4.1 HITL）。
  */
 import { Router, type Request, type Response } from 'express';
-import { createLogger, uuid, type ApprovalRequest, type Identity, type KnowledgeDoc } from '@eap/platform-core';
+import {
+  createLogger,
+  identityDepartmentIds,
+  identityIsRestricted,
+  identityRestrictionMessage,
+  uuid,
+  type ApprovalRequest,
+  type Identity,
+  type KnowledgeDoc,
+} from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
 import { asyncHandler } from '../async-handler.js';
@@ -51,7 +60,16 @@ export function isDocVisible(doc: KnowledgeDoc, identity: Identity): boolean {
   const clearance = CLEARANCE[identity.sensitivity] ?? CLEARANCE.internal;
   if ((CLEARANCE[doc.sensitivity] ?? CLEARANCE.internal) > clearance) return false;
   if (WRITER_ROLES.has(identity.role)) return true;
-  return doc.deptId === 'all' || doc.deptId === identity.deptId;
+  // ⚠ Batch 2 / C6：部门口径统一走 `identityDepartmentIds()`。
+  //
+  // 原来这里只比 `identity.deptId`（主部门）—— 多部门用户的主部门之外看不到，
+  // 与检索侧（MCP 的 `ctxDepartments()` 取并集）**口径不一致**：
+  // 「控制台列表里没有、检索却能搜到」。
+  //
+  // 无有效部门（受限身份）时，只能看 `deptId='all'` 的全员可见文档。
+  const depts = identityDepartmentIds(identity);
+  if (depts.length === 0) return doc.deptId === 'all';
+  return doc.deptId === 'all' || depts.includes(doc.deptId);
 }
 
 /** 按可见性过滤文档列表 */
@@ -120,6 +138,19 @@ export function knowledgeRoutes(ctx: AppContext): Router {
   /** 仅平台管理员可发起写操作 */
   const assertWriter = (req: Request, res: Response): boolean => {
     const identity = requireIdentity(req);
+    // ⚠ Batch 2 / C6：受限身份（属性未确认）**禁止写入** —— 不论角色。
+    //
+    // 为什么在角色检查之前：角色可能来自 IdP 映射也可能来自 realm 角色，
+    // 而「属性没配」这件事本身就是「不知道这个人是谁」——
+    // 在身份没确认之前，谈不上「谁可以写」。
+    if (identityIsRestricted(identity)) {
+      res.status(403).json({
+        error: 'identity_attributes_unconfirmed',
+        message: identityRestrictionMessage(identity),
+        missingAttributes: identity.missingAttributes ?? [],
+      });
+      return false;
+    }
     if (!WRITER_ROLES.has(identity.role)) {
       res.status(403).json({ error: 'forbidden', message: '知识库写操作仅限平台管理员' });
       return false;

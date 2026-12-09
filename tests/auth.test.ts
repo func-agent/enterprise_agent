@@ -132,8 +132,16 @@ describe('Keycloak realm 角色映射', () => {
     });
     expect(identity.role).toBe('employee');
     expect(identity.tenantId).toBe(config.auth.defaultTenantId);
-    expect(identity.deptId).toBe('dept-general');
+    // ⚠ Batch 2 / C6：部门**不再兜底** `dept-general`。
+    //
+    // 原来的兜底是 P0-2 的根因：未映射的外部用户全落进 `dept-general`，
+    // 而它同时是**写入兜底部门** —— 会持续积累文档，
+    // 读侧也会让所有人都看到那一整个部门的文档。
+    // 现在缺属性就记成缺属性（`missingAttributes`），该身份进入**受限状态**。
+    expect(identity.deptId).not.toBe('dept-general');
+    expect(identity.deptId).toBe('');
     expect(identity.sensitivity).toBe('internal');
+    expect(identity.missingAttributes).toEqual(['dept_id', 'sensitivity']);
   });
 });
 

@@ -4,11 +4,44 @@
  * 流程：Agent 触发需确认工具 → 生成审批单（pending）→ 等待控制台审批
  *      → approved 执行 / rejected 跳过并回告模型。
  */
-import { createLogger, uuid, type ApprovalRequest, type Identity, type MetadataStore } from '@eap/platform-core';
+import {
+  createLogger,
+  identityIsRestricted,
+  identityMissingAttributes,
+  uuid,
+  type ApprovalRequest,
+  type Identity,
+  type MetadataStore,
+} from '@eap/platform-core';
 
 const log = createLogger('agent:hitl');
 
 export type HitlDecision = 'approved' | 'rejected' | 'expired' | 'cancelled';
+
+/**
+ * 受限身份（属性未确认）是否为**写工具**的受限原因；不是则返回 `null`。
+ *
+ * ⚠ Batch 2 / C6：控制台写入口已经拒了受限身份
+ * （`packages/gateway/src/routes/knowledge.ts` 的 `assertWriter`），
+ * 这里补上 **Agent / 工作流**这条路径 ——
+ * 否则受限身份仍能为写工具生成审批单，管理员一批准，
+ * 写就以受限身份执行了，「只读公开资源」的契约就破了。
+ *
+ * 为什么不放在 `HitlManager.request()` 里统一拦：
+ * `workflow.review`（工作流的人工复核节点）也走同一个入口，
+ * 但它**不是写业务数据**，只是请人来看一眼 ——
+ * 拦掉它会让受限身份的流程**卡死**，而不是安全收口。
+ *
+ * @returns 拒绝原因；`null` 表示放行。
+ */
+export function restrictedWriteReason(identity: Identity, tool: string): string | null {
+  if (!identityIsRestricted(identity)) return null;
+  const missing = identityMissingAttributes(identity);
+  return (
+    `身份属性未确认（缺少：${missing.join('、')}），禁止发起写操作 ${tool}。` +
+    '请联系管理员补齐身份属性后重试。'
+  );
+}
 
 export class HitlManager {
   constructor(private readonly store: MetadataStore) {}

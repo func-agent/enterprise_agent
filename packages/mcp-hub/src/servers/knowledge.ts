@@ -39,6 +39,13 @@ export interface ToolCtx {
   /** 多部门用户的完整部门范围（主部门已在 dept_id 中）。 */
   dept_ids?: string[];
   sensitivity: SensitivityLevel;
+  /**
+   * 未确认的身份属性（Batch 2 / C6）。
+   *
+   * 非空 = 该调用者处于**受限状态**：禁止写入、禁止商业模型外发，
+   * 只能读全员可见的非涉密资源。
+   */
+  missing_attributes?: string[];
 }
 
 /**
@@ -58,6 +65,9 @@ export function ctxFrom(args: Record<string, any>): ToolCtx {
   const deptIds = Array.isArray(c.dept_ids)
     ? c.dept_ids.filter((value): value is string => typeof value === 'string' && value.length > 0)
     : [];
+  const missingAttributes = Array.isArray(c.missing_attributes)
+    ? c.missing_attributes.filter((value): value is string => typeof value === 'string' && value.length > 0)
+    : [];
   return {
     tenant_id: c.tenant_id ?? 't-default',
     user_id: c.user_id ?? 'anonymous',
@@ -66,12 +76,25 @@ export function ctxFrom(args: Record<string, any>): ToolCtx {
     // 主部门必须在范围内：只有 dept_ids 没有 dept_id 的畸形上下文按最小权限处理。
     dept_ids: [...new Set([...(c.dept_id ? [c.dept_id] : []), ...deptIds])],
     sensitivity: (c.sensitivity as SensitivityLevel) ?? 'public',
+    missing_attributes: missingAttributes,
   };
 }
 
-/** 调用者可访问的部门集合（多部门用户取并集）。 */
+/**
+ * 调用者可访问的部门集合（多部门用户取并集）。
+ *
+ * ⚠ Batch 2 / C6：**空串不算一个部门**，必须过滤掉。
+ *
+ * 原来这里直接把 `ctx.dept_id`（可能是空串）塞进集合，于是：
+ * - `depts.size === 0` 那道「无有效部门禁止写入」的守卫**永远不可达**；
+ * - `depts.has('')` 为真 —— 空部门写入被放行，文档落进一个不存在的部门。
+ *
+ * 口径必须与 `canViewKnowledgeDoc` 一致：那里用 `!!deptId` 明确排除了空串
+ * （`packages/platform-core/src/knowledge.ts`），读侧拒、写侧放，两套口径会打架。
+ */
 function ctxDepartments(ctx: ToolCtx): Set<string> {
-  return new Set(ctx.dept_ids?.length ? ctx.dept_ids : [ctx.dept_id]);
+  const ids = ctx.dept_ids?.length ? ctx.dept_ids : [ctx.dept_id];
+  return new Set(ids.filter((deptId) => deptId.length > 0));
 }
 
 /** 上下文是否具备跨部门管理权限。 */
@@ -283,8 +306,34 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         // 写操作的部门与密级授权（见 5.2 行级过滤、8.1 数据分级）：
         // 非管理员只能写自己的部门，且不能把文档抬到高于自身密级的档位，
         // 也不能覆盖高于自身密级的既有文档（否则可借改写顺带降密）。
+        //
+        // ⚠ Batch 2 / C6：**受限身份禁止写入**，且**无有效部门时禁止写入**。
+        //
+        // 无部门时 `targetDept` 会是空串，而 `ctxDepartments()` 恰好返回 `{''}` ——
+        // 于是 `depts.has('')` 为真，**空部门写入会被放行**：
+        // 文档落到一个空部门里，既不属于任何真实部门，也读不回来。
+        // 这正是 C6 要修的 P0-2（原来未映射用户全落进 `dept-general` 并持续积累文档）。
+        //
+        // ⚠ 补记（实测发现的死守卫）：上面那段注释描述的洞，**光靠 `depts.size === 0`
+        // 拦不住** —— 过去的 `ctxDepartments()` 返回 `{''}`（size = 1，不是 0），
+        // 那道守卫**永远不可达**，而 `depts.has('')` 仍为真。
+        // 真正的修法是让 `ctxDepartments()` 不再把空串算成部门（见该函数）。
+        // 这里再加一道**显式**的目标部门校验，管理员那条路（跳过部门检查）也一并堵上。
+        if ((ctx.missing_attributes?.length ?? 0) > 0) {
+          return errorResult(
+            `身份属性未配置（缺少：${ctx.missing_attributes!.join('、')}），禁止写入知识库。请联系管理员补齐属性后重试。`,
+          );
+        }
+        if (!targetDept) {
+          return errorResult(
+            '缺少归属部门（deptId），拒绝写入：当前身份没有有效部门，请指定一个有效部门后重试。',
+          );
+        }
         if (!ctxIsAdmin(ctx)) {
           const depts = ctxDepartments(ctx);
+          if (depts.size === 0) {
+            return errorResult('当前身份没有有效部门，禁止写入知识库。请联系管理员补齐部门属性后重试。');
+          }
           if (!depts.has(targetDept)) {
             return errorResult(`无权写入部门 ${targetDept} 的知识库文档，已拒绝。`);
           }

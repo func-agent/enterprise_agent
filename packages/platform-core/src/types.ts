@@ -13,6 +13,25 @@ export interface Identity {
   /** 数据密级 —— 决定出网路由（见 8.1 数据分级与路由） */
   sensitivity: SensitivityLevel;
   claims: Record<string, unknown>;
+  /**
+   * **未确认的身份属性**（Batch 2 / C6）。
+   *
+   * 外部 IdP 映射缺失时，平台**不替用户猜**—— 缺哪个就记哪个
+   * （例如 `['dept_id', 'sensitivity']`）。
+   *
+   * 非空 = 该用户处于**受限状态**：
+   * - 禁止知识写入；
+   * - 禁止一切商业模型外发；
+   * - 只能读「全员可见（`deptId='all'`）」且非涉密的资源。
+   *
+   * **为什么不用 `sensitivity` 的第四档表达**：`sensitivity` 是**数据**的密级
+   * （控制台的敏感度下拉框直接用它），把「用户属性没配」塞进数据密级里会串味。
+   * 用户准入状态与数据密级是**两件事**，分开表达。
+   *
+   * 缺省为空 = 属性齐全 = 正常用户。
+   * 受限判定统一走 `identityIsRestricted()`，不要各处自己判 `length > 0`。
+   */
+  missingAttributes?: string[];
 }
 
 /**

@@ -16,6 +16,7 @@ import {
 import type { GatewayClient } from './gateway-client.js';
 import { Toolkit } from './toolkit.js';
 import type { HitlManager } from './hitl.js';
+import { restrictedWriteReason } from './hitl.js';
 import { MiddlewareChain, metricsMiddleware, type AgentContext, type AgentResult } from './middleware.js';
 import { appendVerificationBlock, verifyAnswerCitations } from './evidence.js';
 
@@ -348,6 +349,10 @@ export class AgentRuntime {
 
           // —— HITL：需人工确认的工具
           if (spec?.requiresConfirmation) {
+            // ⚠ Batch 2 / C6：受限身份（属性未确认）不得发起写操作 ——
+            // 审批单一旦生成，管理员批准就等于替它完成了写入。
+            const restricted = restrictedWriteReason(opts.identity, tc.name);
+            if (restricted) throw new Error(restricted);
             const approval = await this.hitl.request({
               identity: opts.identity,
               sessionId: opts.sessionId,

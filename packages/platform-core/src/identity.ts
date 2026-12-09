@@ -25,3 +25,44 @@ export function identityDepartmentIds(identity: Pick<Identity, 'deptId' | 'claim
 export function identityIsAdmin(identity: Pick<Identity, 'role'>): boolean {
   return identity.role === 'admin' || identity.role === 'platform-admin';
 }
+
+/**
+ * 身份**未确认的属性**列表（Batch 2 / C6）。
+ *
+ * 外部 IdP 映射缺失时，平台**不替用户猜**——
+ * 缺哪个就记哪个，不静默兜底成 `dept-general` / `internal`。
+ */
+export function identityMissingAttributes(identity: Pick<Identity, 'missingAttributes'>): string[] {
+  return identity.missingAttributes ?? [];
+}
+
+/**
+ * 身份是否处于**受限状态**（Batch 2 / C6）。
+ *
+ * 受限 = 有属性没确认。后果：
+ * - 禁止知识写入；
+ * - 禁止一切商业模型外发；
+ * - 只能读「全员可见（`deptId='all'`）」且非涉密的资源。
+ *
+ * **判定口径统一在这里** —— 各处不要自己判 `missingAttributes.length > 0`，
+ * 否则加新限制时容易漏改一处。
+ */
+export function identityIsRestricted(identity: Pick<Identity, 'missingAttributes'>): boolean {
+  return identityMissingAttributes(identity).length > 0;
+}
+
+/**
+ * 受限状态的**统一提示**（Batch 2 / C6）。
+ *
+ * 明确说出「缺哪个属性」与「找谁补」——
+ * 用户看到一个笼统的 403 是没法自助的。
+ */
+export function identityRestrictionMessage(identity: Pick<Identity, 'missingAttributes'>): string {
+  const missing = identityMissingAttributes(identity);
+  const names = missing.length ? missing.join('、') : '身份属性';
+  return (
+    `身份属性未配置（缺少：${names}），当前处于受限状态：` +
+    '禁止知识写入与商业模型外发，只能读取全员可见的非涉密资源。' +
+    '请联系管理员补齐属性后重新登录。'
+  );
+}

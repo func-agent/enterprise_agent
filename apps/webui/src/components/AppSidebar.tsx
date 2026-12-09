@@ -341,10 +341,25 @@ export function AppSidebar({
               <dt className="text-muted-foreground">租户</dt>
               <dd className="break-all font-mono">{identity.tenant_id}</dd>
               <dt className="text-muted-foreground">部门</dt>
-              <dd className="break-all font-mono">{identity.dept_id}</dd>
+              {/* 受限身份没有有效部门 —— 显示「未配置」而不是空串或假的 dept-general。 */}
+              <dd className="break-all font-mono">{identity.dept_id || '未配置'}</dd>
               <dt className="text-muted-foreground">密级</dt>
               <dd>{sensitivityLabel(identity.sensitivity)}</dd>
             </dl>
+            {/* 受限状态必须**可见**（Batch 2 / C6）——
+                否则用户只看到「知识库写不了」「模型不可用」这类结果，
+                不知道真因是自己有属性没配。 */}
+            {identity.missing_attributes && identity.missing_attributes.length > 0 ? (
+              <p className="border-border bg-muted/40 mt-3 rounded-md border-t px-2 pt-3 text-xs">
+                <span className="text-destructive font-medium">受限状态</span>
+                <span className="text-muted-foreground mt-1 block">
+                  身份属性未配置（缺少：
+                  {identity.missing_attributes.join('、')}）。
+                  当前禁止知识写入与商业模型外发，只能读取全员可见的非涉密资源。
+                  请联系管理员补齐属性后重新登录。
+                </span>
+              </p>
+            ) : null}
             <button
               type="button"
               onClick={() => {

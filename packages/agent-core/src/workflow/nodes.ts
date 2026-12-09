@@ -11,6 +11,7 @@ import {
   type WorkflowGatewayContext,
 } from '../gateway-client.js';
 import type { HitlManager } from '../hitl.js';
+import { restrictedWriteReason } from '../hitl.js';
 
 export interface WorkflowExecutionContext {
   identity: Identity;
@@ -442,6 +443,14 @@ export function createWorkflowNodeHandlers(
       }
 
       if (spec.requiresConfirmation) {
+        // ⚠ Batch 2 / C6：受限身份（属性未确认）不得发起写操作 ——
+        // 审批单一旦生成，管理员批准就等于替它完成了写入。
+        const restricted = restrictedWriteReason(execution.identity, tool);
+        if (restricted) {
+          throw new WorkflowNodeError('identity_attributes_unconfirmed', restricted, {
+            sideEffect: 'none', requestSent: false, retryable: false,
+          });
+        }
         const approval = await hitl.request({
           identity: execution.identity,
           sessionId: context.run.id,

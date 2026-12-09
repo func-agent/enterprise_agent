@@ -54,14 +54,23 @@ export async function devTokenFor(
   });
 }
 
-/** 从 claims 构造平台身份 */
+/**
+ * 从 claims 构造平台身份。
+ *
+ * ⚠ Batch 2 / C6：部门**不再兜底** `dept-general`。
+ *
+ * 这里的 claims 来自 `auth-middleware` 的 `toIdentity()`，已经**归一化过**
+ * （缺失的属性被记进 `missingAttributes`，部门留空）。
+ * 保留兜底会让将来某个新调用点又把 `dept-general` 兜回来 ——
+ * 那正是 C6 要修的 P0-2（未映射用户全落进那一个部门，持续积累文档）。
+ */
 export function identityFromClaims(
   sub: string,
   claims: Record<string, unknown>,
 ): Identity {
   const tenantId = (claims.tenant_id as string) ?? config.auth.defaultTenantId;
   const role = (claims.role as string) ?? 'employee';
-  const deptId = (claims.dept_id as string) ?? 'dept-general';
+  const deptId = (claims.dept_id as string) ?? '';
   const sensitivity = ((claims.sensitivity as SensitivityLevel) ?? 'internal') as SensitivityLevel;
   const scopes = Array.isArray(claims.scopes) ? (claims.scopes as string[]) : [];
   return { tenantId, userId: sub, role, deptId, sensitivity, scopes, claims };

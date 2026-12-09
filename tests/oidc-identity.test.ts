@@ -78,7 +78,9 @@ describe('OIDC claim → 平台身份', () => {
       sensitivity: '',
     });
     expect(identity.tenant_id).toBe('t-default');
-    expect(identity.dept_id).toBe('dept-general');
+    // ⚠ Batch 2 / C6：部门不再兜底 `dept-general`（那是 P0-2 的根因）。
+    expect(identity.dept_id).not.toBe('dept-general');
+    expect(identity.dept_id).toBe('');
     expect(identity.sensitivity).toBe('internal');
   });
 

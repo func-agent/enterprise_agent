@@ -43,6 +43,16 @@ export interface Identity {
   dept_ids?: string[];
   sensitivity: Sensitivity | string;
   /**
+   * 未确认的身份属性（Batch 2 / C6）。
+   *
+   * 非空 = 该用户处于**受限状态**：禁止写入、禁止商业模型外发，
+   * 只能读全员可见的非涉密资源。
+   *
+   * 前端与服务端**同口径**（都在 `identityFromClaims` 里从 claim 推导）——
+   * 两边算法不一样就会出现「界面显示能写、后端拒绝」这类分叉。
+   */
+  missing_attributes?: string[];
+  /**
    * 登录名 —— 仅用于界面展示。
    * user_id 是稳定主体标识（OIDC 的 sub），审计与权限判定以它为准；
    * 身份菜单展示 UUID 不友好，故另带用户名。

@@ -133,18 +133,32 @@ export function identityFromClaims(claims: Record<string, unknown>): Identity {
   const userId =
     nonEmpty(claims.sub) ?? nonEmpty(claims.preferred_username) ?? nonEmpty(claims.oid) ?? 'unknown';
 
-  const deptId = nonEmpty(claims.dept_id) ?? 'dept-general';
+  // ⚠ Batch 2 / C6：部门**不再兜底** `dept-general`。
+  //
+  // 服务端（`packages/auth-middleware/src/index.ts` 的 `toIdentity`）已经不兜底了 ——
+  // 未映射的外部用户部门为空并进入**受限状态**。
+  // 前端如果还兜底 `dept-general`，界面显示的部门就是**假的**，
+  // 而「控制台看到的」与「服务端判定的」不一致 —— 这类分叉最难查。
+  //
+  // `dept_ids` 也要把空串剔掉：空部门不是「一个叫空串的部门」。
+  const deptId = nonEmpty(claims.dept_id) ?? '';
   const deptIds = [claims.dept_ids, claims.department_ids]
     .flatMap((value) => Array.isArray(value) ? value : [])
     .filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
+
+  // 未确认的属性 —— 与服务端同口径（缺 dept_id / sensitivity 即受限）。
+  const missingAttributes: string[] = [];
+  if (!deptId) missingAttributes.push('dept_id');
+  if (!nonEmpty(claims.sensitivity)) missingAttributes.push('sensitivity');
 
   return {
     tenant_id: nonEmpty(claims.tenant_id) ?? 't-default',
     user_id: userId,
     role,
     dept_id: deptId,
-    dept_ids: [...new Set([deptId, ...deptIds])],
+    dept_ids: [...new Set([...(deptId ? [deptId] : []), ...deptIds])],
     sensitivity: nonEmpty(claims.sensitivity) ?? 'internal',
+    missing_attributes: missingAttributes,
     // 展示用登录名 —— user_id 保持稳定主体标识，审计口径与网关一致
     username: nonEmpty(claims.preferred_username) ?? userId,
   };

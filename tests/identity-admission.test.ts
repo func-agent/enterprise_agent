@@ -1,0 +1,732 @@
+/**
+ * **身份准入收口（Batch 2 / C6，阶段 A）** —— 受限身份的能力边界。
+ *
+ * ## 要解决什么
+ *
+ * 外部 IdP 映射缺失时，平台原来**静默兜底**：
+ * - 部门兜底 `dept-general` —— 未映射的外部用户全落进那一个部门，
+ *   而它同时是**写入兜底部门**，会持续积累文档；读侧也会让所有人都看到那一整个部门。
+ * - 密级兜底 `internal` —— 未映射用户**不会**触发 `confidential` 专属的外发限制，
+ *   也就是「属性没配」的用户反而拿到了商业模型路由。
+ *
+ * ## 现在的口径（用户 2026-12-08 拍板）
+ *
+ * - **属性缺失即受限，默认开，不加开关**；
+ * - 受限身份**只读公开资源**（`deptId='all'` 且非涉密），
+ *   **禁止写入**、**禁止一切商业模型外发**，其余拒绝并给出明确提示。
+ *
+ * ## 判据自检
+ *
+ * 每条限制都做成**正反成对**：既断言「该放行时放行」，也断言「该拒绝时拒绝」。
+ * 「正常用户不受影响」这条尤其重要 —— 否则很容易把修复做成大范围停服。
+ */
+import { describe, expect, it } from 'vitest';
+import { SignJWT } from 'jose';
+import type { AddressInfo } from 'node:net';
+import {
+  config,
+  identityIsRestricted,
+  identityMissingAttributes,
+  identityRestrictionMessage,
+  SENSITIVITY_LEVELS,
+  type Identity,
+} from '@eap/platform-core';
+import { AuthService } from '@eap/auth-middleware';
+import { PolicyEngine } from '../packages/gateway/src/policy/engine.js';
+// ⚠ `ProviderChatInput` 定义在**网关**的 provider 层，不在 platform-core ——
+// 从 platform-core 导入会直接编译不过（typecheck 覆盖 tests/）。
+import type { ProviderChatInput } from '../packages/gateway/src/llm/providers.js';
+import { isDocVisible } from '../packages/gateway/src/routes/knowledge.js';
+import { ctxFrom } from '../packages/mcp-hub/src/servers/knowledge.js';
+
+// ── 夹具 ────────────────────────────────────────────────────
+
+// dev 模式用 config.auth.devSecret 验签（见 auth-middleware 的 verify()）。
+const DEV_SECRET = config.auth.devSecret;
+
+function baseIdentity(over: Partial<Identity> = {}): Identity {
+  return {
+    tenantId: 't-1',
+    userId: 'u-1',
+    role: 'employee',
+    deptId: 'dept-east',
+    scopes: [],
+    sensitivity: 'internal',
+    claims: {},
+    ...over,
+  };
+}
+
+/** 未确认属性的身份（受限） */
+function restrictedIdentity(over: Partial<Identity> = {}): Identity {
+  return baseIdentity({
+    deptId: '',
+    missingAttributes: ['dept_id', 'sensitivity'],
+    ...over,
+  });
+}
+
+function makeDoc(over: Partial<Record<string, unknown>> = {}) {
+  return {
+    id: 'doc-1',
+    tenantId: 't-1',
+    deptId: 'dept-east',
+    title: '制度',
+    content: '正文',
+    sensitivity: 'internal' as const,
+    ownerId: 'u-0',
+    updatedAt: '2026-12-08T00:00:00.000Z',
+    contentLength: 2,
+    ...over,
+  } as never;
+}
+
+// ── 判定口径 ────────────────────────────────────────────────
+
+describe('受限状态的判定口径', () => {
+  it('属性齐全 → 不受限', () => {
+    expect(identityIsRestricted(baseIdentity())).toBe(false);
+    expect(identityMissingAttributes(baseIdentity())).toEqual([]);
+  });
+
+  it('属性缺失 → 受限', () => {
+    const id = restrictedIdentity();
+    expect(identityIsRestricted(id)).toBe(true);
+    expect(identityMissingAttributes(id)).toEqual(['dept_id', 'sensitivity']);
+  });
+
+  it('受限提示要说清「缺哪个」与「找谁补」', () => {
+    const msg = identityRestrictionMessage(restrictedIdentity({ missingAttributes: ['dept_id'] }));
+    expect(msg).toContain('dept_id');
+    expect(msg).toContain('管理员');
+    expect(msg).toContain('禁止');
+  });
+
+  it('数据密级仍是三档（不把「用户属性没配」塞进数据密级）', () => {
+    // 敏感度下拉框直接用这个数组 —— 加第四档会串味。
+    expect([...SENSITIVITY_LEVELS]).toEqual(['public', 'internal', 'confidential']);
+  });
+});
+
+// ── 令牌 → 身份：不再静默兜底 ──────────────────────────────
+
+describe('令牌 → 身份：缺失属性被记录而不是被猜出来', () => {
+  const service = new AuthService();
+
+  async function identityFrom(claims: Record<string, unknown>): Promise<Identity> {
+    const token = await new SignJWT({ sub: 'u-1', ...claims })
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .setIssuer('https://kc.internal/realms/eap')
+      .setIssuedAt()
+      .setExpirationTime('60s')
+      .sign(new TextEncoder().encode(DEV_SECRET));
+    // dev 模式用同一把密钥签的令牌能被直接解析
+    const verified = await service.verify(token);
+    expect(verified).toBeTruthy();
+    return verified!;
+  }
+
+  it('属性齐全 → 正常身份', async () => {
+    const id = await identityFrom({
+      tenant_id: 't-1',
+      role: 'employee',
+      dept_id: 'dept-east',
+      sensitivity: 'internal',
+    });
+    expect(id.deptId).toBe('dept-east');
+    expect(id.sensitivity).toBe('internal');
+    expect(identityIsRestricted(id)).toBe(false);
+  });
+
+  it('缺 dept_id → 不再兜底 dept-general（部门留空 + 记进 missingAttributes）', async () => {
+    const id = await identityFrom({
+      tenant_id: 't-1',
+      role: 'employee',
+      sensitivity: 'internal',
+    });
+    expect(id.deptId).not.toBe('dept-general');
+    expect(id.deptId).toBe('');
+    expect(id.missingAttributes).toContain('dept_id');
+    expect(identityIsRestricted(id)).toBe(true);
+  });
+
+  it('缺 sensitivity → 记进 missingAttributes（不再默默当 internal 就完事）', async () => {
+    const id = await identityFrom({
+      tenant_id: 't-1',
+      role: 'employee',
+      dept_id: 'dept-east',
+    });
+    expect(id.missingAttributes).toContain('sensitivity');
+    expect(identityIsRestricted(id)).toBe(true);
+  });
+
+  it('两个都缺 → 两条都记下来', async () => {
+    const id = await identityFrom({ tenant_id: 't-1', role: 'employee' });
+    expect(id.missingAttributes).toEqual(['dept_id', 'sensitivity']);
+  });
+});
+
+// ── 出网：受限身份不得走商业模型 ────────────────────────────
+
+describe('出网门控：受限身份不得走商业模型', () => {
+  const policy = new PolicyEngine();
+
+  it('受限身份 + 出网 → 拒绝', () => {
+    const decision = policy.evaluate({
+      identity: restrictedIdentity(),
+      service: 'llm',
+      operation: 'chat',
+      model: 'vm-1',
+      egress: 'external',
+    });
+    expect(decision.allowed).toBe(false);
+    expect(decision.matched).toContain('deny-unconfirmed-identity-egress');
+  });
+
+  it('正常用户 + 出网 → 放行（不能把修复做成大范围停服）', () => {
+    const decision = policy.evaluate({
+      identity: baseIdentity(),
+      service: 'llm',
+      operation: 'chat',
+      model: 'vm-1',
+      egress: 'external',
+    });
+    expect(decision.allowed).toBe(true);
+  });
+
+  it('涉密身份 + 出网 → 仍然拒绝（原有门控不回归）', () => {
+    const decision = policy.evaluate({
+      identity: baseIdentity({ sensitivity: 'confidential' }),
+      service: 'llm',
+      operation: 'chat',
+      model: 'vm-1',
+      egress: 'external',
+    });
+    expect(decision.allowed).toBe(false);
+    expect(decision.matched).toContain('deny-confidential-egress');
+  });
+
+  it('受限身份 + 本地推理 → 不被这条策略拒（本地不出域）', () => {
+    const decision = policy.evaluate({
+      identity: restrictedIdentity(),
+      service: 'llm',
+      operation: 'chat',
+      model: 'vm-local',
+      egress: 'local',
+    });
+    expect(decision.allowed).toBe(true);
+  });
+});
+
+// ── 路由层：第二道防线 ──────────────────────────────────────
+
+describe('路由层：受限身份不会被路由到商业目标', () => {
+  it('策略放行时（模拟运维改过策略），路由仍只挑本地目标', async () => {
+    // 这条守的是**第二道防线**：默认策略 `deny-unconfirmed-identity-egress` 已经拦住了，
+    // 但策略文件是可以被改的（POLICY_FILE）。
+    // 路由层再挡一次 —— 策略被改掉时，受限身份**仍然**不会被送到商业 Provider。
+    const { LlmRouter } = await import('../packages/gateway/src/llm/router.js');
+    const { SqliteMetadataStore } = await import('@eap/platform-core');
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    await store.upsertTenant({
+      id: 't-1',
+      name: 'T1',
+      models: ['vm-mixed'],
+      tools: [],
+      knowledgeBases: [],
+      monthlyBudgetUsd: 0,
+      monthlyTokenBudget: 0,
+      enabled: true,
+    } as never);
+    await store.upsertVirtualModel({
+      name: 'vm-mixed',
+      description: '混合目标',
+      // 一个本地目标 + 一个商业目标
+      // provider 名必须是 `local` / `tei` / `vllm` / `ollama` 之一才算「本地推理」
+      // （见 `packages/gateway/src/llm/providers.ts` 的 LOCAL_PROVIDERS）。
+      // ⚠ `role` 必须给：`orderRouteTargets` 按 primary / fallback 过滤，
+      // 少了 role 的目标会被**全部滤掉** —— 那样这个用例会**空跑假绿**。
+      targets: [
+        { provider: 'local', model: 'local-model', account: 'default', role: 'primary', weight: 1 },
+        { provider: 'minimax', model: 'commercial-model', account: 'default', role: 'primary', weight: 1 },
+      ],
+      scenarios: [],
+      enabled: true,
+    } as never);
+
+    const attempts: string[] = [];
+    const adapter = {
+      name: 'minimax',
+      protocol: 'openai',
+      chat: async (input: ProviderChatInput) => {
+        attempts.push(input.model);
+        // 本地目标**故意失败** —— 这样路由若没拦住，
+        // 就一定会继续尝试商业目标（否则测试会因「先试到本地」而假绿）。
+        if (input.model === 'local-model') {
+          throw new Error('本地目标不可用');
+        }
+        return { content: 'ok', toolCalls: [], promptTokens: 1, completionTokens: 1 };
+      },
+    };
+    const router = new LlmRouter(
+      { get: () => adapter } as never,
+      { check: async () => ({ allowed: true, action: 'none' }), record: async () => undefined } as never,
+      // ⚠ **策略无条件放行** —— 模拟运维把 deny 策略关掉的情形。
+      // 注意混合目标的 `egressClassOf` 本来就判成 'local'（有一个本地目标即可），
+      // 所以策略层在混合场景下**根本不会触发** —— 路由层才是真正的防线。
+      { evaluate: () => ({ allowed: true, matched: [] }) } as never,
+      {
+        apply: ({ text }: { text: string }) => ({ text, blocked: false, piiHits: [] }),
+        maskOutput: (text: string) => ({ text }),
+      } as never,
+      { record: async () => undefined } as never,
+      store,
+      () => 0.5,
+    );
+    try {
+      await router.chat(
+        { model: 'vm-mixed', messages: [{ role: 'user', content: 'hello' }] },
+        restrictedIdentity(),
+      ).catch(() => undefined);
+      // ⚠ 先断言「本地目标**确实被尝试了**」——
+      // 否则目标列表为空时这条会**空跑假绿**（断言「不含 commercial-model」恒真）。
+      expect(attempts).toContain('local-model');
+      // 路由层过滤掉了商业目标 —— 绝不能出现 commercial-model
+      expect(attempts).not.toContain('commercial-model');
+    } finally {
+      await store.close();
+    }
+  });
+});
+
+// ── 知识可见性 ──────────────────────────────────────────────
+
+describe('知识可见性：受限身份只读全员可见的非涉密资源', () => {
+  it('受限身份看不到本部门文档', () => {
+    expect(isDocVisible(makeDoc({ deptId: 'dept-east' }), restrictedIdentity())).toBe(false);
+  });
+
+  it('受限身份看得到 deptId=all 的文档', () => {
+    expect(isDocVisible(makeDoc({ deptId: 'all' }), restrictedIdentity())).toBe(true);
+  });
+
+  it('受限身份看不到涉密文档（即使 deptId=all）', () => {
+    // 受限身份的密级走兜底 internal —— 拿不到 confidential 的 clearance。
+    const id = restrictedIdentity();
+    expect(id.sensitivity).toBe('internal');
+    expect(isDocVisible(makeDoc({ deptId: 'all', sensitivity: 'confidential' }), id)).toBe(false);
+    // 密级 internal 的全员可见文档仍可读 —— 这是「只读公开资源」的边界
+    expect(isDocVisible(makeDoc({ deptId: 'all', sensitivity: 'internal' }), id)).toBe(true);
+  });
+
+  it('正常用户看得到本部门文档（不回归）', () => {
+    expect(isDocVisible(makeDoc({ deptId: 'dept-east' }), baseIdentity())).toBe(true);
+  });
+
+  it('正常用户看不到别的部门文档（不回归）', () => {
+    expect(isDocVisible(makeDoc({ deptId: 'dept-west' }), baseIdentity())).toBe(false);
+  });
+
+  it('多部门用户看得到兼管部门的文档（口径与检索侧统一）', () => {
+    const id = baseIdentity({
+      deptId: 'dept-east',
+      claims: { dept_ids: ['dept-east', 'dept-north'] },
+    });
+    expect(isDocVisible(makeDoc({ deptId: 'dept-north' }), id)).toBe(true);
+  });
+
+  it('跨租户一律不可见（不回归）', () => {
+    expect(isDocVisible(makeDoc({ tenantId: 't-2' }), baseIdentity())).toBe(false);
+  });
+});
+
+// ── MCP 侧：写入阻断 ────────────────────────────────────────
+
+describe('MCP 上下文与写入阻断', () => {
+  it('受限状态随上下文下发', () => {
+    const ctx = ctxFrom({
+      __ctx: {
+        tenant_id: 't-1',
+        user_id: 'u-1',
+        role: 'employee',
+        dept_id: '',
+        sensitivity: 'internal',
+        missing_attributes: ['dept_id'],
+      },
+    });
+    expect(ctx.missing_attributes).toEqual(['dept_id']);
+  });
+
+  it('上下文缺失时按最小权限（不残留受限标记）', () => {
+    const ctx = ctxFrom({});
+    expect(ctx.dept_id).toBe('');
+    expect(ctx.sensitivity).toBe('public');
+    expect(ctx.missing_attributes).toEqual([]);
+  });
+
+  it('无有效部门时不能写入（空部门写入曾经是被放行的）', async () => {
+    // 曾经的漏洞：ctxDepartments() 返回 {''}，于是 depts.has('') 为真 →
+    // 文档被写进一个空部门里，既不属于任何真实部门，也读不回来。
+    const { createKnowledgeTools } = await import('../packages/mcp-hub/src/servers/knowledge.js');
+    const { SqliteMetadataStore } = await import('@eap/platform-core');
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const tool = createKnowledgeTools(store).find((t) => t.name === 'knowledge.upsert_document')!;
+    const result = await tool.handler({
+      title: 't',
+      content: 'c',
+      __ctx: {
+        tenant_id: 't-1',
+        user_id: 'u-1',
+        role: 'employee',
+        dept_id: '',
+        sensitivity: 'internal',
+        missing_attributes: ['dept_id'],
+      },
+    });
+    const text = (result.content as Array<{ text: string }>).map((c) => c.text).join('\n');
+    expect(text).toMatch(/身份属性未配置|没有有效部门/);
+    // 库里不能多出文档
+    expect((await store.listKnowledgeDocs('t-1')).length).toBe(0);
+    await store.close();
+  });
+});
+
+// ── 空部门：写/删入口的根因修复 ──────────────────────────────
+
+describe('空部门上下文：写入与删除都被拒（不再落到「不存在的部门」）', () => {
+  /**
+   * 根因（实测发现的**死守卫**）：
+   *
+   * `ctxDepartments()` 过去返回 `{''}` —— **空串也算一个部门**。
+   * 于是：
+   * - `depts.size === 0` 那道「无有效部门禁止写入」的守卫**永远不可达**；
+   * - `depts.has('')` 为真 —— **空部门写入被放行**，文档落进一个不存在的部门，
+   *   既不属于任何真实部门，也读不回来（`canViewKnowledgeDoc` 用 `!!deptId` 排除空串）。
+   *
+   * 读侧与写侧两套口径打架，正是这条用例守的东西。
+   * 下面的「受限标记」刻意**不给** —— 它守的是「守卫本身能不能拦住」，
+   * 而不是「受限标记能不能拦住」（后者已由上一节覆盖）。
+   */
+  const emptyDeptCtx = {
+    tenant_id: 't-1',
+    user_id: 'u-1',
+    role: 'employee',
+    dept_id: '',
+    sensitivity: 'internal',
+  };
+
+  async function withStore(fn: (store: never, tools: never[]) => Promise<void>) {
+    const { SqliteMetadataStore } = await import('@eap/platform-core');
+    const { createKnowledgeTools } = await import('../packages/mcp-hub/src/servers/knowledge.js');
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    try {
+      const tools = createKnowledgeTools(store);
+      await fn(store as never, tools as never[]);
+    } finally {
+      await store.close();
+    }
+  }
+
+  const toolByName = (tools: Array<{ name: string }>, name: string) =>
+    tools.find((t) => t.name === name) as never as {
+      handler: (args: Record<string, unknown>) => Promise<{ content: Array<{ text: string }> }>;
+    };
+
+  const textOf = (result: { content: Array<{ text: string }> }) =>
+    result.content.map((c) => c.text).join('\n');
+
+  it('空部门上下文 + 不传 deptId → 写入被拒，库里不多文档', async () => {
+    await withStore(async (store, tools) => {
+      const tool = toolByName(tools, 'knowledge.upsert_document');
+      const result = await tool.handler({
+        title: '空部门文档',
+        content: 'c',
+        sensitivity: 'internal',
+        __ctx: emptyDeptCtx,
+      });
+      expect(textOf(result)).toMatch(/没有有效部门|缺少归属部门/);
+      // ⚠ 必须断言「库里没有多出文档」—— 只看提示文本挡不住「先落库再报错」
+      expect((await (store as unknown as { listKnowledgeDocs(t: string): Promise<unknown[]> })
+        .listKnowledgeDocs('t-1'))).toHaveLength(0);
+    });
+  });
+
+  it('空部门上下文 + 显式传 deptId → 写入被拒（不能靠指定部门绕过）', async () => {
+    await withStore(async (store, tools) => {
+      const tool = toolByName(tools, 'knowledge.upsert_document');
+      const result = await tool.handler({
+        title: '越权文档',
+        content: 'c',
+        deptId: 'dept-east',
+        sensitivity: 'internal',
+        __ctx: emptyDeptCtx,
+      });
+      expect(textOf(result)).toMatch(/没有有效部门/);
+      expect((await (store as unknown as { listKnowledgeDocs(t: string): Promise<unknown[]> })
+        .listKnowledgeDocs('t-1'))).toHaveLength(0);
+    });
+  });
+
+  it('管理员身份 + 空目标部门 → 写入同样被拒（管理员跳过部门检查，但空部门没有意义）', async () => {
+    await withStore(async (store, tools) => {
+      const tool = toolByName(tools, 'knowledge.upsert_document');
+      const result = await tool.handler({
+        title: '管理员的空部门文档',
+        content: 'c',
+        sensitivity: 'internal',
+        __ctx: { ...emptyDeptCtx, role: 'admin' },
+      });
+      expect(textOf(result)).toMatch(/缺少归属部门/);
+      expect((await (store as unknown as { listKnowledgeDocs(t: string): Promise<unknown[]> })
+        .listKnowledgeDocs('t-1'))).toHaveLength(0);
+    });
+  });
+
+  it('空部门上下文不能删除空部门里的文档', async () => {
+    await withStore(async (store, tools) => {
+      // 直接落库一个「空部门」文档（绕过工具，模拟历史脏数据）
+      await (store as unknown as { upsertKnowledgeDoc(d: unknown): Promise<unknown> }).upsertKnowledgeDoc({
+        id: 'doc-empty',
+        tenantId: 't-1',
+        deptId: '',
+        title: '空部门文档',
+        content: 'c',
+        sensitivity: 'internal',
+        ownerId: 'u-0',
+        updatedAt: new Date().toISOString(),
+      });
+      const tool = toolByName(tools, 'knowledge.delete_document');
+      const result = await tool.handler({ id: 'doc-empty', __ctx: emptyDeptCtx });
+      expect(textOf(result)).toMatch(/无权删除/);
+      // 文档必须还在
+      expect((await (store as unknown as { listKnowledgeDocs(t: string): Promise<unknown[]> })
+        .listKnowledgeDocs('t-1'))).toHaveLength(1);
+    });
+  });
+});
+
+// ── 控制台写入路径 ──────────────────────────────────────────
+
+describe('控制台写入路径：受限身份被拒', () => {
+  it('受限身份即使是管理员也不能写知识库（403，且不生成审批单）', async () => {
+    // ⚠ 守的是**控制台**这条路径（`POST /v1/knowledge/docs`）——
+    // 它与 MCP 工具路径是**两条**写入口，只守一条就等于没守。
+    const express = (await import('express')).default;
+    const { knowledgeRoutes } = await import('../packages/gateway/src/routes/knowledge.js');
+    const { SqliteMetadataStore } = await import('@eap/platform-core');
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+
+    const mcpCalls: unknown[] = [];
+    const ctx = {
+      store,
+      mcp: {
+        call: async (params: unknown) => {
+          mcpCalls.push(params);
+          return { ok: true, content: '写入成功', structured: {}, traceId: 't' };
+        },
+      },
+      audit: { record: async () => undefined },
+    };
+
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      // 受限身份：**角色是 admin**（最坏情况 —— 权限高但属性没配）
+      (req as unknown as { identity: unknown }).identity = {
+        tenantId: 't-1',
+        userId: 'u-1',
+        role: 'admin',
+        deptId: '',
+        scopes: [],
+        sensitivity: 'internal',
+        claims: {},
+        missingAttributes: ['dept_id', 'sensitivity'],
+      };
+      next();
+    });
+    app.use(knowledgeRoutes(ctx as never));
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((r) => server.once('listening', () => r()));
+    const port = (server.address() as AddressInfo).port;
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/v1/knowledge/docs`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ title: '标题', content: '正文', deptId: 'dept-east', sensitivity: 'internal' }),
+      });
+      expect(res.status).toBe(403);
+      const body = (await res.json()) as { error?: string; message?: string };
+      expect(body.error).toBe('identity_attributes_unconfirmed');
+      expect(body.message).toContain('dept_id');
+      // 不能生成审批单 —— 否则「被拒」只是表面上的
+      expect(mcpCalls).toHaveLength(0);
+      expect(await store.listApprovals({ tenantId: 't-1', status: 'pending' })).toHaveLength(0);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      await store.close();
+    }
+  });
+});
+
+// ── Agent / 工作流路径：受限身份不得发起写操作 ────────────────
+
+describe('Agent / 工作流路径：受限身份不得发起写操作', () => {
+  /**
+   * ⚠ 这条路径曾经是**漏的**：
+   *
+   * 控制台写入口已经拒了受限身份，MCP 侧的写工具也拦了一道，
+   * 但 **Agent 运行时**与**工作流工具节点**都是先 `hitl.request()` 生成审批单、
+   * 再等管理员批准 —— 生成的那一步没人拦。
+   *
+   * 于是受限身份仍能为写工具生成审批单，管理员一批准，
+   * 写就以受限身份执行了，「只读公开资源」的契约就破了。
+   *
+   * 门禁落在**生成审批单之前**（不是执行时），理由同控制台那条路径：
+   * 「被拒」不能只是表面上的。
+   */
+  const agentWriteSpec = {
+    name: 'business.write.submit_expense',
+    description: '提交报销单',
+    inputSchema: { type: 'object' as const },
+    serverId: 'business',
+    requiresConfirmation: true,
+    readOnly: false,
+    sensitivity: 'internal' as const,
+  };
+
+  it('Agent 运行时：受限身份请求写工具 → 拒绝，且不生成审批单', async () => {
+    const { SqliteMetadataStore } = await import('@eap/platform-core');
+    const { AgentRuntime } = await import('../packages/agent-core/src/runtime.js');
+    const { HitlManager } = await import('../packages/agent-core/src/hitl.js');
+    const { Toolkit } = await import('../packages/agent-core/src/toolkit.js');
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    try {
+      const gateway = {
+        chat: async () => ({
+          content: '',
+          toolCalls: [{ id: 'call_1', name: agentWriteSpec.name, arguments: {} }],
+          promptTokens: 1,
+          completionTokens: 1,
+          traceId: 'llm-trace',
+        }),
+        listTools: async () => [agentWriteSpec],
+      };
+      const toolkit = new Toolkit();
+      toolkit.replaceAll([agentWriteSpec]);
+      const runtime = new AgentRuntime(gateway as never, toolkit, new HitlManager(store), store, {
+        maxIterations: 1,
+        approvalTimeoutMs: 50,
+        defaultModel: 'vm-1',
+      });
+      await expect(
+        runtime.run({
+          identity: restrictedIdentity(),
+          token: 'tok',
+          sessionId: 's-1',
+          message: '帮我提交报销单',
+          tools: [agentWriteSpec],
+        }),
+      ).rejects.toThrow(/身份属性未确认/);
+      // ⚠ 关键断言：不能留下待审批单
+      expect(await store.listApprovals({ tenantId: 't-1' })).toHaveLength(0);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('Agent 运行时：正常用户请求写工具 → 审批单照常生成（不能做成大范围停服）', async () => {
+    const { SqliteMetadataStore } = await import('@eap/platform-core');
+    const { AgentRuntime } = await import('../packages/agent-core/src/runtime.js');
+    const { HitlManager } = await import('../packages/agent-core/src/hitl.js');
+    const { Toolkit } = await import('../packages/agent-core/src/toolkit.js');
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    try {
+      const gateway = {
+        chat: async () => ({
+          content: '好的',
+          toolCalls: [{ id: 'call_1', name: agentWriteSpec.name, arguments: {} }],
+          promptTokens: 1,
+          completionTokens: 1,
+          traceId: 'llm-trace',
+        }),
+        listTools: async () => [agentWriteSpec],
+      };
+      const toolkit = new Toolkit();
+      toolkit.replaceAll([agentWriteSpec]);
+      const runtime = new AgentRuntime(gateway as never, toolkit, new HitlManager(store), store, {
+        maxIterations: 1,
+        approvalTimeoutMs: 50,
+        defaultModel: 'vm-1',
+      });
+      // 不抛错即为放行；审批会因超时被收口，但**审批单必须存在过**
+      await runtime.run({
+        identity: baseIdentity(),
+        token: 'tok',
+        sessionId: 's-1',
+        message: '帮我提交报销单',
+        tools: [agentWriteSpec],
+      });
+      expect(await store.listApprovals({ tenantId: 't-1' })).toHaveLength(1);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('工作流工具节点：受限身份请求写工具 → 节点失败，且不生成审批单', async () => {
+    const { SqliteMetadataStore } = await import('@eap/platform-core');
+    const { HitlManager, createWorkflowNodeHandlers } = await import('../packages/agent-core/src/index.js');
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    try {
+      const workflowWriteSpec = {
+        name: 'write',
+        description: '写工具',
+        inputSchema: { type: 'object' as const },
+        serverId: 'mcp',
+        requiresConfirmation: true,
+        readOnly: false,
+        sensitivity: 'internal' as const,
+      };
+      const gateway = {
+        listTools: async () => [workflowWriteSpec],
+        callTool: async () => ({ ok: true, content: 'ok', structured: {}, traceId: 't' }),
+      };
+      const handlers = createWorkflowNodeHandlers(
+        gateway as never,
+        new HitlManager(store),
+        store,
+      );
+      const handler = handlers['tool:1']!;
+      const context = {
+        run: {
+          id: 'run-1',
+          traceId: 'trace-1',
+          workflowId: 'wf-1',
+          tenantId: 't-1',
+          initiatorId: 'u-1',
+        },
+        node: { id: 'n1', type: 'tool', implVersion: 1, config: {} },
+        config: { serverId: 'mcp', tool: 'write', args: {} },
+        input: {},
+        context: {},
+        attempt: 1,
+        resuming: false,
+        signal: undefined as unknown as AbortSignal,
+        remainingCalls: { llm: 0, tool: 0 },
+        executionContext: { identity: restrictedIdentity(), accessToken: 'tok' },
+      };
+      await expect(handler(context as never)).rejects.toMatchObject({
+        code: 'identity_attributes_unconfirmed',
+      });
+      expect(await store.listApprovals({ tenantId: 't-1' })).toHaveLength(0);
+    } finally {
+      await store.close();
+    }
+  });
+});

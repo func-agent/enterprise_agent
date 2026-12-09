@@ -18,6 +18,7 @@ import {
   createLogger,
   digest,
   identityDepartmentIds,
+  identityMissingAttributes,
   randomId,
   renderEvidenceBlock,
   type EvidenceDocState,
@@ -261,6 +262,9 @@ export class McpRegistry {
       // 的用户在检索层被误拒（工作流白名单放行、MCP 拒绝），口径必须同源。
       dept_ids: identityDepartmentIds(identity),
       sensitivity: identity.sensitivity,
+      // Batch 2 / C6：未确认的属性随上下文下发 ——
+      // MCP 侧据此**禁止写入**（无部门时不能往空部门里写文档）。
+      missing_attributes: identityMissingAttributes(identity),
     };
 
     // —— 6) 预算预检（应用级）
