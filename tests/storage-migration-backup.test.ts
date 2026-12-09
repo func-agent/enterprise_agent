@@ -214,6 +214,47 @@ function sqliteBackup(sourceFile: string, backupFile: string): void {
   }
 }
 
+/**
+ * 从 `pg_dump --version` 的输出里取**主版本**。
+ *
+ * 输出形如 `pg_dump (PostgreSQL) 18.1 (Ubuntu 18.1-0ubuntu0.24.04.1)` → **18**。
+ */
+export function parseClientMajorVersion(text: string): number | null {
+  const match = /PostgreSQL\)\s+(\d+)/.exec(text);
+  return match ? Number(match[1]) : null;
+}
+
+/**
+ * **客户端比服务端新** → 恢复会失败，返回可执行的诊断；否则返回 `null`。
+ *
+ * ## 为什么这是个真问题（CI 上真的踩到了）
+ *
+ * PG 17 加了 `transaction_timeout` 这个参数，于是 **PG 17+ 的 `pg_dump`**
+ * 写出的备份里会带一句 `SET transaction_timeout = 0;`。
+ * 拿它去恢复一个 **PG 16** 的库 → 服务端**不认识**这个参数 →
+ *
+ * > `pg_restore: error: could not execute query: ERROR: unrecognized configuration
+ * > parameter "transaction_timeout"`
+ *
+ * 客户端**比服务端旧**没问题（老客户端能连新服务端）；
+ * 客户端**比服务端新**才会踩这个坑 —— 所以判据是 `客户端主版本 > 服务端主版本`。
+ */
+export function backupClientMismatch(
+  clientMajor: number | null,
+  serverVersionNum: number,
+): string | null {
+  if (clientMajor === null) return '无法从 `pg_dump --version` 的输出里读出客户端主版本。';
+  const serverMajor = Math.floor(serverVersionNum / 10000);
+  if (clientMajor <= serverMajor) return null;
+  return (
+    `备份客户端主版本 ${clientMajor} 比服务端主版本 ${serverMajor} **新** —— ` +
+    `pg_dump ${clientMajor} 写出的备份里带着服务端不认识的参数` +
+    `（PG 17 起有 transaction_timeout），pg_restore 会报 ` +
+    `unrecognized configuration parameter。` +
+    `必须装与服务端**同主版本**的客户端（apt-get install postgresql-client-${serverMajor}）。`
+  );
+}
+
 /** 把某个库整个删掉再重建（= 灾难 / 清空目标库）。 */
 async function resetDatabase(database: string): Promise<void> {
   const admin = new Client({ connectionString: withDatabase(POSTGRES_URL!, 'postgres') });
@@ -438,6 +479,38 @@ describe('真实备份 + 恢复演练 · SQLite', () => {
   });
 });
 
+describe('备份客户端与服务端的**版本预检**（纯逻辑，不碰库）', () => {
+  it('能从 `pg_dump --version` 的输出里读出主版本', () => {
+    expect(parseClientMajorVersion('pg_dump (PostgreSQL) 16.16 (Ubuntu 16.16-0ubuntu0.24.04.1)')).toBe(16);
+    expect(parseClientMajorVersion('pg_dump (PostgreSQL) 18.1 (Ubuntu 18.1-0ubuntu0.24.04.1)')).toBe(18);
+    expect(parseClientMajorVersion('pg_dump (PostgreSQL) 9.6.24')).toBe(9);
+    // —— 读不出来 → 返回 null（而不是编一个版本号）。
+    expect(parseClientMajorVersion('some other tool')).toBeNull();
+  });
+
+  it('客户端**比服务端新** → 必须报错（恢复会失败）', () => {
+    // —— 这正是 CI 上真的踩到的那一刀：
+    //    PG 18 的 pg_dump 写出的备份，PG 16 的服务端恢复不了。
+    const message = backupClientMismatch(18, 160016);
+    expect(message).toBeTruthy();
+    expect(message).toContain('transaction_timeout');
+    expect(message).toContain('postgresql-client-16');
+  });
+
+  it('客户端与服务端**同主版本** → 放行', () => {
+    expect(backupClientMismatch(16, 160016)).toBeNull();
+  });
+
+  it('客户端**比服务端旧** → 放行（老客户端能连新服务端）', () => {
+    expect(backupClientMismatch(14, 160016)).toBeNull();
+    expect(backupClientMismatch(16, 170002)).toBeNull();
+  });
+
+  it('读不出客户端版本 → **当成有问题**（不能猜）', () => {
+    expect(backupClientMismatch(null, 160016)).toBeTruthy();
+  });
+});
+
 // ———————————————————————————————————————————————————————————————————————————
 // PostgreSQL 端
 // ———————————————————————————————————————————————————————————————————————————
@@ -449,6 +522,28 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     if (!postgresAvailable) return;
     // —— **真实备份工具必须在 PATH 上**；缺了就**直接失败**，不跳过。
     requireBackupTools();
+
+    // —— **版本预检**：客户端比服务端新 → 恢复会失败（见 `backupClientMismatch`）。
+    //    这里提前失败并说清怎么修，而不是让它在恢复中途报一句天书。
+    const clientText = await runTool('pg_dump', ['--version']);
+    const clientMajor = parseClientMajorVersion(clientText);
+    {
+      const admin = new Client({ connectionString: withDatabase(POSTGRES_URL!, 'postgres') });
+      await admin.connect();
+      try {
+        const rows = await admin.query('SHOW server_version_num');
+        const serverVersionNum = Number(rows.rows[0]?.server_version_num ?? 0);
+        const mismatch = backupClientMismatch(clientMajor, serverVersionNum);
+        if (mismatch) {
+          throw new Error(
+            `真实备份 + 恢复演练的版本预检没过：\n${mismatch}\n` +
+              `（客户端实际版本：${clientText.trim()}）`,
+          );
+        }
+      } finally {
+        await admin.end();
+      }
+    }
 
     dir = mkdtempSync(join(tmpdir(), 'eap-backup-pg-'));
     await resetDatabase(PG_SOURCE_DB);

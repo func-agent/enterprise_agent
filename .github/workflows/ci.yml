@@ -64,10 +64,17 @@ jobs:
       # ⚠ **刻意不跳过**：演练缺工具时测试会**直接失败** —— 跳过等于
       # 「这个演练没做」，而那正是这一批要关掉的那条缺口。
       # 所以工具必须**显式装上**，而不是靠 runner 镜像「碰巧有」。
+      #
+      # ⚠⚠ **版本必须与 service 容器的 postgres:16 同主版本**。
+      # runner 镜像配了 PGDG 的 apt 源，`postgresql-client` 会解析到**最新**
+      # （PG 18）；而 PG 17+ 的 `pg_dump` 写出的备份里带着服务端**不认识**的参数
+      # （`transaction_timeout`），pg_restore 会报
+      # `unrecognized configuration parameter "transaction_timeout"` → 恢复直接失败。
+      # 这不是演练的 bug，是**真实的版本约束** —— 所以显式钉住主版本。
       - name: Install PostgreSQL client tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq postgresql-client
+          sudo apt-get install -y -qq postgresql-client-16
           pg_dump --version
           pg_restore --version
       - run: npm test
