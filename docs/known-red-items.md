@@ -223,13 +223,13 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 
 ---
 
-## R-03 —— 默认 `npm test` 少跑 99 个真实 PG / Redis 契约用例（静默跳过，非失败）
+## R-03 —— 默认 `npm test` 少跑 104 个真实 PG / Redis 契约用例（静默跳过，非失败）
 
 | 字段 | 内容 |
 | --- | --- |
 | **状态** | `open`（属测试基础设施问题：不是红，是**看不见的绿**） |
 | **首次观测** | 2026-12-08（当时 56 项） |
-| **最近观测** | 2026-12-09 08:34Z（B6 第四批「关掉两处已知边界」之后）：默认 1079 passed + 99 skipped；独立真实 PG/Redis 1178/1178 全过 |
+| **最近观测** | 2026-12-09 09:12Z（B6 第五批「旧库升级演练」之后）：默认 1085 passed + 104 skipped；独立真实 PG/Redis 1189/1189 全过 |
 | **环境** | 本机默认路径受影响；CI 已显式提供两个依赖 URL，不受此缺口影响 |
 
 ### 精确命令
@@ -238,19 +238,19 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 cd /opt/agent
 
 npx vitest run 2>&1 | tail -5
-# → Test Files  77 passed | 1 skipped (78)
-# → Tests  1079 passed + 99 skipped (1178)
+# → Test Files  78 passed | 1 skipped (79)
+# → Tests  1085 passed + 104 skipped (1189)
 
 WORKFLOW_TEST_POSTGRES_URL='postgres://eap:eap-local-password@127.0.0.1:5432/eap_workflow_test' \
 WORKFLOW_TEST_REDIS_URL='redis://127.0.0.1:6379' \
 npx vitest run 2>&1 | tail -5
-# → Test Files  78 passed (78)
-# → Tests  1178 passed (1178)
+# → Test Files  79 passed (79)
+# → Tests  1189 passed (1189)
 ```
 
 ### 根因证据与影响
 
-99 个 skipped 的构成（用 `--reporter=json` 逐文件统计得出，不是估的）：
+104 个 skipped 的构成（用 `--reporter=json` 逐文件统计得出，不是估的）：
 
 | 来源 | 数量 | 机制 |
 | --- | ---: | --- |
@@ -260,23 +260,24 @@ npx vitest run 2>&1 | tail -5
 | `tests/storage-migration-concurrency.test.ts` 的 PostgreSQL 并发契约（B6） | 1 | 同上 —— 独立库 `eap_migration_concurrency_test` |
 | `tests/storage-migration-interrupt.test.ts` 的 PostgreSQL 中断契约（B6） | 1 | 同上 —— 独立库 `eap_migration_interrupt_test` |
 | `tests/storage-migration-schema.test.ts` 的 PostgreSQL 结构 diff 与 adopt 契约（B6） | 5 | 同上 —— 独立库 `eap_migration_schema_test` |
+| `tests/storage-migration-legacy.test.ts` 的 PostgreSQL 旧库升级演练（B6） | 5 | 同上 —— 独立库 `eap_migration_legacy_test` |
 | `tests/evidence.test.ts` 的 PostgreSQL 存储契约（C1） | 7 | 同上 —— 独立库 `eap_evidence_test` |
 | `tests/master-key-rotation.test.ts` 的 PostgreSQL 轮换契约（C3） | 7 | 同上 —— 独立库 `eap_rotation_test` |
 | `tests/mcp-external-identity.test.ts` 的 PostgreSQL jti 契约（C4） | 4 | 同上 —— 独立库 `eap_mcp_assertion_test` |
 | `tests/auth-epoch.test.ts` 的 PostgreSQL 存储契约（C5） | 6 | 同上 —— 独立库 `eap_epoch_test` |
 | `tests/startup-dependencies.test.ts` 的真实 PG 锁等待 | 1 | 缺 PG URL 时仅该服务端语句预算用例 `describe.skip`；其余 7 项故障测试照常执行 |
 
-88 项 PG 契约覆盖租户隔离、可见范围、版本状态机、软删除、撤权 epoch、证据记录、主密钥轮换三态判定
+93 项 PG 契约覆盖租户隔离、可见范围、版本状态机、软删除、撤权 epoch、证据记录、主密钥轮换三态判定
 MCP 断言的 jti 一次性占用，以及**版本化迁移的两端执行 · 多副本并发 · 中断恢复 · 存量库结构 diff 与接管**契约；
 11 项 Redis 契约覆盖分布式并发持有者语义；1 项覆盖真实 `statement_timeout`。
 本地默认跑不会验证这些行为，另外 R-05 的 3 个 PG 用例仍会被空跑计为 passed。
 
-CI 的 `.github/workflows/ci.yml` 设置了两个变量并启动对应 service 容器，因此 CI 能跑满 1178 项。
+CI 的 `.github/workflows/ci.yml` 设置了两个变量并启动对应 service 容器，因此 CI 能跑满 1189 项。
 是否增加 `test:full` 或缺变量警告仍是待决策项，不能把本次新增显式 skip 当作该问题已解决。
 
 ### 复验与首次变绿记录
 
-跑上面的两条命令：默认应为 99 skipped，显式提供依赖后应为 0。
+跑上面的两条命令：默认应为 104 skipped，显式提供依赖后应为 0。
 本条只有在**默认路径不再静默跳过**时才能转 resolved；目前尚未变绿。
 
 ---
