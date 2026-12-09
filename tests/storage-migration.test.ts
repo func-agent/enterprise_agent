@@ -494,6 +494,40 @@ for (const backend of backends) {
       expect(rows.map((row) => row.version)).not.toContain('0002_test_bad_sql');
     });
 
+    // —— 改数据的迁移没声明 dataSafety → **显式失败**（两端都跑） ----------
+    skip('改数据的迁移没声明 dataSafety → 显式失败（invalid_manifest）', async () => {
+      const backfill: MigrationDefinition = {
+        id: '0002_test_backfill',
+        description: '测试用：改数据的迁移，但没声明 dataSafety',
+        scripts: {
+          sqlite: "UPDATE tenants SET name = 'x' WHERE id = 'nope';",
+          postgres: "UPDATE tenants SET name = 'x' WHERE id = 'nope';",
+        },
+      };
+      await expect(
+        runMigrations(ctx.driver, [BASELINE_MIGRATION, backfill], { appliedBy: 'test' }),
+      ).rejects.toMatchObject({ kind: 'invalid_manifest' });
+    });
+
+    // —— 声明了「不可重复执行」的迁移 → 放行，但**必须被列出来** ------------
+    skip('声明为不可重复执行的改数据迁移 → 放行，但被列进「需要人工留意」', async () => {
+      const backfill: MigrationDefinition = {
+        id: '0002_test_backfill',
+        description: '测试用：不可重复执行的改数据迁移',
+        scripts: {
+          sqlite: "UPDATE tenants SET name = 'x' WHERE id = 'nope';",
+          postgres: "UPDATE tenants SET name = 'x' WHERE id = 'nope';",
+        },
+        dataSafety: 'not-idempotent',
+      };
+      const result = await runMigrations(ctx.driver, [BASELINE_MIGRATION, backfill], {
+        appliedBy: 'test',
+      });
+      // —— 库是空的，所以这次**两条**都应用了（baseline + backfill）。
+      expect(result.applied).toContain('0002_test_backfill');
+      expect(result.plan.requiresManualCare).toEqual(['0002_test_backfill']);
+    });
+
     // —— SQLite 专属：写锁被占 → 取锁超时必须**显式失败** ----------------
     if (backend.name === 'SQLite') {
       skip('另一个连接占着写锁 → 取锁超时必须显式失败（lock_timeout），不能挂死', async () => {
@@ -654,6 +688,92 @@ describe('迁移判据（纯逻辑，不碰库）', () => {
     // —— `nonTransactional` 里的对象**也要**被看到
     //    （否则「只在非事务段建对象」的迁移检不出）。
     expect(migrationObjectNames(definition, 'postgres')).toEqual(['idx_real_name']);
+  });
+
+  it('改数据的迁移**没声明** dataSafety → 显式失败（invalid_manifest）', () => {
+    // —— 回归：这类迁移在**结构上查不出**「是否已被应用过」
+    //    （没有新表 / 新索引 / 新列）→ 记录被删时被重跑 → **重复改数据**。
+    //    工具不能替你判断一条 backfill 幂不幂等，
+    //    但能保证：**不许它悄悄进发布包**。
+    const backfill = def('0002_backfill');
+    backfill.scripts = {
+      sqlite: 'UPDATE tenants SET name = name;',
+      postgres: 'UPDATE tenants SET name = name;',
+    };
+    // —— 注意：包里必须从 `0001` 开始（序号连续的判据）。
+    const pkg = [def('0001_base'), backfill];
+    expect(() => planMigrations(pkg, [])).toThrowError(
+      expect.objectContaining({ kind: 'invalid_manifest' }),
+    );
+    expect(() => planMigrations(pkg, [])).toThrowError(/dataSafety/);
+  });
+
+  it('声明了 dataSafety 的改数据迁移 → 放行，且不可重复执行的会被**列出来**', () => {
+    const backfill = def('0002_backfill');
+    backfill.scripts = {
+      sqlite: 'UPDATE tenants SET name = name;',
+      postgres: 'UPDATE tenants SET name = name;',
+    };
+    // —— 声明为幂等 → 放行，不进「需要人工留意」清单。
+    backfill.dataSafety = 'idempotent';
+    const idempotent = planMigrations([def('0001_base'), backfill], []);
+    expect(idempotent.requiresManualCare).toEqual([]);
+    // —— 声明为不可重复执行 → 放行，但**必须被列出来**。
+    backfill.dataSafety = 'not-idempotent';
+    const risky = planMigrations([def('0001_base'), backfill], []);
+    expect(risky.requiresManualCare).toEqual(['0002_backfill']);
+  });
+
+  it('「需要人工留意」**只算这次发布要应用的**（已应用过的不误报）', () => {
+    // —— 反向对照：把包里**所有** not-idempotent 都列出来 →
+    //    第二次发布时（这条已经应用过了）会**误报** → 误报多了这信号就没人看了。
+    const backfill = def('0002_backfill');
+    backfill.scripts = {
+      sqlite: 'UPDATE tenants SET name = name;',
+      postgres: 'UPDATE tenants SET name = name;',
+    };
+    backfill.dataSafety = 'not-idempotent';
+    const pkg = [def('0001_base'), backfill];
+    // —— 本次待应用 → 列出来。
+    expect(planMigrations(pkg, []).requiresManualCare).toEqual(['0002_backfill']);
+    // —— 已经应用过（版本记录在）→ 本次**不会重跑** → 不该列。
+    const appliedRow = {
+      version: '0002_backfill',
+      checksum: computeMigrationChecksum(backfill),
+      appliedAt: '2026-01-01T00:00:00.000Z',
+      appliedBy: 'test',
+      durationMs: 1,
+    };
+    const secondRelease = planMigrations(pkg, [
+      appliedRow,
+      { ...appliedRow, version: '0001_base', checksum: computeMigrationChecksum(pkg[0]!) },
+    ]);
+    expect(secondRelease.pending).toEqual([]);
+    expect(secondRelease.requiresManualCare).toEqual([]);
+    // —— 被**接管**的（只登记不执行脚本 → 压根没改数据）→ 也不该列。
+    const adopted = planMigrations(pkg, [], { adopt: ['0002_backfill'] });
+    expect(adopted.adopted.map((d) => d.id)).toEqual(['0002_backfill']);
+    expect(adopted.requiresManualCare).toEqual([]);
+  });
+
+  it('只有 DDL 的迁移**不声明**也放行（不能误伤）', () => {
+    // —— 反向对照：这条判据只针对**改数据**的迁移。
+    const ddl = def('0002_ddl');
+    ddl.scripts = {
+      sqlite: 'CREATE TABLE IF NOT EXISTS marker (id TEXT PRIMARY KEY);',
+      postgres: 'CREATE TABLE IF NOT EXISTS marker (id TEXT PRIMARY KEY);',
+    };
+    expect(() => planMigrations([def('0001_base'), ddl], [])).not.toThrow();
+  });
+
+  it('DDL 字符串里带 update 等关键字 → **不**当成改数据（不能误伤）', () => {
+    // —— 反向对照：整段正则扫会把 `DEFAULT 'update me'` 误判成 DML。
+    const ddl = def('0002_ddl');
+    ddl.scripts = {
+      sqlite: "CREATE TABLE IF NOT EXISTS marker (note TEXT DEFAULT 'update me');",
+      postgres: "CREATE TABLE IF NOT EXISTS marker (note TEXT DEFAULT 'update me');",
+    };
+    expect(() => planMigrations([def('0001_base'), ddl], [])).not.toThrow();
   });
 
   it('版本历史为空但库里有表 → 显式失败（不能当成空库重跑 baseline）', () => {

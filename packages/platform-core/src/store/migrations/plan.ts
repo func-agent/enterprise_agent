@@ -20,6 +20,7 @@
  * 这样同一套判据既能用于单测穷举，也能用于真实启动路径。
  */
 import { computeMigrationChecksum } from './checksum.js';
+import { splitSqlStatements } from './driver.js';
 import {
   MigrationError,
   migrationSequence,
@@ -41,6 +42,16 @@ export interface MigrationPlan {
   adopted: MigrationDefinition[];
   /** 已应用且校验通过的记录（本次不动）。 */
   applied: AppliedMigrationRow[];
+  /**
+   * **需要人工留意**的迁移 ID —— 本次**待应用**、且声明为 `dataSafety: 'not-idempotent'` 的那些。
+   *
+   * 它们的危害（记录被删时被重跑 → **重复改数据**）在结构上**查不出来**，
+   * 工具能做的只有**把它列出来**，让发布的人知道「这次发布含不可重复执行的数据变更」。
+   *
+   * ⚠ **只含本次待应用的**：已经应用过的本次不会重跑 → 不报；
+   *   接管的只登记不执行脚本 → 没改数据 → 也不报。
+   */
+  requiresManualCare: string[];
 }
 
 /**
@@ -82,6 +93,25 @@ export function planMigrations(
       throw new MigrationError(
         'invalid_manifest',
         `迁移 ID 重复：${definition.id}。发布包里同一个 ID 出现了两次。`,
+      );
+    }
+    // —— **改数据的迁移必须显式声明数据安全**。
+    //
+    // 「尾部版本记录被删」那道检测看的是**结构**；
+    // 只改数据的迁移（backfill）在结构上**不可见** → 记录被删时**检测不到**
+    // → 被重跑 → **重复改数据** → 静默损坏。
+    //
+    // 工具**不能**替你判断一条 backfill 幂不幂等（那是写迁移的人的责任），
+    // 但它能保证：**不许一条改数据的迁移悄悄进发布包**。
+    if (definition.dataSafety === undefined && definitionChangesData(definition)) {
+      throw new MigrationError(
+        'invalid_manifest',
+        `迁移 ${definition.id} 的脚本里有改数据的语句（INSERT / UPDATE / DELETE），` +
+          '但**没有声明** `dataSafety`。' +
+          '这类迁移在结构上查不出「是否已被应用过」——版本记录一旦丢失，' +
+          '它会被重跑并**重复改数据**。' +
+          '请显式声明 `dataSafety: \'idempotent\'`（重跑安全）或 ' +
+          '`dataSafety: \'not-idempotent\'`（重跑可能重复改数据）。',
       );
     }
     byId.set(definition.id, definition);
@@ -167,7 +197,52 @@ export function planMigrations(
     .filter((definition) => !appliedIds.has(definition.id) && !adoptIds.has(definition.id))
     .sort(bySequence);
 
-  return { pending, adopted, applied: [...applied] };
+  // —— 「需要人工留意」= **这次发布**要应用的、且声明为不可重复执行的改数据迁移。
+  //
+  // ⚠ **只算 pending**：已经应用过的（`applied`）本次**不会重跑** → 不该报；
+  //   接管的（`adopted`）**只登记不执行脚本** → 压根没改数据 → 也不该报。
+  //   把「包里所有 not-idempotent」都列出来会在第二次发布时**误报**，
+  //   误报多了这个信号就没人看了。
+  const requiresManualCare = pending
+    .filter((definition) => definition.dataSafety === 'not-idempotent')
+    .map((definition) => definition.id);
+
+  return { pending, adopted, applied: [...applied], requiresManualCare };
+}
+
+/**
+ * 这条迁移的脚本里**有没有改数据的语句**（DML）。
+ *
+ * ## 怎么判的
+ *
+ * 按**语句**切开再找关键字（而不是整段正则扫）——
+ * 否则 `CREATE TABLE t (note TEXT DEFAULT 'update me')` 这种
+ * **字符串里带关键字**的 DDL 会被误判成「改数据」。
+ *
+ * ⚠ 只认最常见的四种：`INSERT` / `UPDATE` / `DELETE` / `TRUNCATE`。
+ * `MERGE` / `COPY` 这类**没认** → 没声明的它们**不会**被拦下
+ * （与本模块其它提取器「认不到就当没有证据」的口径一致 —— 不是更差）。
+ */
+function definitionChangesData(definition: MigrationDefinition): boolean {
+  const statements: string[] = [];
+  for (const dialect of ['sqlite', 'postgres'] as const) {
+    statements.push(...splitSqlStatements(definition.scripts[dialect]));
+    statements.push(...(definition.nonTransactional?.[dialect] ?? []));
+  }
+  for (const statement of statements) {
+    // —— 先去掉**注释**与**字符串字面量**再看关键字 ——
+    //    否则 `DEFAULT 'update me'` 这种**字符串里带关键字**的 DDL
+    //    会被误判成「改数据」→ 误伤一条无辜的迁移。
+    //    （双引号在两端都是**标识符**（PG 的 `"col"` / SQLite 的 `"col"`），
+    //      一并去掉，免得列名叫 update。）
+    const code = statement
+      .replace(/--[^\n]*/g, ' ')
+      .replace(/\/\*[\s\S]*?\*\//g, ' ')
+      .replace(/'(?:[^']|'')*'/g, "''")
+      .replace(/"(?:[^"]|"")*"/g, '""');
+    if (/\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/i.test(code)) return true;
+  }
+  return false;
 }
 
 /**

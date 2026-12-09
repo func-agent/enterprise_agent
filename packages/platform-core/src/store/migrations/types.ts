@@ -56,6 +56,33 @@ export interface MigrationDefinition {
     sqlite?: string[];
     postgres?: string[];
   };
+  /**
+   * **数据安全声明** —— 只在迁移**会改数据**（脚本里有 DML）时必填。
+   *
+   * ## 为什么要有它
+   *
+   * 「尾部版本记录被删」那道检测看的是**结构**（建了哪些表 / 索引 / 列）。
+   * 一条**只改数据**的迁移（backfill：`UPDATE t SET ...`）在结构上**不可见** →
+   * 记录被删时**检测不到** → 它会被**重跑** → **重复改数据** → 静默损坏。
+   *
+   * 这类危害**结构上查不出来**，只能靠**声明 + 纪律**：
+   * 工具能保证的是「**不许一条改数据的迁移悄悄发布**」——
+   * 脚本里有 DML 却不声明 → **发布包本身有问题** → `invalid_manifest`，显式失败。
+   *
+   * ## 两个取值
+   *
+   * - `'idempotent'`：**重跑是安全的**（例如 `UPDATE ... SET status = 'x' WHERE status IS NULL`）。
+   *   这种迁移即使记录被删、被重跑，也不会重复改数据。
+   * - `'not-idempotent'`：**重跑可能重复改数据**（例如 `UPDATE ... SET hits = hits + 1`）。
+   *   这种迁移会被**计划**单独列出来（`requiresManualCare`），
+   *   操作者必须知道「这次发布含不可重复执行的数据变更」。
+   *
+   * ## 工具**不做**什么
+   *
+   * 它**不能**替你判断一条 backfill 到底幂不幂等 —— 那是**写迁移的人**的责任。
+   * 工具只保证：**不许它悄悄进发布包**。
+   */
+  dataSafety?: 'idempotent' | 'not-idempotent';
 }
 
 /** `schema_migrations` 里的一行。 */
