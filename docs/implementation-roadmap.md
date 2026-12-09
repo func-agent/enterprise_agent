@@ -1099,6 +1099,10 @@ PG 侧给的是**引擎重建**的表达式，与 SQLite 侧的原文形态完�
 不排除 `CONCURRENTLY` → 1 红；不包装 `execution_failed` → 2 红；
 `hasSchemaContent` 硬编码 `public` → 1 红；版本记录表不限定 schema → 1 红）。
 
+**CI 复验**：run `48285831949`（head_sha `4147caa`）**11/11 步全 success** ——
+逐 step 核对，`npm test` / `npm audit` / `helm lint` / 故障注入探针
+**全部执行且成功**，不是只看总状态。
+
 #### 存量库接管（adopt）· 场景 3 / 4（2026-12-09 实施）
 
 **这是 B6 最核心的一块** —— 设计稿 §9 的场景 3 / 4 对应「存量库接管」，
@@ -1360,7 +1364,7 @@ PG 侧持锁期间的读写**走同一条连接**（会话级锁必须与操作�
 | **改法** | ① `assertContinuousSequence` 补上「**首项必须是 1**」（让实现追上它自己的注释）；② `objects.ts` 增加 `definitionScripts()` —— `scripts` **与** `nonTransactional` 一起看；③ 对象名正则显式排除 `CONCURRENTLY` 修饰词（它不是名字）；④ 新增「脚本里有非法 SQL → 显式失败（`execution_failed`）**且不登记版本**」用例（两端各一条）；⑤ `hasSchemaContent()` 改用 `this.schemaName`，并把 `schema_migrations` 的建表 / 读表 / 写表**全部**改成带 schema 限定（`"schema"."schema_migrations"`）；⑥ 另修我自己引入的隐患：V1 冻结守卫的反例改为**临时布局**（脚本按自己的位置推算根目录），真实仓库一个字节都不动 |
 | **刻意不做** | ① **不接线** —— 迁移器仍**不接进任何启动路径**；② **不做完整结构交叉校验**、**不做 CHECK 比对** —— 仍是明确记录的边界；③ **不改 V1** —— 复核没有动 V1 的内容（它是冻结快照）；④ **不写「复核通过」这种结论** —— 复核找出了 5 个缺陷，说明**这个内核还没到「没人能挑出毛病」的状态**，这一条如实留在文档里；⑤ **不扩大复核范围去改别的模块** —— 复核只看迁移器内核 |
 | **行为变化** | **无**（迁移器刻意不接线）。**迁移器内部语义变化**：发布包缺 baseline、对象建在 `nonTransactional` 里、脚本执行失败、目标 schema 不是 `public` —— 这四种情形现在都会**显式失败**，不再静默通过 |
-| **验证** | `npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）· 全量 **80 文件 / 1202 用例全绿**（默认 79 passed + 1 skipped / 1092 passed + 110 skipped；带真实 PG/Redis **1202 passed / 0 skipped**，**连跑两轮**）· `tests/storage-migration.test.ts` 35 → **42 用例**（SQLite 15 + PG 16 + 纯逻辑 9 + PG 专属 2）· **反向验证 6 组实测变红**（共 **7 条红**）：去掉「首项必须是 1」→ **1 红**；不看 `nonTransactional` → **1 红**；不排除 `CONCURRENTLY` → **1 红**；不包装 `execution_failed` → **2 红**（两端）；`hasSchemaContent` 硬编码 `public` → **1 红**；版本记录表不限定 schema → **1 红** |
+| **验证** | `npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）· 全量 **80 文件 / 1202 用例全绿**（默认 79 passed + 1 skipped / 1092 passed + 110 skipped；带真实 PG/Redis **1202 passed / 0 skipped**，**连跑两轮**）· `tests/storage-migration.test.ts` 35 → **42 用例**（SQLite 15 + PG 16 + 纯逻辑 9 + PG 专属 2）· **反向验证 6 组实测变红**（共 **7 条红**）：去掉「首项必须是 1」→ **1 红**；不看 `nonTransactional` → **1 红**；不排除 `CONCURRENTLY` → **1 红**；不包装 `execution_failed` → **2 红**（两端）；`hasSchemaContent` 硬编码 `public` → **1 红**；版本记录表不限定 schema → **1 红** · **CI 复验** run `48285831949`（head_sha `4147caa`）**11/11 步全 success**（逐 step 核对，`npm test` / `npm audit` / `helm lint` / 故障注入探针**全部执行且成功**） |
 | **未执行** | ① **纯 backfill 迁移的检测** —— 仍是最大的残余缺口（结构上不可见）；② **完整结构交叉校验**、**CHECK 约束比对** —— 仍未做；③ **真实备份 + 恢复演练**、**脱敏旧库副本** —— 外部条件；④ **迁移器的启动路径接线** —— 刻意不做；⑤ **迁移脚本在非 `public` schema 下的执行** —— 本批只统一了 driver 的**查询口径**；「迁移脚本本身怎么落到指定 schema」（`search_path` 还是脚本里写限定名）属**设计评审**要定的事，**没有**擅自定；⑥ 因此**未覆盖**的部分：backfill 迁移被删记录、改形态的迁移、CHECK 漂移、非 public schema 下的完整迁移执行、旧库实况 |
 | **状态** | `done`（独立复核 → 5 个缺陷修完 + 6 组反向验证）· `open`（backfill 迁移检测、完整交叉校验、CHECK 比对、非 public schema 下的迁移执行、备份恢复、脱敏副本、接线） |
 | **日期** | 2026-12-09 |
