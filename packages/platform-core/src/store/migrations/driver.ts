@@ -29,6 +29,7 @@
  * 迁移与建表**不该**并发，共用一把锁正合适。
  */
 import type { MigrationPlan } from './plan.js';
+import type { SchemaSnapshot } from './schema/types.js';
 import { MigrationError, type AppliedMigrationRow, type MigrationDefinition } from './types.js';
 
 /** 迁移用的 advisory lock 常量 —— 与 schema 初始化共用一把锁。 */
@@ -84,6 +85,44 @@ export interface MigrationDriver {
    * （`IF NOT EXISTS` 会把缺失与漂移**永久掩盖**—— 路线图点名禁止的做法）。
    */
   hasSchemaContent(): Promise<boolean>;
+  /**
+   * `schema_migrations` 表**是否存在**。
+   *
+   * ## 为什么必须单独问一句
+   *
+   * 「库里没有版本记录」有两种**完全不同**的成因：
+   *
+   * | 成因 | 表存在吗 | 正确处置 |
+   * |---|---|---|
+   * | **存量库**：从来没被本系统迁移过（表压根没建） | ❌ 不存在 | 走 **adopt**：只读 diff → 符合才登记 |
+   * | **记录被抹掉**：迁移过，但记录被删了 | ✅ 存在（空的） | ❌ **显式失败** —— 那是异常，不是存量库 |
+   *
+   * 不区分这两者，就会把「记录被抹掉」当成「存量库」而**悄悄接管** ——
+   * 正好是这一节要消灭的那种静默。
+   *
+   * ⚠ 必须在 `listApplied()` **之前**问 ——
+   * `listApplied()` 会**建表**（表不存在时先建），问晚了就永远是「存在」。
+   */
+  migrationTableExists(): Promise<boolean>;
+  /**
+   * 读出当前库的结构（**只读**）。
+   *
+   * 只跑 `SELECT` 与 `PRAGMA` —— 「只读 diff」是设计稿 §4.2 的硬要求：
+   * 结构不符时**不自动修补**，只出报告。
+   */
+  introspectSchema(): Promise<SchemaSnapshot>;
+  /**
+   * 在一个**空的影子**上执行这些迁移，返回影子执行完之后的结构。
+   *
+   * ## 为什么用影子库而不是解析 SQL
+   *
+   * 「迁移执行完之后应该是什么样」若靠**解析** `CREATE TABLE` 得到，
+   * 就要写一个 SQL 解析器；解析不出来时很容易被当成「结构一致」——
+   * 那是最危险的一种静默。影子库让**引擎自己**说出答案。
+   *
+   * 影子用完即弃，**不得**碰目标库。
+   */
+  buildExpectedSchema(definitions: readonly MigrationDefinition[]): Promise<SchemaSnapshot>;
   /**
    * 在**互斥区**内执行回调。
    *

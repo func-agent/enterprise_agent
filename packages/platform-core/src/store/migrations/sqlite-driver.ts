@@ -28,6 +28,7 @@
  */
 import type { Database } from 'better-sqlite3';
 import { computeMigrationChecksum } from './checksum.js';
+import { MIGRATION_TABLE_NAME } from './schema/sqlite-introspect.js';
 import {
   INSERT_APPLIED_SQL,
   SCHEMA_MIGRATIONS_DDL,
@@ -36,7 +37,9 @@ import {
   type MigrationDriver,
 } from './driver.js';
 import type { MigrationPlan } from './plan.js';
-import type { AppliedMigrationRow } from './types.js';
+import { buildExpectedSqliteSchema, introspectSqliteSchema } from './schema/index.js';
+import type { SchemaSnapshot } from './schema/types.js';
+import type { AppliedMigrationRow, MigrationDefinition } from './types.js';
 
 /** 等锁的超时（毫秒）—— 设计稿 §5：显式设置，别让第二个副本立刻失败。 */
 const BUSY_TIMEOUT_MS = 5_000;
@@ -47,7 +50,37 @@ export class SqliteMigrationDriver implements MigrationDriver {
   /** 当前是否**持有**互斥区 —— `runBatch` 必须在互斥区内调用。 */
   private inLock = false;
 
-  constructor(private readonly db: Database) {}
+  constructor(private readonly db: Database) {
+    this.ensureWalMode();
+  }
+
+  /**
+   * 确保数据库文件处于 WAL 模式（设计稿 §5：迁移期间读仍可用）。
+   *
+   * ## 为什么放在**构造时**而不是「每次加锁时」
+   *
+   * 改 `journal_mode` 要拿**独占锁**。放在 `withLock` 里的话，
+   * 第二个副本会在第一个副本**已经进了事务**时去改模式 → 直接 `SQLITE_BUSY`
+   * （实测：两个副本并发启动时偶发失败）。
+   *
+   * 放在构造时与 `SqliteMetadataStore` 的做法一致（连接打开时设一次）。
+   *
+   * ## 为什么失败**可以忽略**
+   *
+   * `journal_mode` 是**数据库文件**的属性，不是连接的属性 ——
+   * 别的连接设成功了这个连接也会跟着用 WAL；
+   * 这次没设上，文件就留在原来的模式，**所有连接一致**，正确性不受影响。
+   */
+  private ensureWalMode(): void {
+    this.db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    try {
+      const mode = String(this.db.pragma('journal_mode', { simple: true })).toLowerCase();
+      if (mode === 'wal') return;
+      this.db.pragma('journal_mode = WAL');
+    } catch {
+      // 设不成 WAL 不影响正确性（见上）。**不能**因此让整个迁移失败。
+    }
+  }
 
   async listApplied(): Promise<AppliedMigrationRow[]> {
     this.db.exec(SCHEMA_MIGRATIONS_DDL.sqlite);
@@ -87,13 +120,26 @@ export class SqliteMigrationDriver implements MigrationDriver {
    * （延迟升级写锁在有别的连接持锁时会直接报 SQLITE_BUSY，
    * 而不是等待 —— 这正是 `busy_timeout` 救不回来的那种）。
    */
+  async migrationTableExists(): Promise<boolean> {
+    const row = this.db
+      .prepare("SELECT count(*) AS total FROM sqlite_master WHERE type='table' AND name = ?")
+      .get(MIGRATION_TABLE_NAME) as { total: number };
+    return Number(row.total) > 0;
+  }
+
+  async introspectSchema(): Promise<SchemaSnapshot> {
+    return introspectSqliteSchema(this.db);
+  }
+
+  async buildExpectedSchema(definitions: readonly MigrationDefinition[]): Promise<SchemaSnapshot> {
+    return buildExpectedSqliteSchema(definitions);
+  }
+
   async withLock<T>(fn: () => Promise<T>): Promise<T> {
     if (this.inLock) throw new Error('SqliteMigrationDriver.withLock 不可重入');
-    // 显式设置 busy_timeout：没有它，第二个副本会**立刻**报 database is locked
-    // 而不是等待第一个副本迁完（设计稿 §5）。
+    // busy_timeout 在构造时已设过；这里再设一次是**幂等**的，
+    // 且保证「万一有人在构造之后改了它」也能兜住（设计稿 §5）。
     this.db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
-    // WAL：迁移期间读仍可用（设计稿 §5）。内存库会保持 memory 模式，无妨。
-    this.db.pragma('journal_mode = WAL');
 
     this.db.exec('BEGIN IMMEDIATE');
     this.inLock = true;
@@ -117,6 +163,21 @@ export class SqliteMigrationDriver implements MigrationDriver {
     if (!this.inLock) {
       throw new Error('SqliteMigrationDriver.runBatch 必须在 withLock 内调用');
     }
+    // —— **接管**：结构已经符合，**只登记版本、不执行脚本**。
+    //    那些 DDL 已经在库里了，再跑一遍 `CREATE TABLE IF NOT EXISTS` 虽无害，
+    //    但 `ALTER TABLE` 之类就可能**改坏**已有的数据。
+    for (const definition of plan.adopted) {
+      this.db
+        .prepare(INSERT_APPLIED_SQL.sqlite)
+        .run(
+          definition.id,
+          computeMigrationChecksum(definition),
+          new Date().toISOString(),
+          options.appliedBy,
+          0,
+        );
+    }
+
     if (plan.pending.length === 0) return;
 
     for (const definition of plan.pending) {

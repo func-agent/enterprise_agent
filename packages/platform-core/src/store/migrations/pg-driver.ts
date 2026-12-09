@@ -29,6 +29,7 @@
  */
 import type { Pool, PoolClient } from 'pg';
 import { computeMigrationChecksum } from './checksum.js';
+import { MIGRATION_TABLE_NAME } from './schema/sqlite-introspect.js';
 import {
   INSERT_APPLIED_SQL,
   MIGRATION_ADVISORY_LOCK_KEY,
@@ -38,6 +39,11 @@ import {
   type MigrationDriver,
 } from './driver.js';
 import type { MigrationPlan } from './plan.js';
+import {
+  buildExpectedPostgresSchema,
+  introspectPostgresSchema,
+} from './schema/index.js';
+import type { SchemaSnapshot } from './schema/types.js';
 import { MigrationError, type AppliedMigrationRow, type MigrationDefinition } from './types.js';
 
 export class PgMigrationDriver implements MigrationDriver {
@@ -46,7 +52,21 @@ export class PgMigrationDriver implements MigrationDriver {
   /** 持锁期间用的连接（会话级锁必须与操作走同一条连接）。 */
   private activeClient: PoolClient | null = null;
 
-  constructor(private readonly pool: Pool) {}
+  /**
+   * @param pool 连接池。
+   * @param options `schemaName` —— 目标结构所在的 schema，默认 `public`。
+   *   结构采集要**指名 schema**：影子用的是**临时 schema**，
+   *   不指名就会把「表在哪个 schema」也算成差异，那是噪音。
+   */
+  constructor(
+    private readonly pool: Pool,
+    private readonly options: { schemaName?: string } = {},
+  ) {}
+
+  /** 目标结构所在的 schema。 */
+  private get schemaName(): string {
+    return this.options.schemaName ?? 'public';
+  }
 
   async listApplied(): Promise<AppliedMigrationRow[]> {
     const client = this.activeClient ?? (await this.pool.connect());
@@ -83,6 +103,28 @@ export class PgMigrationDriver implements MigrationDriver {
    * 它在每个迁移 `COMMIT` 之后就释放了，**盖不住整个批次**，
    * 第二个副本会在第一个副本迁到一半时插进来（见 `driver.ts` 的说明）。
    */
+  async migrationTableExists(): Promise<boolean> {
+    const runner = this.activeClient ?? this.pool;
+    const result = await runner.query(
+      "SELECT count(*)::int AS total FROM information_schema.tables WHERE table_schema = $1 AND table_name = $2",
+      [this.schemaName, MIGRATION_TABLE_NAME],
+    );
+    return Number(result.rows[0]?.total ?? 0) > 0;
+  }
+
+  async introspectSchema(): Promise<SchemaSnapshot> {
+    const runner = this.activeClient ?? this.pool;
+    return introspectPostgresSchema(runner, this.schemaName);
+  }
+
+  async buildExpectedSchema(definitions: readonly MigrationDefinition[]): Promise<SchemaSnapshot> {
+    const connectionString = this.pool.options.connectionString;
+    if (!connectionString) {
+      throw new Error('PgMigrationDriver.buildExpectedSchema 需要连接串（影子库要连到同一个库）');
+    }
+    return buildExpectedPostgresSchema(definitions, connectionString);
+  }
+
   async withLock<T>(fn: () => Promise<T>): Promise<T> {
     if (this.activeClient) throw new Error('PgMigrationDriver.withLock 不可重入');
     const client = await this.pool.connect();
@@ -111,6 +153,18 @@ export class PgMigrationDriver implements MigrationDriver {
     if (!client) {
       throw new Error('PgMigrationDriver.runBatch 必须在 withLock 内调用');
     }
+    // —— **接管**：结构已经符合，**只登记版本、不执行脚本**。
+    for (const definition of plan.adopted) {
+      await client.query('BEGIN');
+      try {
+        await this.record(client, definition, options.appliedBy, 0);
+        await client.query('COMMIT');
+      } catch (error) {
+        await this.rollback(client);
+        throw wrapExecutionError(definition, error);
+      }
+    }
+
     if (plan.pending.length === 0) return;
 
     for (const definition of plan.pending) {

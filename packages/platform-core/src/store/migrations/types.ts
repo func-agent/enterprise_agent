@@ -19,6 +19,7 @@
  * | `unknown_local_version` | 库里有**代码里没有**的版本（库比代码新） |
  * | `missing_version` | 中间**缺版本**（乱序：0002 缺失但 0003 已应用） |
  * | `invalid_manifest` | 发布包本身有问题（ID 重复 / 格式不对）—— 设计稿的四种之外补的，理由见下 |
+ * | `adopt_rejected` | 存量库的结构**与基线不一致** → **不自动修补**，只出差异报告 |
  * | `execution_failed` | 脚本执行失败（SQL 报错等） |
  *
  * 「跳过缺失的版本继续跑」是最危险的一种静默 —— 绝不。
@@ -78,6 +79,7 @@ export type MigrationFailureKind =
   | 'unknown_local_version'
   | 'missing_version'
   | 'invalid_manifest'
+  | 'adopt_rejected'
   | 'execution_failed';
 
 /**

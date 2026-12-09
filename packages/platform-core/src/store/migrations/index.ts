@@ -20,6 +20,7 @@ export * from './driver.js';
 export * from './sqlite-driver.js';
 export * from './pg-driver.js';
 export * from './migrate.js';
+export * from './schema/index.js';
 
 import { DEFINITION as BASELINE_MIGRATION } from './0001_baseline/index.js';
 import type { MigrationDefinition } from './types.js';

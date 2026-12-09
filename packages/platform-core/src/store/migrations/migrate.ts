@@ -13,16 +13,69 @@
  */
 import type { MigrationDriver } from './driver.js';
 import { planMigrations, type MigrationPlan } from './plan.js';
-import type { MigrationDefinition } from './types.js';
+import { evaluateAdoption } from './schema/index.js';
+import {
+  MigrationError,
+  migrationSequence,
+  type MigrationDefinition,
+  type MigrationId,
+} from './types.js';
 
 /** 一次迁移的结果。 */
 export interface MigrationRunResult {
-  /** 本次实际应用的迁移 ID（按序）。 */
+  /** 本次推进到的迁移 ID（按序）—— 含**接管**的那些。 */
   applied: string[];
   /** 本次之前就已应用、本次未动的迁移 ID。 */
   alreadyApplied: string[];
+  /**
+   * 本次**接管**的迁移 ID（结构已符合，**只登记不执行脚本**）。
+   *
+   * 单列出来，是因为它们与「正常执行」的迁移**语义不同**：
+   * 它们的 DDL **没有**被跑过。
+   */
+  adopted: string[];
   /** 本次的计划（便于调用方记日志 / 出报告）。 */
   plan: MigrationPlan;
+}
+
+/**
+ * 判定一个存量库能否被接管。
+ *
+ * ## 只做**只读**的事
+ *
+ * 1. 在**影子**上跑一遍基线迁移 → 期望结构；
+ * 2. 读出目标库的结构 → 实际结构；
+ * 3. 比对 —— **完全符合**才返回可接管的迁移 ID；
+ *    不符合就**抛错**并带上差异报告，**绝不自动修补**。
+ *
+ * @param driver 两端各自的执行器。
+ * @param definitions 发布包里的全部迁移。
+ * @returns 可接管的迁移 ID（当前只有基线一条）。
+ * @throws {MigrationError} 结构与基线不一致 → `adopt_rejected`。
+ */
+async function resolveAdoption(
+  driver: MigrationDriver,
+  definitions: readonly MigrationDefinition[],
+): Promise<MigrationId[]> {
+  const baseline = [...definitions]
+    .sort((a, b) => (migrationSequence(a.id) ?? 0) - (migrationSequence(b.id) ?? 0))
+    .find((definition) => migrationSequence(definition.id) === 1);
+  if (!baseline) {
+    throw new MigrationError(
+      'invalid_manifest',
+      '发布包里没有序号为 1 的基线迁移 —— 无法判定存量库能不能接管。',
+    );
+  }
+  const expected = await driver.buildExpectedSchema([baseline]);
+  const actual = await driver.introspectSchema();
+  const evaluation = evaluateAdoption(expected, actual);
+  if (!evaluation.ok) {
+    throw new MigrationError(
+      'adopt_rejected',
+      `存量库的结构与基线不一致，**不能自动接管**：\n${evaluation.report}`,
+    );
+  }
+  return [baseline.id];
 }
 
 /**
@@ -46,15 +99,34 @@ export async function runMigrations(
   options: { appliedBy: string },
 ): Promise<MigrationRunResult> {
   return driver.withLock(async () => {
-    // ⚠ 这三步必须整体待在互斥区里 —— 见上面「执行顺序」的说明。
+    // ⚠ 这几步必须整体待在互斥区里 —— 见上面「执行顺序」的说明。
+
+    // ⚠ `migrationTableExists()` 必须在 `listApplied()` **之前**问 ——
+    //    `listApplied()` 会**建表**，问晚了就永远是「存在」，
+    //    「存量库」与「记录被抹掉」就再也分不开。
+    const migrationTableExists = await driver.migrationTableExists();
     const applied = await driver.listApplied();
+    const hasContent = await driver.hasSchemaContent();
+
+    // —— 存量库接管：**只读** diff，符合才登记，不符合就出报告并失败。
+    // 「记录被抹掉」（表在、记录空）**不走**这条路 —— 那是异常，不是存量库。
+    const adopt: MigrationId[] =
+      applied.length === 0 && hasContent && !migrationTableExists
+        ? await resolveAdoption(driver, definitions)
+        : [];
+
     const plan = planMigrations(definitions, applied, {
-      databaseHasContent: await driver.hasSchemaContent(),
+      databaseHasContent: hasContent,
+      adopt,
     });
     await driver.runBatch(plan, options);
     return {
-      applied: plan.pending.map((definition) => definition.id),
+      applied: [
+        ...plan.adopted.map((definition) => definition.id),
+        ...plan.pending.map((definition) => definition.id),
+      ],
       alreadyApplied: plan.applied.map((row) => row.version),
+      adopted: plan.adopted.map((definition) => definition.id),
       plan,
     };
   });

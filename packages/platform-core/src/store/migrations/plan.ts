@@ -31,6 +31,14 @@ import {
 export interface MigrationPlan {
   /** 要应用的迁移（按序号升序）。 */
   pending: MigrationDefinition[];
+  /**
+   * **存量库接管**的迁移：结构**已经符合**，所以**只登记版本、不执行脚本**。
+   *
+   * 登记与执行脚本的区别很重要：接管的迁移**脚本不会被跑** ——
+   * 那张表本来就在库里，再跑一遍 `CREATE TABLE IF NOT EXISTS` 虽无害，
+   * 但 `ALTER TABLE` 之类就可能**改坏**已有的数据。
+   */
+  adopted: MigrationDefinition[];
   /** 已应用且校验通过的记录（本次不动）。 */
   applied: AppliedMigrationRow[];
 }
@@ -56,8 +64,18 @@ export interface MigrationPlan {
 export function planMigrations(
   definitions: readonly MigrationDefinition[],
   applied: readonly AppliedMigrationRow[],
-  options: { databaseHasContent?: boolean } = {},
+  options: {
+    /** 库里（除了 `schema_migrations` 之外）还有没有表。 */
+    databaseHasContent?: boolean;
+    /**
+     * 可以接管的迁移 ID —— 它们的结构**已经符合**，只登记不执行脚本。
+     *
+     * 由引擎在**只读 diff** 通过之后给出；这里只负责**放进计划**。
+     */
+    adopt?: readonly string[];
+  } = {},
 ): MigrationPlan {
+  const adoptIds = new Set(options.adopt ?? []);
   const byId = new Map<string, MigrationDefinition>();
   for (const definition of definitions) {
     if (byId.has(definition.id)) {
@@ -74,7 +92,7 @@ export function planMigrations(
   // 这种库**不能**当成空库重跑 baseline ——
   // 现有 DDL 全是 `IF NOT EXISTS`，重跑一遍会把存量库的
   // **缺失与漂移永久掩盖**（路线图点名禁止的做法）。
-  if (applied.length === 0 && options.databaseHasContent) {
+  if (applied.length === 0 && options.databaseHasContent && adoptIds.size === 0) {
     throw new MigrationError(
       'missing_version',
       '版本历史为空，但库里已经有表 —— schema_migrations 的记录被抹掉了（或走了「重新 baseline」这条危险的路）。' +
@@ -139,11 +157,17 @@ export function planMigrations(
   }
 
   const appliedIds = new Set(applied.map((row) => row.version));
+  const bySequence = (a: MigrationDefinition, b: MigrationDefinition): number =>
+    (migrationSequence(a.id) ?? 0) - (migrationSequence(b.id) ?? 0);
+  // 接管的迁移**只登记不执行** → 不在 pending 里。
+  const adopted = [...definitions]
+    .filter((definition) => adoptIds.has(definition.id) && !appliedIds.has(definition.id))
+    .sort(bySequence);
   const pending = [...definitions]
-    .filter((definition) => !appliedIds.has(definition.id))
-    .sort((a, b) => (migrationSequence(a.id) ?? 0) - (migrationSequence(b.id) ?? 0));
+    .filter((definition) => !appliedIds.has(definition.id) && !adoptIds.has(definition.id))
+    .sort(bySequence);
 
-  return { pending, applied: [...applied] };
+  return { pending, adopted, applied: [...applied] };
 }
 
 /**

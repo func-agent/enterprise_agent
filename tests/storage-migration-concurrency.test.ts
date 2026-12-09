@@ -134,7 +134,12 @@ describe('场景 9（多副本并发启动）', () => {
       const results = settled.map((item) =>
         item.status === 'fulfilled'
           ? item.value
-          : { applied: [], alreadyApplied: [], plan: { pending: [], applied: [] } },
+          : {
+              applied: [] as string[],
+              alreadyApplied: [] as string[],
+              adopted: [] as string[],
+              plan: { pending: [], adopted: [], applied: [] },
+            },
       );
 
       // —— 断言 2：**每个迁移只被应用一次**。
@@ -175,6 +180,15 @@ describe('场景 9（多副本并发启动）', () => {
       async hasSchemaContent() {
         calls.push('hasSchemaContent');
         return false;
+      },
+      async migrationTableExists() {
+        return false;
+      },
+      async introspectSchema() {
+        return { tables: {}, indexes: {} };
+      },
+      async buildExpectedSchema() {
+        return { tables: {}, indexes: {} };
       },
       async withLock<T>(fn: () => Promise<T>): Promise<T> {
         calls.push('lock:enter');
