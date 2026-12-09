@@ -58,6 +58,27 @@ ${toTemplateLiteral(sql)}
 }
 
 async function main() {
+  // —— **先**检查 V1 是否已存在。
+  //
+  // 顺序很重要：这道守卫必须在读构建产物**之前**判 ——
+  // ① 守卫的提示才是准的（用户要的是「别重新生成」，不是「先 build」）；
+  // ② 守卫本身**不依赖** dist → 没有构建产物时它依然守得住，
+  //    也才能被测试直接覆盖（`tests/migration-baseline.test.ts`）。
+  const targetFiles = [
+    join(OUT_DIR, 'sqlite.ts'),
+    join(OUT_DIR, 'postgres.ts'),
+  ];
+  const existing = targetFiles.filter((file) => existsSync(file));
+  if (existing.length > 0) {
+    console.error('❌ V1 baseline 已存在，本脚本拒绝覆盖：');
+    for (const file of existing) console.error(`   ${file}`);
+    console.error('');
+    console.error('   已发布的迁移**不可修改** —— 改了 checksum 就变了，');
+    console.error('   已经应用过 V1 的库会在下次启动时报「checksum 不一致」。');
+    console.error('   要改结构请**新增** `0002_xxx` 迁移。');
+    process.exit(1);
+  }
+
   // —— 从**构建产物**读，保证拿到的是编译后的真实 DDL（含工作流表拼接）。
   const core = await import(pathToFileURL(join(ROOT, 'packages/platform-core/dist/index.js')).href);
   const sqlite = core.SQLITE_METADATA_SCHEMA;
@@ -72,17 +93,6 @@ async function main() {
     { file: join(OUT_DIR, 'sqlite.ts'), content: renderModule('sqlite', sqlite) },
     { file: join(OUT_DIR, 'postgres.ts'), content: renderModule('postgres', postgres) },
   ];
-
-  const existing = targets.filter((t) => existsSync(t.file));
-  if (existing.length > 0) {
-    console.error('❌ V1 baseline 已存在，本脚本拒绝覆盖：');
-    for (const target of existing) console.error(`   ${target.file}`);
-    console.error('');
-    console.error('   已发布的迁移**不可修改** —— 改了 checksum 就变了，');
-    console.error('   已经应用过 V1 的库会在下次启动时报「checksum 不一致」。');
-    console.error('   要改结构请**新增** `0002_xxx` 迁移。');
-    process.exit(1);
-  }
 
   if (DRY_RUN) {
     console.log('（dry-run，不落盘）将生成：');
