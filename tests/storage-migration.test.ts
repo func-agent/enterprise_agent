@@ -75,6 +75,23 @@ const V4_NON_TRANSACTIONAL: MigrationDefinition = {
   },
 };
 
+/**
+ * 只加列的迁移 —— **不建任何表/索引**（§9.2 检测的剩余盲区）。
+ *
+ * ⚠ 序号是 **2**，与上面的 `V2` 相同 —— 本文件的假迁移按「**前缀集合**」使用
+ * （每条用例自己传一个连续的序号前缀），所以「第二条迁移」在不同用例里
+ * 是不同的假迁移；**这两个不会同时出现在同一个集合里**。
+ * （`assertContinuousSequence` 要求集合内序号连续 —— 这是本文件的一条隐含纪律。）
+ */
+const V2_ADD_COLUMN: MigrationDefinition = {
+  id: '0002_test_add_column',
+  description: '测试用：只加一列（不建表、不建索引）',
+  scripts: {
+    sqlite: 'ALTER TABLE tenants ADD COLUMN extra_marker TEXT;',
+    postgres: 'ALTER TABLE tenants ADD COLUMN extra_marker TEXT;',
+  },
+};
+
 /** 被改过的 V1 —— 只改 SQLite 侧的脚本（checksum 覆盖两端，所以必须被发现）。 */
 const V1_TAMPERED: MigrationDefinition = {
   ...BASELINE_MIGRATION,
@@ -380,6 +397,41 @@ for (const backend of backends) {
       expect(result.applied).toEqual(['0002_test_marker']);
       const schema = await ctx.schema();
       expect(schema.has('migration_marker_v2')).toBe(true);
+    });
+
+    // —— §9.2 的**剩余盲区**：只加列的迁移 ---------------------------------
+    //
+    // 只加列的迁移**不建任何表/索引** → 上一条那道「对象已在库里」的检查
+    // **看不见它** → 记录被删时它会被重跑：
+    // 加列会报错（吵但安全），同一迁移里的 backfill 会**重复改数据**（静默损坏）。
+    skip('§9.2 盲区（只加列的迁移，尾部版本记录被删）：必须失败，不能默默重跑', async () => {
+      await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2_ADD_COLUMN], { appliedBy: 'test' });
+      await ctx.exec("DELETE FROM schema_migrations WHERE version = '0002_test_add_column'");
+
+      let caught: unknown;
+      try {
+        await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2_ADD_COLUMN], { appliedBy: 'test' });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, '只加列的迁移，删掉尾部记录后也必须显式失败').toBeDefined();
+      const failure = caught as MigrationError;
+      expect(failure.kind).toBe('missing_version');
+      // —— 报告要指名**哪条迁移**、**哪张表**、**哪一列**。
+      expect(failure.detail).toContain('0002_test_add_column');
+      expect(failure.detail).toContain('tenants');
+      expect(failure.detail).toContain('extra_marker');
+    });
+
+    // —— 反向对照：待加的列**不在**库里 → 正常应用，不误报 ----------------
+    skip('反向对照：待加的列不在库里 → 正常应用，不误报', async () => {
+      await runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' });
+      const result = await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2_ADD_COLUMN], {
+        appliedBy: 'test',
+      });
+      expect(result.applied).toEqual(['0002_test_add_column']);
+      const schema = await ctx.schema();
+      expect(schema.get('tenants')?.has('extra_marker')).toBe(true);
     });
   });
 }

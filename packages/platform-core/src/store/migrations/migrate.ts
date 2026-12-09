@@ -13,7 +13,7 @@
  */
 import type { MigrationDriver } from './driver.js';
 import { planMigrations, type MigrationPlan } from './plan.js';
-import { evaluateAdoption, migrationObjectNames } from './schema/index.js';
+import { evaluateAdoption, migrationAddedColumns, migrationObjectNames } from './schema/index.js';
 import {
   MigrationError,
   migrationSequence,
@@ -140,6 +140,19 @@ export async function runMigrations(
             throw new MigrationError(
               'missing_version',
               `迁移 ${definition.id} **还没登记**，但它创建的对象 ${name} 已经在库里了 —— ` +
+                '说明它**应用过、记录被删了**。' +
+                '请恢复版本记录，**不要**直接重跑：这类迁移不一定幂等，重跑可能重复改数据。',
+            );
+          }
+        }
+        // —— **只加列**的迁移不建任何表/索引 → 上面那道检查看不见它。
+        //    记录被删时它会被重跑：加列会报错（吵但安全），
+        //    同一迁移里的 backfill 会**重复改数据**（静默损坏）→ 也要挡。
+        for (const { table, column } of migrationAddedColumns(definition, driver.dialect)) {
+          if (actual.tables[table]?.columns[column]) {
+            throw new MigrationError(
+              'missing_version',
+              `迁移 ${definition.id} **还没登记**，但它要加的列 ${table}.${column} 已经在库里了 —— ` +
                 '说明它**应用过、记录被删了**。' +
                 '请恢复版本记录，**不要**直接重跑：这类迁移不一定幂等，重跑可能重复改数据。',
             );

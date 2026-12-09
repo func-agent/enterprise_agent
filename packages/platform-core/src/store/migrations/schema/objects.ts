@@ -39,6 +39,69 @@ import type { MigrationDefinition } from '../types.js';
 const CREATE_OBJECT = /\bCREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*))/gi;
 
 /**
+ * `ALTER TABLE ... ADD COLUMN` 的**表与列**。
+ *
+ * 用**字符串源码**而不是共享一个带 `g` 标志的正则对象 ——
+ * `g` 正则带 `lastIndex`，共享就是共享可变状态，
+ * 两次调用之间若有一次抛错，下次就会**从上次的位置继续**（静默漏匹配）。
+ */
+const ALTER_ADD_COLUMN_SOURCE =
+  '\\bALTER\\s+TABLE\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:"([^"]+)"|`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*))' +
+  '\\s+ADD\\s+COLUMN\\s+(?:IF\\s+NOT\\s+EXISTS\\s+)?(?:"([^"]+)"|`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*))';
+
+/** 一条迁移会**加**的列。 */
+export interface AddedColumn {
+  /** 表名。 */
+  table: string;
+  /** 列名。 */
+  column: string;
+}
+
+/**
+ * 一条迁移会加哪些列（`ALTER TABLE ... ADD COLUMN`）。
+ *
+ * ## 为什么还要看**列**
+ *
+ * 「待应用迁移的对象已在库里 → `missing_version`」那道检查只看
+ * `CREATE TABLE` / `CREATE INDEX` 建出来的**表与索引**。
+ * 但**只加列**的迁移（`ALTER TABLE ... ADD COLUMN`）**不建任何对象** →
+ * 那道检查**看不见它** → 记录被删时它会被**重跑**：
+ *
+ * - 加列本身：重跑会**报错**（列已存在）→ 平台拒绝启动（吵，但安全）；
+ * - 同一迁移里的 backfill（`UPDATE`）：重跑会**重复改数据** → **静默损坏**。
+ *
+ * → 列也要进这道检查。
+ *
+ * ## 边界（如实记录）
+ *
+ * - 只认 `ALTER TABLE ... ADD COLUMN` 这一种形态 ——
+ *   `ADD CONSTRAINT` / `DROP COLUMN` / `ALTER COLUMN TYPE` / `RENAME` 都**提取不到**；
+ * - `RENAME` 类迁移重跑会**报错**（源对象已不在），属于「吵但安全」，
+ *   不会静默损坏 —— 所以不提取它，代价可接受；
+ * - 提取不到就**当没有证据** → 与本模块上线前的行为一致（不是更差）。
+ *
+ * @param definition 迁移定义。
+ * @param dialect 用哪一端的脚本。
+ * @returns 表名与列名（按出现顺序，可重复 —— 同一条迁移给同一张表加两次列是合法的）。
+ */
+export function migrationAddedColumns(
+  definition: MigrationDefinition,
+  dialect: 'sqlite' | 'postgres',
+): AddedColumn[] {
+  const script = dialect === 'sqlite' ? definition.scripts.sqlite : definition.scripts.postgres;
+  const pattern = new RegExp(ALTER_ADD_COLUMN_SOURCE, 'gi');
+  const columns: AddedColumn[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(script)) !== null) {
+    const table = match[1] ?? match[2] ?? match[3];
+    const column = match[4] ?? match[5] ?? match[6];
+    if (!table || !column) continue;
+    columns.push({ table, column });
+  }
+  return columns;
+}
+
+/**
  * 一条迁移会创建的对象名。
  *
  * @param definition 迁移定义。
