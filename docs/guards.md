@@ -22,7 +22,7 @@
 - 只是「跑一下看看」的一次性验证
 
 > **测试数量 ≠ 结构覆盖证明。** 72 个测试文件里，**只有 13 个真正在扫仓库结构**（见 §二）。
-> 其余 59 个是行为测试：它们能挡住功能回归，**不能**拿它们证明「依赖方向没人动过」。
+> 其余 60 个是行为测试：它们能挡住功能回归，**不能**拿它们证明「依赖方向没人动过」。
 
 ## 判据自检一栏的读法
 
@@ -42,7 +42,7 @@
 | `.github/workflows/ci.yml` | `npm ci` → `npm run build` → `npm run typecheck` → `npm test` → `node scripts/probe-startup-failure.mjs` → `npm audit --omit=dev` → `helm lint` + `helm template` | 整个仓库 | **不含浏览器验收**（9 个 `verify-console-*.mjs` 与 `e2e-check.sh` 都不在 CI）；不含真实 IdP / 商业模型 / 竞品服务；**不含 `npm run e2e`**；`npm audit` 只查生产依赖，查不到 devDependencies 的漏洞；**2026-12-08 之前这条流水线从未绿过**——20 次历史 run 全部卡在 `npm test`，根因见 R-06 | ❌ —— 触发范围已验证：run `47981772125`（head_sha `99fa9f2`，2026-12-08T03:49:11Z）**9/9 步全 success**，是本仓库 72 次 run 中唯一一次 success。concurrency 取消语义另行验证。**新增的两步已在真实 Actions 复验**：run `48018475278`（head_sha `3c30618`，2026-12-08T08:19:24Z）**11/11 步全 success**，其中 `npm run typecheck` 与 `node scripts/probe-startup-failure.mjs` 都执行并成功 |
 | `jobs.verify.concurrency` | 同 ref 只保留最新一次运行 | — | 取消掉的那次不再产出结论——**旧代码的失败会被直接抹掉**，需要历史结论时得去 Actions 历史里翻 | ✅ —— 分组键就是 `github.ref`，语义唯一 |
 | `on.push.branches: [main, 'feat/**']` + `workflow_dispatch` | 让功能分支也进 CI | — | **没有 `paths:` 过滤是刻意的**：monorepo 跨包依赖多，路径过滤容易漏掉跨包改动。代价是纯文档改动也会跑一遍全量 CI | ✅ |
-| `services: postgres:16` + `redis:7-alpine` | 给 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL` 提供真实依赖 | — | **CI 侧这两个变量是设了的**，所以 CI 会跑满 1088 项；**本地默认不设 → 静默跳过 80 项**（见 `docs/known-red-items.md` R-03）。这是 CI 与本地之间的覆盖差异 | ❌ —— 没有「本地跑测试时缺这两个变量要告警」的机制。补法：`vitest.config.ts` 在缺变量时打 warning 或加 `test:full` 脚本 |
+| `services: postgres:16` + `redis:7-alpine` | 给 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL` 提供真实依赖 | — | **CI 侧这两个变量是设了的**，所以 CI 会跑满 1112 项；**本地默认不设 → 静默跳过 80 项**（见 `docs/known-red-items.md` R-03）。这是 CI 与本地之间的覆盖差异 | ❌ —— 没有「本地跑测试时缺这两个变量要告警」的机制。补法：`vitest.config.ts` 在缺变量时打 warning 或加 `test:full` 脚本 |
 | `npm run build`（`tsc -b` 6 个包 + webui vite build） | 类型检查与构建 | 6 个包的 TS + `apps/webui` 的 TSX | **不覆盖 `tests/`**（`tests/` 曾经完全不受类型检查：写 `const n: number = 'str'` 在 vitest 与 `tsc -b` 下都通过）；只证明能编译，不证明运行时行为正确；也不证明 webui 的 6 个 `FIELD_CLASS` 焦点样式真的生效 | ✅ —— 编译器就是判据 |
 | `npm run typecheck`（`tsc -b` 6 个包 + `tsc -p tests/tsconfig.json --noEmit`） | 类型检查 | 6 个包的 TS + **`tests/**/*.test.ts` 及其 import 到的 `tests/helpers/*`** | 只做类型层检查，**不证明运行时行为正确**；`tests/tsconfig.json` 用 `moduleResolution: bundler`（因为 5 个测试直接 import `apps/webui` 源码，那些文件用无扩展名相对导入，NodeNext 下会报 TS2835）；`tests/tsconfig.json` 的 `include` 只有 `**/*.test.ts`，`tests/helpers/` 靠 import 传递纳入检查；**包根 import（`@eap/workflow-core`）走 node_modules 软链 → `dist/*.d.ts`**，而相对路径 import 走 `src/` —— CI 里 `npm run build` 先于 `npm run typecheck`，dist 是新的；**本地不先构建就可能对着旧 dist 做检查** | ✅ —— 编译器就是判据；**红-绿已实测**：往测试里写 `const n: number = 'str'`，`tsc -p tests/tsconfig.json` 报 TS2322，而 `vitest run` 照样 1 passed |
 | `npm audit --omit=dev` | 生产依赖漏洞 | npm registry | `--omit=dev` 意味着 **devDependencies 完全不查**；npm registry 的 advisory 覆盖度不如 GitHub Advisory Database；**审计结果不阻断**——`npm audit` 退出码非 0 时该 step 会失败，但 `|| true` 之类的绕过在当前 workflow 里没有，行为正确；**该步骤会因 advisory 端点网络抖动而假红**（实测 3 次调用里前 2 次报 `audit endpoint returned an error`，退出码 1）；**这一层在 2026-12-08 之前从未被执行过**——20 次历史 run 全死在它前面一步 `npm test` | ❌ —— 没有「审计结果与历史基线对比」的机制，无法区分「新增漏洞」与「既有漏洞一直红」；也没有对端点抖动的重试。补法：Batch 1 的 B7 给该步骤加重试或降级为告警 |
@@ -63,18 +63,18 @@
 | `tests/ui-tokens.test.ts` | **UI 令牌门禁（Batch 1 / B2）**：R1 字号字面量 ≥ 12px（`.ts`/`.tsx` 内联 style 对象 + Tailwind 任意值类名 + CSS `font-size`）；R2 圆角白名单 2/4/8/12/999 px；R4 语义色族四角色齐全且不跨族互替（别名层 `--color-{族}-{角色}` 必须指向同族同角色）。**外加 R3 的元守卫** | `apps/webui/src/**` 的源码 + `apps/webui/src/styles.css` 的自定义属性结构 + R3 脚本本身 | ① **只查以数字开头的字面量**——`var()` / `em` / `%` 一律放行，因此**不校验令牌变量名**（拼错的 `--color-xxx` 抓不到）；② **不扫压缩产物**（上一轮踩过「压缩后 CSS 的 grep 形式」）；③ **不靠颜色字面量的正则**（上一轮踩过「正则只认 `rgba()`」，实际用的是 `oklch()`）——R4 走自定义属性的**结构**；④ R3（触控目标与真实渲染字号）**不在本文件**，单列为浏览器检查 | ✅ —— **正反成对**：R1 覆盖 `fontSize: 11`（我方真实盲区形态）、`text-[11px]`、`text-[0.7rem]` 三种形态，且不误伤 `12px` 档与 `em`；R2 白名单内放行、白名单外拦下、百分比放行；R4 覆盖「缺角色」「跨族互替」「别名层指错」三种破坏。**反向验证已实测**（临时文件）：① `apps/webui/src/_probe-ui.tsx` 放 `text-[11px] rounded-[7px]` → R1/R2 变红并报出文件路径；② `apps/webui/src/workflow/_probe-canvas.ts` 放 `fontSize: 11`（`canvas.ts:91` 历史盲区形态）→ R1 命中；移除后均转绿 |
 
 | `tests/agents-doc.test.ts` | **根 `AGENTS.md` 指针守卫（Batch 1 / B3）**：① `AGENTS.md` 引用的**每个真实路径都存在**（占位符除外）；② `AGENTS.md` 里的**依赖方向图与仓库实际一致**；③ `AGENTS.local.md` **在 `.gitignore` 里**；④ 启动步骤分级表与交付记录 9 个必填字段**没被删掉**；⑤ webui alias 配置与文档说法一致 | `AGENTS.md` + `.gitignore` + `apps/webui/tsconfig.json` + 6 个包的源码 | ① 只查 `AGENTS.md` 自己，**不查 `AGENTS.local.md` 的内容**（那是不入库的本机文件，机器之间本来就不同）；② 依赖方向的校验是「platform-core 不依赖任何 `@eap/*`」+「workflow-core 只做类型引用」两条，**不是完整的依赖矩阵**（完整矩阵由 `tests/arch-boundaries.test.ts` 守）；③ 不检查 `AGENTS.md` 里**命令**是否真能跑通（那要真跑一遍） | ✅ —— **正反成对**：每条判据既有「现状正确时通过」，也有「现状被破坏时必须失败」的对照。**反向验证已实测**：把 `docs/guards.md` 改成 `docs/guards-renamed.md` → 守卫变红并**指名缺失路径**；从 `.gitignore` 移除 `AGENTS.local.md` → 守卫变红；还原后均转绿 |
-| `tests/production-readiness.test.ts` | **生产准入判据自检（Batch 1 / B7）**：readiness 报告的每一项在各种部署形态下的结论 | `packages/gateway/src/production/readiness.ts` 的**纯函数**（只读 facts，不碰 IO） | ① 只测**判定逻辑**，不测真实部署下的采集（采集要起服务，另由端到端实测覆盖）；② 「示例密钥」「浏览器 HTTPS」「Provider 出网白名单」三条判据**尚未纳入**（已在路线图记为遗留） | ✅ —— **正反成对**：正常商业模型配置无 blocker、危险生产配置被阻断、未启用可选依赖不误报、每条都有理由、不打印密钥、空 facts 不能静默报 ready；含针对 TEI 口径的两条反向用例 |
+| `tests/production-readiness.test.ts` | **生产准入判据自检（Batch 1 / B7）**：readiness 报告的每一项在各种部署形态下的结论 | `packages/gateway/src/production/readiness.ts` 的**纯函数**（只读 facts，不碰 IO） | ① 只测**判定逻辑**，不测真实部署下的采集（采集要起服务，另由端到端实测覆盖）；② 「浏览器 HTTPS」「Provider 出网白名单」两条判据**尚未纳入**（已在路线图记为遗留）——「示例密钥」一条已于 2026-12-09 补齐，判据在 `tests/example-secret.test.ts` | ✅ —— **正反成对**：正常商业模型配置无 blocker、危险生产配置被阻断、未启用可选依赖不误报、每条都有理由、不打印密钥、空 facts 不能静默报 ready；含针对 TEI 口径的两条反向用例；**「不打印密钥」那条用例的代理判据已换成精确判据**（见 `tests/example-secret.test.ts` 的说明） |
 | `tests/timing-guards.test.ts` | **判据不得依赖机器速度（Batch 1 / R-10 的形态守卫）**：凡观察进程状态（`/proc` 读取、`process_alive`、`processState`）的测试，不得用「固定时长的等待」去同步状态变化 —— 必须轮询到状态成立为止。阈值 50ms：低于它的一次性同步等待抓不到，≥它的轮询间隔会被误伤 | `tests/*.test.ts` 全部源码（62 个文件） | ① 50ms 阈值是**启发式**，不是判定依据本身；② 只看「等待之后的 12 行」，把同步等待与状态读取隔开写就抓不到；③ 只认字面量时长（`setTimeout(resolve, SOME_CONST)` 抓不到）；④ 只扫 `tests/` 顶层 | ✅ —— **正反成对**：既扫全仓判现状，又用构造源码证明「写死 100ms 的同步等待」会被抓住、「轮询间隔」与「不涉及进程状态的等待」不会被误伤；**反向验证已实测**：换回旧文件 → 守卫变红并指名第 78 行 |
 | `tests/gating-contract.test.ts` | **门控契约文档的守卫（Batch 2 / C2）**：`docs/gating-contract.md` 的门控矩阵**没有空格子**、状态词合法、每条「必须」的门控都引用了**真实存在**的测试文件、文档里出现的每个测试文件路径都存在 | `docs/gating-contract.md` + `tests/` 目录 | ① 只校验**格式与引用是否存在** —— 不校验「该门控是否真的生效」，也不校验引用的**行号**是否仍指向同一段代码（行号会随重构漂移）；② 「必须 / 弱 / 会话可选」是**人工判定**，机器不推导；③ 含 `*` 的 glob 不算文件引用（散文里的通配写法） | ✅ —— **正反成对**：既扫真实文档，又用构造出来的矩阵证明「空格子」「错状态词」「引用不存在的测试」「把必须改成不带测试」四类问题都会被抓住。**反向验证已实测**：留空格子 → 红；状态词写错 → 红；引用不存在的测试 → 2 条红 |
 | `tests/gateway-async-routes.test.ts` | **异步路由不许挂起（Batch 2 / C3）**：形态侧扫 `packages/gateway/src/routes/**` 与 `packages/agent-core/src/**` 的全部路由注册，找出「handler 含 `async` 但没包 `asyncHandler`」的；行为侧起一个真实 express app，验证管理接口的异步失败**返回 500 而不是永久挂起** | 路由源码**文本**（不是 AST）+ 真实 HTTP 请求 | ① 形态侧是**文本判据**：handler 是**具名函数引用**时（`router.get('/x', handleX)`）源码里没有 `async` 关键字，判不出来 —— 本仓目前没有这种写法，但将来有人写就会漏；② 只扫 `routes/` 与 `agent-core/src/`，**其它包（mcp-hub / workflow-core）的路由不在覆盖内**；③ 文本扫描按 `router.get(` 这类**字面量**匹配，用别名（如 `const r = router; r.get(...)`）就绕过了；④ 行为侧只覆盖**一个**接口（`/v1/admin/providers`） | ✅ —— **正反成对**：形态侧用构造源码证明「漏包会被抓住」「同步路由不误报」「路径里有括号时配对不错位」，另有一条「扫出来的路由数量 > 30」防「守卫自己扫空了」；行为侧用真实请求断言 500。**反向验证已实测**：往 `routes/mcp.ts` 注入一条没包 `asyncHandler` 的 async 路由 → 形态守卫变红并指名行号；把 `/v1/admin/providers` 的 `asyncHandler` 拆掉 → 行为用例变红（实测 5 秒后 `AbortError`，即**真的挂起了**而不是返回 500） |
 
-> **这十三个之外，`tests/` 下其余 59 个文件都不读仓库结构。**
+> **这十三个之外，`tests/` 下其余 60 个文件都不读仓库结构。**
 > 多数用到 `node:fs` 的地方（`audit-query` / `chatbi-seed` / `data-protection` / `keycloak-sync` /
 > `policy` / `workflow-store`）只是为了 `mkdtempSync` / `rmSync` 建临时目录，不构成结构守卫。
 
 ---
 
-## 三、行为质量门禁（69 行 + §二 的 13 个 − 10 行重复 = 72 个测试文件逐个登记）
+## 三、行为质量门禁（70 行 + §二 的 13 个 − 10 行重复 = 73 个测试文件逐个登记）
 
 > 全部由 `npm test`（`vitest run`）执行，因此**全部在 CI 内**。
 > 共同盲区：`vitest.config.ts` 的 `include: ['tests/**/*.test.ts']` —— **`apps/webui` 与 `packages/` 内部
@@ -117,6 +117,7 @@
 | `tests/provider-credentials.test.ts` | 凭证加解密、**凭证来源优先级**（控制台 > 环境变量 > OAuth）、凭证服务落库与视图、厂商凭证管理接口 | 不覆盖凭证**过期**与**轮换**；不覆盖多账号按权重分配 | ✅ —— **C3 补强**：密文格式从 v1 改为 v2（带 key id），断言随之更新；「主密钥不可用时 fail closed」改为**显式传 `{status:'missing'}`**，不再依赖隐式兜底 |
 | `tests/provider-management.test.ts` | 自定义 Provider 参数校验、**动态 Provider 注册表与账号池**、自定义 Provider 管理 API | 不覆盖「注册了但连不上」的启动期行为 | ✅ |
 | `tests/embedding.test.ts` | TEI 适配器（响应格式兼容） | **只测解析，不测连通性**——TEI 挂掉时不会有测试变红 | ✅ |
+| `tests/example-secret.test.ts` | **示例密钥检测（Batch 1 / B7 遗留项第 1 条）**：纯函数 `isExampleSecret()` 的正反判定（本仓自己的两个默认示例值 / 常见占位符 / 包含标记词 / 整串重复字符 → 判为示例值；**随机密钥、短但真实的密钥、空串 → 不判**）、URL 密码提取、**主密钥的 `isExample` 事实位**（环境变量与**文件**两条来源口径一致；形态合格时**状态仍是 ok** —— 不改启动行为）、**采集层**把 8 类凭证认出来（主密钥 / dev secret / Keycloak 两个客户端密钥 / 服务间静态凭证 / Redis 密码 / MinIO / Langfuse）、**回显通道封闭**（facts 里塞进不受控的字符串 → 报告既不回显它、也**不静默当 ok**） | `packages/platform-core/src/example-secrets.ts` 的**纯函数** + `packages/gateway/src/production/collect.ts` 的采集 + `packages/gateway/src/production/readiness.ts` 的判定 | ① **只判「是不是占位符」，不判「强不强」** —— 熵 / 字符集是另一条判据的事；② 标记词表**刻意少列**（多字符短语）—— B7 明令禁止误报 blocker，宁可漏也不乱报；③ **不覆盖**「示例密钥」的其它形态（如「用了生日当口令」这类弱值）；④ **不覆盖**浏览器 HTTPS 与 Provider 出网白名单一致性（B7 遗留的第 2、3 条，仍需外部条件）；⑤ 采集层测试用 `vi.resetModules()` + 动态导入重读 `config` —— 不是并发安全的写法，仅适用于本用例 | ✅ —— **正反成对**。**反向验证已实测 5 组**：`isExampleSecret()` 恒为 false → **7 条红**（⚠️ 第一次只红 4 条 —— 另 3 条走 `@eap/platform-core` 的 **dist**，注入在源码里没生效，**重建 dist 后**才真的变红）；判定层去掉受控词表过滤（原样回显 facts 里的字符串）→ 1 条红；示例密钥条目不再按生产口径判定 → 3 条红；采集层漏掉 Redis 密码检查 → 1 条红；采集层拿服务间静态凭证的**整串**去判 → 1 条红。
 | `tests/master-key-rotation.test.ts` | **凭证主密钥轮换契约（Batch 2 / C3）**：形态校验（**只判断不修改**，不合格给原因类别）、密钥文件三纪律（0600 / 一个字节都不改 / 只从文件读）、kid 的确定性与不可逆性、**v1/v2 双读**、明文有效性校验、**三态判定**（旧钥能解→换新锁 · 新钥能解→幂等跳过 · 两边都解不开→不猜不写）、**试运行不写库**、重加密不改来源与更新人、**轮换命令的参数纪律**（拒绝明文密钥参数）、报告渲染 | ① PG 端用**独立数据库**（`eap_rotation_test`）—— 不能与 `workflow-store.test.ts` 共用同一个库（vitest 并行跑文件，会互相 DROP 表）；② **不连真实厂商** —— 明文有效性只判形态，不联网校验 key 是否还有效；③ 不覆盖「轮换期间网关正在运行」的并发场景（密钥环是**启动时快照**，运行中不重读盘）；④ 不覆盖从 Secret 管理器取钥（本轮未实现） | ✅ —— **正反成对**。**反向验证已实测 6 组**：删掉「已迁过」分支 → 1 条红；不可解的行改成覆盖 → 1 条红；跳过明文校验 → 1 条红；**v2 的 kid 不在环里时改成盲试 → 判据原本没变红**（见下方「判据缺陷与加固」）；校验改成先 trim → 5 条红；CLI 接受明文密钥参数 → 3 条红 |
 
 > **判据缺陷与加固（反向验证第 4 组的实录）**
@@ -219,7 +220,7 @@
 | `scripts/verify-console-user-admin.mjs` | 用户管理页浏览器验收（11 处断言） | 不覆盖真实 Keycloak 侧的权限收敛 | 全通过 | ❌ |
 | `scripts/verify-console-composer-shortcuts.mjs` | 输入框快捷键与提示位置浏览器验收（10 处断言） | 只覆盖 Chromium | 全通过 | ❌ |
 | `scripts/verify-console-touch-targets.mjs` | **R3 真实渲染尺寸检查**（20 项断言 = 10 个侧栏页签 × 触控目标/字号两项）：读 `getComputedStyle` 的真实字号与 `getBoundingClientRect` 的真实触控目标尺寸 | **不覆盖弹窗、抽屉、下拉菜单里的元素**（要交互才出现）；**不覆盖窄屏断点**；侧栏导轨按 WCAG 2.5.8「等效控件」**条件式**豁免（当页找不到达标的 `sidebar-trigger` 就照常判失败）；行内 `a` 按行内例外放过 | **20/20 通过**（2026-12-08 实测，10 个页签全绿） | ✅ —— 反向验证 4 组全部实测变红（见下） |
-| `scripts/check-production-readiness.mjs` | **生产准入检查**（B7）：拉网关 `/readiness` 报告并打印成可读的表，**有 blocker → 退出码 1**，**拿不到报告 → 退出码 2** | **拉的是网关的实时报告**，网关本身起不来时用不了（那种情况由启动守卫负责报错）；不校验部署编排文件；**示例密钥 / 浏览器 HTTPS / 出网白名单**三条判据尚未纳入 | **实测**：正常形态 0 blocker（退出码 0）；危险生产配置 3 blocker（退出码 1） | ✅ —— 判定逻辑的正反对照在 `tests/production-readiness.test.ts`；端到端两种形态都实测过 |
+| `scripts/check-production-readiness.mjs` | **生产准入检查**（B7）：拉网关 `/readiness` 报告并打印成可读的表，**有 blocker → 退出码 1**，**拿不到报告 → 退出码 2** | **拉的是网关的实时报告**，网关本身起不来时用不了（那种情况由启动守卫负责报错）；不校验部署编排文件；**浏览器 HTTPS / 出网白名单**两条判据尚未纳入（**示例密钥**一条已于 2026-12-09 补齐，会以 blocker 形式让本脚本退出码 1） | **实测**：正常形态 0 blocker（退出码 0）；危险生产配置 3 blocker（退出码 1） | ✅ —— 判定逻辑的正反对照在 `tests/production-readiness.test.ts`；端到端两种形态都实测过 |
 | `scripts/capture-console-pages.mjs` | 页面截图采集 | **不是断言型门禁**，只产出截图供人工看 | 未在 CI | — （截图无判据） |
 
 ---
@@ -229,7 +230,7 @@
 | # | 盲区 | 影响 | 补法 | 归属 |
 |---|---|---|---|---|
 | G-1 | **默认 `npm test` 静默跳过 80 项真实依赖测试**（69 项 PG 存储契约 · 含 1 项真实 PG 锁等待 + 11 项 Redis 并发端口） | 本地开发默认等于少验证了整套 PostgreSQL 存储契约、Redis 并发端口与服务端语句超时 | `vitest.config.ts` 缺环境变量时打 warning；或加 `npm run test:full`；CI 保持现状 | R-03 / B1 |
-| G-1b | **3 个 PostgreSQL 用例在缺环境变量时「假绿」**（`if (!postgresUrl) return;`，被计为 passed 但断言数为 0） | 最新默认「1008 passed」中仍有 3 项是空的——比静默跳过更隐蔽，因为它连 skipped 计数都不占 | 改成 `it.skipIf(!postgresUrl)`；并全仓排查同模式的提前 return | R-05 / B1 |
+| G-1b | **3 个 PostgreSQL 用例在缺环境变量时「假绿」**（`if (!postgresUrl) return;`，被计为 passed 但断言数为 0） | 最新默认「1032 passed」中仍有 3 项是空的——比静默跳过更隐蔽，因为它连 skipped 计数都不占 | 改成 `it.skipIf(!postgresUrl)`；并全仓排查同模式的提前 return | R-05 / B1 |
 | G-2 | **10 个浏览器验收脚本 + `e2e-check.sh` 全部不在 CI** | UI 回归与端到端回归挡不住任何合入 | 在有 Keycloak + 模型 Provider 的专用 runner 上挂 nightly；本地作为发布前清单 | B1 / C 批 |
 | G-3 | **webui 引包根无守卫** | 前端可能重新引入 `node:crypto` 依赖，导致浏览器构建失败或运行时报错 | 加 lint 守卫：`apps/webui/**` 不得 import `@eap/<pkg>` 包根 | B1 |
 | G-4 | **`workflow-package.test.ts` 的 `readdir` 非递归 + `dist` 不存在就跳过** | `workflow-core/src` 一旦出现子目录，依赖面守卫静默漏扫；本地不构建时产物检查空跑 | 改 `readdir(dir, { recursive: true })`；`dist` 缺失改成断言失败 | B1 |

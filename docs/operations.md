@@ -1158,6 +1158,46 @@ TCP 无回包、Redis 重连与降级恢复测试不依赖外部服务。
 （本地 `http://127.0.0.1:5173/*`）。生产环境换成控制台域名后，
 realm 里的 `redirectUris` 与 `webOrigins` 都要同步更新，否则换令牌会被 CORS 拒绝。
 
+### 示例密钥不得使用（Batch 1 / B7 遗留项第 1 条）
+
+准入脚本 `node scripts/check-production-readiness.mjs` 报
+`⛔ [credentials] 示例密钥不得使用` 时，说明**某几项凭证还在用占位符**。
+理由里会点名是哪几项（例如 `credentials.master-key`、`identity.dev-secret`）——
+**只给项名，不给密钥内容**。
+
+**怎么改**：把该项换成**真实随机值**。例如主密钥：
+
+```bash
+# 32 字符以上随机串（形态校验的门槛是 32 字符）
+openssl rand -base64 48
+```
+
+改完**重启网关**（主密钥是启动时读取的），再跑一次准入脚本。
+
+**哪些项会被查**（8 类）：
+`credentials.master-key`（`EAP_CREDENTIAL_MASTER_KEY` / `EAP_CREDENTIAL_MASTER_KEY_FILE`）·
+`identity.dev-secret`（`AUTH_DEV_SECRET`）·
+`identity.keycloak-service-secret`（`KEYCLOAK_SERVICE_CLIENT_SECRET`）·
+`identity.keycloak-user-admin-secret`（`KEYCLOAK_USER_ADMIN_CLIENT_SECRET`）·
+`identity.service-tokens`（`AUTH_SERVICE_TOKENS` 的**令牌本身**，即冒号前那段）·
+`cache.redis-password`（`REDIS_URL` 里的密码）·
+`object-store.minio-secret`（`MINIO_SECRET_KEY`）·
+`observability.langfuse-secret`（`LANGFUSE_SECRET_KEY`）。
+
+**容易漏的两点**：
+- `AUTH_DEV_SECRET` 与 `KEYCLOAK_USER_ADMIN_CLIENT_SECRET` 的**默认值本身就是演示值**
+  （`dev-only-insecure-secret-change-me` / `eap-gateway-local-secret-2026`）——
+  **「没配」和「配了默认值」在就绪报告里是同一件事**，都必须换掉；
+- 服务间静态凭证只看**冒号前那段令牌**，
+  后半段的角色 / 部门 / 密级里出现 `change-me` **不算**。
+
+**非生产口径不报**：本地开发用占位符是正常的，
+`EAP_ENVIRONMENT` 不是 `prod` / `production` / `staging` 时这条是 `not_applicable`。
+
+**如果理由里出现「不在判据词表内」**：说明采集层与判据层的项名口径不一致
+（平台刚升级、配置来自新版本），**那些项名不会被回显**（避免报告变成密钥的侧信道），
+按提示核对采集层与判据层是否同版本即可。
+
 ### 9.4.2 数据出网分级配置
 
 网关把推理目标分为 `local`（内网本地推理，数据不出域）与 `external`（商业 API 出网）两级：
