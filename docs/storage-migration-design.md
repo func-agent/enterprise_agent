@@ -702,13 +702,13 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 | §9 测试矩阵（11 场景） | 分散在上面 5 个文件 | 合计 **100 条** | — | ✅ 11/11 |
 | §9.2 「尾部版本记录被删」的检测缺口 | `schema/objects.ts` + `migrate.ts` | 已含在上面 5 个文件里 | （在 `storage-migration.test.ts` 的 **19 组**里） | ✅（主路径 + 列级） |
 | §9.2 「纯 backfill」—— 结构上**不可见** → 改用「声明 + 纪律」 | `plan.ts` 的 `definitionChangesData()` + `types.ts` 的 `dataSafety` | 已含在 `storage-migration.test.ts` 里 | （在同一个文件的 **19 组**里，本项占 **2 组**） | ✅（拦住「悄悄进发布包」）· ⚠ **拦不住「被重跑」** |
-| §8 真实备份 + 恢复演练（备份 → 灾难 → 恢复 → 迁移器行为正确） | 两端各自的**真实**备份手段（`VACUUM INTO` / `pg_dump -Fc` + `pg_restore`） | `storage-migration-backup.test.ts` · **8** | **3 组** | ✅ |
+| §8 真实备份 + 恢复演练（备份 → 灾难 → 恢复 → 迁移器行为正确） | 两端各自的**真实**备份手段（`VACUUM INTO` / `pg_dump -Fc` + `pg_restore`）+ 演练里的**版本预检** | `storage-migration-backup.test.ts` · **13** | **5 组** | ✅ |
 
 **规模（实测，2026-12-09 第十一批后）**：实现 **19 个文件 / 3043 行**
 （`packages/platform-core/src/store/migrations/`）+ 1 个生成脚本；
-测试 **7 个文件 / 3770 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
-`tests/helpers/migration-child.mjs`）；**32 组反向验证**；
-全量 **81 文件 / 1225 用例全绿**（真实 PG/Redis，0 skipped）。
+测试 **7 个文件 / 3865 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
+`tests/helpers/migration-child.mjs`）；**34 组反向验证**；
+全量 **81 文件 / 1230 用例全绿**（真实 PG/Redis，0 skipped）。
 
 #### 评审时最该盯的 6 个点
 
@@ -853,13 +853,47 @@ interface MigrationDefinition {
 跳过等于「这个演练没做」，而那正是这一批要关掉的缺口。
 CI 里**显式安装** `postgresql-client` —— 不靠 runner 镜像「碰巧有」。
 
-#### 反向验证 3 组（全部实测变红）
+#### 演练本身查出一条**真实的版本约束**（CI 上真的踩到了）
+
+第一版 CI（run `48307674758`）**红了**，报错是：
+
+> `pg_restore: error: could not execute query: ERROR: unrecognized configuration
+> parameter "transaction_timeout"`
+
+**根因**：runner 镜像配了 **PGDG 的 apt 源** → `apt-get install postgresql-client`
+解析到**最新**（PG 18），而 service 容器是 **PG 16**。
+**PG 17 起**的 `pg_dump` 写出的备份里带一句 `SET transaction_timeout = 0;`，
+**PG 16 的服务端不认识这个参数** → 恢复直接失败。
+
+**这不是演练的 bug，是一条真实的运维约束**：
+
+> **备份客户端的主版本不能比服务端新。**
+> 客户端**旧**没问题（老客户端能连新服务端）；客户端**新**就会写进服务端不认识的参数。
+
+两处都改了：
+
+- CI **显式钉住** `postgresql-client-16`（与 service 的 `postgres:16` 同主版本）；
+- 演练加一道**版本预检**：客户端主版本 > 服务端主版本 → **提前失败**，
+  并说清「装 `postgresql-client-<服务端主版本>`」——
+  而不是让它在恢复中途报一句天书。
+
+> 这正是这个演练的价值：**它把一条只在真实环境里才暴露的约束，变成了 CI 里的红灯。**
+> 本地跑不出来（本地客户端与服务端本来就是同一个主版本）——
+> 这也说明「本地全绿」不等于「CI 也会绿」。
+
+#### 反向验证 5 组（全部实测变红）
 
 | # | 注入的缺陷 | 实测 |
 |---|---|---|
 | RV-Q1 | SQLite 备份从 `VACUUM INTO` 改成**简单拷文件** | **4 条红**（SQLite 四条全红 —— 连表带数据一起丢） |
 | RV-Q2 | 给 `pg_dump` 加 `--schema-only`（只备结构不备数据） | **3 条红**（PG 三条；「反向对照」那条不查数据，仍绿 —— 符合预期） |
 | RV-R | 去掉 adopt 的**结构检查**（**生产代码**） | **2 条红**（SQLite + PG 的反向对照） |
+| RV-S | 版本预检的判据被写坏 | **1 条红** |
+| RV-T | 人为制造版本偏差 | **1 个 suite 级红灯** —— 预检在 `beforeAll` 里**直接失败**，演练**根本没开始跑** |
+
+> **RV-T 这一组改过一次**：第一版注入「预检失败不抛错」，结果**一条红都没有** ——
+> 本地客户端与服务端本来就是同一个主版本，**根本没有偏差可触发**。
+> **恒绿的反向验证等于没有反向验证** → 改成「人为制造偏差」才看得到预检真的拦得住。
 
 #### 覆盖不到的部分（如实记录）
 

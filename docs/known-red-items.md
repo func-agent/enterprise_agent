@@ -229,7 +229,7 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 | --- | --- |
 | **状态** | `open`（属测试基础设施问题：不是红，是**看不见的绿**） |
 | **首次观测** | 2026-12-08（当时 56 项） |
-| **最近观测** | 2026-12-09 12:56Z（B6 第十一批「真实备份 + 恢复演练」之后）：默认 1104 passed + 121 skipped；独立真实 PG/Redis 1225/1225 全过 |
+| **最近观测** | 2026-12-09 13:22Z（B6 第十一批「真实备份 + 恢复演练」之后）：默认 1109 passed + 121 skipped；独立真实 PG/Redis 1230/1230 全过 |
 | **环境** | 本机默认路径受影响；CI 已显式提供两个依赖 URL，不受此缺口影响 |
 
 ### 精确命令
@@ -239,13 +239,13 @@ cd /opt/agent
 
 npx vitest run 2>&1 | tail -5
 # → Test Files  80 passed | 1 skipped (81)
-# → Tests  1104 passed + 121 skipped (1225)
+# → Tests  1109 passed + 121 skipped (1230)
 
 WORKFLOW_TEST_POSTGRES_URL='postgres://eap:eap-local-password@127.0.0.1:5432/eap_workflow_test' \
 WORKFLOW_TEST_REDIS_URL='redis://127.0.0.1:6379' \
 npx vitest run 2>&1 | tail -5
 # → Test Files  81 passed (81)
-# → Tests  1225 passed (1225)
+# → Tests  1230 passed (1230)
 ```
 
 ### 根因证据与影响
@@ -275,7 +275,7 @@ MCP 断言的 jti 一次性占用，以及**版本化迁移的两端执行 · �
 11 项 Redis 契约覆盖分布式并发持有者语义；1 项覆盖真实 `statement_timeout`。
 本地默认跑不会验证这些行为，另外 R-05 的 3 个 PG 用例仍会被空跑计为 passed。
 
-CI 的 `.github/workflows/ci.yml` 设置了两个变量并启动对应 service 容器，因此 CI 能跑满 1225 项。
+CI 的 `.github/workflows/ci.yml` 设置了两个变量并启动对应 service 容器，因此 CI 能跑满 1230 项。
 是否增加 `test:full` 或缺变量警告仍是待决策项，不能把本次新增显式 skip 当作该问题已解决。
 
 ### 复验与首次变绿记录
