@@ -199,6 +199,7 @@ packages/platform-core/src/store/migrations/
 | 迁移执行中途中断 | 见 §6 | |
 | **发布包本身有问题**（ID 重复 / ID 格式不合法） | ❌ 启动失败 | 原设计的四种之外**补**的一类，理由见下 |
 | **取锁超时**（另一个副本正在迁移 / 写锁被别人占着） | ❌ 启动失败 | 单列一类而不是塞进 `execution_failed`：调用方能据此**重试**（暂时性问题）。没有上限的话，一个副本卡住会让其余副本**无限期挂起** → 滚动发布卡死 |
+| **改数据的迁移没声明 `dataSafety`** | ❌ 启动失败 | 改数据的迁移在**结构上查不出**「是否已被应用过」→ 记录被删时会被重跑 → **重复改数据**。工具不能替你判断一条 backfill 幂不幂等，但能保证：**不许它悄悄进发布包** |
 | **版本历史被抹空**（库里有表，`schema_migrations` 是空的） | ❌ 启动失败 | 当成空库重跑 baseline 会把存量库的缺失与漂移**永久掩盖** |
 
 **为什么补 `invalid_manifest`**：原设计列了四种情形，但「迁移 ID 重复」与
@@ -493,7 +494,7 @@ backfill 之后回滚应用，**旧代码读旧列、新代码读新列**，两�
 
 ### 9.1 覆盖状态（2026-12-09）
 
-落点：`tests/storage-migration.test.ts`（**42 用例** = SQLite 15 + PG 16 + 纯逻辑 9 + PG 专属 2）
+落点：`tests/storage-migration.test.ts`（**57 用例** = SQLite 18 + PG 19 + 纯逻辑 14 + PG 专属 6）
 + `tests/storage-migration-concurrency.test.ts`（场景 9 · PG 端 2 用例）
 + `tests/storage-migration-interrupt.test.ts`（演练 ① 两端 + 场景 9 · SQLite 端 · 3 用例）
 + `tests/storage-migration-schema.test.ts`（场景 3 / 4 · 两端 · 25 用例）
@@ -573,9 +574,14 @@ backfill 之后回滚应用，**旧代码读旧列、新代码读新列**，两�
   其中 `RENAME` 重跑会**报错**（源对象已不在）→ 属于「吵但安全」，
   不会静默损坏，所以不提取它，代价可接受；
 - **纯 `UPDATE` backfill**（**不带任何 DDL**）的迁移 ——
-  没有列也没有对象可查 → **检不出**。
-  这是**当前最大的残余缺口**：backfill 重跑会**重复改数据**。
-  要关掉它，要么让迁移**声明**自己动过哪些对象，要么做完整结构交叉校验。
+  没有列也没有对象可查 → **检测不出**「是否已被应用过」。
+  这是**结构上的极限**：任何基于结构的检测都对它无效。
+  → **第十批改用「声明 + 纪律」**（不是检测）：
+  脚本里有 DML 却**没声明** `dataSafety` → **发布包本身有问题** → `invalid_manifest`，
+  显式失败；声明为 `'not-idempotent'` 且**本次待应用**的那些会被**单独列出来**
+  （`MigrationPlan.requiresManualCare`），让发布的人看见「这次发布含不可重复执行的数据变更」。
+  → 工具**能**保证「不许它悄悄进发布包」；
+  **不能**保证「它不会被重跑」—— 那要靠备份 + 迁移本身的幂等性。
 
 → 这两类要靠「期望结构 vs 实际结构」的完整交叉校验，属 C7 接线时再定；
 **本轮只把「创建了对象」与「加了列」这两类关掉**。
@@ -619,7 +625,7 @@ C7（存量迁移实施）开工前必须齐备：
 | `unknown_local_version` | 已应用的**最高**版本在发布包里不存在 | 同上分支的另一支 |
 | `missing_version` | 已应用的序号不连续 · 定义的序号不连续 · **历史被抹空但库里有表** | `assertContinuousSequence` + `databaseHasContent` 检查 |
 | `checksum_mismatch` | 已应用迁移的脚本被改（**checksum 覆盖两端**） | `plan.ts` 的 checksum 校验 |
-| `invalid_manifest` | ID 重复 · ID 格式不合法 | `plan.ts` 的 `byId` 去重 + `assertContinuousSequence` 的格式检查 |
+| `invalid_manifest` | ID 重复 · ID 格式不合法 · **改数据的迁移没声明 `dataSafety`** | `plan.ts` 的 `byId` 去重 + `assertContinuousSequence` 的格式检查 + `definitionChangesData()` 判据 |
 | `adopt_rejected` | 存量库的结构与基线**不一致** → 不能自动接管 | `migrate.ts` 的 `resolveAdoption`（只读 diff + 差异报告） |
 | `execution_failed` | 脚本执行失败（**含 `nonTransactional` 段**） | driver 的 `wrapExecutionError` |
 | `lock_timeout` | 取锁等待超时（PG advisory lock / SQLite 写锁） | PG driver 的 `lock_timeout` + SQLSTATE `55P03`；SQLite driver 的 `SQLITE_BUSY` |
@@ -683,20 +689,21 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 
 | 设计稿章节 | 实现落点 | 测试（文件 · 用例） | 该文件的反向验证组数 | 状态 |
 |---|---|---|---|---|
-| §3.1 `schema_migrations` 表 · §3.2 迁移文件组织（`.ts` 导出 SQL · **偏离**原设计的 `.sql`） · §3.3 失败模式（**7 类**显式失败） | `migrate.ts` / `plan.ts` / `checksum.ts` / `driver.ts` / 两端 driver / `0001_baseline/` | `storage-migration.test.ts` · **42** | **13 组** | ✅ |
+| §3.1 `schema_migrations` 表 · §3.2 迁移文件组织（`.ts` 导出 SQL · **偏离**原设计的 `.sql`） · §3.3 失败模式（**8 类**显式失败） | `migrate.ts` / `plan.ts` / `checksum.ts` / `driver.ts` / 两端 driver / `0001_baseline/` | `storage-migration.test.ts` · **57** | **19 组** | ✅ |
 | §4.2 adopt 三步（只读 diff → 符合才登记 → 不符合出报告） · §4.3 差异报告（表 / 列 / 索引 / 约束） | `schema/`（8 个文件） | `storage-migration-schema.test.ts` · **25** | **3 组** | ✅ |
 | §5 锁与并发（互斥区 = 取锁 → 读状态 → 决定 → 应用） | `driver.ts` 的 `withLock` + 两端 driver | `storage-migration-concurrency.test.ts` · **2** | **2 组** | ✅ |
 | §6 中断与恢复（4 个演练） | 两端 driver 的事务边界 | `storage-migration-interrupt.test.ts` · **3** | **2 组** | ✅ |
 | §10.3 旧库升级演练（用**真实 `init()`** 造的存量库） | 现有 `init()` 路径 + adopt | `storage-migration-legacy.test.ts` · **11** | **2 组** | ✅ |
 | §3.2「V1 是冻结快照」（脚本**拒绝覆盖**） | `scripts/gen-migration-baseline.mjs` | `migration-baseline.test.ts` · **2** | **1 组** | ✅ |
-| §9 测试矩阵（11 场景） | 分散在上面 5 个文件 | 合计 **76 条** | — | ✅ 11/11 |
-| §9.2 「尾部版本记录被删」的检测缺口 | `schema/objects.ts` + `migrate.ts` | 已含在上面 5 个文件里 | （含在上面 **17 组**里） | ✅（主路径 + 列级） |
+| §9 测试矩阵（11 场景） | 分散在上面 5 个文件 | 合计 **100 条** | — | ✅ 11/11 |
+| §9.2 「尾部版本记录被删」的检测缺口 | `schema/objects.ts` + `migrate.ts` | 已含在上面 5 个文件里 | （在 `storage-migration.test.ts` 的 **19 组**里） | ✅（主路径 + 列级） |
+| §9.2 「纯 backfill」—— 结构上**不可见** → 改用「声明 + 纪律」 | `plan.ts` 的 `definitionChangesData()` + `types.ts` 的 `dataSafety` | 已含在 `storage-migration.test.ts` 里 | （在同一个文件的 **19 组**里，本项占 **2 组**） | ✅（拦住「悄悄进发布包」）· ⚠ **拦不住「被重跑」** |
 
-**规模（实测，2026-12-09 第九批后）**：实现 **19 个文件 / 2941 行**
+**规模（实测，2026-12-09 第十批后）**：实现 **19 个文件 / 3043 行**
 （`packages/platform-core/src/store/migrations/`）+ 1 个生成脚本；
-测试 **6 个文件 / 2990 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
-`tests/helpers/migration-child.mjs`）；**27 组反向验证**；
-全量 **80 文件 / 1208 用例全绿**（真实 PG/Redis，0 skipped）。
+测试 **6 个文件 / 3110 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
+`tests/helpers/migration-child.mjs`）；**29 组反向验证**；
+全量 **80 文件 / 1216 用例全绿**（真实 PG/Redis，0 skipped）。
 
 #### 评审时最该盯的 6 个点
 
@@ -705,7 +712,7 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 | 1 | **迁移器有没有被接进启动路径** | **没有**。`SqliteMetadataStore.init()` / `PgMetadataStore.init()` 行为**逐字未变**；迁移器只被 `tests/` 调用。接线属 C7，且要先过本文评审 |
 | 2 | **互斥区盖没盖住「读状态」** | 盖住了。实测把「读状态」挪回锁外 → PG 端报 `duplicate key value violates unique constraint "pg_type_typname_nsp_index"`（连系统目录都撞了）。另有一条**结构断言**（调用顺序），与机器速度无关 |
 | 3 | **adopt 会不会误拒真库** | 不会（已用**真实 `init()` 造的库**验过：结构**零差异** → 能被接管 → 幂等 → 补列修好的老库也能被接管）。但**反向看**：没补列的老库**必须**被拒，且报告指名那一列 |
-| 4 | **「重跑一条已应用过的迁移」有没有被挡住** | 挡住了**创建了对象**（表 / 索引）与**加了列**（`ALTER TABLE ... ADD COLUMN`）两类。**仍挡不住**：纯 `UPDATE` backfill（不带 DDL）—— 结构上**不可见**，只能靠「迁移必须幂等」的约定或人工备份 |
+| 4 | **「重跑一条已应用过的迁移」有没有被挡住** | 挡住了**创建了对象**（表 / 索引）与**加了列**（`ALTER TABLE ... ADD COLUMN`）两类。**第十批补了第三类**：改数据的迁移（backfill）**必须显式声明 `dataSafety`** —— 没声明就**不许进发布包**（`invalid_manifest`）；声明为 `'not-idempotent'` 的会被**单独列出来**。**仍挡不住**：声明为幂等、但**实际不幂等**的 backfill 被重跑 —— 那是**写迁移的人**的责任，工具不替他判断 |
 | 5 | **有没有把「查不出来」写成「查出来了」** | 没有。`schema/objects.ts` 与 `schema/diff.ts` 的每个提取器都写明了**提取不到时怎么办**（返回空 → 与上线前行为一致，不是更差）；文档里 §9.2 与 §4.4 明确列着**仍不比** CHECK 约束、**不做**完整交叉校验 |
 | 6 | **V1 会不会被人「顺手重新生成」** | 挡得住（现在**有测试**了）：脚本在 V1 已存在时**拒绝覆盖**（退出码 1），且 **V1 一个字都没改**；反向对照证明它不是「永远拒绝」。这道守卫失效的后果是**所有库报 checksum 不一致、集体拒绝启动** —— 所以它必须有测试 |
 
@@ -717,7 +724,9 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
   **误拒**一个其实没问题的存量库的代价 > 漏报 → 明确不比，并写进报告口径；
 - **完整结构交叉校验** —— 要建影子库（PG 一次 8–10 秒）且会把「多出来的无关对象」
   算成不一致 → 误拒；
-- **纯 backfill 迁移的检测** —— 结构上不可见（见上表第 4 点）；
+- **纯 backfill 迁移的「是否已被应用过」的检测** —— 结构上不可见；
+  第十批改用「**必须显式声明 `dataSafety`**」来**拦住没声明的**，
+  但**声明本身**仍是人的承诺，工具不验证它；
 - **迁移期间的行为约定写进 `AGENTS.md`** —— 等接线时再写。
 
 ### 10.5 独立复核记录（2026-12-09）
@@ -742,6 +751,57 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 
 > 这条也写在这儿：它不是「某个测试偶尔挂」，
 > 而是**测试自己动了别人依赖的文件**——这类问题在并行跑文件时最难查。
+
+### 10.6 数据安全声明 `dataSafety`（2026-12-09 实施）
+
+**这是本设计给「发布包」新增的一个必填契约** —— 评审时要单独拍板。
+
+#### 为什么要有
+
+§9.2 的检测（尾部版本记录被删）看的是**结构**。
+一条**只改数据**的迁移（backfill）在结构上**不可见** →
+版本记录一旦丢失，检测**查不出来** → 它被**重跑** → **重复改数据** → 静默损坏。
+
+**这一类是结构上的极限** —— 任何基于结构的检测都无效。
+所以第十批**不再加检测**，改成**加一条声明**：
+
+```ts
+interface MigrationDefinition {
+  // ……
+  /** 只在迁移**会改数据**时必填。 */
+  dataSafety?: 'idempotent' | 'not-idempotent';
+}
+```
+
+#### 判据
+
+- 脚本里有 DML（`INSERT` / `UPDATE` / `DELETE` / `TRUNCATE`）却**没声明** →
+  **发布包本身有问题** → `invalid_manifest`，**显式失败**；
+- 声明为 `'not-idempotent'` 且**本次待应用**的那些 →
+  被列进 `MigrationPlan.requiresManualCare` → 让发布的人看见
+  「这次发布含不可重复执行的数据变更」。
+
+**怎么认 DML**：按**语句**切开 → 去掉**注释**与**字符串字面量** → 再找关键字。
+不这么做的话，`CREATE TABLE t (note TEXT DEFAULT 'update me')` 这种
+**字符串里带关键字**的 DDL 会被误判成「改数据」→ 误伤一条无辜的迁移。
+
+**只算 pending**：已经应用过的本次**不会重跑** → 不报；
+接管的**只登记不执行脚本** → 压根没改数据 → 也不报。
+把「包里所有 `not-idempotent`」都列出来，第二次发布时会**误报** ——
+误报多了，这个信号就没人看了。
+
+#### 工具**能**保证 / **不能**保证
+
+| | |
+|---|---|
+| ✅ **能**保证 | 一条改数据的迁移**不许悄悄进发布包** —— 没声明就**发布失败** |
+| ✅ **能**保证 | 不可重复执行的数据变更**在发布时是可见的**（`requiresManualCare`） |
+| ❌ **不能**保证 | 那条 backfill **真的幂等** —— 工具**不替你判断**，那是**写迁移的人**的责任 |
+| ❌ **不能**保证 | 它**不会被重跑** —— 要靠备份 + 迁移本身的幂等性（见 §8 回滚方案） |
+
+**已知边界（如实记录）**：只认 `INSERT` / `UPDATE` / `DELETE` / `TRUNCATE`；
+`MERGE` / `COPY` **没认** → 没声明的它们**不会**被拦下
+（与本模块其它提取器「认不到就当没有证据」的口径一致 —— 不是更差）。
 
 ---
 
