@@ -304,7 +304,7 @@ RAGFlow 原生登录页是「邮箱 + 口令」表单（本部署的本地账号
 
 | 落点 | 文件 | 作用 |
 |---|---|---|
-| 后端补丁 | `deploy/compose/ragflow/eap-patch-sso-logout.py` | 固定 ORM 用户对象，确保旧 token 真正失效；OAuth 回调写 HttpOnly Cookie `eap_kc_id_token`；登出时按渠道写 `eap_sso_logout=keycloak|password` |
+| 后端补丁 | `deploy/compose/ragflow/eap-patch-sso-logout.py` | 固定 ORM 用户对象，确保旧 token 真正失效；OAuth 回调写 HttpOnly Cookie `eap_kc_id_token`；登出时按渠道写 `eap_sso_logout=keycloak\|password` |
 | nginx 拦截 | `deploy/compose/ragflow/eap-entrypoint.sh` → `/etc/nginx/sso/ragflow-sso.conf` | 区分企业 SSO 与本地账号；缺少 `id_token_hint` 时进入 Keycloak 确认页，不提前显示成功 |
 | 已退出页 | `deploy/compose/ragflow/nginx/logout-done.html` | 分别展示企业 SSO / 本地账号的退出结果与重新登录入口 |
 | 回调登记 | `deploy/compose/keycloak/realm-eap.json` 的 `eap-ragflow` 客户端 | `post.logout.redirect.uris` 必须登记登出回落地址，否则 Keycloak 返回 400 |
