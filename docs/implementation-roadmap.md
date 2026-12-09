@@ -941,6 +941,8 @@ C3 之后这尤其危险：主密钥是**加密控制台凭证**的那把钥匙�
 `tests/production-readiness.test.ts` 增至 **27 用例**；
 全量 **73 文件 / 1112 用例全绿**（默认 72 passed + 1 skipped / 1032 passed + 80 skipped；
 带真实 PG/Redis **1112 passed / 0 skipped**）。
+**CI 真实复验**：run `48224251318`（head_sha `dc955d2`）**11/11 步全 success** —— 逐 step 核对，
+不是只看总状态。
 
 **仍未执行**：**浏览器 HTTPS** 与 **Provider 出网目标与代理白名单一致**两项
 （前者需要知道对外域名，后者需要出网白名单的权威来源）——
