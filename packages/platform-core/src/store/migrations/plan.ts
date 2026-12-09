@@ -263,10 +263,10 @@ function definitionChangesData(definition: MigrationDefinition): boolean {
   for (const dialect of ['sqlite', 'postgres'] as const) {
     const scripts = [definition.scripts[dialect], ...(definition.nonTransactional?.[dialect] ?? [])];
     for (const script of scripts) {
-      // —— **先**剥注释与字符串字面量，**再**切语句（顺序不能反，见上）。
-      const code = stripCommentsAndLiterals(script);
-      for (const statement of splitSqlStatements(code)) {
-        if (statementChangesData(statement)) return true;
+      // —— **先切语句**（切分器认得引号里的分号），**再**剥字符串与注释，
+      //    最后只看语句的**主关键字**。顺序不能反。
+      for (const statement of splitSqlStatements(script)) {
+        if (statementChangesData(stripCommentsAndLiterals(statement))) return true;
       }
     }
   }

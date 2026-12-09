@@ -56,17 +56,176 @@ export const SCHEMA_MIGRATIONS_DDL = {
 /**
  * 把一段 SQL 拆成**逐条**语句。
  *
- * 与 `pg.ts` 现有做法一致（按 `;` 切）。本仓的 DDL 里**没有**字符串内嵌的
- * 分号 —— 这条前提由 V1 快照的内容本身保证。
+ * ## 为什么不能只按 `;` 切（2026-12-09 第十三批）
  *
- * ⚠ 只处理**简单的**分号切分：不做 SQL 词法分析。
- * 将来若有带分号的字符串字面量的迁移，**这里必须换掉**。
+ * 朴素切分（`sql.split(';')`）会把**引号里的分号**也当成语句分隔符：
+ *
+ * | 脚本 | 朴素切分的结果 |
+ * |---|---|
+ * | `CREATE TABLE t (a TEXT DEFAULT 'x;y');` | 切成 2 段，两段都是**语法不完整**的 |
+ * | `CREATE FUNCTION f() … AS $$ BEGIN … ; … END $$;` | 切成 3 段，三段都不完整 |
+ * | `DO $$ BEGIN UPDATE t SET x=1; END $$;` | 切成 2 段，都不完整 |
+ *
+ * 后果是**响亮**的（`execution_failed` → 版本记录**不登记** → 事务回滚），
+ * **不是静默损坏** —— 但它会让**带触发器函数 / 带分号字符串**的迁移**根本写不了**。
+ *
+ * ## 现在怎么切
+ *
+ * 认得这几种「里面可以藏分号」的地方：
+ *
+ * - **单引号字符串** `'…'`（`''` 转义）；带 `E` / `e` / `B` / `b` / `X` / `x` / `U&` 前缀时
+ *   **反斜杠也是转义**（`E'it\'s'`）；
+ * - **双引号标识符** `"…"`（`""` 转义）；
+ * - **美元引号** `$tag$…$tag$` / `$$…$$`（PG 专有；tag 必须以字母或下划线开头）；
+ * - **行注释** `-- …` 与**块注释** `/* … *`（PG 的块注释**可嵌套**）。
+ *
+ * 切出来的语句**原样保留**（注释、引号内容都不动）—— 它们要被**执行**。
+ *
+ * ⚠ 仍然**不是**完整的 SQL 词法分析器：不做 `?` 占位符 / 运算符的区分，
+ * 也不处理 MySQL 的 `#` 注释与反引号 —— **本仓只支持 SQLite 与 PostgreSQL**。
  */
 export function splitSqlStatements(sql: string): string[] {
-  return sql
-    .split(';')
-    .map((statement) => statement.trim())
-    .filter((statement) => statement.length > 0);
+  const statements: string[] = [];
+  let current = '';
+  let index = 0;
+
+  const flush = (): void => {
+    const trimmed = current.trim();
+    if (trimmed.length > 0) statements.push(trimmed);
+    current = '';
+  };
+
+  while (index < sql.length) {
+    const ch = sql[index] as string;
+    const next = sql[index + 1];
+
+    // —— 行注释 `-- …`（吃到行尾；行尾本身留给下一轮）。
+    if (ch === '-' && next === '-') {
+      const end = sql.indexOf('\n', index);
+      const stop = end === -1 ? sql.length : end;
+      current += sql.slice(index, stop);
+      index = stop;
+      continue;
+    }
+
+    // —— 块注释 `/* … *`（**PG 允许嵌套**）。
+    if (ch === '/' && next === '*') {
+      let depth = 0;
+      let scan = index;
+      while (scan < sql.length) {
+        if (sql[scan] === '/' && sql[scan + 1] === '*') {
+          depth += 1;
+          scan += 2;
+          continue;
+        }
+        if (sql[scan] === '*' && sql[scan + 1] === '/') {
+          depth -= 1;
+          scan += 2;
+          if (depth === 0) break;
+          continue;
+        }
+        scan += 1;
+      }
+      const stop = Math.min(scan, sql.length);
+      current += sql.slice(index, stop);
+      index = stop;
+      continue;
+    }
+
+    // —— 引号字符串 / 引号标识符。
+    if (ch === "'" || ch === '"') {
+      const stop = scanQuoted(sql, index, ch, ch === "'" && hasEscapePrefix(sql, index));
+      current += sql.slice(index, stop);
+      index = stop;
+      continue;
+    }
+
+    // —— 美元引号 `$tag$ … $tag$`（PG 专有）。
+    if (ch === '$') {
+      const tag = matchDollarTag(sql, index);
+      if (tag !== null) {
+        const closing = sql.indexOf(tag, index + tag.length);
+        const stop = closing === -1 ? sql.length : closing + tag.length;
+        current += sql.slice(index, stop);
+        index = stop;
+        continue;
+      }
+    }
+
+    // —— 语句分隔符。
+    if (ch === ';') {
+      flush();
+      index += 1;
+      continue;
+    }
+
+    current += ch;
+    index += 1;
+  }
+  flush();
+  return statements;
+}
+
+/**
+ * 从 `index` 处的引号开始，扫到**配对的**那个引号之后，返回结束位置。
+ *
+ * @param backslashEscapes `E'…'` 这类带前缀的字符串里，**反斜杠也是转义**。
+ */
+function scanQuoted(
+  sql: string,
+  index: number,
+  quote: string,
+  backslashEscapes: boolean,
+): number {
+  let i = index + 1;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (backslashEscapes && ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === quote) {
+      // —— `''` 是**转义**（不是结束）。
+      if (sql[i + 1] === quote) {
+        i += 2;
+        continue;
+      }
+      return i + 1;
+    }
+    i += 1;
+  }
+  // —— 没闭合：吞到结尾。执行时会让数据库报错 —— **响亮地失败**，不静默。
+  return sql.length;
+}
+
+/**
+ * 这个引号**前面**是不是 `E` / `B` / `X` / `U&` 这类前缀。
+ *
+ * 带前缀时（`E'…'`）字符串里可以用**反斜杠转义**引号（`E'it\'s'`）——
+ * 不认这个就会在 `\'` 处**提前结束**，把后面的内容当语句切开。
+ */
+function hasEscapePrefix(sql: string, index: number): boolean {
+  let i = index - 1;
+  // —— `U&'…'`
+  if (i >= 1 && sql[i] === '&' && (sql[i - 1] === 'U' || sql[i - 1] === 'u')) {
+    if (i - 2 < 0 || !/[A-Za-z0-9_$]/.test(sql[i - 2] ?? ' ')) return true;
+    return false;
+  }
+  // —— `E'…'` / `B'…'` / `X'…'`
+  if (i >= 0 && 'EeBbXx'.includes(sql[i] ?? '')) {
+    if (i === 0 || !/[A-Za-z0-9_$]/.test(sql[i - 1] ?? ' ')) return true;
+  }
+  return false;
+}
+
+/**
+ * `index` 处是不是**美元引号的起始标记**（`$$` 或 `$tag$`）。
+ *
+ * ⚠ tag 必须以**字母或下划线**开头 → `$1`（占位符）、`$1$` 都不会被误认。
+ */
+function matchDollarTag(sql: string, index: number): string | null {
+  const match = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(index));
+  return match ? match[0] : null;
 }
 
 /** 执行一批迁移的驱动。 */

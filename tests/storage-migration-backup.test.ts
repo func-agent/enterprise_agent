@@ -91,6 +91,17 @@ const postgresAvailable = Boolean(POSTGRES_URL);
 
 const execFileAsync = promisify(execFile);
 
+/**
+ * 钩子的**显式超时**。
+ *
+ * ⚠ vitest 的 `hookTimeout` **默认只有 10 秒** ——
+ * 而本文件的每个钩子都要做 **2 次 `DROP DATABASE` + `CREATE DATABASE`**
+ * （PG 里建/删库比删 schema 慢得多），机器一忙就**超时**。
+ * 实测踩到过一次：全量 1256 条用例**全过**，但**一个文件**因为钩子超时而判红。
+ * → 显式给足时间，别靠「重跑一次就绿」。
+ */
+const HOOK_TIMEOUT_MS = 120_000;
+
 /** 一条种子数据 —— 用来证明恢复**不丢数据**。 */
 const SEED_TENANT = {
   id: 'backup-tenant-1',
@@ -731,7 +742,7 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     //    否则用与服务端**同镜像**里的客户端（docker）。
     //    两条都不行 → **直接失败**，不跳过（见 `resolvePgToolRunner`）。
     runner = await resolvePgToolRunner(serverVersionNum, dir);
-  });
+  }, HOOK_TIMEOUT_MS);
 
   /**
    * 每条用例**之前**都把两个库重置一遍。
@@ -747,7 +758,7 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     if (!postgresAvailable) return;
     await resetDatabase(PG_SOURCE_DB);
     await resetDatabase(PG_RESTORE_DB);
-  });
+  }, HOOK_TIMEOUT_MS);
 
   afterAll(async () => {
     if (!postgresAvailable) return;
@@ -757,7 +768,7 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     removeDirForce(dir);
     await resetDatabase(PG_SOURCE_DB);
     await resetDatabase(PG_RESTORE_DB);
-  });
+  }, HOOK_TIMEOUT_MS);
 
   const skip = postgresAvailable ? it : it.skip;
 
