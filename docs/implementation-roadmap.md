@@ -962,6 +962,10 @@ PG 侧给的是**引擎重建**的表达式，与 SQLite 侧的原文形态完�
 **验证**：`npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）·
 全量 **78 文件 / 1178 用例全绿**（默认 77 passed + 1 skipped / 1079 passed + 99 skipped；
 带真实 PG/Redis **1178 passed / 0 skipped**）。
+**CI 复验**：run `48265370454`（head_sha `7e038b5`）**11/11 步全 success** ——
+逐 step 核对，`npm test` / `npm audit` / `helm lint` / 故障注入探针
+**全部执行且成功**，不是只看总状态。
+该 SHA 的树**包含**本轮 2 个提交（`48f314c` 关掉两处已知边界 · `7e038b5` 文档回填）。
 
 #### 存量库接管（adopt）· 场景 3 / 4（2026-12-09 实施）
 
@@ -1182,7 +1186,7 @@ PG 侧持锁期间的读写**走同一条连接**（会话级锁必须与操作�
 | **改法** | ① `schema/types.ts` 增加 `ColumnSpec.defaultValue` / `TableSpec.primaryKey` / `TableSpec.uniques`（**必填**，没有「可选项」意味着「忘了比对」不可能被静默跳过）；`schema/diff.ts` 增加三类比对与报告小节；两端 introspect 采集对应数据（SQLite 用 `PRAGMA table_info` 的 `dflt_value`/`pk` 与 `index_list` 的 `origin='u'`；PG 用 `information_schema` 的 `column_default` 与 `table_constraints`+`key_column_usage`）；② 新建 `schema/objects.ts`（只解析 `CREATE TABLE`/`CREATE INDEX` 的**名字**），在 `migrate.ts` 里加一道检查：「**还没登记的迁移，它要建的对象是不是已经在库里了？**」→ 在库里就显式失败（`missing_version`，指名迁移与对象） |
 | **刻意不做** | ① **不比对 CHECK 约束** —— SQLite 只能从建表文本里提取（要处理嵌套括号与多行），PG 给的是引擎重建的表达式，跨引擎归一等于写一个 SQL 表达式解析器；**判错一次就会误拒**一个其实没问题的存量库 → 与其做一个「看起来在比、实际靠猜」的比对，不如**明确不比**并写进报告口径；② **不做完整结构交叉校验** —— 那要建影子库（PG 一次 8–10 秒）且会把「多出来的无关对象」算成不一致 → **误拒**；③ **不检出不创建对象的迁移**（只 `ALTER` / backfill 的）—— 没有「新对象」可查；④ **不检出处对象被改名的迁移**；⑤ **不接线** —— 迁移器仍**不接进任何启动路径** |
 | **行为变化** | **无**（迁移器刻意不接线）。**迁移器内部语义变化**：新增三类结构差异报告；新增一道「待应用迁移的对象不该已存在」的显式失败 |
-| **验证** | `npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）· 全量 **78 文件 / 1178 用例全绿**（默认 77 passed + 1 skipped / 1079 passed + 99 skipped；带真实 PG/Redis **1178 passed / 0 skipped**）· `tests/storage-migration.test.ts` 27 → **29 用例**（§9.2 缺口 + 反向对照，**两端都跑**）· `tests/storage-migration-schema.test.ts` 20 → **25 用例**（3 条纯 diff + SQLite 漂移 + PG 漂移）· **反向验证 2 组实测变红**（去掉「待应用迁移的对象」检查 → **1 条红**；去掉 默认值 / 主键 / UNIQUE 三类比对 → **4 条红**） |
+| **验证** | `npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）· 全量 **78 文件 / 1178 用例全绿**（默认 77 passed + 1 skipped / 1079 passed + 99 skipped；带真实 PG/Redis **1178 passed / 0 skipped**）· `tests/storage-migration.test.ts` 27 → **29 用例**（§9.2 缺口 + 反向对照，**两端都跑**）· `tests/storage-migration-schema.test.ts` 20 → **25 用例**（3 条纯 diff + SQLite 漂移 + PG 漂移）· **反向验证 2 组实测变红**（去掉「待应用迁移的对象」检查 → **1 条红**；去掉 默认值 / 主键 / UNIQUE 三类比对 → **4 条红**）· **CI 复验** run `48265370454`（head_sha `7e038b5`）**11/11 步全 success**（逐 step 核对，`npm test` / `npm audit` / `helm lint` / 故障注入探针**全部执行且成功**） |
 | **未执行** | ① **CHECK 约束比对** —— 未做（见「刻意不做」①）；② **完整结构交叉校验** —— 未做（见「刻意不做」②③④）；③ **旧库升级演练** —— 未做，阻塞于外部条件（无脱敏旧库副本）；④ **真实备份 + 恢复演练** —— 未做，阻塞于外部条件；⑤ **迁移器的启动路径接线** —— 刻意不做；⑥ 因此**未覆盖**的部分：CHECK 漂移、不创建对象的迁移被删记录、对象改名、旧库实况 |
 | **状态** | `done`（§9.2 检测缺口关闭 + 约束比对的安全子集）· `open`（CHECK 比对、完整交叉校验、旧库升级演练、备份恢复、脱敏副本、接线） |
 | **日期** | 2026-12-09 |
