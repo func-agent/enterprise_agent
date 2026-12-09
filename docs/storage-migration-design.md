@@ -638,6 +638,10 @@ backfill 之后回滚应用，**旧代码读旧列、新代码读新列**，两�
 
 ## 10. 进入 C7 的前置条件
 
+> 📄 **评审人先看这一页**：[`docs/storage-migration-review-brief.md`](storage-migration-review-brief.md)
+> —— 一页纸说清「这是什么、现在什么状态、**要你拍板哪三件事**、哪些没做、为什么」。
+
+
 C7（存量迁移实施）开工前必须齐备：
 
 - [ ] 本文评审通过 —— **人的动作，未做**
@@ -749,9 +753,9 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 | §10.3 旧库升级演练（用**真实 `init()`** 造的存量库） | 现有 `init()` 路径 + adopt | `storage-migration-legacy.test.ts` · **11** | **2 组** | ✅ |
 | §3.2「V1 是冻结快照」（脚本**拒绝覆盖**） | `scripts/gen-migration-baseline.mjs` | `migration-baseline.test.ts` · **2** | **1 组** | ✅ |
 | §3.2 迁移脚本的**形态限制** → **认引号的语句切分器** | `driver.ts` 的 `splitSqlStatements()` | `sql-statement-splitting.test.ts` · **18** | **1 组** | ✅ |
-| §9 测试矩阵（11 场景） | 分散在上面 6 个文件 | 合计 **121 条** | — | ✅ 11/11 |
-| §9.2 「尾部版本记录被删」的检测缺口 | `schema/objects.ts` + `migrate.ts` | 已含在上面 5 个文件里 | （在 `storage-migration.test.ts` 的 **19 组**里） | ✅（主路径 + 列级） |
-| §9.2 「纯 backfill」—— 结构上**不可见** → 改用「声明 + 纪律」 | `plan.ts` 的 `definitionChangesData()` + `types.ts` 的 `dataSafety` | 已含在 `storage-migration.test.ts` 里 | （在同一个文件的 **19 组**里，本项占 **2 组**） | ✅（拦住「悄悄进发布包」）· ⚠ **拦不住「被重跑」** |
+| §9 测试矩阵（11 场景） | 分散在上面 7 个文件 | 合计 **139 条** | — | ✅ 11/11 |
+| §9.2 「尾部版本记录被删」的检测缺口 | `schema/objects.ts` + `migrate.ts` | 已含在上面 5 个文件里 | （在 `storage-migration.test.ts` 的 **21 组**里） | ✅（主路径 + 列级） |
+| §9.2 「纯 backfill」—— 结构上**不可见** → 改用「声明 + 纪律」 | `plan.ts` 的 `definitionChangesData()` + `types.ts` 的 `dataSafety` | 已含在 `storage-migration.test.ts` 里 | （在同一个文件的 **21 组**里，本项占 **4 组**） | ✅（拦住「悄悄进发布包」）· ⚠ **拦不住「被重跑」** |
 | §8 真实备份 + 恢复演练（备份 → 灾难 → 恢复 → 迁移器行为正确） | 两端各自的**真实**备份手段（`VACUUM INTO` / `pg_dump -Fc` + `pg_restore`）+ 演练里的**客户端来源解析**（版本约束） | `storage-migration-backup.test.ts` · **17** | **6 组** | ✅ |
 
 **规模（实测，2026-12-09 第十一批后）**：实现 **19 个文件 / 3315 行**

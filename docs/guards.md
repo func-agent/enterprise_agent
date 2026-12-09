@@ -35,6 +35,9 @@
 
 ---
 
+> 📄 迁移器（B6）的评审入口：[`docs/storage-migration-review-brief.md`](storage-migration-review-brief.md)
+> —— 一页纸，含「**要评审人拍板哪三件事**」。
+
 ## 一、CI 流水线本身
 
 | 门禁 | 覆盖什么 | 扫描范围 | 已知盲区 | 判据自检 |
