@@ -95,8 +95,29 @@ export async function buildExpectedPostgresSchema(
     }
     return await introspectPostgresSchema(shadow, schemaName);
   } finally {
-    if (shadow) await shadow.end();
-    await admin.query(`DROP SCHEMA IF EXISTS ${quoteIdent(schemaName)} CASCADE`);
-    await admin.end();
+    // —— 清理**不掩盖**原始错误，也**不漏**。
+    //
+    // 原来写成三句顺序执行：`shadow.end()` 抛错 → 后两句不执行；
+    // `DROP SCHEMA` 抛错 → `admin.end()` 不执行 → **管理连接泄漏**；
+    // 而且 finally 里抛出的异常会**顶掉** try 块里的原始异常 → 排障被带偏。
+    //
+    // 现在：每一句都**独立** try，失败只忽略（不顶掉原始错误）。
+    // `DROP SCHEMA IF EXISTS` 本身是幂等的 —— 真失败了下次建影子库会显式报错，
+    // 不会静默用错结构。
+    try {
+      if (shadow) await shadow.end();
+    } catch {
+      // 忽略：连接池已断也要继续清理。
+    }
+    try {
+      await admin.query(`DROP SCHEMA IF EXISTS ${quoteIdent(schemaName)} CASCADE`);
+    } catch {
+      // 忽略：影子 schema 残留会在下次建影子库时显式报错。
+    }
+    try {
+      await admin.end();
+    } catch {
+      // 忽略：连接已经断了。
+    }
   }
 }

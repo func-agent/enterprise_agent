@@ -374,6 +374,21 @@ export const config = {
     pgStatementTimeoutMs: positiveInt('PG_STATEMENT_TIMEOUT_MS', 120_000),
     pgInitQueryTimeoutMs: positiveInt('PG_INIT_QUERY_TIMEOUT_MS', 130_000),
     pgInitTimeoutMs: positiveInt('PG_INIT_TIMEOUT_MS', 180_000),
+    /**
+     * 迁移器取**会话级 advisory lock** 的等待上限（毫秒）。
+     *
+     * 设计稿 §5 要求「等待（有超时）」—— 没有上限的话，
+     * 一个副本卡住会让其余副本**无限期挂起**（启动不返回）→ 滚动发布卡死。
+     * 超时后显式失败（`lock_timeout`），不无限等。
+     */
+    pgLockTimeoutMs: positiveInt('PG_LOCK_TIMEOUT_MS', 30_000),
+    /**
+     * SQLite 侧写锁的等待上限（毫秒）—— `busy_timeout`。
+     *
+     * 第二个副本要等第一个副本把事务提交掉；等不到就**显式失败**
+     * （`lock_timeout`），而不是无限等或直接崩。
+     */
+    sqliteBusyTimeoutMs: positiveInt('SQLITE_BUSY_TIMEOUT_MS', 5_000),
   },
 
   cache: {

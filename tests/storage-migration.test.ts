@@ -29,6 +29,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { Client, Pool } from 'pg';
 import Database from 'better-sqlite3';
 import {
+  MIGRATION_ADVISORY_LOCK_KEY,
   MigrationError,
   PgMigrationDriver,
   SqliteMigrationDriver,
@@ -144,6 +145,8 @@ interface MigrationContext {
   exec(sql: string): Promise<void>;
   /** 查一行（断言「对象真的建出来了」）。 */
   query(sql: string): Promise<string>;
+  /** SQLite 的库文件路径（另开一条连接用）。 */
+  dbPath?: string;
   close(): Promise<void>;
 }
 
@@ -168,10 +171,12 @@ const backends: Backend[] = [
     open: async () => {
       const dir = mkdtempSync(join(tmpdir(), 'eap-migration-'));
       tempDirs.push(dir);
-      const db = new Database(join(dir, 'platform.db'));
+      const dbPath = join(dir, 'platform.db');
+      const db = new Database(dbPath);
       const driver = new SqliteMigrationDriver(db);
       return {
         driver,
+        dbPath,
         async schema() {
           const tables = db
             .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name <> 'schema_migrations'")
@@ -489,6 +494,55 @@ for (const backend of backends) {
       expect(rows.map((row) => row.version)).not.toContain('0002_test_bad_sql');
     });
 
+    // —— SQLite 专属：写锁被占 → 取锁超时必须**显式失败** ----------------
+    if (backend.name === 'SQLite') {
+      skip('另一个连接占着写锁 → 取锁超时必须显式失败（lock_timeout），不能挂死', async () => {
+        // —— 另开一条连接占住写锁（`BEGIN IMMEDIATE` 立刻取写锁）。
+        const holder = new Database(ctx.dbPath!);
+        try {
+          holder.exec('BEGIN IMMEDIATE');
+          let caught: unknown;
+          try {
+            await runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' });
+          } catch (error) {
+            caught = error;
+          }
+          expect(caught, '取不到写锁必须显式失败，不能挂死').toBeDefined();
+          const failure = caught as MigrationError;
+          // —— 必须**带 kind**：裸的 SqliteError 会让按 kind 分派的调用方拿到 undefined。
+          expect(failure.kind).toBe('lock_timeout');
+        } finally {
+          try {
+            holder.exec('ROLLBACK');
+          } catch {
+            // 忽略：连接可能已经不可用。
+          }
+          holder.close();
+        }
+      }, 60_000);
+    }
+
+    // —— PG 专属：**非事务段**执行失败 → 也必须显式失败 --------------------
+    if (backend.name === 'PostgreSQL') {
+      skip('非事务段（nonTransactional）执行失败 → 显式失败（execution_failed）', async () => {
+        const broken: MigrationDefinition = {
+          id: '0002_test_bad_non_transactional',
+          description: '测试用：非事务段里的非法 SQL',
+          scripts: {
+            sqlite: '-- 没有对象',
+            postgres: '-- 没有对象',
+          },
+          nonTransactional: { postgres: ['THIS IS NOT VALID SQL;'] },
+        };
+        await expect(
+          runMigrations(ctx.driver, [BASELINE_MIGRATION, broken], { appliedBy: 'test' }),
+        ).rejects.toMatchObject({ kind: 'execution_failed' });
+        // —— 失败的迁移**不能**被登记成「已应用」。
+        const rows = await ctx.driver.listApplied();
+        expect(rows.map((row) => row.version)).not.toContain('0002_test_bad_non_transactional');
+      }, 60_000);
+    }
+
     // —— PG 专属：对象建在 `nonTransactional` 里也要能被检测到 --------------
     if (backend.name === 'PostgreSQL') {
       skip('对象建在 nonTransactional 里（PG）：尾部记录被删 → 必须失败，不能静默重跑', async () => {
@@ -623,6 +677,117 @@ describe('迁移判据（纯逻辑，不碰库）', () => {
 });
 
 
+/** 只有一条迁移的假包 —— 序号必须从 `0001` 开始。 */
+const V1_SCHEMA_PROBE: MigrationDefinition = {
+  id: '0001_schema_probe',
+  description: '测试用：脚本里的 DDL 不带 schema 限定',
+  scripts: {
+    sqlite: 'CREATE TABLE schema_probe_marker (id TEXT PRIMARY KEY);',
+    postgres: 'CREATE TABLE schema_probe_marker (id TEXT PRIMARY KEY);',
+  },
+};
+
+// —— PG 专属：取锁等待有上限 ---------------------------------------------
+//
+// 设计稿 §5 要求「等待（**有超时**）」。没有上限的话，一个副本卡住会让
+// 其余副本**无限期挂起**（启动不返回）→ 滚动发布卡死。
+//
+// ⚠ PG 的 advisory lock 是**集群级**的（不按库隔离）—— 所以这条用例
+// 会短暂占住全局那把锁；别的文件里的迁移最多多等这一小会儿。
+
+describe('PostgreSQL · 取锁等待有上限', () => {
+  const LOCK_DB = 'eap_migration_lock_test';
+  const postgresUrl = process.env.WORKFLOW_TEST_POSTGRES_URL;
+  const available = Boolean(postgresUrl);
+
+  beforeAll(async () => {
+    if (!available) return;
+    const admin = new Client({ connectionString: withDatabase(postgresUrl!, 'postgres') });
+    await admin.connect();
+    try {
+      await admin.query('DROP DATABASE IF EXISTS ' + LOCK_DB);
+      await admin.query('CREATE DATABASE ' + LOCK_DB);
+    } finally {
+      await admin.end();
+    }
+  });
+
+  afterAll(async () => {
+    if (!available) return;
+    const admin = new Client({ connectionString: withDatabase(postgresUrl!, 'postgres') });
+    await admin.connect();
+    try {
+      await admin.query(
+        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1',
+        [LOCK_DB],
+      );
+      await admin.query('DROP DATABASE IF EXISTS ' + LOCK_DB);
+    } finally {
+      await admin.end();
+    }
+  });
+
+  const skip = available ? it : it.skip;
+
+  skip('迁移结束后**锁不能留在连接池里**（否则下一个迁移会永久等）', async () => {
+    const pool = new Pool({ connectionString: withDatabase(postgresUrl!, LOCK_DB) });
+    /** 查「连到本库的会话里，谁还持着这把 advisory lock」。 */
+    const holders = async () => {
+      const result = await pool.query(
+        `SELECT l.pid FROM pg_locks l
+           JOIN pg_stat_activity a ON a.pid = l.pid
+          WHERE l.locktype = 'advisory' AND l.objid = $1 AND a.datname = $2`,
+        [MIGRATION_ADVISORY_LOCK_KEY, LOCK_DB],
+      );
+      return result.rows;
+    };
+    try {
+      // —— **正向对照**：先确认这条查询**查得到**锁 ——
+      //    否则下面的「查不到」是**恒绿**，什么也证明不了。
+      const holder = await pool.connect();
+      try {
+        await holder.query('SELECT pg_advisory_lock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
+        expect((await holders()).length, '这条查询必须查得到 advisory lock').toBeGreaterThan(0);
+        await holder.query('SELECT pg_advisory_unlock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
+      } finally {
+        holder.release();
+      }
+      expect(await holders()).toEqual([]);
+
+      // —— **正题**：跑一次迁移，结束后锁**不能**留在池里那条连接上。
+      const driver = new PgMigrationDriver(pool, { lockTimeoutMs: 10_000 });
+      await runMigrations(driver, [V1_SCHEMA_PROBE], { appliedBy: 'test' });
+      expect(await holders(), '迁移结束后锁必须已释放').toEqual([]);
+    } finally {
+      await pool.end();
+    }
+  }, 60_000);
+
+  skip('另一个会话占着锁 → 取锁超时必须**显式失败**（lock_timeout），不能无限等', async () => {
+    const pool = new Pool({ connectionString: withDatabase(postgresUrl!, LOCK_DB) });
+    const holder = await pool.connect();
+    try {
+      await holder.query('SELECT pg_advisory_lock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
+      // —— 故意给一个**很短**的上限（测试要快）。
+      const driver = new PgMigrationDriver(pool, { lockTimeoutMs: 300 });
+      const started = Date.now();
+      await expect(
+        runMigrations(driver, [V1_SCHEMA_PROBE], { appliedBy: 'test' }),
+      ).rejects.toMatchObject({ kind: 'lock_timeout' });
+      // —— 必须**真的**等到了上限，而不是立刻失败。
+      expect(Date.now() - started).toBeGreaterThanOrEqual(250);
+    } finally {
+      try {
+        await holder.query('SELECT pg_advisory_unlock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
+      } catch {
+        // 忽略：连接可能已经断了。
+      }
+      holder.release();
+      await pool.end();
+    }
+  }, 60_000);
+});
+
 // —— PG 专属：目标 schema 不是 public -------------------------------------
 //
 // 回归：`hasSchemaContent()` 曾硬编码 `table_schema = 'public'`，
@@ -633,8 +798,15 @@ describe('迁移判据（纯逻辑，不碰库）', () => {
 
 describe('PostgreSQL · 目标 schema 不是 public', () => {
   const SCHEMA_DB = 'eap_migration_pg_schema_test';
+  // —— 每条用例**各用各的 schema**：
+  //    共用一个的话，前一条留下的表会让后一条的 schema「看起来不为空」
+  //    → 迁移器会当成**存量库**去接管 → 结构对不上 → 报 `adopt_rejected`
+  //    （那是**产品的正确行为**，是测试没隔离开）。
   const ALT_SCHEMA = 'eap_migration_alt';
   const EMPTY_SCHEMA = 'eap_migration_empty_alt';
+  const RECORD_SCHEMA = 'eap_migration_rec';
+  const DDL_SCHEMA = 'eap_migration_ddl';
+  const VIEW_SCHEMA = 'eap_migration_view';
 
   const postgresUrl = process.env.WORKFLOW_TEST_POSTGRES_URL;
   const available = Boolean(postgresUrl);
@@ -690,18 +862,57 @@ describe('PostgreSQL · 目标 schema 不是 public', () => {
     }
   }, 60_000);
 
+  skip('迁移脚本里的 DDL 必须落到**目标 schema**（search_path）', async () => {
+    const pool = new Pool({ connectionString: withDatabase(postgresUrl!, SCHEMA_DB) });
+    try {
+      await pool.query(`CREATE SCHEMA IF NOT EXISTS ${DDL_SCHEMA}`);
+      const driver = new PgMigrationDriver(pool, { schemaName: DDL_SCHEMA });
+      const result = await runMigrations(driver, [V1_SCHEMA_PROBE], { appliedBy: 'test' });
+      expect(result.applied).toEqual(['0001_schema_probe']);
+
+      // —— 脚本里写的是**不带 schema 限定**的 `CREATE TABLE` →
+      //    它必须落在**目标 schema**，不能掉进 `public`。
+      const where = await pool.query(
+        "SELECT table_schema FROM information_schema.tables WHERE table_name = 'schema_probe_marker'",
+      );
+      expect(where.rows.map((row) => String(row.table_schema))).toEqual([DDL_SCHEMA]);
+
+      // —— 账实相符：目标 schema 不再是「空的」。
+      expect(await driver.hasSchemaContent()).toBe(true);
+    } finally {
+      await pool.end();
+    }
+  }, 60_000);
+
+  skip('**视图**不算「库里已有内容」（全新库不能被误判成存量库）', async () => {
+    const pool = new Pool({ connectionString: withDatabase(postgresUrl!, SCHEMA_DB) });
+    try {
+      await pool.query(`CREATE SCHEMA IF NOT EXISTS ${VIEW_SCHEMA}`);
+      // —— 只有一张**视图**，没有任何基表。
+      await pool.query(`CREATE VIEW ${VIEW_SCHEMA}.a_view AS SELECT 1 AS n`);
+      const driver = new PgMigrationDriver(pool, { schemaName: VIEW_SCHEMA });
+      // —— 视图不是「内容」→ 这个 schema 看起来是**空的**。
+      expect(await driver.hasSchemaContent()).toBe(false);
+    } finally {
+      await pool.end();
+    }
+  }, 60_000);
+
   skip('版本记录表必须建在**目标 schema** 里（不是 public）', async () => {
     const pool = new Pool({ connectionString: withDatabase(postgresUrl!, SCHEMA_DB) });
     try {
-      await pool.query(`CREATE SCHEMA IF NOT EXISTS ${ALT_SCHEMA}`);
-      const driver = new PgMigrationDriver(pool, { schemaName: ALT_SCHEMA });
+      await pool.query(`CREATE SCHEMA IF NOT EXISTS ${RECORD_SCHEMA}`);
+      const driver = new PgMigrationDriver(pool, { schemaName: RECORD_SCHEMA });
       // —— listApplied 会**建**这张表。
       await driver.listApplied();
 
       const where = await pool.query(
         "SELECT table_schema FROM information_schema.tables WHERE table_name = 'schema_migrations'",
       );
-      expect(where.rows.map((row) => String(row.table_schema))).toEqual([ALT_SCHEMA]);
+      const schemas = where.rows.map((row) => String(row.table_schema));
+      // —— 版本记录表必须在**目标 schema** 里，且**不在 public**。
+      expect(schemas).toContain(RECORD_SCHEMA);
+      expect(schemas).not.toContain('public');
       // —— 两处口径必须一致：能查到表（存在）也能读到记录（同一个地方）。
       expect(await driver.migrationTableExists()).toBe(true);
     } finally {

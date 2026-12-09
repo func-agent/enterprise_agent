@@ -39,13 +39,22 @@ import {
 import type { MigrationPlan } from './plan.js';
 import { buildExpectedSqliteSchema, introspectSqliteSchema } from './schema/index.js';
 import type { SchemaSnapshot } from './schema/types.js';
-import type { AppliedMigrationRow, MigrationDefinition } from './types.js';
+import { MigrationError, type AppliedMigrationRow, type MigrationDefinition } from './types.js';
+import { config } from '../../config.js';
 
-/** 等锁的超时（毫秒）—— 设计稿 §5：显式设置，别让第二个副本立刻失败。 */
-const BUSY_TIMEOUT_MS = 5_000;
+/**
+ * 等锁的超时（毫秒）—— 设计稿 §5：显式设置，别让第二个副本立刻失败。
+ *
+ * 走**配置项**（`config.store.sqliteBusyTimeoutMs`），不硬编码（AGENTS.md §1.3）。
+ */
 
 export class SqliteMigrationDriver implements MigrationDriver {
   readonly dialect = 'sqlite' as const;
+
+  /** 等写锁的超时（毫秒）—— 走配置项，不硬编码（AGENTS.md §1.3）。 */
+  private get busyTimeoutMs(): number {
+    return config.store.sqliteBusyTimeoutMs;
+  }
 
   /** 当前是否**持有**互斥区 —— `runBatch` 必须在互斥区内调用。 */
   private inLock = false;
@@ -72,7 +81,7 @@ export class SqliteMigrationDriver implements MigrationDriver {
    * 这次没设上，文件就留在原来的模式，**所有连接一致**，正确性不受影响。
    */
   private ensureWalMode(): void {
-    this.db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    this.db.pragma(`busy_timeout = ${this.busyTimeoutMs}`);
     try {
       const mode = String(this.db.pragma('journal_mode', { simple: true })).toLowerCase();
       if (mode === 'wal') return;
@@ -139,11 +148,27 @@ export class SqliteMigrationDriver implements MigrationDriver {
     if (this.inLock) throw new Error('SqliteMigrationDriver.withLock 不可重入');
     // busy_timeout 在构造时已设过；这里再设一次是**幂等**的，
     // 且保证「万一有人在构造之后改了它」也能兜住（设计稿 §5）。
-    this.db.pragma(`busy_timeout = ${BUSY_TIMEOUT_MS}`);
+    this.db.pragma(`busy_timeout = ${this.busyTimeoutMs}`);
 
-    this.db.exec('BEGIN IMMEDIATE');
     this.inLock = true;
     try {
+      // —— `BEGIN IMMEDIATE` 也在 try 里：
+      //    取不到写锁（`SQLITE_BUSY` 超过 `busy_timeout`）时，
+      //    抛出去的必须是**带 kind 的 MigrationError** ——
+      //    裸的 `SqliteError` 会让按 `error.kind` 分派的调用方拿到 `undefined`。
+      try {
+        this.db.exec('BEGIN IMMEDIATE');
+      } catch (error) {
+        const code = (error as { code?: string }).code;
+        if (code === 'SQLITE_BUSY') {
+          throw new MigrationError(
+            'lock_timeout',
+            `取 SQLite 写锁等待超过 ${this.busyTimeoutMs}ms（另一个副本正在迁移？）—— 请稍后重试。`,
+            { cause: error },
+          );
+        }
+        throw error;
+      }
       const result = await fn();
       this.db.exec('COMMIT');
       return result;

@@ -45,6 +45,7 @@ import {
 } from './schema/index.js';
 import type { SchemaSnapshot } from './schema/types.js';
 import { MigrationError, type AppliedMigrationRow, type MigrationDefinition } from './types.js';
+import { config } from '../../config.js';
 
 export class PgMigrationDriver implements MigrationDriver {
   readonly dialect = 'postgres' as const;
@@ -57,15 +58,33 @@ export class PgMigrationDriver implements MigrationDriver {
    * @param options `schemaName` —— 目标结构所在的 schema，默认 `public`。
    *   结构采集要**指名 schema**：影子用的是**临时 schema**，
    *   不指名就会把「表在哪个 schema」也算成差异，那是噪音。
+   *   `lockTimeoutMs` —— 取锁等待上限，默认取 `config.store.pgLockTimeoutMs`；
+   *   留这个口子是为了**能测**（测试里要一个很短的上限）。
    */
   constructor(
     private readonly pool: Pool,
-    private readonly options: { schemaName?: string } = {},
+    private readonly options: { schemaName?: string; lockTimeoutMs?: number } = {},
   ) {}
 
   /** 目标结构所在的 schema。 */
   private get schemaName(): string {
     return this.options.schemaName ?? 'public';
+  }
+
+  /** 取锁等待上限（毫秒）—— 走配置项，不硬编码（AGENTS.md §1.3）。 */
+  private get lockTimeoutMs(): number {
+    return this.options.lockTimeoutMs ?? config.store.pgLockTimeoutMs;
+  }
+
+  /**
+   * 把会话的 `search_path` 指到目标 schema（`public` 留作兜底）。
+   *
+   * 用**标识符引号**而不是拼接字符串 —— schema 名是内部常量，
+   * 但仍不该靠「它一定不含引号」这种前提。
+   */
+  private async setSearchPath(client: PoolClient): Promise<void> {
+    const quoted = `"${this.schemaName.replace(/"/g, '""')}"`;
+    await client.query(`SET search_path TO ${quoted}, public`);
   }
 
   /**
@@ -124,7 +143,12 @@ export class PgMigrationDriver implements MigrationDriver {
   async hasSchemaContent(): Promise<boolean> {
     const runner = this.activeClient ?? this.pool;
     const result = await runner.query(
-      'SELECT count(*)::int AS total FROM information_schema.tables WHERE table_schema = $1 AND table_name <> $2',
+      // ⚠ 必须过滤 `table_type = 'BASE TABLE'`：
+      //    `information_schema.tables` **包含视图**。只建了一张视图的全新库
+      //    会被判成「存量库」→ 走接管 → 结构对不上 → 报 `adopt_rejected`
+      //    （诊断误导：明明是全新库）。`schema/pg-introspect.ts` 与 SQLite 侧
+      //    （`sqlite_master WHERE type='table'`，不含视图）都是这个口径。
+      "SELECT count(*)::int AS total FROM information_schema.tables WHERE table_schema = $1 AND table_name <> $2 AND table_type = 'BASE TABLE'",
       [this.schemaName, MIGRATION_TABLE_NAME],
     );
     return Number(result.rows[0]?.total ?? 0) > 0;
@@ -163,21 +187,76 @@ export class PgMigrationDriver implements MigrationDriver {
     if (this.activeClient) throw new Error('PgMigrationDriver.withLock 不可重入');
     const client = await this.pool.connect();
     let locked = false;
+    let destroy = false;
+    let searchPathSet = false;
     try {
-      await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
+      // —— **取锁有超时**（设计稿 §5：「等待（有超时）」）。
+      //    没有上限的话：一个副本卡住 → 其余副本**无限期挂起**（启动不返回）
+      //    → 滚动发布卡死。超时后**显式失败**，调用方可以重试。
+      await client.query('SELECT set_config($1, $2, false)', [
+        'lock_timeout',
+        `${this.lockTimeoutMs}ms`,
+      ]);
+      try {
+        await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
+      } catch (error) {
+        // PG 的 `lock_not_available`（SQLSTATE 55P03）—— 等待超时。
+        const code = (error as { code?: string }).code;
+        if (code === '55P03') {
+          throw new MigrationError(
+            'lock_timeout',
+            `取迁移锁等待超过 ${this.lockTimeoutMs}ms（另一个副本正在迁移？）—— ` +
+              '请稍后重试。',
+            { cause: error },
+          );
+        }
+        throw error;
+      }
       locked = true;
+      // —— **把 `search_path` 指到目标 schema**。
+      //
+      // 迁移脚本里的 DDL 是**不带 schema 限定**的（`CREATE TABLE tenants (...)`），
+      // PG 按 `search_path` 的**第一个** schema 落表 → 默认是 `public`。
+      // 若目标 schema 不是 `public`，表就会落到 `public`，
+      // 而版本记录落在目标 schema → **账实不符**：
+      // 目标 schema 看起来是空的（`hasSchemaContent()` 为 false）→
+      // 下次启动当成**空库** → 重跑 baseline → `CREATE TABLE IF NOT EXISTS`
+      // 因为表已存在而**全部跳过** → 缺失与漂移**永久掩盖**
+      // （路线图点名禁止的做法）。
+      //
+      // 保留 `public` 作为**兜底**（扩展与类型住在那里）。
+      await this.setSearchPath(client);
+      searchPathSet = true;
       this.activeClient = client;
       return await fn();
     } finally {
       this.activeClient = null;
+      // —— **必须还原**：连接要还给池子，`search_path` 是**会话级**设置，
+      //    留在连接上会污染下一个用到它的调用方。
+      if (searchPathSet) {
+        try {
+          await client.query('RESET search_path');
+        } catch {
+          // 还原失败不掩盖主错误 —— 连接归还时该设置随之失效（连接被丢弃）。
+        }
+      }
       if (locked) {
         try {
           await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
         } catch {
-          // 解锁失败不掩盖主错误 —— 连接归还时锁会随之释放。
+          // ⚠ **必须销毁这条连接**。
+          //
+          // 会话级 advisory lock 挂在**会话**上，而 `release()` 只是把连接
+          // **还回池** —— 会话还活着，**锁还在**（实测：release 之后
+          // `pg_locks` 里持有者仍是 1）。后果有两条：
+          //   · 池里那条连接再取一次锁 → 计数 +1，而 unlock 只 -1 → **永久锁死**；
+          //   · 别的 session 取锁 → **无限阻塞**（配合没有 `lock_timeout` 更糟）。
+          //
+          // `release(true)` 销毁连接 → session 结束 → 锁随之释放。
+          destroy = true;
         }
       }
-      client.release();
+      client.release(destroy);
     }
   }
 

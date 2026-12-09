@@ -63,7 +63,7 @@ async function main() {
   const plan = JSON.parse(readFileSync(planPath, 'utf8'));
 
   const migrations = await import(
-    pathToFileURL(join(plan.moduleDir, 'index.js')).href
+    pathToFileURL(join(plan.moduleDir, 'store/migrations/index.js')).href
   );
   const { PgMigrationDriver, SqliteMigrationDriver, runMigrations } = migrations;
 

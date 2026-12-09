@@ -80,7 +80,14 @@ export type MigrationFailureKind =
   | 'missing_version'
   | 'invalid_manifest'
   | 'adopt_rejected'
-  | 'execution_failed';
+  | 'execution_failed'
+  /**
+   * **取锁超时** —— 另一个副本正在迁移，或写锁被别人占着。
+   *
+   * 单列一类而不是塞进 `execution_failed`：
+   * 调用方能据此**重试**（这是暂时性的），而不必去查「哪条 SQL 跑挂了」。
+   */
+  | 'lock_timeout';
 
 /**
  * 迁移失败 —— **显式失败**（进程非 0 退出 + 明确信息）。
