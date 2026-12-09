@@ -13,7 +13,7 @@
  */
 import type { MigrationDriver } from './driver.js';
 import { planMigrations, type MigrationPlan } from './plan.js';
-import { evaluateAdoption } from './schema/index.js';
+import { evaluateAdoption, migrationObjectNames } from './schema/index.js';
 import {
   MigrationError,
   migrationSequence,
@@ -119,6 +119,35 @@ export async function runMigrations(
       databaseHasContent: hasContent,
       adopt,
     });
+
+    // —— 「还没登记的迁移，它要建的对象是不是已经在库里了？」（设计稿 §9.2 的检测缺口）
+    //
+    // 只在**已经有版本历史、且还有待应用的迁移**时才问：
+    // 那是「尾部那条记录被删掉」唯一可能发生的形态。
+    // 代价只是一次只读结构采集（SQLite ~5ms · PG ~60ms），
+    // 比「建影子库做完整结构 diff」（PG ~8–10 秒）便宜得多，
+    // 也不会把「多出来的无关对象」误判成不一致。
+    const knownPrefix = applied.length > 0 || plan.adopted.length > 0;
+    if (knownPrefix && plan.pending.length > 0) {
+      const actual = await driver.introspectSchema();
+      const existing = new Set([
+        ...Object.keys(actual.tables),
+        ...Object.keys(actual.indexes),
+      ]);
+      for (const definition of plan.pending) {
+        for (const name of migrationObjectNames(definition, driver.dialect)) {
+          if (existing.has(name)) {
+            throw new MigrationError(
+              'missing_version',
+              `迁移 ${definition.id} **还没登记**，但它创建的对象 ${name} 已经在库里了 —— ` +
+                '说明它**应用过、记录被删了**。' +
+                '请恢复版本记录，**不要**直接重跑：这类迁移不一定幂等，重跑可能重复改数据。',
+            );
+          }
+        }
+      }
+    }
+
     await driver.runBatch(plan, options);
     return {
       applied: [

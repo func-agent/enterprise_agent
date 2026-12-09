@@ -49,15 +49,49 @@ export function introspectSqliteSchema(db: Database): SchemaSnapshot {
       name: string;
       type: string;
       notnull: number;
+      dflt_value: string | null;
+      pk: number;
     }>;
+    // 主键列：`pk` 是**在主键里的序号**（1 基），0 = 不属于主键。
+    const primaryKey: Array<{ position: number; name: string }> = [];
     for (const column of columnRows) {
       columns[column.name] = {
         name: column.name,
         type: String(column.type ?? '').trim().toUpperCase(),
         nullable: Number(column.notnull) === 0,
+        defaultValue: column.dflt_value === null ? null : String(column.dflt_value),
       };
+      if (Number(column.pk) > 0) {
+        primaryKey.push({ position: Number(column.pk), name: column.name });
+      }
     }
-    tables[tableName] = { name: tableName, columns };
+    primaryKey.sort((a, b) => a.position - b.position);
+
+    // UNIQUE 约束：`PRAGMA index_list` 的 `origin='u'` 才是**约束**建的索引
+    // （`origin='c'` 是 `CREATE INDEX` 建的，`origin='pk'` 是主键）。
+    const listRows = db.prepare(`PRAGMA index_list(${quoteIdent(tableName)})`).all() as Array<{
+      name: string;
+      unique: number;
+      origin: string;
+    }>;
+    const uniques: string[][] = [];
+    for (const entry of listRows) {
+      if (entry.origin !== 'u') continue;
+      const infoRows = db
+        .prepare(`PRAGMA index_info(${quoteIdent(entry.name)})`)
+        .all() as Array<{ name: string | null }>;
+      const columnsOfConstraint = infoRows
+        .map((info) => info.name)
+        .filter((name): name is string => name !== null);
+      if (columnsOfConstraint.length > 0) uniques.push(columnsOfConstraint);
+    }
+
+    tables[tableName] = {
+      name: tableName,
+      columns,
+      primaryKey: primaryKey.map((entry) => entry.name),
+      uniques,
+    };
   }
 
   const indexRows = db

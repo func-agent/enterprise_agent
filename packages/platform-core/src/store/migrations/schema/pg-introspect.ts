@@ -44,7 +44,21 @@ export async function introspectPostgresSchema(
     [schemaName],
   );
   const columnResult = await runner.query(
-    'SELECT table_name, column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = $1 ORDER BY table_name, ordinal_position',
+    'SELECT table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = $1 ORDER BY table_name, ordinal_position',
+    [schemaName],
+  );
+
+  // 主键 / UNIQUE 约束：`table_constraints` 给约束类型，
+  // `key_column_usage` 给**被约束的列**（`ordinal_position` 是它在约束里的次序）。
+  const constraintResult = await runner.query(
+    `SELECT tc.table_name, tc.constraint_type, kcu.column_name, kcu.ordinal_position
+       FROM information_schema.table_constraints tc
+       JOIN information_schema.key_column_usage kcu
+         ON kcu.constraint_name = tc.constraint_name
+        AND kcu.constraint_schema = tc.constraint_schema
+      WHERE tc.table_schema = $1
+        AND tc.constraint_type IN ('PRIMARY KEY', 'UNIQUE')
+      ORDER BY tc.table_name, tc.constraint_name, kcu.ordinal_position`,
     [schemaName],
   );
 
@@ -61,7 +75,36 @@ export async function introspectPostgresSchema(
       name: String(row.column_name),
       type: String(row.data_type).trim().toLowerCase(),
       nullable: String(row.is_nullable).toUpperCase() === 'YES',
+      // PG 的 `column_default` 是**引擎重建的表达式**（`'[]'::jsonb` / `now()`）——
+      // 只在**同引擎内**比较，不跨引擎归一 ✓。
+      defaultValue: row.column_default === null ? null : String(row.column_default),
     };
+  }
+
+  // 主键 / UNIQUE：按约束分组（约束**名字**不可比，列列表可比）。
+  const primaryKeys = new Map<string, string[]>();
+  const uniques = new Map<string, string[][]>();
+  const uniqueColumns = new Map<string, string[]>();
+  for (const row of constraintResult.rows) {
+    const tableName = String(row.table_name);
+    if (tableName === MIGRATION_TABLE_NAME) continue;
+    const constraintName = `${tableName}::${String(row.constraint_name ?? '')}`;
+    const columnName = String(row.column_name);
+    if (String(row.constraint_type) === 'PRIMARY KEY') {
+      const list = primaryKeys.get(tableName) ?? [];
+      list.push(columnName);
+      primaryKeys.set(tableName, list);
+      continue;
+    }
+    const list = uniqueColumns.get(constraintName) ?? [];
+    list.push(columnName);
+    uniqueColumns.set(constraintName, list);
+  }
+  for (const [constraintName, columnsOfConstraint] of uniqueColumns) {
+    const tableName = constraintName.split('::')[0]!;
+    const list = uniques.get(tableName) ?? [];
+    list.push(columnsOfConstraint);
+    uniques.set(tableName, list);
   }
 
   for (const row of tableResult.rows) {
@@ -70,6 +113,8 @@ export async function introspectPostgresSchema(
     tables[tableName] = {
       name: tableName,
       columns: columnsByTable.get(tableName) ?? {},
+      primaryKey: primaryKeys.get(tableName) ?? [],
+      uniques: uniques.get(tableName) ?? [],
     };
   }
 

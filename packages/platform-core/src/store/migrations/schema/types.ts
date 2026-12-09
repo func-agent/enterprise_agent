@@ -30,6 +30,16 @@ export interface ColumnSpec {
   type: string;
   /** 是否可空。 */
   nullable: boolean;
+  /**
+   * 默认值（**同引擎**的表达形式）。
+   *
+   * SQLite 是 DDL 里的字面量文本（`0` / `'[]'`），
+   * PG 是引擎重建的表达式（`'[]'::jsonb` / `now()`）——
+   * 两边**不互相比较**，只在**同引擎内**比较 ✓。
+   *
+   * `null` = 没有默认值。
+   */
+  defaultValue: string | null;
 }
 
 /** 一个索引的结构。 */
@@ -50,6 +60,21 @@ export interface TableSpec {
   name: string;
   /** 列名 → 列结构。 */
   columns: Record<string, ColumnSpec>;
+  /**
+   * 主键列（**按顺序**）。
+   *
+   * SQLite 从 `PRAGMA table_info` 的 `pk` 序号还原；
+   * PG 从 `key_column_usage` 的 `ordinal_position` 取。
+   */
+  primaryKey: string[];
+  /**
+   * UNIQUE 约束 —— 每条是它约束的**列列表（按顺序）**。
+   *
+   * 按**列列表**而不是约束名比较：
+   * SQLite 的 UNIQUE 约束索引名是 `sqlite_autoindex_<表>_<N>`（随结构变），
+   * PG 的是 `<表>_<列>_key` —— 名字不可比，列列表可比 ✓。
+   */
+  uniques: string[][];
 }
 
 /** 一个库的结构快照。 */
@@ -80,6 +105,28 @@ export interface ColumnNullabilityDifference {
   column: string;
   expected: boolean;
   actual: boolean;
+}
+
+/** 默认值不一致。 */
+export interface ColumnDefaultDifference {
+  table: string;
+  column: string;
+  expected: string | null;
+  actual: string | null;
+}
+
+/** 主键不一致。 */
+export interface PrimaryKeyDifference {
+  table: string;
+  expected: string[];
+  actual: string[];
+}
+
+/** UNIQUE 约束不一致。 */
+export interface UniqueDifference {
+  table: string;
+  expected: string[][];
+  actual: string[][];
 }
 
 /** 缺一个索引 / 多一个索引。 */
@@ -116,6 +163,12 @@ export interface SchemaDiff {
   columnTypeMismatch: ColumnTypeDifference[];
   /** 可空性不一致的列。 */
   columnNullabilityMismatch: ColumnNullabilityDifference[];
+  /** 默认值不一致的列。 */
+  columnDefaultMismatch: ColumnDefaultDifference[];
+  /** 主键不一致的表。 */
+  primaryKeyMismatch: PrimaryKeyDifference[];
+  /** UNIQUE 约束不一致的表。 */
+  uniqueMismatch: UniqueDifference[];
   /** 期望有、实际没有的索引。 */
   indexesMissing: IndexDifference[];
   /** 实际有、期望没有的索引。 */
@@ -132,6 +185,9 @@ export interface SchemaDiffSummary {
   columnsExtra: number;
   columnTypeMismatch: number;
   columnNullabilityMismatch: number;
+  columnDefaultMismatch: number;
+  primaryKeyMismatch: number;
+  uniqueMismatch: number;
   indexesMissing: number;
   indexesExtra: number;
   indexDefinitionMismatch: number;

@@ -346,6 +346,41 @@ for (const backend of backends) {
         runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' }),
       ).rejects.toMatchObject({ kind: 'unknown_local_version' });
     });
+
+    // —— §9.2 的检测缺口：删掉**最高序号**那一行 ---------------------------
+    //
+    // 删掉 0002 的记录后，剩下 0001 —— **序号仍然连续**，
+    // 「序号不连续」那道判据**查不出** → 只会把 0002 重跑一遍。
+    // 重跑不一定无害（ALTER / backfill 不幂等），所以必须显式失败。
+    skip('§9.2 检测缺口（尾部版本记录被删）：必须失败，不能默默重跑', async () => {
+      await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2], { appliedBy: 'test' });
+      // 手工删掉**最高序号**那一行 → 序号仍连续 → 旧判据查不出
+      await ctx.exec("DELETE FROM schema_migrations WHERE version = '0002_test_marker'");
+
+      let caught: unknown;
+      try {
+        await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2], { appliedBy: 'test' });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught, '删掉尾部记录后必须显式失败，不能默默重跑').toBeDefined();
+      const failure = caught as MigrationError;
+      expect(failure.kind).toBe('missing_version');
+      // —— 报告要指名**哪条迁移**、**哪个对象**。
+      expect(failure.detail).toContain('0002_test_marker');
+      expect(failure.detail).toContain('migration_marker_v2');
+    });
+
+    // —— 反向对照：待应用迁移的对象**不在**库里 → 正常应用，不误报 --------
+    skip('反向对照：待应用迁移的对象不在库里 → 正常应用，不误报', async () => {
+      await runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' });
+      const result = await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2], {
+        appliedBy: 'test',
+      });
+      expect(result.applied).toEqual(['0002_test_marker']);
+      const schema = await ctx.schema();
+      expect(schema.has('migration_marker_v2')).toBe(true);
+    });
   });
 }
 

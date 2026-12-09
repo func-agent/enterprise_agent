@@ -14,3 +14,4 @@ export * from './sqlite-introspect.js';
 export * from './pg-introspect.js';
 export * from './expected.js';
 export * from './adopt.js';
+export * from './objects.js';

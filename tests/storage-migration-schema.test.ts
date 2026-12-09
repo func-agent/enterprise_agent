@@ -58,14 +58,32 @@ function snapshot(tables: SchemaSnapshot['tables'], indexes: SchemaSnapshot['ind
   return { tables, indexes };
 }
 
-/** 一张只有 `id` 列的表。 */
-function table(name: string, extra: Record<string, { name: string; type: string; nullable: boolean }> = {}) {
+/**
+ * 一张只有 `id` 列的表（给纯 diff 引擎的用例用）。
+ *
+ * `defaultValue` / `primaryKey` / `uniques` 是**必填**的 ——
+ * 没有「可选项」意味着「忘了比对」不可能被静默跳过 ✓。
+ */
+function table(
+  name: string,
+  extra: Record<string, { name: string; type: string; nullable: boolean; defaultValue?: string | null }> = {},
+) {
+  const columns: Record<string, { name: string; type: string; nullable: boolean; defaultValue: string | null }> = {
+    id: { name: 'id', type: 'TEXT', nullable: false, defaultValue: null },
+  };
+  for (const [columnName, column] of Object.entries(extra)) {
+    columns[columnName] = {
+      name: column.name,
+      type: column.type,
+      nullable: column.nullable,
+      defaultValue: column.defaultValue ?? null,
+    };
+  }
   return {
     name,
-    columns: {
-      id: { name: 'id', type: 'TEXT', nullable: false },
-      ...extra,
-    },
+    columns,
+    primaryKey: ['id'],
+    uniques: [],
   };
 }
 
@@ -88,7 +106,14 @@ describe('结构 diff 引擎（纯函数）', () => {
   it('缺列 / 多列：逐类指出', () => {
     const diff = diffSchemas(
       snapshot({ t: table('t', { note: { name: 'note', type: 'TEXT', nullable: true } }) }),
-      snapshot({ t: { name: 't', columns: { id: { name: 'id', type: 'TEXT', nullable: false } } } }),
+      snapshot({
+        t: {
+          name: 't',
+          columns: { id: { name: 'id', type: 'TEXT', nullable: false, defaultValue: null } },
+          primaryKey: ['id'],
+          uniques: [],
+        },
+      }),
     );
     expect(diff.columnsMissing).toEqual([{ table: 't', column: 'note' }]);
     expect(diff.columnsExtra).toEqual([]);
@@ -131,6 +156,51 @@ describe('结构 diff 引擎（纯函数）', () => {
     expect(diff.indexesMissing).toEqual([{ table: 't', index: 'idx_a' }]);
     expect(diff.indexesExtra).toEqual([{ table: 't', index: 'idx_b' }]);
     expect(diff.indexDefinitionMismatch).toEqual([]);
+  });
+
+  it('默认值不一致：单独报出来（默认值变了 → 写入行为变了）', () => {
+    const diff = diffSchemas(
+      snapshot({ t: table('t', { note: { name: 'note', type: 'TEXT', nullable: true, defaultValue: '0' } }) }),
+      snapshot({ t: table('t', { note: { name: 'note', type: 'TEXT', nullable: true, defaultValue: '7' } }) }),
+    );
+    expect(diff.columnDefaultMismatch).toEqual([
+      { table: 't', column: 'note', expected: '0', actual: '7' },
+    ]);
+    // 不能顺带报成别的类别。
+    expect(diff.columnTypeMismatch).toEqual([]);
+  });
+
+  it('主键不一致：按**列列表**比较（名字不可比，顺序可比）', () => {
+    const withPk = (columns: string[]) => ({
+      name: 't',
+      columns: { id: { name: 'id', type: 'TEXT', nullable: false, defaultValue: null } },
+      primaryKey: columns,
+      uniques: [],
+    });
+    const diff = diffSchemas(
+      snapshot({ t: withPk(['id']) }),
+      snapshot({ t: withPk(['id', 'tenant_id']) }),
+    );
+    expect(diff.primaryKeyMismatch).toHaveLength(1);
+    expect(diff.primaryKeyMismatch[0]!.table).toBe('t');
+    expect(diff.primaryKeyMismatch[0]!.expected).toEqual(['id']);
+    expect(diff.primaryKeyMismatch[0]!.actual).toEqual(['id', 'tenant_id']);
+  });
+
+  it('UNIQUE 约束不一致：按**列列表集合**比较（约束名不可比）', () => {
+    const withUniques = (uniques: string[][]) => ({
+      name: 't',
+      columns: { id: { name: 'id', type: 'TEXT', nullable: false, defaultValue: null } },
+      primaryKey: ['id'],
+      uniques,
+    });
+    const diff = diffSchemas(
+      snapshot({ t: withUniques([['a', 'b']]) }),
+      snapshot({ t: withUniques([['a']]) }),
+    );
+    expect(diff.uniqueMismatch).toHaveLength(1);
+    expect(diff.uniqueMismatch[0]!.expected).toEqual([['a', 'b']]);
+    expect(diff.uniqueMismatch[0]!.actual).toEqual([['a']]);
   });
 
   it('索引的**排序方向**不同也算定义不一致', () => {
@@ -187,6 +257,9 @@ describe('结构 diff · SQLite（真实库）', () => {
         columnsExtra: 0,
         columnTypeMismatch: 0,
         columnNullabilityMismatch: 0,
+        columnDefaultMismatch: 0,
+        primaryKeyMismatch: 0,
+        uniqueMismatch: 0,
         indexesMissing: 0,
         indexesExtra: 0,
         indexDefinitionMismatch: 0,
@@ -218,6 +291,82 @@ describe('结构 diff · SQLite（真实库）', () => {
       expect(diffSchemas(expected, after)).toEqual(diff);
     } finally {
       db.close();
+    }
+  });
+
+  it('场景 4 补充：默认值 / 主键 / UNIQUE 漂移也要报出来', async () => {
+    const drift = (from: string, to: string) => ({
+      ...BASELINE_MIGRATION,
+      scripts: {
+        ...BASELINE_MIGRATION.scripts,
+        sqlite: BASELINE_MIGRATION.scripts.sqlite.replace(from, to),
+      },
+    });
+
+    // —— 默认值漂移。
+    {
+      const db = freshDb();
+      try {
+        await runMigrations(
+          new SqliteMigrationDriver(db),
+          [drift('side_effect_unknown INTEGER NOT NULL DEFAULT 0', 'side_effect_unknown INTEGER NOT NULL DEFAULT 7')],
+          { appliedBy: 'test' },
+        );
+        const diff = diffSchemas(
+          buildExpectedSqliteSchema([BASELINE_MIGRATION]),
+          introspectSqliteSchema(db),
+        );
+        expect(diff.columnDefaultMismatch).toEqual([
+          {
+            table: 'workflow_step_runs',
+            column: 'side_effect_unknown',
+            expected: '0',
+            actual: '7',
+          },
+        ]);
+      } finally {
+        db.close();
+      }
+    }
+
+    // —— 主键漂移。
+    {
+      const db = freshDb();
+      try {
+        await runMigrations(
+          new SqliteMigrationDriver(db),
+          [drift('CREATE TABLE IF NOT EXISTS tenants (\n  id TEXT PRIMARY KEY,', 'CREATE TABLE IF NOT EXISTS tenants (\n  id TEXT,')],
+          { appliedBy: 'test' },
+        );
+        const diff = diffSchemas(
+          buildExpectedSqliteSchema([BASELINE_MIGRATION]),
+          introspectSqliteSchema(db),
+        );
+        expect(diff.primaryKeyMismatch).toHaveLength(1);
+        expect(diff.primaryKeyMismatch[0]!.table).toBe('tenants');
+      } finally {
+        db.close();
+      }
+    }
+
+    // —— UNIQUE 约束漂移（去掉那条 UNIQUE，换成 CHECK —— CHECK 本轮不比对）。
+    {
+      const db = freshDb();
+      try {
+        await runMigrations(
+          new SqliteMigrationDriver(db),
+          [drift('UNIQUE (run_id, node_id)', 'CHECK (run_id IS NOT NULL)')],
+          { appliedBy: 'test' },
+        );
+        const diff = diffSchemas(
+          buildExpectedSqliteSchema([BASELINE_MIGRATION]),
+          introspectSqliteSchema(db),
+        );
+        expect(diff.uniqueMismatch).toHaveLength(1);
+        expect(diff.uniqueMismatch[0]!.table).toBe('workflow_step_runs');
+      } finally {
+        db.close();
+      }
     }
   });
 
@@ -304,6 +453,9 @@ describe('结构 diff · PostgreSQL（真实库）', () => {
         columnsExtra: 0,
         columnTypeMismatch: 0,
         columnNullabilityMismatch: 0,
+        columnDefaultMismatch: 0,
+        primaryKeyMismatch: 0,
+        uniqueMismatch: 0,
         indexesMissing: 0,
         indexesExtra: 0,
         indexDefinitionMismatch: 0,
@@ -539,6 +691,49 @@ describe('存量库接管（adopt）· PostgreSQL', () => {
       const after = await introspectPostgresSchema(pool, 'public');
       expect(after.tables).toEqual(before.tables);
       expect(after.indexes).toEqual(before.indexes);
+    } finally {
+      await pool.end();
+    }
+  }, 180_000);
+
+  skip('场景 3 / 4 补充：默认值 / UNIQUE 漂移也要报出来', async () => {
+    const pool = new Pool({ connectionString: withDatabase(POSTGRES_URL!, SCHEMA_DB) });
+    try {
+      await pool.query('DROP SCHEMA IF EXISTS public CASCADE');
+      await pool.query('CREATE SCHEMA public');
+      await runMigrations(new PgMigrationDriver(pool), [BASELINE_MIGRATION], { appliedBy: 'test' });
+
+      // —— 默认值漂移。
+      //    用 `llm_calls`（BIGINT）而不是 `side_effect_unknown` ——
+      //    后者在 PG 侧是 BOOLEAN，`SET DEFAULT 7` 会被 PG 拒掉（类型不符）。
+      await pool.query(
+        'ALTER TABLE workflow_step_runs ALTER COLUMN llm_calls SET DEFAULT 7',
+      );
+      // —— UNIQUE 约束漂移（约束名从目录里查，不写死 —— PG 的命名规则不必依赖）。
+      const uniques = await pool.query(
+        "SELECT constraint_name FROM information_schema.table_constraints WHERE table_schema = 'public' AND table_name = 'workflow_step_runs' AND constraint_type = 'UNIQUE'",
+      );
+      expect(uniques.rows.length).toBeGreaterThan(0);
+      for (const row of uniques.rows) {
+        await pool.query(`ALTER TABLE workflow_step_runs DROP CONSTRAINT "${row.constraint_name}"`);
+      }
+
+      const diff = diffSchemas(
+        await buildExpectedPostgresSchema(
+          [BASELINE_MIGRATION],
+          withDatabase(POSTGRES_URL!, SCHEMA_DB),
+        ),
+        await introspectPostgresSchema(pool, 'public'),
+      );
+      // PG 的 `column_default` 是**引擎重建的表达式**（`'0'::bigint`）——
+      // 所以这里断言「包含 0 / 7」，不写死整串 ✓。
+      expect(diff.columnDefaultMismatch).toHaveLength(1);
+      expect(diff.columnDefaultMismatch[0]!.table).toBe('workflow_step_runs');
+      expect(diff.columnDefaultMismatch[0]!.column).toBe('llm_calls');
+      expect(diff.columnDefaultMismatch[0]!.expected).toContain('0');
+      expect(diff.columnDefaultMismatch[0]!.actual).toContain('7');
+      expect(diff.uniqueMismatch).toHaveLength(1);
+      expect(diff.uniqueMismatch[0]!.table).toBe('workflow_step_runs');
     } finally {
       await pool.end();
     }

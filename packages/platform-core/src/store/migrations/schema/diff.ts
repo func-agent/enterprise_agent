@@ -61,6 +61,9 @@ export function diffSchemas(expected: SchemaSnapshot, actual: SchemaSnapshot): S
     columnsExtra: [],
     columnTypeMismatch: [],
     columnNullabilityMismatch: [],
+    columnDefaultMismatch: [],
+    primaryKeyMismatch: [],
+    uniqueMismatch: [],
     indexesMissing: [],
     indexesExtra: [],
     indexDefinitionMismatch: [],
@@ -99,12 +102,41 @@ export function diffSchemas(expected: SchemaSnapshot, actual: SchemaSnapshot): S
           actual: actualColumn.nullable,
         });
       }
+      if (expectedColumn.defaultValue !== actualColumn.defaultValue) {
+        diff.columnDefaultMismatch.push({
+          table: tableName,
+          column: columnName,
+          expected: expectedColumn.defaultValue,
+          actual: actualColumn.defaultValue,
+        });
+      }
     }
 
     for (const columnName of Object.keys(actualTable.columns)) {
       if (!(columnName in expectedTable.columns)) {
         diff.columnsExtra.push({ table: tableName, column: columnName });
       }
+    }
+
+    // —— 主键：按**列列表**比较（名字不可比，顺序可比）。
+    if (expectedTable.primaryKey.join(',') !== actualTable.primaryKey.join(',')) {
+      diff.primaryKeyMismatch.push({
+        table: tableName,
+        expected: expectedTable.primaryKey,
+        actual: actualTable.primaryKey,
+      });
+    }
+
+    // —— UNIQUE：按**列列表集合**比较（约束名不可比 —— SQLite 是
+    //    `sqlite_autoindex_<表>_<N>`，PG 是 `<表>_<列>_key`）。
+    const expectedUniques = expectedTable.uniques.map((columns) => columns.join(',')).sort();
+    const actualUniques = actualTable.uniques.map((columns) => columns.join(',')).sort();
+    if (expectedUniques.join('|') !== actualUniques.join('|')) {
+      diff.uniqueMismatch.push({
+        table: tableName,
+        expected: expectedTable.uniques,
+        actual: actualTable.uniques,
+      });
     }
   }
 
@@ -148,6 +180,9 @@ export function summarizeDiff(diff: SchemaDiff): SchemaDiffSummary {
     columnsExtra: diff.columnsExtra.length,
     columnTypeMismatch: diff.columnTypeMismatch.length,
     columnNullabilityMismatch: diff.columnNullabilityMismatch.length,
+    columnDefaultMismatch: diff.columnDefaultMismatch.length,
+    primaryKeyMismatch: diff.primaryKeyMismatch.length,
+    uniqueMismatch: diff.uniqueMismatch.length,
     indexesMissing: diff.indexesMissing.length,
     indexesExtra: diff.indexesExtra.length,
     indexDefinitionMismatch: diff.indexDefinitionMismatch.length,
@@ -160,6 +195,9 @@ export function summarizeDiff(diff: SchemaDiff): SchemaDiffSummary {
     summary.columnsExtra +
     summary.columnTypeMismatch +
     summary.columnNullabilityMismatch +
+    summary.columnDefaultMismatch +
+    summary.primaryKeyMismatch +
+    summary.uniqueMismatch +
     summary.indexesMissing +
     summary.indexesExtra +
     summary.indexDefinitionMismatch;
@@ -196,6 +234,38 @@ const REPORT_SECTIONS: ReadonlyArray<{
     lines: (d) =>
       d.columnNullabilityMismatch.map(
         (c) => `  表 ${c.table} 的列 ${c.column}：期望 ${c.expected ? '可空' : '非空'}，实际 ${c.actual ? '可空' : '非空'}`,
+      ),
+  },
+  {
+    key: 'columnDefaultMismatch',
+    title: '默认值不一致的列',
+    lines: (d) =>
+      d.columnDefaultMismatch.map(
+        (c) =>
+          `  表 ${c.table} 的列 ${c.column}：期望 ${
+            c.expected === null ? '（无默认值）' : c.expected
+          }，实际 ${c.actual === null ? '（无默认值）' : c.actual}`,
+      ),
+  },
+  {
+    key: 'primaryKeyMismatch',
+    title: '主键不一致的表',
+    lines: (d) =>
+      d.primaryKeyMismatch.map(
+        (t) => `  表 ${t.table}：期望 (${t.expected.join(', ')})，实际 (${t.actual.join(', ')})`,
+      ),
+  },
+  {
+    key: 'uniqueMismatch',
+    title: 'UNIQUE 约束不一致的表',
+    lines: (d) =>
+      d.uniqueMismatch.map(
+        (t) =>
+          `  表 ${t.table}：期望 [${t.expected
+            .map((columns) => `(${columns.join(', ')})`)
+            .join(', ')}]，实际 [${t.actual
+            .map((columns) => `(${columns.join(', ')})`)
+            .join(', ')}]`,
       ),
   },
   {
