@@ -19,6 +19,13 @@
  * ⚠ 若第 2 段失败，迁移**已生效但未登记** → 下次启动会重跑它。
  * 这正是设计稿 §6 说的「手工介入」情形 ——
  * 所以这类迁移的脚本**必须幂等**。
+ *
+ * ## 互斥区 = 会话级 advisory lock
+ *
+ * 锁**盖住整个批次**（逐个提交的事务锁盖不住）。
+ * 持锁期间**所有读写都走同一条连接** ——
+ * 这样「读状态 → 决定 → 应用」看到的是**持锁期间**的状态，
+ * 不会被另一个副本在同一时刻改掉（场景 9）。
  */
 import type { Pool, PoolClient } from 'pg';
 import { computeMigrationChecksum } from './checksum.js';
@@ -36,10 +43,13 @@ import { MigrationError, type AppliedMigrationRow, type MigrationDefinition } fr
 export class PgMigrationDriver implements MigrationDriver {
   readonly dialect = 'postgres' as const;
 
+  /** 持锁期间用的连接（会话级锁必须与操作走同一条连接）。 */
+  private activeClient: PoolClient | null = null;
+
   constructor(private readonly pool: Pool) {}
 
   async listApplied(): Promise<AppliedMigrationRow[]> {
-    const client = await this.pool.connect();
+    const client = this.activeClient ?? (await this.pool.connect());
     try {
       await client.query(SCHEMA_MIGRATIONS_DDL.postgres);
       const result = await client.query(
@@ -53,29 +63,37 @@ export class PgMigrationDriver implements MigrationDriver {
         durationMs: Number(row.duration_ms),
       }));
     } finally {
-      client.release();
+      // 持锁期间借出的连接由 withLock 归还 —— 这里不能提前 release。
+      if (!this.activeClient) client.release();
     }
   }
 
   async hasSchemaContent(): Promise<boolean> {
-    const result = await this.pool.query(
+    const runner = this.activeClient ?? this.pool;
+    const result = await runner.query(
       "SELECT count(*)::int AS total FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> 'schema_migrations'",
     );
     return Number(result.rows[0]?.total ?? 0) > 0;
   }
 
-  async runBatch(plan: MigrationPlan, options: { appliedBy: string }): Promise<void> {
-    if (plan.pending.length === 0) return;
+  /**
+   * 互斥区 = **会话级** advisory lock。
+   *
+   * ⚠ 不能用 `pg_advisory_xact_lock`（事务级）——
+   * 它在每个迁移 `COMMIT` 之后就释放了，**盖不住整个批次**，
+   * 第二个副本会在第一个副本迁到一半时插进来（见 `driver.ts` 的说明）。
+   */
+  async withLock<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.activeClient) throw new Error('PgMigrationDriver.withLock 不可重入');
     const client = await this.pool.connect();
     let locked = false;
     try {
-      // —— 会话级锁：整个批次期间都持有（事务级锁盖不住逐个提交）。
       await client.query('SELECT pg_advisory_lock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
       locked = true;
-      for (const definition of plan.pending) {
-        await this.applyOne(client, definition, options.appliedBy);
-      }
+      this.activeClient = client;
+      return await fn();
     } finally {
+      this.activeClient = null;
       if (locked) {
         try {
           await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_ADVISORY_LOCK_KEY]);
@@ -84,6 +102,19 @@ export class PgMigrationDriver implements MigrationDriver {
         }
       }
       client.release();
+    }
+  }
+
+  /** 执行一批迁移（逐个事务提交）。 */
+  async runBatch(plan: MigrationPlan, options: { appliedBy: string }): Promise<void> {
+    const client = this.activeClient;
+    if (!client) {
+      throw new Error('PgMigrationDriver.runBatch 必须在 withLock 内调用');
+    }
+    if (plan.pending.length === 0) return;
+
+    for (const definition of plan.pending) {
+      await this.applyOne(client, definition, options.appliedBy);
     }
   }
 

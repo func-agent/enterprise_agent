@@ -28,6 +28,12 @@ export interface MigrationRunResult {
 /**
  * 跑一次迁移。
  *
+ * ## 执行顺序：**取锁 → 读状态 → 决定 → 应用**
+ *
+ * 「读状态」必须在**锁内** —— 否则两个副本会各自读到同一份过期状态、
+ * 都去应用同一批迁移，第二个副本写版本记录时撞主键冲突，
+ * **迁移失败、平台拒绝启动**（场景 9）。
+ *
  * @param driver 两端各自的执行器。
  * @param definitions 发布包里的全部迁移（按序号升序更稳妥，但本函数会自己排序）。
  * @param options `appliedBy` —— 谁在应用（服务名 / 副本标识），会写进 `schema_migrations`。
@@ -39,14 +45,17 @@ export async function runMigrations(
   definitions: readonly MigrationDefinition[],
   options: { appliedBy: string },
 ): Promise<MigrationRunResult> {
-  const applied = await driver.listApplied();
-  const plan = planMigrations(definitions, applied, {
-    databaseHasContent: await driver.hasSchemaContent(),
+  return driver.withLock(async () => {
+    // ⚠ 这三步必须整体待在互斥区里 —— 见上面「执行顺序」的说明。
+    const applied = await driver.listApplied();
+    const plan = planMigrations(definitions, applied, {
+      databaseHasContent: await driver.hasSchemaContent(),
+    });
+    await driver.runBatch(plan, options);
+    return {
+      applied: plan.pending.map((definition) => definition.id),
+      alreadyApplied: plan.applied.map((row) => row.version),
+      plan,
+    };
   });
-  await driver.runBatch(plan, options);
-  return {
-    applied: plan.pending.map((definition) => definition.id),
-    alreadyApplied: plan.applied.map((row) => row.version),
-    plan,
-  };
 }

@@ -85,9 +85,40 @@ export interface MigrationDriver {
    */
   hasSchemaContent(): Promise<boolean>;
   /**
+   * 在**互斥区**内执行回调。
+   *
+   * ## 为什么必须有它（场景 9 —— 多副本并发启动）
+   *
+   * 迁移的顺序是「**读状态 → 决定要跑什么 → 应用**」。
+   * 如果**读状态**发生在**取锁之前**，两个副本会各自读到**同一份过期状态**，
+   * 都认为「这些迁移还没跑」，于是**都去应用** ——
+   * 第二个副本写 `schema_migrations` 时撞上**主键冲突**，
+   * 迁移以错误告终，平台**拒绝启动**。
+   * （这不是理论上的：实测会报
+   * `duplicate key value violates unique constraint "pg_type_typname_nsp_index"` ——
+   * 两个副本同时建同一张表，连 PG 的系统目录都撞了。）
+   *
+   * → **状态读取必须在锁内**。这条是本接口存在的**唯一理由**。
+   *
+   * ## 两端的互斥区**不是同一种东西**（这是方言差异，不是风格差异）
+   *
+   * | | 互斥区 | 事务 |
+   * |---|---|---|
+   * | SQLite | `BEGIN IMMEDIATE`（**它本身就是写锁**） | 整个批次一个事务 |
+   * | PostgreSQL | **会话级** `pg_advisory_lock` | **逐个迁移**提交 |
+   *
+   * SQLite 侧：互斥区**就是**那个批次事务 —— 取锁即取写锁，
+   * 批次内所有 DDL 与登记一起提交或一起回滚。
+   * PostgreSQL 侧：互斥区是 advisory lock（盖住**整个批次**），
+   * 而每个迁移**各自**一个事务（单个失败只回滚它自己）。
+   */
+  withLock<T>(fn: () => Promise<T>): Promise<T>;
+  /**
    * 执行一批迁移。
    *
-   * 由 driver 自己决定事务边界与锁；**登记必须与迁移原子生效**。
+   * **必须在 `withLock` 内调用** —— 事务与锁的边界由 driver 自己决定，
+   * 但「读状态 → 决定 → 应用」这三步必须在同一个互斥区里。
+   * 登记必须与迁移**原子生效**。
    */
   runBatch(plan: MigrationPlan, options: { appliedBy: string }): Promise<void>;
 }
