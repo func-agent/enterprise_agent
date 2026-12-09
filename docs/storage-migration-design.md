@@ -487,10 +487,14 @@ backfill 之后回滚应用，**旧代码读旧列、新代码读新列**，两�
 
 ### 9.1 覆盖状态（2026-12-09）
 
-落点：`tests/storage-migration.test.ts`（**27 用例** = SQLite 10 + PG 10 + 纯逻辑 7）
+落点：`tests/storage-migration.test.ts`（**42 用例** = SQLite 15 + PG 16 + 纯逻辑 9 + PG 专属 2）
 + `tests/storage-migration-concurrency.test.ts`（场景 9 · PG 端 2 用例）
 + `tests/storage-migration-interrupt.test.ts`（演练 ① 两端 + 场景 9 · SQLite 端 · 3 用例）
-+ `tests/storage-migration-schema.test.ts`（场景 3 / 4 · 两端 · 20 用例）。
++ `tests/storage-migration-schema.test.ts`（场景 3 / 4 · 两端 · 25 用例）
++ `tests/storage-migration-legacy.test.ts`（旧库升级演练 · 两端 · 11 用例）
++ `tests/migration-baseline.test.ts`（V1 冻结守卫 · 2 用例）。
+
+> 数字随批次变 —— **以 §10.4 的现状地图为准**（那里有实测命令与日期）。
 
 | # | 场景 | 状态 | 说明 |
 |---|---|---|---|
@@ -672,7 +676,7 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 
 | 设计稿章节 | 实现落点 | 测试（文件 · 用例） | 该文件的反向验证组数 | 状态 |
 |---|---|---|---|---|
-| §3.1 `schema_migrations` 表 · §3.2 迁移文件组织（`.ts` 导出 SQL · **偏离**原设计的 `.sql`） · §3.3 失败模式（**7 类**显式失败） | `migrate.ts` / `plan.ts` / `checksum.ts` / `driver.ts` / 两端 driver / `0001_baseline/` | `storage-migration.test.ts` · **35** | **7 组** | ✅ |
+| §3.1 `schema_migrations` 表 · §3.2 迁移文件组织（`.ts` 导出 SQL · **偏离**原设计的 `.sql`） · §3.3 失败模式（**7 类**显式失败） | `migrate.ts` / `plan.ts` / `checksum.ts` / `driver.ts` / 两端 driver / `0001_baseline/` | `storage-migration.test.ts` · **42** | **13 组** | ✅ |
 | §4.2 adopt 三步（只读 diff → 符合才登记 → 不符合出报告） · §4.3 差异报告（表 / 列 / 索引 / 约束） | `schema/`（8 个文件） | `storage-migration-schema.test.ts` · **25** | **3 组** | ✅ |
 | §5 锁与并发（互斥区 = 取锁 → 读状态 → 决定 → 应用） | `driver.ts` 的 `withLock` + 两端 driver | `storage-migration-concurrency.test.ts` · **2** | **2 组** | ✅ |
 | §6 中断与恢复（4 个演练） | 两端 driver 的事务边界 | `storage-migration-interrupt.test.ts` · **3** | **2 组** | ✅ |
@@ -681,12 +685,13 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 | §9 测试矩阵（11 场景） | 分散在上面 5 个文件 | 合计 **76 条** | — | ✅ 11/11 |
 | §9.2 「尾部版本记录被删」的检测缺口 | `schema/objects.ts` + `migrate.ts` | 已含在上面 5 个文件里 | （含在上面 **17 组**里） | ✅（主路径 + 列级） |
 
-**规模（实测）**：实现 **19 个文件 / 2716 行**（`packages/platform-core/src/store/migrations/`）
-+ 1 个生成脚本；测试 **6 个文件 / 2567 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
-`tests/helpers/migration-child.mjs`）；**17 组反向验证**；
-全量 **80 文件 / 1195 用例全绿**（真实 PG/Redis，0 skipped）。
+**规模（实测，2026-12-09 第十批后）**：实现 **19 个文件 / 2809 行**
+（`packages/platform-core/src/store/migrations/`）+ 1 个生成脚本；
+测试 **6 个文件 / 2779 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
+`tests/helpers/migration-child.mjs`）；**23 组反向验证**；
+全量 **80 文件 / 1202 用例全绿**（真实 PG/Redis，0 skipped）。
 
-#### 评审时最该盯的 5 个点
+#### 评审时最该盯的 6 个点
 
 | # | 要盯什么 | 现在的状态（带证据） |
 |---|---|---|
@@ -707,6 +712,28 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
   算成不一致 → 误拒；
 - **纯 backfill 迁移的检测** —— 结构上不可见（见上表第 4 点）；
 - **迁移期间的行为约定写进 `AGENTS.md`** —— 等接线时再写。
+
+### 10.5 独立复核记录（2026-12-09）
+
+§10.4 那张地图写完之后，请了一个**独立复核**（不看我的结论，只看代码与设计稿，
+逐条取证）。它找出了 **5 个真缺陷** + 4 处文档不一致，**全部已修**。
+
+| # | 缺陷 | 后果 | 修法 |
+|---|---|---|---|
+| 1 | **发布包缺 baseline**（从 `0002` 开始）→ `assertContinuousSequence` 只查「相邻差 1」 | 迁移器**静默跳过** baseline → **20 多张表一张都不建**，版本记录却写着迁移成功过 | 补上「**首项必须是 1**」的判据（注释里本来就写了，实现没查） |
+| 2 | 对象名解析**只看 `scripts`** → `nonTransactional` 里建的对象看不见 | PG 上 `CREATE INDEX CONCURRENTLY` 的迁移在尾部记录被删时**静默重跑**（实测无报错） | `definitionScripts()` 把 `nonTransactional` 也算进去 |
+| 3 | `CREATE INDEX CONCURRENTLY` 的名字被解析成 **`CONCURRENTLY`** | 检查去比对一个**根本不存在的名字** → 守卫等于没修 | 正则显式排除 `CONCURRENTLY` 修饰词 |
+| 4 | `execution_failed` 这一类失败**没有任何测试** | 7 类失败里唯一没被断言过的一类 | 补「脚本里有非法 SQL → 显式失败 **且不登记版本**」 |
+| 5 | PG 的 `hasSchemaContent()` 硬编码 `public`，而 `migrationTableExists()` 用 `this.schemaName` | 目标 schema 不是 `public` 时，两处口径不一致 → 存量库可能被**误判成空库** → 重跑 baseline → 漂移**永久掩盖** | 统一用 `this.schemaName`；版本记录表也改成**带 schema 限定** |
+
+**这次复核还暴露了一件自己的事**：复核期间我新写的 V1 冻结守卫测试
+**把真实的 V1 文件临时挪开**再跑脚本 —— vitest 并行跑文件，
+而别的测试文件正在 `import` 迁移模块 → 那个窗口里**别的文件整份套件加载失败**
+（且时好时坏）。已改成**临时布局**（脚本按自己的位置推算根目录），
+真实仓库**一个字节都不动**。
+
+> 这条也写在这儿：它不是「某个测试偶尔挂」，
+> 而是**测试自己动了别人依赖的文件**——这类问题在并行跑文件时最难查。
 
 ---
 
