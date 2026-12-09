@@ -29,6 +29,7 @@
  * 两者不重复：启动守卫已经拦住的项，readiness 仍然要报出来，
  * 因为「为什么起不来」需要一份可读的清单，而不是一个启动异常。
  */
+import { partitionExampleSecretItems, type ExampleSecretItemId } from '@eap/platform-core';
 
 /** 准入结论。 */
 export type ReadinessStatus = 'ok' | 'blocker' | 'warning' | 'not_applicable';
@@ -153,6 +154,16 @@ export interface ReadinessFacts {
    * 就绪报告本身不能成为密钥的侧信道。
    */
   masterKeyProblem?: string;
+  /**
+   * 仍是**示例值 / 占位符**的凭证**项名**（例如 `credentials.master-key`）。
+   *
+   * **只给项名，不给密钥本身、长度或前缀** ——
+   * 就绪报告本身不能成为密钥的侧信道。
+   *
+   * Batch 1 / B7 遗留项「示例密钥不得使用」此前**没有判据**：
+   * 主密钥只判「是否配置」，不判「配的是不是示例值」。
+   */
+  exampleSecretItems: ExampleSecretItemId[];
   /** 控制台凭证写入能力是否可用。 */
   credentialWriteEnabled: boolean;
   /** 出网代理是否配置。 */
@@ -406,6 +417,67 @@ export function evaluateReadiness(facts: ReadinessFacts): ReadinessReport {
           '控制台凭证写入未启用（厂商凭证由环境变量管理）。',
         ),
   );
+
+  // —— 「示例密钥不得使用」（Batch 1 / B7 遗留项，此前**没有判据**）。
+  //
+  // 为什么单列一条而不并进 `credentials.master-key`：
+  // 「配没配」与「配的是不是公开值」是两个问题 ——
+  // 主密钥配好了但用的是 `.env.example` 里的占位符，
+  // 加密链路是通的，**但门是公开的**。
+  // 并进一条会让运维看不出到底缺哪个。
+  //
+  // ⚠ 生产口径下是 **blocker**：准入脚本 `scripts/check-production-readiness.mjs`
+  // 见到 blocker 就非 0 退出 —— 这条判据因此有**实际约束力**，
+  // 而不只是报告里的一行字。
+  //
+  // ⚠ **只回显词表里的项名**（`partitionExampleSecretItems`）——
+  // 报告里出现的每一个字符串都必须来自受控词表，
+  // 否则「采集层误把密钥值塞进 facts」就会变成一条**回显通道**：
+  // 报告会被打印、贴工单、存 CI 日志。
+  // 不认识的项名只给**个数**，一个字符都不回显。
+  const exampleSecrets = partitionExampleSecretItems(facts.exampleSecretItems);
+  if (production) {
+    const reasons: string[] = [];
+    if (exampleSecrets.known.length > 0) {
+      reasons.push(
+        `以下凭证仍是示例值 / 占位符：${exampleSecrets.known.join('、')}。` +
+          '生产环境必须替换为真实随机值 —— 占位符一旦上线就是公开的。',
+      );
+    }
+    if (exampleSecrets.unknownCount > 0) {
+      reasons.push(
+        `另有 ${exampleSecrets.unknownCount} 项凭证项名不在判据词表内` +
+          '（采集层与判据口径不一致，请核对）：这些项名不会被回显，以免报告变成密钥的侧信道。',
+      );
+    }
+    items.push(
+      reasons.length > 0
+        ? item(
+            'credentials.example-secret',
+            'credentials',
+            '示例密钥不得使用',
+            'blocker',
+            reasons.join(' '),
+          )
+        : item(
+            'credentials.example-secret',
+            'credentials',
+            '示例密钥不得使用',
+            'ok',
+            '已配置的凭证都不是示例值 / 占位符。',
+          ),
+    );
+  } else {
+    items.push(
+      item(
+        'credentials.example-secret',
+        'credentials',
+        '示例密钥不得使用',
+        'not_applicable',
+        `当前环境 ${facts.environment} 非生产口径，示例密钥不阻断准入。`,
+      ),
+    );
+  }
 
   // ── 网络 ───────────────────────────────────────────────────────────────────
   items.push(

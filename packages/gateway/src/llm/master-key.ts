@@ -20,6 +20,7 @@ import {
   buildKeyring,
   config,
   createLogger,
+  isExampleSecret,
   readMasterKeyFile,
   validateMasterKey,
   type Keyring,
@@ -45,6 +46,26 @@ export interface MasterKeyState {
   message?: string;
   /** 可用时的密钥环。 */
   ring?: Keyring;
+  /**
+   * 当前主密钥**是不是示例值 / 占位符**（**只给布尔值**）。
+   *
+   * Batch 1 / B7 遗留项「示例密钥不得使用」此前没有判据 ——
+   * 主密钥只判「是否配置」，不判「配的是不是示例值」。
+   *
+   * ## 为什么是**事实**而不是**问题类别**
+   *
+   * 形态问题（`too_short` / `invisible_characters`）是**启动期**就该拒绝的：
+   * 那把密钥根本不能用。
+   * 而「示例值」是**取值**问题 —— 钥匙能开门，但门是公开的。
+   * 它的后果取决于部署环境（本地演示用占位符很正常，生产用就是事故），
+   * 所以判据放在**生产准入门禁**（readiness）里，
+   * 由 `credentials.example-secret` 那一条在生产口径下报 blocker。
+   *
+   * ⚠ 这里**不**新增 `MasterKeyProblem` 类别 ——
+   * 那会改变现有部署的启动行为（本地用占位符做演示的人会突然起不来），
+   * 而 B7 的准入模型本来就是「报告 + 门禁脚本」，不需要靠启动失败来兜。
+   */
+  isExample?: boolean;
   /**
    * 历史密钥文件的问题（**不阻断启动**）。
    *
@@ -95,7 +116,6 @@ export function resolveMasterKey(): MasterKeyState {
   } else {
     return { status: 'missing', problem: 'missing', previousProblems: [] };
   }
-
   // 历史密钥：读不到的**不阻断启动**，但必须被记下来。
   const previousProblems: string[] = [];
   const previousKeys: string[] = [];
@@ -111,6 +131,8 @@ export function resolveMasterKey(): MasterKeyState {
   return {
     status: 'ok',
     ring: buildKeyring(currentKey, previousKeys),
+    // 示例值判定（**只给布尔值**）—— 主密钥是公开值 = 凭证密文等于明文。
+    isExample: isExampleSecret(currentKey),
     previousProblems,
   };
 }

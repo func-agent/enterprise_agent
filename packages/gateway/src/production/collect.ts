@@ -5,12 +5,63 @@
  * 而采集要真的发网络请求（探 JWKS、探对象存储、查库）。
  * 混在一起就没法在不启动整套服务的情况下测判定逻辑。
  */
-import { config } from '@eap/platform-core';
+import {
+  config,
+  isExampleSecret,
+  urlPassword,
+  type ExampleSecretItemId,
+} from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { evaluateReadiness, resolvableProviders, type ReadinessFacts, type ReadinessReport } from './readiness.js';
 
 /** 探测外部地址的默认超时（毫秒）。 */
 const PROBE_TIMEOUT_MS = 3_000;
+
+/**
+ * 采集「哪些凭证仍是示例值 / 占位符」。
+ *
+ * ## 铁律：**只返回项名，不返回密钥**
+ *
+ * 返回的是**配置项的名字**（`credentials.master-key` 这种），
+ * 绝不返回密钥本身、长度或前缀 ——
+ * 就绪报告会被打印到终端、贴进工单、存进 CI 日志，
+ * 不能因为多了一条准入判据就变成密钥的侧信道。
+ *
+ * ## 口径
+ *
+ * 判据在 `platform-core` 的 `isExampleSecret()`，与主密钥形态校验同源。
+ * 「没配」不算示例值（那是 `missing` 判据的事）。
+ */
+export function collectExampleSecretItems(ctx: AppContext): ExampleSecretItemId[] {
+  const items: ExampleSecretItemId[] = [];
+  const check = (name: ExampleSecretItemId, value: string | undefined | null) => {
+    if (value && isExampleSecret(value)) items.push(name);
+  };
+
+  // —— 主密钥：装配点已经算好了（环境变量 / 文件两条来源都覆盖）。
+  if (ctx.masterKey.isExample) items.push('credentials.master-key');
+
+  // —— 身份类凭证
+  check('identity.dev-secret', config.auth.devSecret);
+  check('identity.keycloak-service-secret', config.auth.serviceClientSecret);
+  check('identity.keycloak-user-admin-secret', config.auth.userAdminClientSecret);
+  // 服务间静态凭证：`<token>[:<role>[:<tenantId>[:<deptId>[:<sensitivity>]]]]`
+  // —— 令牌本身是**第一段**（与 auth-middleware 的 splitServiceToken 同口径）。
+  for (const entry of config.auth.serviceTokens) {
+    const token = entry.split(':')[0] ?? '';
+    if (token && isExampleSecret(token)) {
+      items.push('identity.service-tokens');
+      break;
+    }
+  }
+
+  // —— 缓存 / 对象存储 / 可观测
+  check('cache.redis-password', urlPassword(config.cache.redisUrl));
+  check('object-store.minio-secret', config.objectStore.minioSecretKey);
+  check('observability.langfuse-secret', config.observability.langfuseSecretKey);
+
+  return items;
+}
 
 /**
  * 平台环境标识 —— 与 `assertEgressProxyConfigured` 取同一个环境变量，
@@ -124,6 +175,8 @@ export async function collectReadinessFacts(ctx: AppContext): Promise<ReadinessF
     masterKeyConfigured: ctx.masterKey.status === 'ok',
     // 主密钥不合格时的**原因类别**（不含密钥本身）。
     masterKeyProblem: ctx.masterKey.status === 'ok' ? undefined : ctx.masterKey.problem,
+    // 仍是示例值 / 占位符的凭证**项名**（不含密钥本身）。
+    exampleSecretItems: collectExampleSecretItems(ctx),
     // 控制台写入能力：主密钥在位才算能加密保存。
     credentialWriteEnabled: ctx.masterKey.status === 'ok',
     egressProxyConfigured: !!config.gateway.egressProxyUrl?.trim(),

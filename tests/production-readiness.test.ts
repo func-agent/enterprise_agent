@@ -12,6 +12,11 @@
  */
 import { describe, expect, it } from 'vitest';
 import {
+  EXAMPLE_SECRET_ITEM_IDS,
+  EXAMPLE_SECRET_VALUES,
+  type ExampleSecretItemId,
+} from '@eap/platform-core';
+import {
   evaluateReadiness,
   isProductionEnvironment,
   resolvableProviders,
@@ -35,6 +40,7 @@ function baseFacts(overrides: Partial<ReadinessFacts> = {}): ReadinessFacts {
     objectStoreKind: 'fs',
     objectStoreReachable: null,
     masterKeyConfigured: true,
+    exampleSecretItems: [],
     credentialWriteEnabled: true,
     egressProxyConfigured: true,
     enabledModels: [{ name: 'smart-model', danglingTargets: [] }],
@@ -153,8 +159,37 @@ describe('生产准入 / readiness 报告（B7）', () => {
     expect(write?.status).toBe('not_applicable');
   });
 
-  it('生产未配置出网代理 → blocker；非生产 → not_applicable', () => {
-    expect(
+  it('生产仍有示例密钥 → blocker（准入脚本会非 0 退出）；无命中 → ok', () => {
+    const report = evaluateReadiness(
+      baseFacts({ exampleSecretItems: ['credentials.master-key', 'identity.dev-secret'] }),
+    );
+    const example = byId(report, 'credentials.example-secret');
+    expect(example?.status).toBe('blocker');
+    expect(report.ready).toBe(false);
+    // 理由里必须点名是哪几项 —— 运维要能直接照着改
+    expect(example?.reason).toContain('credentials.master-key');
+    expect(example?.reason).toContain('identity.dev-secret');
+
+    const clean = evaluateReadiness(baseFacts());
+    expect(byId(clean, 'credentials.example-secret')?.status).toBe('ok');
+    expect(clean.ready).toBe(true);
+  });
+
+  it('非生产口径：示例密钥不阻断（本地演示用占位符是正常的）', () => {
+    const report = evaluateReadiness(
+      baseFacts({ environment: 'local', exampleSecretItems: ['identity.dev-secret'] }),
+    );
+    expect(byId(report, 'credentials.example-secret')?.status).toBe('not_applicable');
+    expect(report.ready).toBe(true);
+  });
+
+  it('「示例密钥」与「主密钥已配置」是两条独立条目，不合成一条', () => {
+    const report = evaluateReadiness(baseFacts({ exampleSecretItems: ['credentials.master-key'] }));
+    expect(byId(report, 'credentials.master-key')?.status).toBe('ok');
+    expect(byId(report, 'credentials.example-secret')?.status).toBe('blocker');
+  });
+
+  it('生产未配置出网代理 → blocker；非生产 → not_applicable', () => {    expect(
       byId(evaluateReadiness(baseFacts({ egressProxyConfigured: false })), 'network.egress-proxy')?.status,
     ).toBe('blocker');
     expect(
@@ -189,7 +224,32 @@ describe('生产准入 / readiness 报告（B7）', () => {
     const serialized = JSON.stringify(report);
     // 主密钥只有「是否配置」这一个布尔事实，不该有值本身
     expect(serialized).not.toMatch(/masterKey["']?\s*[:=]\s*["'][^"']+["']/i);
-    expect(serialized).not.toContain('secret');
+    // ⚠ 旧判据是 `not.toContain('secret')` —— 那是**代理**，既误报又漏报：
+    //  - 误报：配置项名里合法出现 'secret'（`identity.dev-secret`）就变红；
+    //  - 漏报：真密钥值不含 'secret' 字样时**根本拦不住**。
+    // 改成**精确**判据：报告里（除**判据自身的固定文案**外）
+    // 不得出现任何已知的示例密钥字面量。
+    const fixedText = report.items.map((i) => `${i.id} ${i.title} ${i.reason}`).join(' ');
+    for (const literal of EXAMPLE_SECRET_VALUES) {
+      if (fixedText.includes(literal)) continue;
+      expect(serialized, `报告里不应出现示例密钥字面量：${literal}`).not.toContain(literal);
+    }
+  });
+
+  it('回显通道封闭：facts 里塞进不受控的字符串，报告既不回显它、也不静默当 ok', () => {
+    // 采集层如果误把密钥**值**塞进 facts，报告不能把它打印出来
+    // （报告会被打印、贴工单、存 CI 日志）。
+    const leaked = evaluateReadiness(
+      baseFacts({
+        exampleSecretItems: ['super-secret-value-abc'] as unknown as ExampleSecretItemId[],
+      }),
+    );
+    const serialized = JSON.stringify(leaked);
+    expect(serialized).not.toContain('super-secret-value-abc');
+    // 但「采集层与判据口径不一致」本身要**可见** —— 报 blocker，不静默当 ok。
+    const example = byId(leaked, 'credentials.example-secret');
+    expect(example?.status).toBe('blocker');
+    expect(example?.reason).toContain('词表');
   });
 
   it('反向对照：把 blocker 全改成 ok，ready 就会翻转', () => {

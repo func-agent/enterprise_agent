@@ -2,6 +2,7 @@ export * from './types.js';
 export * from './config.js';
 export * from './crypto.js';
 export * from './keys.js';
+export * from './example-secrets.js';
 export * from './rotation.js';
 export * from './logger.js';
 export * from './ids.js';
