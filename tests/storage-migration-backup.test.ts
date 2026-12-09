@@ -122,24 +122,6 @@ function findOnPath(bin: string): string | null {
   return null;
 }
 
-/**
- * **真实备份工具必须在 PATH 上**。
- *
- * ⚠ 找不到就**直接失败**，不跳过 ——
- * 跳过等于「这个演练没做」，而这正是本批要关掉的那条缺口。
- * 找不到时的修法：`apt-get install -y postgresql-client`（Debian/Ubuntu）。
- */
-function requireBackupTools(): void {
-  const missing = ['pg_dump', 'pg_restore'].filter((bin) => findOnPath(bin) === null);
-  if (missing.length > 0) {
-    throw new Error(
-      `真实备份 + 恢复演练需要 PostgreSQL 官方客户端：缺 ${missing.join('、')}。\n` +
-        'Debian/Ubuntu 上装：apt-get install -y postgresql-client\n' +
-        '（这个演练**刻意不跳过** —— 跳过就等于没做。）',
-    );
-  }
-}
-
 /** 跑一个外部命令，失败时把 stdout/stderr 一起带出来（排障要靠它）。 */
 async function runTool(bin: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
   try {
@@ -163,6 +145,63 @@ interface PgEndpoint {
   password: string;
 }
 
+/** 备份客户端的来源。 */
+export type ClientMode = 'path' | 'docker' | 'none';
+
+/**
+ * **选哪种客户端**（纯函数，好穷举）。
+ *
+ * - `path` —— `PATH` 上的客户端，**主版本不高于服务端** → 直接用；
+ * - `docker` —— 用 `postgres:<服务端主版本>` 镜像里的客户端（版本天然一致）；
+ * - `none` —— 两条路都走不通 → **直接失败**。
+ *
+ * ⚠ 客户端**比服务端旧**是可以的（老客户端能连新服务端），
+ * 只有**比服务端新**才会踩 `transaction_timeout` 那个坑。
+ */
+export function chooseClientMode(
+  clientMajor: number | null,
+  serverVersionNum: number,
+  hasDocker: boolean,
+): ClientMode {
+  if (clientMajor !== null && !backupClientMismatch(clientMajor, serverVersionNum)) return 'path';
+  if (hasDocker) return 'docker';
+  return 'none';
+}
+
+/**
+ * **备份客户端怎么跑**。
+ *
+ * ## 为什么要有这层抽象
+ *
+ * 客户端主版本**不能比服务端新**（PG 17+ 的 `pg_dump` 会往备份里写
+ * `SET transaction_timeout = 0;`，PG 16 的服务端不认）。
+ * 所以客户端的来源有两条路：
+ *
+ * 1. `PATH` 上的 `pg_dump` / `pg_restore` —— **版本不高于服务端**时直接用；
+ * 2. **docker**：跑 `postgres:<服务端主版本>` 镜像里的客户端 ——
+ *    **与服务端同一个镜像，版本天然一致**。
+ *
+ * 两条都不行 → **直接失败**（见 `resolvePgToolRunner`）。
+ */
+interface PgToolRunner {
+  /** 客户端主版本（读不出来为 null）。 */
+  major: number | null;
+  /** 这次用的是什么方式（写进报错信息里，方便排障）。 */
+  how: string;
+  /**
+   * 跑一次客户端工具。
+   *
+   * `args` 里的 `{file}` 会被替换成**宿主文件路径**（docker 模式下映射到容器内
+   * `/backup/dump.bin`）—— 这样调用方不必关心是哪条路。
+   */
+  run(
+    tool: 'pg_dump' | 'pg_restore',
+    args: string[],
+    env: Record<string, string>,
+    hostFile: string,
+  ): Promise<string>;
+}
+
 function parsePostgresUrl(raw: string): PgEndpoint {
   const url = new URL(raw);
   return {
@@ -173,18 +212,70 @@ function parsePostgresUrl(raw: string): PgEndpoint {
   };
 }
 
+/** 走 `PATH` 上的客户端。 */
+function pathToolRunner(major: number | null): PgToolRunner {
+  return {
+    major,
+    how: 'PATH 上的 pg_dump / pg_restore',
+    async run(tool, args, env, hostFile) {
+      return runTool(
+        tool,
+        args.map((arg) => (arg === '{file}' ? hostFile : arg)),
+        env,
+      );
+    },
+  };
+}
+
+/**
+ * 走 docker：跑**与服务端同一个镜像**里的客户端。
+ *
+ * ⚠ `--network host` 让容器能访问宿主机的 `127.0.0.1:5432`。
+ * （macOS 上的 Docker Desktop 需要 4.34+ 才支持 host networking。）
+ */
+function dockerToolRunner(serverMajor: number, backupDir: string): PgToolRunner {
+  return {
+    // —— 镜像 tag 就是服务端主版本 → 版本**天然一致**。
+    major: serverMajor,
+    how: `docker 里的 postgres:${serverMajor} 镜像（与服务端同版本）`,
+    async run(tool, args, env, hostFile) {
+      const dockerArgs = ['run', '--rm', '--network', 'host', '-v', `${backupDir}:/backup`];
+      for (const [key, value] of Object.entries(env)) {
+        dockerArgs.push('-e', `${key}=${value}`);
+      }
+      dockerArgs.push(`postgres:${serverMajor}`, tool);
+      for (const arg of args) {
+        // —— 宿主文件 → 容器内 /backup 下的固定名。
+        dockerArgs.push(arg === '{file}' ? '/backup/dump.bin' : arg);
+      }
+      return runTool('docker', dockerArgs);
+    },
+  };
+}
+
 /** `pg_dump -Fc`（自定义格式）—— 这是运维里真正用的那一对。 */
-async function pgDump(endpoint: PgEndpoint, database: string, file: string): Promise<void> {
-  await runTool(
+async function pgDump(
+  runner: PgToolRunner,
+  endpoint: PgEndpoint,
+  database: string,
+  file: string,
+): Promise<void> {
+  await runner.run(
     'pg_dump',
-    ['-h', endpoint.host, '-p', endpoint.port, '-U', endpoint.user, '-d', database, '-Fc', '-f', file],
+    ['-h', endpoint.host, '-p', endpoint.port, '-U', endpoint.user, '-d', database, '-Fc', '-f', '{file}'],
     { PGPASSWORD: endpoint.password },
+    file,
   );
 }
 
 /** `pg_restore` —— 带 `--exit-on-error`：恢复出错必须**响亮地失败**，不能只打个警告。 */
-async function pgRestore(endpoint: PgEndpoint, database: string, file: string): Promise<void> {
-  await runTool(
+async function pgRestore(
+  runner: PgToolRunner,
+  endpoint: PgEndpoint,
+  database: string,
+  file: string,
+): Promise<void> {
+  await runner.run(
     'pg_restore',
     [
       '-h',
@@ -198,9 +289,55 @@ async function pgRestore(endpoint: PgEndpoint, database: string, file: string): 
       '--no-owner',
       '--no-privileges',
       '--exit-on-error',
-      file,
+      '{file}',
     ],
     { PGPASSWORD: endpoint.password },
+    file,
+  );
+}
+
+/**
+ * **解析「备份客户端怎么跑」**。
+ *
+ * 顺序：
+ *
+ * 1. `PATH` 上的客户端 —— **主版本不高于服务端**时直接用（本地开发走这条）；
+ * 2. **docker**：跑 `postgres:<服务端主版本>` 镜像里的客户端 ——
+ *    **与服务端同一个镜像，版本天然一致**（CI 走这条，不依赖 apt）；
+ * 3. 两条都不行 → **直接失败**，并说清怎么修。
+ */
+async function resolvePgToolRunner(
+  serverVersionNum: number,
+  backupDir: string,
+): Promise<PgToolRunner> {
+  let pathProblem: string | null = null;
+  let clientMajor: number | null = null;
+
+  if (findOnPath('pg_dump') !== null && findOnPath('pg_restore') !== null) {
+    const versionText = await runTool('pg_dump', ['--version']);
+    clientMajor = parseClientMajorVersion(versionText);
+    pathProblem = backupClientMismatch(clientMajor, serverVersionNum);
+  }
+
+  const mode = chooseClientMode(
+    clientMajor,
+    serverVersionNum,
+    findOnPath('docker') !== null,
+  );
+  if (mode === 'path') return pathToolRunner(clientMajor);
+  if (mode === 'docker') {
+    return dockerToolRunner(Math.floor(serverVersionNum / 10000), backupDir);
+  }
+
+  throw new Error(
+    `真实备份 + 恢复演练找不到**与服务端同主版本**的 pg_dump / pg_restore。\n` +
+      (pathProblem ? `${pathProblem}\n` : '') +
+      '两条路都走不通：\n' +
+      '① `PATH` 上没有客户端，或它的主版本比服务端新（见上）；\n' +
+      '② 机器上没有 docker（无法用与服务端同镜像里的客户端）。\n' +
+      '修法：装与服务端**同主版本**的客户端（apt-get install postgresql-client-<服务端主版本>），' +
+      '或者装 docker。\n' +
+      '（这个演练**刻意不跳过** —— 跳过等于「这个演练没做」。）',
   );
 }
 
@@ -253,6 +390,18 @@ export function backupClientMismatch(
     `unrecognized configuration parameter。` +
     `必须装与服务端**同主版本**的客户端（apt-get install postgresql-client-${serverMajor}）。`
   );
+}
+
+/** 问服务端的主版本（`server_version_num` → 160016 → 16）。 */
+async function queryServerVersionNum(): Promise<number> {
+  const admin = new Client({ connectionString: withDatabase(POSTGRES_URL!, 'postgres') });
+  await admin.connect();
+  try {
+    const rows = await admin.query('SHOW server_version_num');
+    return Number(rows.rows[0]?.server_version_num ?? 0);
+  } finally {
+    await admin.end();
+  }
 }
 
 /** 把某个库整个删掉再重建（= 灾难 / 清空目标库）。 */
@@ -509,6 +658,25 @@ describe('备份客户端与服务端的**版本预检**（纯逻辑，不碰库
   it('读不出客户端版本 → **当成有问题**（不能猜）', () => {
     expect(backupClientMismatch(null, 160016)).toBeTruthy();
   });
+
+  it('选客户端：版本不高于服务端 → 用 `PATH` 上的', () => {
+    expect(chooseClientMode(16, 160016, true)).toBe('path');
+    expect(chooseClientMode(14, 160016, true)).toBe('path');
+    // —— 客户端**旧**、服务端**新** → 仍然能用 `PATH` 上的。
+    expect(chooseClientMode(16, 170002, true)).toBe('path');
+  });
+
+  it('选客户端：客户端比服务端新 → **改用同版本镜像**（docker）', () => {
+    // —— 这正是 CI 上踩到的那一刀：PG 18 的客户端配 PG 16 的服务端。
+    expect(chooseClientMode(18, 160016, true)).toBe('docker');
+    // —— 读不出客户端版本 → 也不能瞎用。
+    expect(chooseClientMode(null, 160016, true)).toBe('docker');
+  });
+
+  it('选客户端：两条路都走不通 → `none`（**必须失败**，不能瞎来）', () => {
+    expect(chooseClientMode(18, 160016, false)).toBe('none');
+    expect(chooseClientMode(null, 160016, false)).toBe('none');
+  });
 });
 
 // ———————————————————————————————————————————————————————————————————————————
@@ -517,35 +685,20 @@ describe('备份客户端与服务端的**版本预检**（纯逻辑，不碰库
 
 describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', () => {
   let dir: string;
+  /** 备份客户端怎么跑（PATH 上的 / docker 里的同版本镜像）。 */
+  let runner: PgToolRunner;
 
   beforeAll(async () => {
     if (!postgresAvailable) return;
-    // —— **真实备份工具必须在 PATH 上**；缺了就**直接失败**，不跳过。
-    requireBackupTools();
-
-    // —— **版本预检**：客户端比服务端新 → 恢复会失败（见 `backupClientMismatch`）。
-    //    这里提前失败并说清怎么修，而不是让它在恢复中途报一句天书。
-    const clientText = await runTool('pg_dump', ['--version']);
-    const clientMajor = parseClientMajorVersion(clientText);
-    {
-      const admin = new Client({ connectionString: withDatabase(POSTGRES_URL!, 'postgres') });
-      await admin.connect();
-      try {
-        const rows = await admin.query('SHOW server_version_num');
-        const serverVersionNum = Number(rows.rows[0]?.server_version_num ?? 0);
-        const mismatch = backupClientMismatch(clientMajor, serverVersionNum);
-        if (mismatch) {
-          throw new Error(
-            `真实备份 + 恢复演练的版本预检没过：\n${mismatch}\n` +
-              `（客户端实际版本：${clientText.trim()}）`,
-          );
-        }
-      } finally {
-        await admin.end();
-      }
-    }
-
     dir = mkdtempSync(join(tmpdir(), 'eap-backup-pg-'));
+
+    // —— 先问**服务端**的主版本（决定用哪个客户端）。
+    const serverVersionNum = await queryServerVersionNum();
+    // —— 解析「备份客户端怎么跑」：PATH 上的（版本不高于服务端时），
+    //    否则用与服务端**同镜像**里的客户端（docker）。
+    //    两条都不行 → **直接失败**，不跳过（见 `resolvePgToolRunner`）。
+    runner = await resolvePgToolRunner(serverVersionNum, dir);
+
     await resetDatabase(PG_SOURCE_DB);
     await resetDatabase(PG_RESTORE_DB);
   });
@@ -606,12 +759,15 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
       })();
 
       // —— **真实备份**。
-      await pgDump(endpoint, PG_SOURCE_DB, dumpFile);
+      await pgDump(runner, endpoint, PG_SOURCE_DB, dumpFile);
 
       // —— 备份产物必须**真的能被 pg_restore 读懂**（`--list` 列出里面的对象）。
-      const listing = await runTool('pg_restore', ['--list', dumpFile], {
-        PGPASSWORD: endpoint.password,
-      });
+      const listing = await runner.run(
+        'pg_restore',
+        ['--list', '{file}'],
+        { PGPASSWORD: endpoint.password },
+        dumpFile,
+      );
       expect(listing, 'pg_restore --list 必须能列出备份内容').toContain('TABLE');
       expect(listing).toContain('tenants');
 
@@ -620,7 +776,7 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
 
       // —— **真实恢复**：恢复到**另一个库**（证明产物**可搬迁**）。
       await resetDatabase(PG_RESTORE_DB);
-      await pgRestore(endpoint, PG_RESTORE_DB, dumpFile);
+      await pgRestore(runner, endpoint, PG_RESTORE_DB, dumpFile);
 
       const pool = new Pool({ connectionString: restoreUrl });
       try {
@@ -648,12 +804,12 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     const dumpFile = join(dir, 'adopt.dump');
 
     await buildSourceDb(sourceUrl);
-    await pgDump(endpoint, PG_SOURCE_DB, dumpFile);
+    await pgDump(runner, endpoint, PG_SOURCE_DB, dumpFile);
 
     // —— 源库删掉（灾难），恢复库清空后从产物恢复。
     await resetDatabase(PG_SOURCE_DB);
     await resetDatabase(PG_RESTORE_DB);
-    await pgRestore(endpoint, PG_RESTORE_DB, dumpFile);
+    await pgRestore(runner, endpoint, PG_RESTORE_DB, dumpFile);
 
     const pool = new Pool({ connectionString: restoreUrl });
     try {
@@ -684,10 +840,10 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     const dumpFile = join(dir, 'drift.dump');
 
     await buildSourceDb(sourceUrl);
-    await pgDump(endpoint, PG_SOURCE_DB, dumpFile);
+    await pgDump(runner, endpoint, PG_SOURCE_DB, dumpFile);
     await resetDatabase(PG_SOURCE_DB);
     await resetDatabase(PG_RESTORE_DB);
-    await pgRestore(endpoint, PG_RESTORE_DB, dumpFile);
+    await pgRestore(runner, endpoint, PG_RESTORE_DB, dumpFile);
 
     const pool = new Pool({ connectionString: restoreUrl });
     try {
@@ -731,10 +887,10 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
       }
     }
 
-    await pgDump(endpoint, PG_SOURCE_DB, dumpFile);
+    await pgDump(runner, endpoint, PG_SOURCE_DB, dumpFile);
     await resetDatabase(PG_SOURCE_DB);
     await resetDatabase(PG_RESTORE_DB);
-    await pgRestore(endpoint, PG_RESTORE_DB, dumpFile);
+    await pgRestore(runner, endpoint, PG_RESTORE_DB, dumpFile);
 
     const pool = new Pool({ connectionString: restoreUrl });
     try {
