@@ -74,9 +74,10 @@ jobs:
       # 两条路都走不通就**直接失败**（不跳过）。
       - name: Check PostgreSQL client tools
         run: |
-          # —— 装了就在版本检查里用；没装就由演练走同镜像的客户端。
+          # —— 装了就在版本检查里用；没装（或版本比服务端新）就由演练改用
+          #    `postgres:<服务端主版本>` 同镜像里的客户端。
           (pg_dump --version && pg_restore --version) || \
-            echo "PATH 上没有 pg_dump / pg_restore —— 演练会改用 postgres:16 镜像里的客户端"
+            echo "PATH 上没有 pg_dump / pg_restore —— 演练会改用与服务端同版本的镜像客户端"
       - run: npm test
       # 启动期故障注入：错配必须失败即退出、Redis 不可达必须降级继续。
       # 探针跑的是 dist 产物，必须在 build 之后。
