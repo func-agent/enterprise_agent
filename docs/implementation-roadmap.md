@@ -1219,7 +1219,7 @@ evidence 7 + **master-key-rotation 7** + auth-epoch 6 + startup-dependencies 1�
 
 ---
 
-### ☐ C4 — 外部 MCP 的可验证身份与出网治理
+### ☑ C4 — 外部 MCP 的可验证身份与出网治理（2026-12-08 实施完成）
 
 **目标**：外部 MCP 能验证调用者身份，同时平台不会把「工具调用」误当成永远不出域。
 
@@ -1237,6 +1237,113 @@ evidence 7 + **master-key-rotation 7** + auth-epoch 6 + startup-dependencies 1�
 
 **验收**：篡改 `__ctx`、错误 audience、过期、重放、跨租户、重定向到未授权主机均被拒；
 内部 MCP 既有部门 / 密级过滤不回归。
+
+#### 实际落地与验收证据
+
+**三个口径由用户拍板**（2026-12-08 问卷）：
+
+| 决策点 | 选定的口径 | 理由 |
+| --- | --- | --- |
+| 签名算法 | **HS256 对称**，每个外部 MCP 一把独立密钥 | 第三方拿不到密钥就伪造不出断言；audience + 独立密钥双重挡住「外部 MCP 之间互相冒充」。非对称（ES256）留作后续 |
+| 防重放存储 | **metadata store（PG / SQLite）+ `expires_at` 惰性清理** | 防重放是**安全状态**不是缓存 —— Redis 不可用时若「降级放行」等于把防护关掉；落 metadata store 不新增依赖面 |
+| 默认开关 | **默认关**：只有显式配置了外部 MCP 才启用 | 与 C1 一致的保守口径；未配置时平台行为与 C4 之前**完全一致**（零影响） |
+
+**三个契约的落点**：
+
+| 契约 | 落点 | 关键决定 |
+| --- | --- | --- |
+| **身份** | `packages/platform-core/src/mcp-assertion.ts`（新） | 断言走 **HS256 JWT**，claim = `iss/aud/sub/iat/exp/jti` + `tenant_id/role/dept_id/dept_ids/sensitivity`；载体是工具参数里的 `__assertion`（JSON-RPC 的 `params.arguments`），**不是 HTTP 头** —— 这样每次调用都能带**全新**的 jti（防重放的前提）；`initialize` / `tools/list` 不带用户数据，不要求断言 |
+| **目标** | `resolveExternalMcpServers()` + `assertExternalMcpTargetAllowed()` | 必须 **https**（环回除外）+ 主机在白名单（**精确或点分隔后缀**）；**白名单为空 = 拒绝一切**（fail closed）；装配层与连接层**各查一次** |
+| **数据出域** | `packages/gateway/src/mcp/registry.ts` 的 `egressOf()` | 出域级别按**目标 server 的信任级别**算（外部 = `external`），不是按工具声明算；新增策略 `deny-confidential-tool-egress` |
+
+**三个真实缺口（2026-12-08 实测，不是推测）**：
+
+1. **明文 `__ctx` 发给所有 MCP** —— `packages/gateway/src/mcp/registry.ts:235` 把身份明文塞进参数，
+   `packages/mcp-hub/src/server-base.ts` 全文**从不读 `req.headers`** —— 外部 MCP 没有任何认证。
+   第三方直接连 MCP 端点即可伪造 `tenant_id / role / dept_ids`。
+2. **工具调用的 egress 硬编码 `'local'`** —— 原来的 `registry.ts:185` 与 `:209` 都写死 `'local'`，
+   于是 `deny-confidential-egress`（`action.service` 限死为 `'llm'`）对工具调用**永远不会命中**；
+   而 `allow-default-tool` 是**无条件的 allow** —— 涉密数据调外部 MCP 会被直接放行。
+3. **MCP 连接无认证** —— `packages/mcp-hub/src/client.ts:60` 只发 `x-mcp-server`。
+
+**改动**：
+- **新增** `packages/platform-core/src/mcp-assertion.ts`：签发 / 校验 / 目标校验 / 装配 / 密钥文件读取 / 存储型防重放守卫。
+- **新增** `packages/gateway/src/mcp/external.ts`：网关侧装配（配置不合法 → **启动失败**）。
+- **新增** `mcp_assertion_jti` 表（PG / SQLite **两端同构**）+ `MetadataStore.claimMcpAssertionJti()` / `purgeExpiredMcpAssertionJti()`。
+- **改** `packages/mcp-hub/src/client.ts`：信任级别 + 抽出可单测的 `buildMcpCallArguments()`（外部删明文 `__ctx` 改发断言）。
+- **改** `packages/mcp-hub/src/server-base.ts`：外部模式校验断言并**覆盖** `__ctx`。
+- **改** `packages/gateway/src/mcp/registry.ts`：`egressOf()` 按真实目标实算。
+- **改** `packages/gateway/src/policy/engine.ts`：新增 `deny-confidential-tool-egress`。
+- **改** `packages/platform-core/src/config.ts`：`MCP_EXTERNAL_SERVERS` / `MCP_EXTERNAL_ASSERTION_KEYS_FILE` / `MCP_EXTERNAL_ALLOWED_HOSTS` / `MCP_ASSERTION_TTL_SECONDS`。
+
+**密钥纪律（与 C3 同一口径）**：断言密钥**只从文件读**（JSON `{serverId: 密钥}`，权限 **0600**），
+不接受环境变量明文；每个密钥值过形态校验（复用 C3 的 `validateMasterKey`，不另立一套）；
+**一个字节都不改**。
+
+**失败模式与口径**：
+
+| 情形 | 口径 |
+| --- | --- |
+| 外部 MCP 配置不合法（漏密钥 / 主机不在白名单 / 用了 http / 与内部同名 / 重复 id） | **启动失败** —— 配置错误必须暴露。半配置（有的走断言、有的走明文）比全不配更危险 |
+| 外部 MCP 运行期不可达 | 该 server 不可用，**内部 MCP 不受影响** |
+| 外部 MCP 没配断言密钥 | **拒绝调用**（fail closed），绝不回落到明文 `__ctx` |
+| 白名单为空 | **拒绝一切外部 MCP** |
+| 断言被篡改 / 过期 / audience 不对 / 重放 | 服务端 **401** + 原因类别（`bad_signature` / `expired` / `wrong_audience` / `replayed`） |
+
+**反向验证 —— 7 组，全部实测变红**：
+
+| # | 注入的缺陷 | 实测结果 |
+|---|---|---|
+| 1 | 服务端不覆盖 `__ctx`（伪造的明文身份能生效） | ❌ 变红 2 条 |
+| 2 | 客户端不删明文 `__ctx` | ❌ 变红 1 条 —— **第一次没变红**（见下） |
+| 3 | 校验时跳过 audience | ❌ 变红 2 条 |
+| 4 | 防重放不占用 `jti` | ❌ 变红 2 条 |
+| 5 | egress 硬编码回 `'local'` | ❌ 变红 1 条 |
+| 6 | 不校验目标地址（白名单 / https） | ❌ 变红 1 条 |
+| 7 | 不检查密钥文件权限 | ❌ 变红 2 条（**含 C3 的用例** —— 证明抽取 `readPermittedFile` 没削弱 C3 的判据） |
+
+**两处判据本身的缺陷（被反向验证暴露并加固）**：
+
+1. **「客户端有没有发明文 `__ctx`」端到端测不出来** —— 服务端会覆盖 `__ctx`，
+   所以「客户端发了明文」这件事在端到端里根本不可见，判据恒绿。
+   → 抽出 `buildMcpCallArguments()` 纯函数，**直接断言客户端实际发出的参数**（补 5 条）。
+2. **「egress 实算」只测策略引擎测不出来** —— 测试自己传 `egress: 'external'`，
+   策略引擎照样会拒绝，于是「egress 被硬编码成 local」这个缺陷测不出来。
+   → 补一条**直接打 `registry.egressOf()`** 的用例。
+
+> 这两处都是**有洞的是门禁、不是代码**。
+> 不跑反向验证的话，这两条恒绿的判据会被当成「已经守住了」。
+
+**验证**（精确条数）：
+
+| 命令 | 结果 |
+|---|---|
+| `npx vitest run`（默认环境，不设 PG/Redis） | **70 文件 passed + 1 skipped（71）**；**977 passed + 80 skipped（1057）** |
+| 带 `WORKFLOW_TEST_POSTGRES_URL` + `WORKFLOW_TEST_REDIS_URL` | **71 文件 / 1057 用例全绿**（0 skipped） |
+| `npm run typecheck` | 通过 |
+| `npm run build` | 通过 |
+
+80 项 skipped 的构成（`--reporter=json` 逐文件统计，非估算）：
+workflow-store 44 + redis-concurrency 11 + evidence 7 + master-key-rotation 7 +
+**mcp-external-identity 4** + auth-epoch 6 + startup-dependencies 1。
+
+**已知边界（不掩盖）**：
+- **内部 MCP 的 `__ctx` 仍然可被同网络其它容器伪造** —— 本轮只收口外部 MCP。
+  内部 MCP 监听到 `0.0.0.0`（容器内可达）。**这是既有缺口，未修复**。
+- **外部 MCP 侧不强制校验** —— 平台提供 `verifyMcpAssertion()` 与 `startMcpHttpServer({ assertion })`，
+  但对方是第三方实现时，**它校验不校验是它自己的事**。平台能保证的只是「不发明文 `__ctx`」。
+- **非对称签名（ES256）未实现**。
+- **端到端用的是本仓 `startMcpHttpServer` 起的参考服务** —— 客户端与参考服务端都由本仓实现，
+  **存在共模错误**（若两边的假设同错，测试仍会绿）。
+- **不覆盖真实网络**下的 DNS / TLS / 重定向。
+- **不覆盖多网关副本共用同一把外部密钥**时的密钥轮换。
+
+**未执行 / 未覆盖**：
+- **未连真实的外部 MCP 服务**（用的是本仓参考实现）。
+- **未实测重定向到未授权主机**：MCP SDK 默认**不跟随跨源重定向**，
+  但本轮**没有**为此写专门的判据 —— 这条**验收项未覆盖**，如实记下。
+- **未实测真实 TLS 证书校验链**。
+- **未实测多副本滚动**期间的外部密钥一致性。
 
 ---
 
@@ -1525,6 +1632,7 @@ Batch 2（架构与跨系统）
 | C2 门控契约文档 | ✅ **已实施** | `docs/gating-contract.md`（5 路径 × 8 门控 = 40 格，无空格子）+ `tests/gating-contract.test.ts`（机检守卫）。3 组反向验证实测变红。**CI 复验**：run `48081362447`（head_sha `bfb928a`）**11/11 步全 success**。**盘点出 8 条缺口，其中 5 条是「缺代码」**（含控制台写入绕过二次校验、检索后端与 OTLP 导出不过出网守卫）。 |
 | C5 撤权 epoch | ✅ **已实施** | 权威源=平台库；判定用标准 `iat` 与 `revoked_at` 比对（**不改 Keycloak realm**）；两条撤权路径（平台侧改权立即 / 直接改 Keycloak 走对账）；窗口写进 `docs/security.md`。4 组反向验证实测变红。**CI 复验**：run `48075419389`（head_sha `877c1a3`）**11/11 步全 success**。**遗留**：真实 Keycloak 与多副本传播未实测；已建立的 SSE 流不掐断 |
 | C1 知识检索证据链（最小版） | ✅ **已实施** | 判 ID 不判语义：服务端在检索成功时签发 `evidence:<id>`，模型只能引用；输出层按 ID 回服务端**重新校验**并下钻真实片段。可见性口径从 mcp-hub **下沉**到 platform-core（检索侧与引用侧同源）。评测集 **17 条样本 / 9 类别**：误报 **0** · 漏报 **0** · 原因不符 **0**。7 组反向验证实测变红。**CI 复验**：run `48093532917`（head_sha `9efc03c`）**11/11 步全 success**。**默认关闭**（`EVIDENCE_ENABLED=false`，待评测的保守选择）。**遗留**：未做真实模型端到端；无清理机制；只覆盖 `knowledge.search` 一条链；工作流节点输出层未接引用校验（门控契约缺口第 9 条） |
+| C4 外部 MCP 可验证身份与出网治理 | ✅ **已实施（最小版）** | 外部 MCP 走 **HS256 签名断言**（audience 受限 / 短时效 60s / jti 一次性），**收不到明文 `__ctx`**（客户端删 + 服务端覆盖两道）；断言密钥**只从文件读**（0600，每个外部 MCP 一把独立密钥）；目标必须 **https + 主机白名单**（装配层与连接层各查一次，白名单为空 = 拒绝一切）；**egress 按真实目标实算**（外部 = external），新增 `deny-confidential-tool-egress`（原来工具调用的 egress 被硬编码成 `'local'`，涉密出网门控对工具**永远不会命中**）。**默认关**（`MCP_EXTERNAL_SERVERS` 为空 → 行为与 C4 之前完全一致）。**7 组反向验证实测变红**（其中 2 组先暴露了判据恒绿，加固后才变红）。**验证**：**71 文件 / 1057 用例全绿**（默认 977 passed + 80 skipped）。**遗留**：内部 MCP 的 `__ctx` 仍可被同网络其它容器伪造（**既有缺口，未修复**）；外部 MCP 侧不强制校验；ES256 未实现；**重定向到未授权主机这条验收项未覆盖** |
 | C3 主密钥轮换 | ✅ **已实施** | 密钥环（当前 + 历史）+ 密文加 kid（`v1:<iv>:<tag>:<ct>` → `v2:<kid>:<iv>:<tag>:<ct>`）；kid = SHA-256 前 16 位（确定性 / 不可逆 / 非密钥本身）。校验**只判断不修改**（不许 trim —— trim 会让派生密钥变化、存量密文全报废）。三态判定：**旧钥能解→换新锁 · 新钥能解→幂等跳过 · 两边都解不开→不猜不写、逐行报告**；重加密前先验明文有效性。轮换命令**只接受文件路径**（`--to` / `--from` / `--new-key` / `--old-key` 直接拒绝）。**8 组反向验证实测变红**（其中第 4 组先暴露了判据本身恒绿，加固后重跑才变红 —— 见 C3 节）。**顺带修掉既有缺陷**：网关 28 条管理路由 + 13 条其它路由没包 `asyncHandler`（Express 4 会让异步失败**永久挂起**，实测 20 秒超时而非 500），已全部补包并加形态守卫。**验证**：**70 文件 / 1004 用例全绿**（默认 928 passed + 76 skipped；真实 PG 16 + Redis 7 下 **1004/1004**）。**CI 复验**：run `48109440027`（head_sha `05e5289`）**11/11 步全 success**；回填提交自身 run `48110298820`（head_sha `427aa7c`）同样 **11/11**。**遗留**：未在真实生产库跑过一次完整轮换；未实测多副本滚动与备份恢复；Secret 管理器取钥未实现 |
 
 **Batch 1 尚未完成（进入 Batch 2 前必须补）**：
@@ -1624,6 +1732,11 @@ cd /opt/agent && bash scripts/start-all.sh stop
 - **C3 的密钥轮换**已实现并测到 1004/1004，但**未在真实生产库跑过一次完整轮换**、
   **未实测多副本滚动期间的 v1/v2 双读**、**未实测备份恢复**（备份里用旧密钥加密的快照能否解开）、
   **未实测 Secret 管理器取钥**（该形态本轮未实现）。
+- **C4 的外部 MCP 身份契约**已实现并测到 1057/1057，但：
+  **未连真实的外部 MCP 服务**（端到端用的是本仓参考实现，存在共模错误）、
+  **「重定向到未授权主机」这条验收项未覆盖**（SDK 默认不跟随跨源重定向，但本轮没写专门判据）、
+  **未实测真实 TLS 证书校验链**、**未实测多副本滚动**期间的外部密钥一致性；
+  **内部 MCP 的 `__ctx` 仍可被同网络其它容器伪造** —— 既有缺口，本轮**未修复**。
 - 新增 CI `npm run typecheck` 步骤尚未在当前 HEAD 的真实 Actions 上运行；本地通过不等于远程 CI 通过。
 - 真实商业模型、外部 IdP / MCP 不因单测通过而视为验收完成；浏览器复验范围与模型凭证阻断见 R-01。
 

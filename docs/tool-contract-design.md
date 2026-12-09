@@ -47,7 +47,7 @@
 
 | 位置 | 行为 | 证据 |
 |---|---|---|
-| 网关执行闸门 | `requiresConfirmation` → 必须带**匹配**的人工审批（tenant / user / tool / session / traceId / args 逐项比对） | `packages/gateway/src/mcp/registry.ts:220-236` |
+| 网关执行闸门 | `requiresConfirmation` → 必须带**匹配**的人工审批（tenant / user / tool / session / traceId / args 逐项比对） | `packages/gateway/src/mcp/registry.ts:284-300` |
 | 工作流工具节点 | `readOnly !== true` → 按「有写副作用」处理：失败记为**结果不明**，不自动重放 | `packages/agent-core/src/workflow/nodes.ts:266-275` |
 | 工作流 Agent 节点 | 只允许 `readOnly === true` **且** `requiresConfirmation === false` 的工具 | `packages/agent-core/src/workflow/nodes.ts:497-511` |
 | 策略引擎 | `deny` 优先于 `allow`，无命中按 `defaultDecision` | `packages/gateway/src/policy/engine.ts:294-310` |
@@ -85,7 +85,7 @@
 ### 2.4 缺口：平台对工具元数据**没有收紧能力**
 
 现在 `readOnly` / `requiresConfirmation` 全部来自 **MCP Server 自声明**
-（`packages/mcp-hub/src/client.ts:140`、`packages/gateway/src/mcp/registry.ts:300`）。
+（`packages/mcp-hub/src/client.ts:343`、`packages/gateway/src/mcp/registry.ts:325`）。
 平台**只能信任远端**，不能收紧。
 
 后果：一个配置错误的远端 MCP Server 把写工具声明成 `readOnly: true`，
@@ -206,11 +206,11 @@ NanZi 的分类思路（§依据）把**副作用、人工决策、风险等级*
 | # | 样例 | 期望 | 落在哪 |
 |---|---|---|---|
 | 1 | **只读但需确认** | 工具可被标 `sideEffect: read` + `requiresConfirmation: true`；调用时**必须**带匹配审批，否则拒绝 | 网关执行闸门 |
-| 2 | **写入需审批** | 现有 4 个写工具行为不变：缺审批 → `confirmation_required` | `registry.ts:220` |
+| 2 | **写入需审批** | 现有 4 个写工具行为不变：缺审批 → `confirmation_required` | `registry.ts:284` |
 | 3 | **策略直接 deny** | CEL 命中 deny → 直接拒绝，**不生成审批单** | `policy/engine.ts:294` |
 | 4 | **未知副作用不重试** | `sideEffect: unknown` 的工具失败后 `retryable: false` | `workflow/nodes.ts:266` |
 | 5 | **远端伪造只读标记** | 远端声明 `readOnly: true`、平台声明 `write` → 生效值是 `write`，**不重试** | §3.4 合并规则 |
-| 6 | **审批重放** | 已用过的审批单不能复用（tenant/user/tool/session/traceId/args 任一不符即拒） | `registry.ts:221-235` 已有逐项比对，需补**重放**用例 |
+| 6 | **审批重放** | 已用过的审批单不能复用（tenant/user/tool/session/traceId/args 任一不符即拒） | `registry.ts:285-299` 已有逐项比对，需补**重放**用例 |
 
 **样例 5 的现成实例**：`chatbi.run_sql`（§2.3）。
 它的只读性靠沙箱而非声明 —— 平台注册表应把它登记为

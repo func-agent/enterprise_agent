@@ -888,6 +888,85 @@ npx tsx scripts/rotate-master-key.ts --to-file /etc/eap/credential-master.key \
 | 控制台写入 503 | 主密钥不可用 → 看就绪报告里的**原因类别**（不泄露密钥本身） |
 | 轮换报告里有 `undecryptable` | 那一行用的钥匙既不是旧钥也不是新钥 —— **保留原样**，从备份恢复后人工处理 |
 
+### 外部 MCP 的可验证身份与出网治理（Batch 2 / C4）
+
+**默认关**：`MCP_EXTERNAL_SERVERS` 为空时，平台行为与 C4 之前**完全一致**（零影响）。
+下面四步是「要接一个外部 MCP」时的完整操作。
+
+#### 1) 给外部 MCP 申请一把独立密钥
+
+每个外部 MCP **一把独立密钥**（对称，HS256）。
+对方拿这把密钥验我们的断言；我们用它签发给对方的断言。
+
+```bash
+# 用 openssl 生成 32 字节随机串（**不要**用可预测的口令）
+umask 077
+openssl rand -base64 48 | tr -d '\n' > /tmp/partner-a.key
+wc -c /tmp/partner-a.key     # 应 ≥ 32 字节
+```
+
+#### 2) 写断言密钥文件（权限必须 0600）
+
+文件是 JSON：`{ "<serverId>": "<密钥原文>" }`。
+**一个字节都不改** —— 密钥原样写，不要加引号外的空白、不要换行。
+
+```bash
+install -m 600 /dev/null /etc/eap/mcp-external-keys.json
+# 用 jq 写，避免手工引号错误；jq -n 不带尾随换行
+jq -n --arg k "$(cat /tmp/partner-a.key)" '{ "partner-a": $k }' > /etc/eap/mcp-external-keys.json
+chmod 600 /etc/eap/mcp-external-keys.json
+ls -l /etc/eap/mcp-external-keys.json    # 必须是 -rw-------（0600）
+```
+
+> 密钥值过短（< 32 字符）、带首尾空白或含不可见字符 → **启动失败**，报 `assertion_keys_unreadable`。
+> 形态校验复用凭证主密钥的规则，不另立一套。
+
+#### 3) 配外部 MCP 与主机白名单
+
+```bash
+export MCP_EXTERNAL_SERVERS='partner-a=https://mcp.partner-a.example/mcp'
+export MCP_EXTERNAL_ASSERTION_KEYS_FILE=/etc/eap/mcp-external-keys.json
+export MCP_EXTERNAL_ALLOWED_HOSTS='partner-a.example'
+export MCP_ASSERTION_TTL_SECONDS=60
+```
+
+三条硬要求，**任一不满足就启动失败**：
+
+| 要求 | 不满足时的现象 |
+|---|---|
+| 必须是 **https**（环回地址本机实测除外） | `insecure_scheme` |
+| 主机必须在 `MCP_EXTERNAL_ALLOWED_HOSTS` 里（**白名单为空 = 拒绝一切**） | `host_not_allowed` |
+| 必须配了 `MCP_EXTERNAL_ASSERTION_KEYS_FILE` 且含该 serverId | `missing_assertion_key` |
+
+另两条：`MCP_EXTERNAL_SERVERS` 与 `MCP_SERVERS` **同名** → `conflicts_with_internal`；
+同一个 serverId 配两次 → `duplicate_server_id`。
+
+#### 4) 对方侧怎么接
+
+对方是本平台部署的 MCP Server：直接用 `startMcpHttpServer({ assertion: { secret, audience } })`，
+平台会校验断言并**覆盖** `__ctx`（客户端伪造的明文身份一律作废）。
+
+对方是第三方实现：用 `verifyMcpAssertion(token, { audience, secret, replayGuard })` 校验，
+校验通过后**自己**把身份写进自己的上下文。
+**平台不强制对方校验** —— 平台能保证的是「不向对方发明文 `__ctx`」。
+
+#### 排查表
+
+| 现象 | 原因与处理 |
+|---|---|
+| 启动报 `insecure_scheme` | 外部 MCP 用了 http（环回除外）→ 改 https |
+| 启动报 `host_not_allowed` | 主机不在白名单 → 加进 `MCP_EXTERNAL_ALLOWED_HOSTS` |
+| 启动报 `missing_assertion_key` | 密钥文件里没有该 serverId → 补 |
+| 启动报 `assertion_keys_unreadable` | 文件不是 JSON / 权限不是 0600 / 密钥形态不合格 |
+| 启动报 `conflicts_with_internal` | 外部与内部 serverId 同名 → 改外部的 id |
+| 外部 MCP 返回 401 `problem=missing` | 对方没收到断言 → 检查调用是否经网关 |
+| 外部 MCP 返回 401 `problem=wrong_audience` | 断言是给别的 MCP 签的 → 检查 `audience` 与密钥配对 |
+| 外部 MCP 返回 401 `problem=expired` | 断言超时 → 调 `MCP_ASSERTION_TTL_SECONDS`（别调太大） |
+| 外部 MCP 返回 401 `problem=replayed` | 同一条断言被用了两次 → 平台侧每次调用都新签，重复出现说明绕过了网关 |
+| 外部 MCP 返回 401 `problem=bad_signature` | 密钥不一致 → 两边必须同一把 |
+| 工具调用被拒，理由含 `deny-confidential-tool-egress` | 涉密数据调外部 MCP → 预期行为，换内部 MCP 或降密级 |
+
+
 ### 多副本部署必须用共享缓存（`CACHE_KIND=redis`）
 
 `CACHE_KIND` 默认 `memory`，此时缓存与工作流并发计数都只存在于**单个进程内存**里。
