@@ -196,6 +196,23 @@ function assertContinuousSequence(
     entries.push({ id, sequence });
   }
   entries.sort((a, b) => a.sequence - b.sequence);
+
+  // —— **首项必须是 1**。
+  //
+  // 只查「相邻差 1」是不够的：发布包若从 `0002` 开始（打包漏文件 / 合并事故），
+  // 相邻差照样是 1 → **baseline 被静默跳过** →
+  // 迁移器「成功」执行，而 baseline 的二十来张表**一张都不建**，
+  // 版本记录里还写着 `0002` —— 看起来迁移成功过，实际结构是残的。
+  //
+  // 这条判据必须与本函数的注释一致（注释说「第一个是 1」，实现就得真的查）。
+  if (entries.length > 0 && entries[0]!.sequence !== 1) {
+    const missing: string[] = [];
+    for (let seq = 1; seq < entries[0]!.sequence; seq++) {
+      missing.push(String(seq).padStart(4, '0'));
+    }
+    throw new MigrationError(kind, describe(missing.join('、'), undefined));
+  }
+
   for (let index = 1; index < entries.length; index++) {
     const previous = entries[index - 1];
     const current = entries[index];

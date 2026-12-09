@@ -68,12 +68,35 @@ export class PgMigrationDriver implements MigrationDriver {
     return this.options.schemaName ?? 'public';
   }
 
+  /**
+   * **带 schema 限定**的 `schema_migrations` 表名。
+   *
+   * ⚠ 必须限定：`information_schema` 那几处查的是 `this.schemaName`，
+   * 而建表 / 读表 / 写表若**不带** schema，就会落在 `search_path` 的第一个 schema
+   * （默认 `public`）—— 目标 schema 不是 `public` 时，
+   * 「有没有版本记录」与「版本记录在哪」会指向**两个不同的地方**
+   * → 每次启动都像「存量库」（`schema_migrations` 永远找不到）
+   * → 而接管只对**基线**生效，后续迁移**永远不会被应用**。
+   *
+   * 标识符用双引号包起来（内嵌双引号再转义）——
+   * schema 名是内部常量，但仍不该靠「它一定不含引号」这种前提。
+   */
+  private get qualifiedMigrationsTable(): string {
+    const quoted = `"${this.schemaName.replace(/"/g, '""')}"`;
+    return `${quoted}."${MIGRATION_TABLE_NAME}"`;
+  }
+
   async listApplied(): Promise<AppliedMigrationRow[]> {
     const client = this.activeClient ?? (await this.pool.connect());
     try {
-      await client.query(SCHEMA_MIGRATIONS_DDL.postgres);
+      await client.query(
+        SCHEMA_MIGRATIONS_DDL.postgres.replace(
+          MIGRATION_TABLE_NAME,
+          this.qualifiedMigrationsTable,
+        ),
+      );
       const result = await client.query(
-        'SELECT version, checksum, applied_at, applied_by, duration_ms FROM schema_migrations ORDER BY version',
+        `SELECT version, checksum, applied_at, applied_by, duration_ms FROM ${this.qualifiedMigrationsTable} ORDER BY version`,
       );
       return result.rows.map((row) => ({
         version: String(row.version),
@@ -88,10 +111,21 @@ export class PgMigrationDriver implements MigrationDriver {
     }
   }
 
+  /**
+   * 库里（**目标 schema 里**）有没有表。
+   *
+   * ⚠ 这里必须用 `this.schemaName`，**不能硬编码 `public`** ——
+   * 两处口径不一致的后果：目标 schema 不是 `public` 时，
+   * 这里数的是 `public` 的表，而 `migrationTableExists()` 数的是目标 schema 的表 →
+   * 「库里有没有内容」与「有没有版本记录」指向**不同的 schema** →
+   * 存量库可能被**误判成空库** → 重跑 baseline → 缺失与漂移**永久掩盖**
+   * （路线图点名禁止的做法）。
+   */
   async hasSchemaContent(): Promise<boolean> {
     const runner = this.activeClient ?? this.pool;
     const result = await runner.query(
-      "SELECT count(*)::int AS total FROM information_schema.tables WHERE table_schema = 'public' AND table_name <> 'schema_migrations'",
+      'SELECT count(*)::int AS total FROM information_schema.tables WHERE table_schema = $1 AND table_name <> $2',
+      [this.schemaName, MIGRATION_TABLE_NAME],
     );
     return Number(result.rows[0]?.total ?? 0) > 0;
   }
@@ -234,13 +268,16 @@ export class PgMigrationDriver implements MigrationDriver {
     appliedBy: string,
     durationMs: number,
   ): Promise<void> {
-    await client.query(INSERT_APPLIED_SQL.postgres, [
+    await client.query(
+      INSERT_APPLIED_SQL.postgres.replace(MIGRATION_TABLE_NAME, this.qualifiedMigrationsTable),
+      [
       definition.id,
       computeMigrationChecksum(definition),
       new Date().toISOString(),
       appliedBy,
-      durationMs,
-    ]);
+        durationMs,
+      ],
+    );
   }
 
   /** 回滚 —— 失败时**不掩盖**原始错误。 */

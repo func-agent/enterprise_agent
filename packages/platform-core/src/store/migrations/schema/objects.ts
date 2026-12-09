@@ -35,8 +35,17 @@
  */
 import type { MigrationDefinition } from '../types.js';
 
-/** 取出脚本里 `CREATE TABLE` / `CREATE INDEX` 的对象名。 */
-const CREATE_OBJECT = /\bCREATE\s+(?:UNIQUE\s+)?(?:TABLE|INDEX)\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:"([^"]+)"|`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*))/gi;
+/**
+ * 取出脚本里 `CREATE TABLE` / `CREATE INDEX` 的对象名。
+ *
+ * ⚠ **`CONCURRENTLY` 必须显式排除**（PG 的 `CREATE INDEX CONCURRENTLY`）：
+ * 它是**修饰词**，不是名字 —— 漏掉它的话，索引名会被解析成 `CONCURRENTLY`
+ * （实测过），于是这道检查去比对一个**根本不存在的名字** → 守卫等于没修。
+ */
+const CREATE_OBJECT_SOURCE =
+  '\\bCREATE\\s+(?:UNIQUE\\s+)?(?:TABLE|INDEX)\\s+' +
+  '(?:CONCURRENTLY\\s+)?(?:IF\\s+NOT\\s+EXISTS\\s+)?' +
+  '(?:"([^"]+)"|`([^`]+)`|([A-Za-z_][A-Za-z0-9_]*))';
 
 /**
  * `ALTER TABLE ... ADD COLUMN` 的**表与列**。
@@ -55,6 +64,32 @@ export interface AddedColumn {
   table: string;
   /** 列名。 */
   column: string;
+}
+
+/**
+ * 一条迁移在某一方言下的**全部脚本**。
+ *
+ * ## 为什么要把 `nonTransactional` 也算进去
+ *
+ * `CREATE INDEX CONCURRENTLY` 这类语句**不能进事务**，所以它们被放在
+ * `definition.nonTransactional.<dialect>` 里，**不在** `scripts` 里。
+ *
+ * 只看 `scripts` 的话：一条「全部 DDL 都在 `nonTransactional` 里」的迁移
+ * （`CREATE INDEX CONCURRENTLY` 正是 `nonTransactional` 存在的**标准理由**）
+ * 会被解析成「这条迁移不创建任何对象」→
+ * 尾部版本记录被删时**检测不到** → 它被**静默重跑** →
+ * 同批的 backfill 会**重复改数据**（静默损坏）。
+ *
+ * → 两类脚本都要看。
+ */
+function definitionScripts(
+  definition: MigrationDefinition,
+  dialect: 'sqlite' | 'postgres',
+): string[] {
+  const scripts = [dialect === 'sqlite' ? definition.scripts.sqlite : definition.scripts.postgres];
+  const extra = definition.nonTransactional?.[dialect];
+  if (extra && extra.length > 0) scripts.push(...extra);
+  return scripts;
 }
 
 /**
@@ -88,15 +123,17 @@ export function migrationAddedColumns(
   definition: MigrationDefinition,
   dialect: 'sqlite' | 'postgres',
 ): AddedColumn[] {
-  const script = dialect === 'sqlite' ? definition.scripts.sqlite : definition.scripts.postgres;
   const pattern = new RegExp(ALTER_ADD_COLUMN_SOURCE, 'gi');
   const columns: AddedColumn[] = [];
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(script)) !== null) {
-    const table = match[1] ?? match[2] ?? match[3];
-    const column = match[4] ?? match[5] ?? match[6];
-    if (!table || !column) continue;
-    columns.push({ table, column });
+  for (const script of definitionScripts(definition, dialect)) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(script)) !== null) {
+      const table = match[1] ?? match[2] ?? match[3];
+      const column = match[4] ?? match[5] ?? match[6];
+      if (!table || !column) continue;
+      columns.push({ table, column });
+    }
   }
   return columns;
 }
@@ -112,16 +149,18 @@ export function migrationObjectNames(
   definition: MigrationDefinition,
   dialect: 'sqlite' | 'postgres',
 ): string[] {
-  const script = dialect === 'sqlite' ? definition.scripts.sqlite : definition.scripts.postgres;
+  const pattern = new RegExp(CREATE_OBJECT_SOURCE, 'gi');
   const names: string[] = [];
   const seen = new Set<string>();
-  CREATE_OBJECT.lastIndex = 0;
-  let match: RegExpExecArray | null;
-  while ((match = CREATE_OBJECT.exec(script)) !== null) {
-    const name = match[1] ?? match[2] ?? match[3];
-    if (!name || seen.has(name)) continue;
-    seen.add(name);
-    names.push(name);
+  for (const script of definitionScripts(definition, dialect)) {
+    pattern.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = pattern.exec(script)) !== null) {
+      const name = match[1] ?? match[2] ?? match[3];
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      names.push(name);
+    }
   }
   return names;
 }

@@ -30,7 +30,9 @@ import { Client, Pool } from 'pg';
 import Database from 'better-sqlite3';
 import {
   MigrationError,
+  PgMigrationDriver,
   SqliteMigrationDriver,
+  migrationObjectNames,
   computeMigrationChecksum,
   migrationSequence,
   planMigrations,
@@ -75,6 +77,38 @@ const V4_NON_TRANSACTIONAL: MigrationDefinition = {
   },
 };
 
+/** 脚本里有**非法 SQL**的迁移 —— 用来验 `execution_failed` 这一类失败。 */
+const V2_BAD_SQL: MigrationDefinition = {
+  id: '0002_test_bad_sql',
+  description: '测试用：脚本里有非法 SQL',
+  scripts: {
+    sqlite: 'THIS IS NOT VALID SQL;',
+    postgres: 'THIS IS NOT VALID SQL;',
+  },
+};
+
+/**
+ * **唯一的对象建在 `nonTransactional` 里**的迁移（PG 端）。
+ *
+ * `CREATE INDEX CONCURRENTLY` 正是 `nonTransactional` 存在的**标准理由**。
+ * 若对象名解析只看 `scripts`，这条迁移会被当成「不创建任何对象」→
+ * 尾部记录被删时**检测不到** → **静默重跑**。
+ */
+const V3_INDEX_ONLY: MigrationDefinition = {
+  id: '0003_test_index_only',
+  description: '测试用：唯一的对象建在 nonTransactional 里（PG）',
+  scripts: {
+    // —— **不建任何对象** —— 否则检查会先报出表名，测不到「非事务段里的对象」。
+    sqlite: '-- 没有对象',
+    postgres: '-- 没有对象',
+  },
+  nonTransactional: {
+    postgres: [
+      'CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_marker_idx ON migration_marker_v2(note);',
+    ],
+  },
+};
+
 /**
  * 只加列的迁移 —— **不建任何表/索引**（§9.2 检测的剩余盲区）。
  *
@@ -108,6 +142,8 @@ interface MigrationContext {
   schema(): Promise<Map<string, Set<string>>>;
   /** 手工执行 SQL（制造漂移 / 删记录）。 */
   exec(sql: string): Promise<void>;
+  /** 查一行（断言「对象真的建出来了」）。 */
+  query(sql: string): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -149,6 +185,10 @@ const backends: Backend[] = [
         },
         async exec(sql: string) {
           db.exec(sql);
+        },
+        async query(sql: string) {
+          const rows = db.prepare(sql).all() as Array<Record<string, unknown>>;
+          return JSON.stringify(rows);
         },
         async close() {
           db.close();
@@ -200,6 +240,10 @@ const backends: Backend[] = [
         },
         async exec(sql: string) {
           await pool.query(sql);
+        },
+        async query(sql: string) {
+          const result = await pool.query(sql);
+          return JSON.stringify(result.rows);
         },
         async close() {
           await pool.end();
@@ -433,6 +477,48 @@ for (const backend of backends) {
       const schema = await ctx.schema();
       expect(schema.get('tenants')?.has('extra_marker')).toBe(true);
     });
+
+    // —— `execution_failed`：脚本执行失败必须**显式失败**，且**不登记** -----
+    skip('脚本执行失败 → 显式失败（execution_failed），且版本记录不留下', async () => {
+      await expect(
+        runMigrations(ctx.driver, [BASELINE_MIGRATION, V2_BAD_SQL], { appliedBy: 'test' }),
+      ).rejects.toMatchObject({ kind: 'execution_failed' });
+      // —— 失败的迁移**不能**被登记成「已应用」——
+      //    否则下次启动会以为它跑过了，实际结构是缺的。
+      const rows = await ctx.driver.listApplied();
+      expect(rows.map((row) => row.version)).not.toContain('0002_test_bad_sql');
+    });
+
+    // —— PG 专属：对象建在 `nonTransactional` 里也要能被检测到 --------------
+    if (backend.name === 'PostgreSQL') {
+      skip('对象建在 nonTransactional 里（PG）：尾部记录被删 → 必须失败，不能静默重跑', async () => {
+        await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2, V3_INDEX_ONLY], {
+          appliedBy: 'test',
+        });
+        // —— 索引确实建出来了。
+        const indexes = await ctx.query(
+          "SELECT count(*)::int AS total FROM pg_indexes WHERE indexname = 'idx_marker_idx'",
+        );
+        expect(indexes).toContain('"total":1');
+
+        // —— 删掉尾部记录 → 序号仍连续 → 旧判据查不出 → 会被静默重跑。
+        await ctx.exec("DELETE FROM schema_migrations WHERE version = '0003_test_index_only'");
+        let caught: unknown;
+        try {
+          await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2, V3_INDEX_ONLY], {
+            appliedBy: 'test',
+          });
+        } catch (error) {
+          caught = error;
+        }
+        expect(caught, 'nonTransactional 里建的对象也必须被检测到').toBeDefined();
+        const failure = caught as MigrationError;
+        expect(failure.kind).toBe('missing_version');
+        expect(failure.detail).toContain('0003_test_index_only');
+        // —— 指名的必须是**索引**（这条迁移唯一的对象）。
+        expect(failure.detail).toContain('idx_marker_idx');
+      });
+    }
   });
 }
 
@@ -489,6 +575,33 @@ describe('迁移判据（纯逻辑，不碰库）', () => {
     );
   });
 
+  it('发布包**缺 baseline**（从 0002 开始）→ 显式失败（不能静默跳过 baseline）', () => {
+    // —— 回归：只查「相邻差 1」时，`[0002]` 是**连续**的 → baseline 被静默跳过
+    //    → 迁移器「成功」执行，而 baseline 的表一张都不建。
+    expect(() => planMigrations([def('0002_b')], [])).toThrowError(
+      expect.objectContaining({ kind: 'missing_version' }),
+    );
+    // —— 版本历史同理：已应用的记录若从 0002 开始，也是有洞。
+    //    （包里也得有 0002，否则会先被「库里有的版本代码里没有」那条拦下 ——
+    //    那条拦得对，但测的不是这一条。）
+    expect(() =>
+      planMigrations([def('0002_b')], [{ version: '0002_b', checksum: 'x' }] as never),
+    ).toThrowError(expect.objectContaining({ kind: 'missing_version' }));
+  });
+
+  it('对象名解析：`CREATE INDEX CONCURRENTLY` 的**真名**不是 CONCURRENTLY', () => {
+    // —— 回归：修饰词被当成名字 → 检查去比对一个不存在的名字 → 守卫等于没修。
+    const definition: MigrationDefinition = {
+      ...def('0002_idx'),
+      nonTransactional: {
+        postgres: ['CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_real_name ON t(c);'],
+      },
+    };
+    // —— `nonTransactional` 里的对象**也要**被看到
+    //    （否则「只在非事务段建对象」的迁移检不出）。
+    expect(migrationObjectNames(definition, 'postgres')).toEqual(['idx_real_name']);
+  });
+
   it('版本历史为空但库里有表 → 显式失败（不能当成空库重跑 baseline）', () => {
     expect(() => planMigrations([def('0001_a')], [], { databaseHasContent: true })).toThrowError(
       expect.objectContaining({ kind: 'missing_version' }),
@@ -507,4 +620,92 @@ describe('迁移判据（纯逻辑，不碰库）', () => {
       expect((error as MigrationError).detail.length).toBeGreaterThan(0);
     }
   });
+});
+
+
+// —— PG 专属：目标 schema 不是 public -------------------------------------
+//
+// 回归：`hasSchemaContent()` 曾硬编码 `table_schema = 'public'`，
+// 而 `migrationTableExists()` 用的是 `this.schemaName` ——
+// 两处口径不一致 → 目标 schema 不是 public 时，
+// 「库里有没有内容」与「有没有版本记录」指向**不同的 schema** →
+// 存量库可能被**误判成空库** → 重跑 baseline → 缺失与漂移**永久掩盖**。
+
+describe('PostgreSQL · 目标 schema 不是 public', () => {
+  const SCHEMA_DB = 'eap_migration_pg_schema_test';
+  const ALT_SCHEMA = 'eap_migration_alt';
+  const EMPTY_SCHEMA = 'eap_migration_empty_alt';
+
+  const postgresUrl = process.env.WORKFLOW_TEST_POSTGRES_URL;
+  const available = Boolean(postgresUrl);
+
+  beforeAll(async () => {
+    if (!available) return;
+    const admin = new Client({ connectionString: withDatabase(postgresUrl!, 'postgres') });
+    await admin.connect();
+    try {
+      await admin.query('DROP DATABASE IF EXISTS ' + SCHEMA_DB);
+      await admin.query('CREATE DATABASE ' + SCHEMA_DB);
+    } finally {
+      await admin.end();
+    }
+  });
+
+  afterAll(async () => {
+    if (!available) return;
+    const admin = new Client({ connectionString: withDatabase(postgresUrl!, 'postgres') });
+    await admin.connect();
+    try {
+      await admin.query(
+        'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1',
+        [SCHEMA_DB],
+      );
+      await admin.query('DROP DATABASE IF EXISTS ' + SCHEMA_DB);
+    } finally {
+      await admin.end();
+    }
+  });
+
+  const skip = available ? it : it.skip;
+
+  skip('「库里有没有内容」必须看**目标 schema**，不能硬编码 public', async () => {
+    const pool = new Pool({ connectionString: withDatabase(postgresUrl!, SCHEMA_DB) });
+    try {
+      await pool.query(`CREATE SCHEMA ${ALT_SCHEMA}`);
+      await pool.query(`CREATE TABLE ${ALT_SCHEMA}.marker (id TEXT PRIMARY KEY)`);
+      // —— public 里放一张**干扰表** —— 硬编码 'public' 的实现会看错。
+      await pool.query('CREATE TABLE public.decoy (id TEXT PRIMARY KEY)');
+      await pool.query(`CREATE SCHEMA ${EMPTY_SCHEMA}`);
+
+      // —— 目标 schema 里有表 → 有内容 ✓
+      const driver = new PgMigrationDriver(pool, { schemaName: ALT_SCHEMA });
+      expect(await driver.hasSchemaContent()).toBe(true);
+
+      // —— 目标 schema 是**空的** → 必须说「没有内容」——
+      //    尽管 public 里还躺着那张干扰表。
+      const emptyDriver = new PgMigrationDriver(pool, { schemaName: EMPTY_SCHEMA });
+      expect(await emptyDriver.hasSchemaContent()).toBe(false);
+    } finally {
+      await pool.end();
+    }
+  }, 60_000);
+
+  skip('版本记录表必须建在**目标 schema** 里（不是 public）', async () => {
+    const pool = new Pool({ connectionString: withDatabase(postgresUrl!, SCHEMA_DB) });
+    try {
+      await pool.query(`CREATE SCHEMA IF NOT EXISTS ${ALT_SCHEMA}`);
+      const driver = new PgMigrationDriver(pool, { schemaName: ALT_SCHEMA });
+      // —— listApplied 会**建**这张表。
+      await driver.listApplied();
+
+      const where = await pool.query(
+        "SELECT table_schema FROM information_schema.tables WHERE table_name = 'schema_migrations'",
+      );
+      expect(where.rows.map((row) => String(row.table_schema))).toEqual([ALT_SCHEMA]);
+      // —— 两处口径必须一致：能查到表（存在）也能读到记录（同一个地方）。
+      expect(await driver.migrationTableExists()).toBe(true);
+    } finally {
+      await pool.end();
+    }
+  }, 60_000);
 });
