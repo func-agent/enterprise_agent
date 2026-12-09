@@ -12,6 +12,7 @@ export * from './store/workflow.js';
 export * from './store/object.js';
 export * from './store/pg.js';
 export * from './store/factory.js';
+export * from './store/migrations/index.js';
 export * from './auth/epoch.js';
 export * from './evidence.js';
 export * from './knowledge.js';

@@ -87,7 +87,13 @@ function positiveTimeout(value: number | undefined, fallback: number): number {
   return value !== undefined && Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
 }
 
-const PG_SCHEMA = `
+/**
+ * 元数据表的 PostgreSQL DDL（含工作流表）。
+ *
+ * **导出**是为了让迁移器的 V1 baseline 能从同一份来源生成冻结快照 ——
+ * 否则 V1 就得手抄一份，改一处漏一处的温床（设计稿 §2.1）。
+ */
+export const PG_METADATA_SCHEMA = `
 CREATE TABLE IF NOT EXISTS tenants (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, models JSONB NOT NULL DEFAULT '[]',
   tools JSONB NOT NULL DEFAULT '[]', knowledge_bases JSONB NOT NULL DEFAULT '[]',
@@ -274,7 +280,7 @@ export class PgMetadataStore implements MetadataStore {
         await query(`SELECT set_config('statement_timeout', $1, true)`, [`${this.statementTimeoutMs}ms`]);
         stage = 'advisory_lock';
         await query('SELECT pg_advisory_xact_lock(1163155543)');
-        const statements = PG_SCHEMA.split(';');
+        const statements = PG_METADATA_SCHEMA.split(';');
         for (let index = 0; index < statements.length; index++) {
           const sql = statements[index].trim();
           if (!sql) continue;

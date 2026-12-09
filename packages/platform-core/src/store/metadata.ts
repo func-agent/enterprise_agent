@@ -353,7 +353,13 @@ export interface MetadataStore extends WorkflowStore {
   purgeExpiredMcpAssertionJti(now: number): Promise<number>;
 }
 
-const SCHEMA = `
+/**
+ * 元数据表的 SQLite DDL（含工作流表）。
+ *
+ * **导出**是为了让迁移器的 V1 baseline 能从同一份来源生成冻结快照 ——
+ * 否则 V1 就得手抄一份，改一处漏一处的温床（设计稿 §2.1）。
+ */
+export const SQLITE_METADATA_SCHEMA = `
 CREATE TABLE IF NOT EXISTS tenants (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, models TEXT NOT NULL, tools TEXT NOT NULL,
   knowledge_bases TEXT NOT NULL, monthly_budget_usd REAL NOT NULL DEFAULT 0,
@@ -466,7 +472,7 @@ export class SqliteMetadataStore implements MetadataStore {
   }
 
   async init(): Promise<void> {
-    this.db.exec(SCHEMA);
+    this.db.exec(SQLITE_METADATA_SCHEMA);
     // 轻量迁移：新增列（老库兼容）。
     // 必须先查列是否存在再 ALTER：SQLite 在列已存在时抛 "duplicate column name"，
     // 直接 catch 会把其他真实错误一起吞掉，两端行为也会分裂。

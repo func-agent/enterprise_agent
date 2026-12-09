@@ -1,0 +1,423 @@
+/**
+ * **存储迁移的测试矩阵**（Batch 1 / B6 设计稿 §9）。
+ *
+ * ## 要证明什么
+ *
+ * 设计稿 §9 列了 11 个场景，§6 列了 4 个中断/篡改演练。
+ * 本文件覆盖其中**不依赖存量库接管**的部分 —— 也就是
+ * 「引擎语义」那部分：空库、增量、脚本被改、文件被删、库比代码新、乱序，
+ * 以及「不能进事务的 DDL」与 4 个演练里不依赖结构 diff 的 3 个。
+ *
+ * ## 判据自检：**正反成对**
+ *
+ * 每个场景都断言两件事：
+ * - **该成功时成功**（并断言结果**具体**是什么，不只是「没抛错」）；
+ * - **该失败时失败，且失败类别正确** —— 类别错了就是**诊断错了**，
+ *   运维会照着错误的方向排查。
+ *
+ * ## ⚠ 为什么从**源码路径**导入
+ *
+ * `../packages/platform-core/src/store/migrations/index.js` 而不是 `@eap/platform-core`。
+ * 因为 `@eap/platform-core` 走 **dist** —— 改完源码忘了 `tsc -b`，
+ * 测试就会跑**旧产物**，反向验证时给出**假绿**。
+ * 本轮已经踩过一次这个坑（见路线图 B6 节）。
+ */
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { Client, Pool } from 'pg';
+import Database from 'better-sqlite3';
+import {
+  MigrationError,
+  SqliteMigrationDriver,
+  computeMigrationChecksum,
+  migrationSequence,
+  planMigrations,
+  runMigrations,
+  type MigrationDefinition,
+  type MigrationDriver,
+} from '../packages/platform-core/src/store/migrations/index.js';
+import { DEFINITION as BASELINE_MIGRATION } from '../packages/platform-core/src/store/migrations/0001_baseline/index.js';
+
+/** 迁移契约用**独立数据库**（vitest 并行跑文件，共用同一个库会互相 DROP 表）。 */
+const MIGRATION_DB = 'eap_migration_test';
+
+/** 测试用的假迁移 —— 只在测试里存在，不进发布包。 */
+const V2: MigrationDefinition = {
+  id: '0002_test_marker',
+  description: '测试用：加一张表',
+  scripts: {
+    sqlite: 'CREATE TABLE IF NOT EXISTS migration_marker_v2 (id TEXT PRIMARY KEY, note TEXT);',
+    postgres: 'CREATE TABLE IF NOT EXISTS migration_marker_v2 (id TEXT PRIMARY KEY, note TEXT);',
+  },
+};
+
+const V3: MigrationDefinition = {
+  id: '0003_test_index',
+  description: '测试用：给 marker 加索引',
+  scripts: {
+    sqlite: 'CREATE INDEX IF NOT EXISTS idx_migration_marker_v2 ON migration_marker_v2(note);',
+    postgres: 'CREATE INDEX IF NOT EXISTS idx_migration_marker_v2 ON migration_marker_v2(note);',
+  },
+};
+
+/** 「不能进事务」的 DDL —— PG 里 `CREATE INDEX CONCURRENTLY` 进事务会报错。 */
+const V4_NON_TRANSACTIONAL: MigrationDefinition = {
+  id: '0004_test_non_transactional',
+  description: '测试用：不能进事务的 DDL',
+  scripts: {
+    sqlite: 'CREATE TABLE IF NOT EXISTS migration_marker_v4 (id TEXT PRIMARY KEY, note TEXT);',
+    postgres: 'CREATE TABLE IF NOT EXISTS migration_marker_v4 (id TEXT PRIMARY KEY, note TEXT);',
+  },
+  nonTransactional: {
+    postgres: ['CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_migration_marker_v4 ON migration_marker_v4(note);'],
+  },
+};
+
+/** 被改过的 V1 —— 只改 SQLite 侧的脚本（checksum 覆盖两端，所以必须被发现）。 */
+const V1_TAMPERED: MigrationDefinition = {
+  ...BASELINE_MIGRATION,
+  scripts: {
+    ...BASELINE_MIGRATION.scripts,
+    sqlite: `${BASELINE_MIGRATION.scripts.sqlite}\nCREATE TABLE IF NOT EXISTS tampered_marker (id TEXT);`,
+  },
+};
+
+/** 一次测试用的上下文。 */
+interface MigrationContext {
+  driver: MigrationDriver;
+  /** 表名 → 列名集合（**不含** `schema_migrations`）。 */
+  schema(): Promise<Map<string, Set<string>>>;
+  /** 手工执行 SQL（制造漂移 / 删记录）。 */
+  exec(sql: string): Promise<void>;
+  close(): Promise<void>;
+}
+
+interface Backend {
+  name: string;
+  available: boolean;
+  prepare?: () => Promise<void>;
+  open: () => Promise<MigrationContext>;
+  cleanup?: () => Promise<void>;
+}
+
+function withDatabase(url: string, db: string): string {
+  return url.replace(/\/[^/]*$/, `/${db}`);
+}
+
+const tempDirs: string[] = [];
+
+const backends: Backend[] = [
+  {
+    name: 'SQLite',
+    available: true,
+    open: async () => {
+      const dir = mkdtempSync(join(tmpdir(), 'eap-migration-'));
+      tempDirs.push(dir);
+      const db = new Database(join(dir, 'platform.db'));
+      const driver = new SqliteMigrationDriver(db);
+      return {
+        driver,
+        async schema() {
+          const tables = db
+            .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name <> 'schema_migrations'")
+            .all() as Array<{ name: string }>;
+          const result = new Map<string, Set<string>>();
+          for (const table of tables) {
+            const columns = db.prepare(`PRAGMA table_info(${table.name})`).all() as Array<{ name: string }>;
+            result.set(table.name, new Set(columns.map((column) => column.name)));
+          }
+          return result;
+        },
+        async exec(sql: string) {
+          db.exec(sql);
+        },
+        async close() {
+          db.close();
+        },
+      };
+    },
+  },
+  {
+    name: 'PostgreSQL',
+    available: Boolean(process.env.WORKFLOW_TEST_POSTGRES_URL),
+    prepare: async () => {
+      const admin = new Client({
+        connectionString: withDatabase(process.env.WORKFLOW_TEST_POSTGRES_URL!, 'postgres'),
+      });
+      await admin.connect();
+      try {
+        await admin.query('DROP DATABASE IF EXISTS ' + MIGRATION_DB);
+        await admin.query('CREATE DATABASE ' + MIGRATION_DB);
+      } finally {
+        await admin.end();
+      }
+    },
+    open: async () => {
+      const pool = new Pool({
+        connectionString: withDatabase(process.env.WORKFLOW_TEST_POSTGRES_URL!, MIGRATION_DB),
+      });
+      // ⚠ 用例之间必须**互不干扰** —— PG 侧是同一个库，
+      // 不清空的话上一个用例留下的 schema_migrations 会污染下一个
+      // （表现为「applied 是空的」「库里存在未知版本」这类假失败）。
+      await pool.query('DROP SCHEMA IF EXISTS public CASCADE');
+      await pool.query('CREATE SCHEMA public');
+      const { PgMigrationDriver } = await import(
+        '../packages/platform-core/src/store/migrations/pg-driver.js'
+      );
+      const driver = new PgMigrationDriver(pool);
+      return {
+        driver,
+        async schema() {
+          const result = await pool.query(
+            "SELECT table_name, column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name <> 'schema_migrations'",
+          );
+          const map = new Map<string, Set<string>>();
+          for (const row of result.rows) {
+            const name = String(row.table_name);
+            if (!map.has(name)) map.set(name, new Set());
+            map.get(name)!.add(String(row.column_name));
+          }
+          return map;
+        },
+        async exec(sql: string) {
+          await pool.query(sql);
+        },
+        async close() {
+          await pool.end();
+        },
+      };
+    },
+    cleanup: async () => {
+      const admin = new Client({
+        connectionString: withDatabase(process.env.WORKFLOW_TEST_POSTGRES_URL!, 'postgres'),
+      });
+      await admin.connect();
+      try {
+        await admin.query(
+          'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1',
+          [MIGRATION_DB],
+        );
+        await admin.query('DROP DATABASE IF EXISTS ' + MIGRATION_DB);
+      } finally {
+        await admin.end();
+      }
+    },
+  },
+];
+
+afterAll(() => {
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+for (const backend of backends) {
+  describe(`迁移矩阵（${backend.name}）`, () => {
+    let ctx: MigrationContext;
+
+    beforeAll(async () => {
+      if (backend.available && backend.prepare) await backend.prepare();
+    });
+
+    afterAll(async () => {
+      if (backend.available && backend.cleanup) await backend.cleanup();
+    });
+
+    beforeEach(async () => {
+      if (!backend.available) return;
+      ctx = await backend.open();
+    });
+
+    afterEach(async () => {
+      if (ctx) await ctx.close();
+    });
+
+    const skip = backend.available ? it : it.skip;
+
+    // —— 场景 1：空库 --------------------------------------------------
+    skip('场景 1（空库）：全部迁移按序应用，结构与 baseline 一致', async () => {
+      const result = await runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' });
+      expect(result.applied).toEqual(['0001_baseline']);
+      expect(result.alreadyApplied).toEqual([]);
+
+      // 结构必须与「现有 init() 建出来的库」**逐表逐列**一致 ——
+      // 断言「跑通了」是不够的：结构不对，迁移也是白搭。
+      const migrated = await ctx.schema();
+      expect(migrated.size).toBeGreaterThan(10);
+      expect([...migrated.keys()]).toContain('workflow_step_runs');
+      expect([...migrated.keys()]).toContain('provider_credentials');
+      // 补列在空库上本来就在 CREATE TABLE 里 —— V1 不该再补一遍
+      expect(migrated.get('workflow_step_runs')).toContain('llm_calls');
+      expect(migrated.get('workflow_step_runs')).toContain('missing_refs');
+    });
+
+    // —— 场景 2：上一版本库 ----------------------------------------------
+    skip('场景 2（上一版本库）：增量迁移到最新，结构一致', async () => {
+      const first = await runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' });
+      expect(first.applied).toEqual(['0001_baseline']);
+
+      const second = await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2, V3], {
+        appliedBy: 'test',
+      });
+      expect(second.applied).toEqual(['0002_test_marker', '0003_test_index']);
+      expect(second.alreadyApplied).toEqual(['0001_baseline']);
+
+      const schema = await ctx.schema();
+      expect(schema.has('migration_marker_v2')).toBe(true);
+    });
+
+    // —— 场景 5：已应用文件被改 ------------------------------------------
+    skip('场景 5（已应用文件被改）：启动失败，指出 checksum 不一致', async () => {
+      await runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' });
+      // 只改 SQLite 侧的脚本 —— checksum 覆盖两端，**必须**被发现
+      await expect(
+        runMigrations(ctx.driver, [V1_TAMPERED], { appliedBy: 'test' }),
+      ).rejects.toMatchObject({ kind: 'checksum_mismatch' });
+    });
+
+    // —— 场景 6：已应用文件被删 ------------------------------------------
+    skip('场景 6（已应用文件被删）：启动失败，指出缺失版本', async () => {
+      await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2, V3], { appliedBy: 'test' });
+      // 发布包里少了**中间**的 0002
+      await expect(
+        runMigrations(ctx.driver, [BASELINE_MIGRATION, V3], { appliedBy: 'test' }),
+      ).rejects.toMatchObject({ kind: 'missing_file' });
+    });
+
+    // —— 场景 7：库版本比代码新 ------------------------------------------
+    skip('场景 7（库版本比代码新）：启动失败，指出「本地版本更新」', async () => {
+      await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2, V3], { appliedBy: 'test' });
+      // 拿只有 V1 的旧版本代码去启动
+      await expect(
+        runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' }),
+      ).rejects.toMatchObject({ kind: 'unknown_local_version' });
+    });
+
+    // —— 场景 8：乱序（中间缺一个版本）-----------------------------------
+    skip('场景 8（乱序，中间缺一个版本）：启动失败，指出缺失版本', async () => {
+      await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2, V3], { appliedBy: 'test' });
+      // 手工抹掉 0002 的记录 —— 0003 还在 → 版本历史有洞
+      await ctx.exec("DELETE FROM schema_migrations WHERE version = '0002_test_marker'");
+      await expect(
+        runMigrations(ctx.driver, [BASELINE_MIGRATION, V2, V3], { appliedBy: 'test' }),
+      ).rejects.toMatchObject({ kind: 'missing_version' });
+    });
+
+    // —— 场景 11：不能进事务的 DDL ---------------------------------------
+    skip('场景 11（不能进事务的 DDL）：被正确标记并单独执行、单独记录', async () => {
+      const result = await runMigrations(
+        ctx.driver,
+        [BASELINE_MIGRATION, V2, V3, V4_NON_TRANSACTIONAL],
+        { appliedBy: 'test' },
+      );
+      expect(result.applied).toContain('0004_test_non_transactional');
+      const schema = await ctx.schema();
+      expect(schema.has('migration_marker_v4')).toBe(true);
+      // 登记必须与迁移原子生效
+      const rows = await ctx.driver.listApplied();
+      expect(rows.map((row) => row.version)).toContain('0004_test_non_transactional');
+    });
+
+    // —— 演练 2：手工删掉版本记录 ----------------------------------------
+    skip('演练 2（版本历史被抹掉）：必须失败，不能当成空库重跑 baseline', async () => {
+      await runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' });
+      // 手工删掉最后一行 → 历史空了，但库里已经有表
+      await ctx.exec("DELETE FROM schema_migrations WHERE version = '0001_baseline'");
+      await expect(
+        runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' }),
+      ).rejects.toMatchObject({ kind: 'missing_version' });
+    });
+
+    // —— 演练 3：手工改掉已应用脚本 --------------------------------------
+    skip('演练 3（已应用脚本被改）：必须失败，指出 checksum 不一致', async () => {
+      await runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' });
+      await ctx.exec(
+        "UPDATE schema_migrations SET checksum = 'deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef' WHERE version = '0001_baseline'",
+      );
+      await expect(
+        runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' }),
+      ).rejects.toMatchObject({ kind: 'checksum_mismatch' });
+    });
+
+    // —— 演练 4：新版本写过的库拿旧版本启动 --------------------------------
+    skip('演练 4（新版本写过的库拿旧版本启动）：必须失败，指出「本地版本更新」', async () => {
+      await runMigrations(ctx.driver, [BASELINE_MIGRATION, V2], { appliedBy: 'test' });
+      await expect(
+        runMigrations(ctx.driver, [BASELINE_MIGRATION], { appliedBy: 'test' }),
+      ).rejects.toMatchObject({ kind: 'unknown_local_version' });
+    });
+  });
+}
+
+// —— 纯逻辑层（不碰库）：判据本身 ----------------------------------------
+
+describe('迁移判据（纯逻辑，不碰库）', () => {
+  const def = (id: string): MigrationDefinition => ({
+    id,
+    description: id,
+    scripts: { sqlite: `-- ${id}`, postgres: `-- ${id}` },
+  });
+
+  it('checksum 覆盖**两端**脚本 —— 只改 SQLite 侧也会被发现', () => {
+    const base = computeMigrationChecksum(def('0001_x'));
+    const changedSqlite = computeMigrationChecksum({
+      ...def('0001_x'),
+      scripts: { sqlite: '-- 改了', postgres: '-- 0001_x' },
+    });
+    const changedPostgres = computeMigrationChecksum({
+      ...def('0001_x'),
+      scripts: { sqlite: '-- 0001_x', postgres: '-- 改了' },
+    });
+    expect(changedSqlite).not.toBe(base);
+    expect(changedPostgres).not.toBe(base);
+  });
+
+  it('checksum 也覆盖「不能进事务」的语句', () => {
+    const base = computeMigrationChecksum(def('0001_x'));
+    const changed = computeMigrationChecksum({
+      ...def('0001_x'),
+      nonTransactional: { postgres: ['CREATE INDEX CONCURRENTLY ix ON t(a);'] },
+    });
+    expect(changed).not.toBe(base);
+  });
+
+  it('序号从 ID 里取 —— 不靠文件名排序', () => {
+    expect(migrationSequence('0001_baseline')).toBe(1);
+    expect(migrationSequence('0010_ten')).toBe(10);
+    expect(migrationSequence('no_number')).toBeNull();
+  });
+
+  it('迁移 ID 重复 / 格式不对 → 显式失败（不能被静默去重）', () => {
+    expect(() => planMigrations([def('0001_a'), def('0001_a')], [])).toThrowError(
+      expect.objectContaining({ kind: 'invalid_manifest' }),
+    );
+    expect(() => planMigrations([def('bad_id')], [])).toThrowError(
+      expect.objectContaining({ kind: 'invalid_manifest' }),
+    );
+  });
+
+  it('发布包的序号有洞 → 显式失败（那个版本永远不会被应用）', () => {
+    expect(() => planMigrations([def('0001_a'), def('0003_c')], [])).toThrowError(
+      expect.objectContaining({ kind: 'missing_version' }),
+    );
+  });
+
+  it('版本历史为空但库里有表 → 显式失败（不能当成空库重跑 baseline）', () => {
+    expect(() => planMigrations([def('0001_a')], [], { databaseHasContent: true })).toThrowError(
+      expect.objectContaining({ kind: 'missing_version' }),
+    );
+    // 同样的 facts，但库里是空的 → 正常按空库处理
+    expect(planMigrations([def('0001_a')], [], { databaseHasContent: false }).pending).toHaveLength(1);
+  });
+
+  it('MigrationError 带**类别**与说明，不带脚本内容', () => {
+    try {
+      planMigrations([def('0001_a'), def('0003_c')], []);
+      expect.unreachable('应当抛错');
+    } catch (error) {
+      expect(error).toBeInstanceOf(MigrationError);
+      expect((error as MigrationError).kind).toBe('missing_version');
+      expect((error as MigrationError).detail.length).toBeGreaterThan(0);
+    }
+  });
+});

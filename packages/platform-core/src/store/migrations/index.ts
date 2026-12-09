@@ -1,0 +1,34 @@
+/**
+ * **版本化迁移**（Batch 1 / B6 设计稿 §3）。
+ *
+ * ## ⚠ 当前状态：**未接线**
+ *
+ * 本模块提供了迁移器内核与两端执行器，但**没有接进任何启动路径** ——
+ * `SqliteMetadataStore.init()` / `PgMetadataStore.init()` 的行为**完全不变**。
+ * 存量库接管（adopt）与接线属于 **C7**，且要先过 B6 的评审
+ * （路线图原话：「未评审不进入 C7 或工具元数据迁移」）。
+ *
+ * 把它先做出来并跑通矩阵的理由：设计稿 §10 要求「§9 测试矩阵的 11 个场景
+ * 全部有可执行测试」与「§6 的 4 个演练各做一遍」是**进入 C7 的前置**。
+ * 没有可执行的迁移器，这两条前置**无法满足** ——
+ * 评审只能对着设计稿脑补。
+ */
+export * from './types.js';
+export * from './checksum.js';
+export * from './plan.js';
+export * from './driver.js';
+export * from './sqlite-driver.js';
+export * from './pg-driver.js';
+export * from './migrate.js';
+
+import { DEFINITION as BASELINE_MIGRATION } from './0001_baseline/index.js';
+import type { MigrationDefinition } from './types.js';
+
+export { BASELINE_MIGRATION };
+
+/**
+ * 当前发布包里的**全部迁移**（按序号升序）。
+ *
+ * 新增迁移时**追加**到这里 —— 不要修改已发布的条目。
+ */
+export const MIGRATIONS: readonly MigrationDefinition[] = [BASELINE_MIGRATION];
