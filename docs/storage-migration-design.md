@@ -610,6 +610,7 @@ C7（存量迁移实施）开工前必须齐备：
 | `missing_version` | 已应用的序号不连续 · 定义的序号不连续 · **历史被抹空但库里有表** | `assertContinuousSequence` + `databaseHasContent` 检查 |
 | `checksum_mismatch` | 已应用迁移的脚本被改（**checksum 覆盖两端**） | `plan.ts` 的 checksum 校验 |
 | `invalid_manifest` | ID 重复 · ID 格式不合法 | `plan.ts` 的 `byId` 去重 + `assertContinuousSequence` 的格式检查 |
+| `adopt_rejected` | 存量库的结构与基线**不一致** → 不能自动接管 | `migrate.ts` 的 `resolveAdoption`（只读 diff + 差异报告） |
 | `execution_failed` | 脚本执行失败 | driver 的 `wrapExecutionError` |
 
 ---
@@ -662,6 +663,50 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 - **数据层面**的迁移（旧数据怎么变成新结构）→ 本演练只覆盖**结构接管**，
   数据回填属 C7 接线；
 - **真实备份 + 恢复**演练 → 仍需外部条件。
+
+### 10.4 评审要点：现状地图（2026-12-09）
+
+> 这一节是给**评审人**看的：每一章落在哪个文件、由哪条测试守着、
+> 有没有做过**反向验证**（注入缺陷 → 实测变红 → 还原转绿）。
+> 没有反向验证的判据等于**恒绿**，不能当证据。
+
+| 设计稿章节 | 实现落点 | 测试（文件 · 用例） | 该文件的反向验证组数 | 状态 |
+|---|---|---|---|---|
+| §3.1 `schema_migrations` 表 · §3.2 迁移文件组织（`.ts` 导出 SQL · **偏离**原设计的 `.sql`） · §3.3 失败模式（**7 类**显式失败） | `migrate.ts` / `plan.ts` / `checksum.ts` / `driver.ts` / 两端 driver / `0001_baseline/` | `storage-migration.test.ts` · **35** | **7 组** | ✅ |
+| §4.2 adopt 三步（只读 diff → 符合才登记 → 不符合出报告） · §4.3 差异报告（表 / 列 / 索引 / 约束） | `schema/`（8 个文件） | `storage-migration-schema.test.ts` · **25** | **3 组** | ✅ |
+| §5 锁与并发（互斥区 = 取锁 → 读状态 → 决定 → 应用） | `driver.ts` 的 `withLock` + 两端 driver | `storage-migration-concurrency.test.ts` · **2** | **2 组** | ✅ |
+| §6 中断与恢复（4 个演练） | 两端 driver 的事务边界 | `storage-migration-interrupt.test.ts` · **3** | **2 组** | ✅ |
+| §10.3 旧库升级演练（用**真实 `init()`** 造的存量库） | 现有 `init()` 路径 + adopt | `storage-migration-legacy.test.ts` · **11** | **2 组** | ✅ |
+| §3.2「V1 是冻结快照」（脚本**拒绝覆盖**） | `scripts/gen-migration-baseline.mjs` | `migration-baseline.test.ts` · **2** | **1 组** | ✅ |
+| §9 测试矩阵（11 场景） | 分散在上面 5 个文件 | 合计 **76 条** | — | ✅ 11/11 |
+| §9.2 「尾部版本记录被删」的检测缺口 | `schema/objects.ts` + `migrate.ts` | 已含在上面 5 个文件里 | （含在上面 **17 组**里） | ✅（主路径 + 列级） |
+
+**规模（实测）**：实现 **19 个文件 / 2716 行**（`packages/platform-core/src/store/migrations/`）
++ 1 个生成脚本；测试 **6 个文件 / 2514 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
+`tests/helpers/migration-child.mjs`）；**17 组反向验证**；
+全量 **80 文件 / 1195 用例全绿**（真实 PG/Redis，0 skipped）。
+
+#### 评审时最该盯的 5 个点
+
+| # | 要盯什么 | 现在的状态（带证据） |
+|---|---|---|
+| 1 | **迁移器有没有被接进启动路径** | **没有**。`SqliteMetadataStore.init()` / `PgMetadataStore.init()` 行为**逐字未变**；迁移器只被 `tests/` 调用。接线属 C7，且要先过本文评审 |
+| 2 | **互斥区盖没盖住「读状态」** | 盖住了。实测把「读状态」挪回锁外 → PG 端报 `duplicate key value violates unique constraint "pg_type_typname_nsp_index"`（连系统目录都撞了）。另有一条**结构断言**（调用顺序），与机器速度无关 |
+| 3 | **adopt 会不会误拒真库** | 不会（已用**真实 `init()` 造的库**验过：结构**零差异** → 能被接管 → 幂等 → 补列修好的老库也能被接管）。但**反向看**：没补列的老库**必须**被拒，且报告指名那一列 |
+| 4 | **「重跑一条已应用过的迁移」有没有被挡住** | 挡住了**创建了对象**（表 / 索引）与**加了列**（`ALTER TABLE ... ADD COLUMN`）两类。**仍挡不住**：纯 `UPDATE` backfill（不带 DDL）—— 结构上**不可见**，只能靠「迁移必须幂等」的约定或人工备份 |
+| 5 | **有没有把「查不出来」写成「查出来了」** | 没有。`schema/objects.ts` 与 `schema/diff.ts` 的每个提取器都写明了**提取不到时怎么办**（返回空 → 与上线前行为一致，不是更差）；文档里 §9.2 与 §4.4 明确列着**仍不比** CHECK 约束、**不做**完整交叉校验 |
+| 6 | **V1 会不会被人「顺手重新生成」** | 挡得住（现在**有测试**了）：脚本在 V1 已存在时**拒绝覆盖**（退出码 1），且 **V1 一个字都没改**；反向对照证明它不是「永远拒绝」。这道守卫失效的后果是**所有库报 checksum 不一致、集体拒绝启动** —— 所以它必须有测试 |
+
+#### 明确**没做**的（评审时不必找）
+
+- **接线**（迁移器不接任何启动路径）—— 属 C7；
+- **CHECK 约束比对** —— SQLite 的 `PRAGMA` 不暴露 CHECK，只能从建表文本提取
+  （要处理嵌套括号与多行），PG 给的是引擎重建的表达式；
+  **误拒**一个其实没问题的存量库的代价 > 漏报 → 明确不比，并写进报告口径；
+- **完整结构交叉校验** —— 要建影子库（PG 一次 8–10 秒）且会把「多出来的无关对象」
+  算成不一致 → 误拒；
+- **纯 backfill 迁移的检测** —— 结构上不可见（见上表第 4 点）；
+- **迁移期间的行为约定写进 `AGENTS.md`** —— 等接线时再写。
 
 ---
 
