@@ -198,6 +198,7 @@ packages/platform-core/src/store/migrations/
 | **序号不从 `0001` 开始**（发布包或版本历史） | ❌ 启动失败 | 只查「相邻差 1」不够：`[0002]` 看上去是**连续**的 → **baseline 被静默跳过** → 二十来张表一张都不建，而版本记录里还写着迁移成功过 |
 | 迁移执行中途中断 | 见 §6 | |
 | **发布包本身有问题**（ID 重复 / ID 格式不合法） | ❌ 启动失败 | 原设计的四种之外**补**的一类，理由见下 |
+| **取锁超时**（另一个副本正在迁移 / 写锁被别人占着） | ❌ 启动失败 | 单列一类而不是塞进 `execution_failed`：调用方能据此**重试**（暂时性问题）。没有上限的话，一个副本卡住会让其余副本**无限期挂起** → 滚动发布卡死 |
 | **版本历史被抹空**（库里有表，`schema_migrations` 是空的） | ❌ 启动失败 | 当成空库重跑 baseline 会把存量库的缺失与漂移**永久掩盖** |
 
 **为什么补 `invalid_manifest`**：原设计列了四种情形，但「迁移 ID 重复」与
@@ -620,7 +621,8 @@ C7（存量迁移实施）开工前必须齐备：
 | `checksum_mismatch` | 已应用迁移的脚本被改（**checksum 覆盖两端**） | `plan.ts` 的 checksum 校验 |
 | `invalid_manifest` | ID 重复 · ID 格式不合法 | `plan.ts` 的 `byId` 去重 + `assertContinuousSequence` 的格式检查 |
 | `adopt_rejected` | 存量库的结构与基线**不一致** → 不能自动接管 | `migrate.ts` 的 `resolveAdoption`（只读 diff + 差异报告） |
-| `execution_failed` | 脚本执行失败 | driver 的 `wrapExecutionError` |
+| `execution_failed` | 脚本执行失败（**含 `nonTransactional` 段**） | driver 的 `wrapExecutionError` |
+| `lock_timeout` | 取锁等待超时（PG advisory lock / SQLite 写锁） | PG driver 的 `lock_timeout` + SQLSTATE `55P03`；SQLite driver 的 `SQLITE_BUSY` |
 
 ---
 
@@ -690,11 +692,11 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 | §9 测试矩阵（11 场景） | 分散在上面 5 个文件 | 合计 **76 条** | — | ✅ 11/11 |
 | §9.2 「尾部版本记录被删」的检测缺口 | `schema/objects.ts` + `migrate.ts` | 已含在上面 5 个文件里 | （含在上面 **17 组**里） | ✅（主路径 + 列级） |
 
-**规模（实测，2026-12-09 第十批后）**：实现 **19 个文件 / 2809 行**
+**规模（实测，2026-12-09 第九批后）**：实现 **19 个文件 / 2941 行**
 （`packages/platform-core/src/store/migrations/`）+ 1 个生成脚本；
-测试 **6 个文件 / 2779 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
-`tests/helpers/migration-child.mjs`）；**23 组反向验证**；
-全量 **80 文件 / 1202 用例全绿**（真实 PG/Redis，0 skipped）。
+测试 **6 个文件 / 2990 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
+`tests/helpers/migration-child.mjs`）；**27 组反向验证**；
+全量 **80 文件 / 1208 用例全绿**（真实 PG/Redis，0 skipped）。
 
 #### 评审时最该盯的 6 个点
 
@@ -730,6 +732,7 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 | 3 | `CREATE INDEX CONCURRENTLY` 的名字被解析成 **`CONCURRENTLY`** | 检查去比对一个**根本不存在的名字** → 守卫等于没修 | 正则显式排除 `CONCURRENTLY` 修饰词 |
 | 4 | `execution_failed` 这一类失败**没有任何测试** | 7 类失败里唯一没被断言过的一类 | 补「脚本里有非法 SQL → 显式失败 **且不登记版本**」 |
 | 5 | PG 的 `hasSchemaContent()` 硬编码 `public`，而 `migrationTableExists()` 用 `this.schemaName` | 目标 schema 不是 `public` 时，两处口径不一致 → 存量库可能被**误判成空库** → 重跑 baseline → 漂移**永久掩盖** | 统一用 `this.schemaName`；版本记录表也改成**带 schema 限定** |
+| 6 | PG driver **没有设 `search_path`** → 迁移脚本里的 DDL（不带 schema 限定）落到 **`public`**，而版本记录落在**目标 schema** | 目标 schema 不是 `public` 时**账实不符**：实测 `probe_marker` 落在 `public`、`schema_migrations` 落在目标 schema，且 `hasSchemaContent()` 返回 **false** → 下次启动当成**空库** → 重跑 baseline → `CREATE TABLE IF NOT EXISTS` 因表已存在而**全部跳过** → 缺失与漂移**永久掩盖** | `withLock` 里 `SET search_path TO "<目标 schema>", public`（与影子库的做法一致），退出时 `RESET search_path` |
 
 **这次复核还暴露了一件自己的事**：复核期间我新写的 V1 冻结守卫测试
 **把真实的 V1 文件临时挪开**再跑脚本 —— vitest 并行跑文件，

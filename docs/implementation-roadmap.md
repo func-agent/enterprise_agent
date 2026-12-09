@@ -1103,6 +1103,43 @@ PG 侧给的是**引擎重建**的表达式，与 SQLite 侧的原文形态完�
 逐 step 核对，`npm test` / `npm audit` / `helm lint` / 故障注入探针
 **全部执行且成功**，不是只看总状态。
 
+#### 第二轮独立复核：锁、资源释放与未测分支（2026-12-09 实施）
+
+第一轮复核找的是**逻辑**缺陷；这一轮专门盯**第一轮明确说「没验到」的三件事**
+（事务边界、资源释放、非 `public` schema），外加**回归核对**。
+
+**它确认了第一轮的 5 条修复没有引入回归** —— 做法是把新测试拷到
+`dc5eeef^` 的隔离树上跑，实测**精确 5 条红**（红的正是那 5 条），
+**没有一条是恒绿**；合法场景（空库 / 增量 / adopt / 库里有内容但无记录）
+全部正常放行。
+
+**它又找出 5 个缺陷**（全部已修）：
+
+| # | 缺陷 | 后果 |
+|---|---|---|
+| 7 | PG driver **没设 `search_path`** → 迁移脚本的 DDL 落到 `public`，版本记录落到目标 schema | **账实不符**：目标 schema 看起来是空的 → 当成空库 → 重跑 baseline → `CREATE TABLE IF NOT EXISTS` 全部跳过 → 漂移**永久掩盖** |
+| 8 | `pg_advisory_unlock` 失败时**只把连接还回池** | 会话级锁挂在**会话**上 → 锁**留在池里** → 之后取锁**无限阻塞**；同会话再取锁 → 计数 +1 而 unlock 只 -1 → **永久锁死** |
+| 9 | 取锁**没有上限** | 一个副本卡住 → 其余副本**无限期挂起**（启动不返回）→ 滚动发布卡死。设计稿 §5 明明写着「等待（**有超时**）」 |
+| 10 | SQLite 的 `busy_timeout` **硬编码 5 秒**；`BEGIN IMMEDIATE` 抛的是**裸 `SqliteError`**（没有 `kind`） | 违反 AGENTS.md §1.3「不要硬编码秒数」；按 `error.kind` 分派的调用方拿到 `undefined` |
+| 11 | PG 的 `hasSchemaContent()` 把**视图**算成「有内容」 | 只建了一张视图的全新库被判成**存量库** → 走接管 → 报 `adopt_rejected`（诊断误导） |
+
+**还补了一条「守卫本身」的漏洞**：影子库的清理（`finally` 里三句顺序执行）
+里，前一句抛错就会**漏掉** `admin.end()` → 管理连接泄漏，
+而且 finally 里抛的异常会**顶掉**原始异常 → 排障被带偏。
+改成每句独立 try，失败只忽略。
+
+**验证**：`npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）·
+全量 **80 文件 / 1208 用例全绿**（默认 79 passed + 1 skipped / 1093 passed + 115 skipped；
+带真实 PG/Redis **1208 passed / 0 skipped**）·
+`tests/storage-migration.test.ts` 42 → **48 用例** ·
+**反向验证 4 组实测变红**（不设 `search_path` → 1 红；不设 `lock_timeout` → 1 红；
+不过滤 `table_type` → 1 红；SQLite 裸抛 `SqliteError` → 1 红）。
+
+**顺带修掉一处我自己引入的破坏**：两端 driver 现在 `import { config }`（超时预算走配置项），
+而中断演练的子进程跑的是**临时目录里编译出来的迁移模块** ——
+那个目录原本是**扁平**的，`../../config.js` 解析不到 → **子进程起不来**。
+已把夹具改成**保留源码的相对结构**（`<module>/store/migrations/**` + `<module>/config.js`）。
+
 #### 存量库接管（adopt）· 场景 3 / 4（2026-12-09 实施）
 
 **这是 B6 最核心的一块** —— 设计稿 §9 的场景 3 / 4 对应「存量库接管」，
@@ -1367,6 +1404,20 @@ PG 侧持锁期间的读写**走同一条连接**（会话级锁必须与操作�
 | **验证** | `npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）· 全量 **80 文件 / 1202 用例全绿**（默认 79 passed + 1 skipped / 1092 passed + 110 skipped；带真实 PG/Redis **1202 passed / 0 skipped**，**连跑两轮**）· `tests/storage-migration.test.ts` 35 → **42 用例**（SQLite 15 + PG 16 + 纯逻辑 9 + PG 专属 2）· **反向验证 6 组实测变红**（共 **7 条红**）：去掉「首项必须是 1」→ **1 红**；不看 `nonTransactional` → **1 红**；不排除 `CONCURRENTLY` → **1 红**；不包装 `execution_failed` → **2 红**（两端）；`hasSchemaContent` 硬编码 `public` → **1 红**；版本记录表不限定 schema → **1 红** · **CI 复验** run `48285831949`（head_sha `4147caa`）**11/11 步全 success**（逐 step 核对，`npm test` / `npm audit` / `helm lint` / 故障注入探针**全部执行且成功**） |
 | **未执行** | ① **纯 backfill 迁移的检测** —— 仍是最大的残余缺口（结构上不可见）；② **完整结构交叉校验**、**CHECK 约束比对** —— 仍未做；③ **真实备份 + 恢复演练**、**脱敏旧库副本** —— 外部条件；④ **迁移器的启动路径接线** —— 刻意不做；⑤ **迁移脚本在非 `public` schema 下的执行** —— 本批只统一了 driver 的**查询口径**；「迁移脚本本身怎么落到指定 schema」（`search_path` 还是脚本里写限定名）属**设计评审**要定的事，**没有**擅自定；⑥ 因此**未覆盖**的部分：backfill 迁移被删记录、改形态的迁移、CHECK 漂移、非 public schema 下的完整迁移执行、旧库实况 |
 | **状态** | `done`（独立复核 → 5 个缺陷修完 + 6 组反向验证）· `open`（backfill 迁移检测、完整交叉校验、CHECK 比对、非 public schema 下的迁移执行、备份恢复、脱敏副本、接线） |
+| **日期** | 2026-12-09 |
+
+**第九批交付记录**（第二轮独立复核 → 锁 / 资源释放 / 未测分支）：
+
+| 字段 | 内容 |
+|---|---|
+| **需求来源** | 第一轮独立复核**明确列出三件「没验到」的事**（非 `public` schema 下的执行、并发下的事务边界、异常路径的资源释放）+ 它列出的**未测分支表**（其中「PG 非事务段失败」是 7 类失败里唯一仍无测试的） |
+| **根因** | **证据**（复核的实测输出，非推断）：① PG driver **全文没有 `search_path`** → 迁移脚本的 DDL 落到 `public`，版本记录落到目标 schema → 实测 `hasSchemaContent()` 对目标 schema **恒为 false** → 「版本历史被抹掉」那道守卫在非 `public` schema 下**永久失效**；② `pg_advisory_unlock` 失败时只 `release()` —— 会话级锁挂在**会话**上，实测 release 之后 `pg_locks` 里的持有者**仍是 1**；③ 取锁**没有上限** —— 实测另一会话持锁时迁移器 **12 秒后仍在等**（设计稿 §5 却写着「等待（**有超时**）」）；④ SQLite 的 `BUSY_TIMEOUT_MS = 5_000` 是**硬编码**（违反 AGENTS.md §1.3），且 `BEGIN IMMEDIATE` 在 try 之外 → 失败时抛**裸 `SqliteError`**（没有 `kind`）；⑤ `hasSchemaContent()` 用 `information_schema.tables` **未过滤 `table_type`** → 只建了一张**视图**的全新库被判成存量库；⑥ 影子库的 `finally` 里三句顺序执行 → 前一句抛错就**漏掉 `admin.end()`**，且 finally 的异常会**顶掉**原始异常 |
+| **改法** | ① PG driver 在 `withLock` 里 `SET search_path TO "<目标 schema>", public`（与影子库已有的做法一致），退出时 `RESET search_path`；② 解锁失败 → `client.release(true)` **销毁连接**（会话结束 → 锁随之释放），并把那句**与事实相反**的注释改成事实；③ 取锁前 `set_config('lock_timeout', …)`，PG 报 `55P03` → 显式失败（新类别 `lock_timeout`，调用方可重试）；④ SQLite 的 `busy_timeout` 与 PG 的 `lock_timeout` 都**走配置项**（`SQLITE_BUSY_TIMEOUT_MS` / `PG_LOCK_TIMEOUT_MS`，AGENTS.md §1.3），`BEGIN IMMEDIATE` 移进 try，`SQLITE_BUSY` → `lock_timeout`（**带 kind**）；⑤ `hasSchemaContent()` 加 `table_type = 'BASE TABLE'`（与 `pg-introspect.ts`、SQLite 侧对齐）；⑥ 影子库清理改成每句独立 try，失败只忽略；⑦ 顺带修掉我自己引入的破坏：两端 driver 现在 import `config`，而中断演练的子进程跑的是**临时目录里编译出来的模块**（原本扁平布局 → `../../config.js` 解析不到 → 子进程起不来）→ 夹具改成**保留源码的相对结构** |
+| **刻意不做** | ① **不接线** —— 迁移器仍**不接进任何启动路径**；② **不实现「解锁失败」那条路径的端到端测试** —— 触发条件是网络层半坏（连接没断但响应丢了），测试里**无法稳定复现**（复核也只验证了语义）→ 如实记为**未覆盖**；③ **不把 `lock_timeout` 并进 `execution_failed`** —— 单列一类，调用方才能据此重试；④ **不改 `docs/guards.md` 里「不覆盖」清单中与本批无关的条目**；⑤ **不做完整结构交叉校验 / CHECK 比对** —— 仍是明确记录的边界 |
+| **行为变化** | **无**（迁移器刻意不接线）。**迁移器内部语义变化**：① 非 `public` schema 下的迁移不再把表落到 `public`；② 取锁等待**有上限**（PG 默认 30s · SQLite 默认 5s），超时显式失败（`lock_timeout`）；③ 解锁失败会**销毁连接**（不再把持锁的连接放回池里）；④ 「库里有没有内容」不再把**视图**算进去 |
+| **验证** | `npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）· 全量 **80 文件 / 1208 用例全绿**（默认 79 passed + 1 skipped / 1093 passed + 115 skipped；带真实 PG/Redis **1208 passed / 0 skipped**）· `tests/storage-migration.test.ts` 42 → **48 用例**（SQLite 16 + PG 18 + 纯逻辑 9 + PG 专属 5）· **反向验证 4 组实测变红**（不设 `search_path` → **1 红**；不设 `lock_timeout` → **1 红**；不过滤 `table_type` → **1 红**；SQLite 抛裸 `SqliteError` → **1 红**）· 另加一条**带正向对照**的守卫（「迁移结束后锁不能留在连接池里」—— 先证明查询查得到锁，再断言迁移后查不到）· 复核对第一轮 5 条修复的**回归核对**：把新测试拷到 `dc5eeef^` 隔离树 → **精确 5 条红**，合法场景全部放行 |
+| **未执行** | ① **「解锁失败 → 销毁连接」这条路径的端到端测试** —— 未做（触发条件无法稳定复现，见「刻意不做」②）；② **纯 backfill 迁移的检测** —— 仍是最大的残余缺口；③ **完整结构交叉校验**、**CHECK 约束比对** —— 仍未做；④ **迁移器接入 `init()` 后与 `pg_advisory_xact_lock` 的互斥交互** —— 未验（接线时才谈得上）；⑤ **真实备份 + 恢复演练**、**脱敏旧库副本** —— 外部条件；⑥ **接线** —— 刻意不做；⑦ 因此**未覆盖**的部分：解锁失败路径、backfill 迁移被删记录、改形态的迁移、CHECK 漂移、与 `init()` 的锁交互、旧库实况 |
+| **状态** | `done`（第二轮复核 → 5 个缺陷修完 + 4 组反向验证 + 回归核对无回归）· `open`（解锁失败路径的测试、backfill 迁移检测、完整交叉校验、CHECK 比对、备份恢复、脱敏副本、接线） |
 | **日期** | 2026-12-09 |
 
 **第七批交付记录**（评审包 + 补上没人守的 V1 冻结守卫）：
