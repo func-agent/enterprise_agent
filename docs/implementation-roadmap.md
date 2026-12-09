@@ -880,6 +880,12 @@ SQLite 与 PG 两端均有可执行测试场景；有脱敏旧库副本和恢复
 全量 **75 文件 / 1144 用例全绿**
 （默认 74 passed + 1 skipped / 1054 passed + 90 skipped；
 带真实 PG/Redis **1144 passed / 0 skipped**）。
+**CI 复验**：run `48232301708`（head_sha `c2b45d8`）**11/11 步全 success**
+—— 逐 step 核对，`npm test` / `npm audit` / `helm lint` / 故障注入探针
+**全部执行且成功**，不是只看总状态。
+该 SHA 的树**包含**本轮 4 个提交（`78fec48` 表格破例修复 ·
+`30b53e0` 迁移器内核 · `dba2341` 表格结构门禁 · `c2b45d8` 文档回填）——
+代码与文档一次推送，Actions 只对分支尖端跑一次。
 
 **已知边界（如实记录，未修）**：
 
@@ -929,7 +935,7 @@ SQLite 与 PG 两端均有可执行测试场景；有脱敏旧库副本和恢复
 | **改法** | 新建 `packages/platform-core/src/store/migrations/`（`types` / `checksum` / `plan` / `driver` / `sqlite-driver` / `pg-driver` / `migrate` / `index` + `0001_baseline/`）与 `scripts/gen-migration-baseline.mjs`、`tests/storage-migration.test.ts`；改动 `metadata.ts` / `pg.ts` 导出 schema 常量、`platform-core/src/index.ts` 导出迁移模块。**顺带修掉 4 处文档表格破例并补上守卫**（见下方「文档表格的列数」） |
 | **刻意不做** | ① **不接线** —— 迁移器**不接进任何启动路径**，现有 `init()` 行为**完全不变**：路线图原话「未评审不进入 C7」，先接上去的第一个就是**真实用户的库**；② **不做存量库 adopt**（场景 3 / 4）—— 需 18 张表 × 2 端的结构快照与只读 schema diff，是最重的一块，另起一批；③ **不删现有补列逻辑** —— 存量库的补列是 adopt 的事，提前删会让老库当场坏掉；④ **不把补列塞进 V1** —— 老库上跑 `ALTER TABLE ADD COLUMN` 会因列已存在而报错；⑤ **不改 `pg_advisory_xact_lock` 的既有调用点** —— 迁移器用的是自己的会话级锁，schema 初始化的锁路径本轮不动；⑥ **不做 `kill -9` 演练与多副本并发** —— 两者都要「确定性停点」，另起一批；⑦ **文档表格守卫不查「内容放对列没有」** —— 那是语义判断，机器判不了；只保证「没有内容被渲染器吞掉」 |
 | **行为变化** | **无**（迁移器刻意不接线；`init()` 的建表、补列、索引创建行为与改造前逐字一致）。**文档侧**：3 处表格的「判据自检」列在 GitHub 上从**渲染不出来**变成**正常显示**（此前被 GFM 丢弃） |
-| **验证** | `npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）· 全量 **75 文件 / 1144 用例全绿**（默认 74 passed + 1 skipped / 1054 passed + 90 skipped；带真实 PG/Redis **1144 passed / 0 skipped**）· 新增 `tests/storage-migration.test.ts` **27 用例**（SQLite 10 + PG 10 + 纯逻辑 7）· **反向验证 5 组实测变红**（RV-A 去 checksum → 2 条红 · RV-B 去「库里有代码里没有」检查 → 3 条红 · RV-C 去序号连续检查 → 1 条红 · RV-D 去「历史被抹空」检查 → 2 条红 · RV-E PG 把非事务 DDL 放进事务 → 1 条红，PG 报原文 `CREATE INDEX CONCURRENTLY cannot run inside a transaction block`）· 新增 `tests/markdown-tables.test.ts` **5 用例** + **反向验证 1 组实测变红**（注入坏表 → 报出 `docs/access.md:569`，还原后转绿） |
+| **验证** | `npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）· 全量 **75 文件 / 1144 用例全绿**（默认 74 passed + 1 skipped / 1054 passed + 90 skipped；带真实 PG/Redis **1144 passed / 0 skipped**）· 新增 `tests/storage-migration.test.ts` **27 用例**（SQLite 10 + PG 10 + 纯逻辑 7）· **反向验证 5 组实测变红**（RV-A 去 checksum → 2 条红 · RV-B 去「库里有代码里没有」检查 → 3 条红 · RV-C 去序号连续检查 → 1 条红 · RV-D 去「历史被抹空」检查 → 2 条红 · RV-E PG 把非事务 DDL 放进事务 → 1 条红，PG 报原文 `CREATE INDEX CONCURRENTLY cannot run inside a transaction block`）· 新增 `tests/markdown-tables.test.ts` **5 用例** + **反向验证 1 组实测变红**（注入坏表 → 报出 `docs/access.md:569`，还原后转绿）· **CI 复验** run `48232301708`（head_sha `c2b45d8`）**11/11 步全 success** |
 | **未执行** | ① **场景 3 / 4**（adopt 的只读 schema diff）—— 未做，最重的一块，另起一批；② **场景 9**（多副本并发启动）—— 未做；③ **演练 ①**（`kill -9` 中断）—— 未做；④ **真实备份 + 恢复演练** —— 未做，阻塞于外部条件（无正式环境与备份窗口）；⑤ **脱敏旧库副本** —— 未做，阻塞于外部条件；⑥ **迁移器的启动路径接线** —— 刻意不做（见「刻意不做」①）；⑦ **文档表格守卫不校验表头与分隔行的合法性**、不校验「内容是否放在正确的列」；⑧ 因此**未覆盖**的部分：存量库接管、真实中断恢复、多副本并发下的锁行为、迁移器在真实启动路径上的失败语义 |
 | **状态** | `done`（迁移器内核与本批测试范围）· `open`（场景 3 / 4 / 9、演练 ①、备份恢复、脱敏副本、接线 —— 均需后续批次或外部条件） |
 | **日期** | 2026-12-09 |
