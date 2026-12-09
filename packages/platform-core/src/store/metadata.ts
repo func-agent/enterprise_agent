@@ -335,6 +335,22 @@ export interface MetadataStore extends WorkflowStore {
     runId?: string;
     docId?: string;
   }): Promise<EvidenceRecord[]>;
+
+  // MCP 身份断言的防重放（Batch 2 / C4）
+  /**
+   * **原子**占用一个 `jti`（一次性 ID）。
+   *
+   * @returns `true` = 首次占用；`false` = **已被占用过（重放）**。
+   *
+   * 必须原子：并发到达的同一 `jti` 只能有一个返回 `true`。
+   */
+  claimMcpAssertionJti(audience: string, jti: string, expiresAt: number): Promise<boolean>;
+  /**
+   * 清掉已过期的 `jti` 记录（**惰性清理** —— 写入时顺手调用，不需要定时任务）。
+   *
+   * @returns 删除的行数。
+   */
+  purgeExpiredMcpAssertionJti(now: number): Promise<number>;
 }
 
 const SCHEMA = `
@@ -423,6 +439,17 @@ CREATE TABLE IF NOT EXISTS evidence_records (
 );
 CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence_records(tenant_id, session_id);
 CREATE INDEX IF NOT EXISTS idx_evidence_doc ON evidence_records(doc_id);
+-- MCP 身份断言的防重放（Batch 2 / C4）：记录已用过的 jti。
+-- 只存 jti 与过期时刻，**不存断言内容**（断言里有身份信息）。
+-- expires_at 供惰性清理用 —— 写入时顺手删过期行，不需要定时任务。
+CREATE TABLE IF NOT EXISTS mcp_assertion_jti (
+  audience TEXT NOT NULL,
+  jti TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (audience, jti)
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_jti_expires ON mcp_assertion_jti(expires_at);
 ${SQLITE_WORKFLOW_SCHEMA}
 `;
 
@@ -1915,5 +1942,25 @@ export class SqliteMetadataStore implements MetadataStore {
       ` ORDER BY created_at DESC, id ASC`;
     const rows = this.db.prepare(sql).all(...(params as any[])) as any[];
     return rows.map((r) => toEvidenceRecord(r));
+  }
+
+  // ── MCP 身份断言的防重放（Batch 2 / C4）─────────────────────
+
+  async claimMcpAssertionJti(audience: string, jti: string, expiresAt: number): Promise<boolean> {
+    // 惰性清理：顺手删掉已过期的行（不需要定时任务）。
+    this.db.prepare('DELETE FROM mcp_assertion_jti WHERE expires_at < ?').run(Date.now());
+    // INSERT OR IGNORE + changes：并发下同一 jti 只有一个能插进去。
+    const info = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO mcp_assertion_jti (audience, jti, expires_at, created_at)
+         VALUES (?,?,?,?)`,
+      )
+      .run(audience, jti, expiresAt, new Date().toISOString());
+    return info.changes > 0;
+  }
+
+  async purgeExpiredMcpAssertionJti(now: number): Promise<number> {
+    const info = this.db.prepare('DELETE FROM mcp_assertion_jti WHERE expires_at < ?').run(now);
+    return info.changes;
   }
 }

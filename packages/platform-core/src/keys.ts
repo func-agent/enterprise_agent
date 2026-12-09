@@ -215,6 +215,33 @@ export type MasterKeyFileResult =
   | { ok: false; problem: MasterKeyProblem; message: string };
 
 /**
+ * 从**权限受限的本机文件**读内容 —— 只做「权限检查 + 读取」，**不做任何规范化**。
+ *
+ * 抽出来是为了让「凭证主密钥文件」（本模块）与「外部 MCP 断言密钥文件」
+ * （`mcp-assertion.ts`）**共用同一条权限纪律**，而不是各写一套。
+ */
+export function readPermittedFile(path: string): MasterKeyFileResult {
+  try {
+    const stat = statSync(path);
+    const mode = stat.mode & 0o777;
+    if ((mode & 0o077) !== 0) {
+      return {
+        ok: false,
+        problem: 'file_permissions_too_open',
+        message: `${MASTER_KEY_PROBLEM_TEXT.file_permissions_too_open}：${path}（当前 ${mode.toString(8).padStart(4, '0')}）`,
+      };
+    }
+    return { ok: true, key: readFileSync(path, 'utf8') };
+  } catch (err) {
+    return {
+      ok: false,
+      problem: 'file_unreadable',
+      message: `${MASTER_KEY_PROBLEM_TEXT.file_unreadable}：${path}`,
+    };
+  }
+}
+
+/**
  * 从**权限受限的本机文件**读主密钥。
  *
  * 三条纪律：
@@ -226,25 +253,9 @@ export type MasterKeyFileResult =
  * 3. **只从文件读，不接受命令行明文** —— 命令行参数会进 shell 历史与进程列表。
  */
 export function readMasterKeyFile(path: string): MasterKeyFileResult {
-  let raw: string;
-  try {
-    const stat = statSync(path);
-    const mode = stat.mode & 0o777;
-    if ((mode & 0o077) !== 0) {
-      return {
-        ok: false,
-        problem: 'file_permissions_too_open',
-        message: `${MASTER_KEY_PROBLEM_TEXT.file_permissions_too_open}：${path}（当前 ${mode.toString(8).padStart(4, '0')}）`,
-      };
-    }
-    raw = readFileSync(path, 'utf8');
-  } catch (err) {
-    return {
-      ok: false,
-      problem: 'file_unreadable',
-      message: `${MASTER_KEY_PROBLEM_TEXT.file_unreadable}：${path}`,
-    };
-  }
+  const read = readPermittedFile(path);
+  if (!read.ok) return read;
+  const raw = read.key;
   const validation = validateMasterKey(raw);
   if (!validation.ok) {
     return {

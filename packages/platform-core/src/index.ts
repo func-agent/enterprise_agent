@@ -14,6 +14,7 @@ export * from './store/factory.js';
 export * from './auth/epoch.js';
 export * from './evidence.js';
 export * from './knowledge.js';
+export * from './mcp-assertion.js';
 export * from './auth/dev-token.js';
 export * from './auth/service-token.js';
 export * from './http/cors.js';

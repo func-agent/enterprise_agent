@@ -7,7 +7,14 @@ import express from 'express';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z, type ZodRawShape, type ZodTypeAny } from 'zod';
-import { createLogger } from '@eap/platform-core';
+import {
+  createLogger,
+  ctxFromAssertionIdentity,
+  MCP_ASSERTION_PARAM,
+  McpAssertionError,
+  verifyMcpAssertion,
+  type McpAssertionReplayGuard,
+} from '@eap/platform-core';
 
 const log = createLogger('mcp-hub:server');
 
@@ -107,6 +114,25 @@ export function startMcpHttpServer(opts: {
    * 避免 MCP 工具目录直接暴露在局域网/公网上。
    */
   host?: string;
+  /**
+   * **外部 MCP 的身份断言校验**（Batch 2 / C4）。
+   *
+   * 配了它 = 本 Server 处于**外部信任域**：
+   * - 每个请求必须带 `__assertion`（签名断言），否则 **401**；
+   * - 断言校验通过后，**覆盖**请求体里的 `__ctx` ——
+   *   客户端自带的 `__ctx`（哪怕是伪造的）一律作废；
+   * - 断言过期 / audience 不对 / 验签失败 / **重放** → **401**，并给出原因类别。
+   *
+   * 不配它 = 内部信任域，行为与 C4 之前完全一致（明文 `__ctx`）。
+   */
+  assertion?: {
+    /** HS256 共享密钥。 */
+    secret: string;
+    /** 期望的 audience。 */
+    audience: string;
+    /** 防重放守卫（不给就不防重放）。 */
+    replayGuard?: McpAssertionReplayGuard;
+  };
 }): Promise<http.Server> {
   const path = opts.path ?? '/mcp';
   const host = opts.host ?? process.env.MCP_HUB_HOST ?? '0.0.0.0';
@@ -119,6 +145,54 @@ export function startMcpHttpServer(opts: {
   });
 
   app.post(path, async (req, res) => {
+    // —— 外部信任域：先校验身份断言，再进 MCP 协议。
+    //
+    // 断言随**这一次工具调用**走，放在 JSON-RPC 信封的
+    // `params.arguments.__assertion` 里（不是 HTTP 头）——
+    // 这样每次调用都能带**全新**的 jti（防重放的前提）。
+    //
+    // **只有 `tools/call` 需要断言**：
+    // `initialize` / `tools/list` 这类请求不带用户数据（工具目录是公开形状），
+    // 要求它们带断言只会让协议握手失败。
+    // 而工具**只能**通过 `tools/call` 被调用 —— 其它 method 到不了工具处理器。
+    if (opts.assertion) {
+      const envelope = (req.body ?? {}) as Record<string, unknown>;
+      if (envelope.method === 'tools/call') {
+        const params = (envelope.params ?? {}) as Record<string, unknown>;
+        const args = (params.arguments ?? {}) as Record<string, unknown>;
+        try {
+          const identity = await verifyMcpAssertion(
+            typeof args[MCP_ASSERTION_PARAM] === 'string'
+              ? (args[MCP_ASSERTION_PARAM] as string)
+              : undefined,
+            {
+              audience: opts.assertion.audience,
+              secret: opts.assertion.secret,
+              replayGuard: opts.assertion.replayGuard,
+            },
+          );
+          // **覆盖** `__ctx` —— 客户端自带的明文身份（哪怕伪造的）一律作废。
+          args.__ctx = ctxFromAssertionIdentity(identity);
+          // 断言本身用完即弃：不让它继续躺在工具参数里被工具读到。
+          delete args[MCP_ASSERTION_PARAM];
+          params.arguments = args;
+          envelope.params = params;
+          req.body = envelope;
+        } catch (err) {
+          const problem = err instanceof McpAssertionError ? err.problem : 'malformed';
+          log.warn('MCP 身份断言校验失败', { server: opts.name, problem });
+          if (!res.headersSent) {
+            res.status(401).json({
+              error: 'mcp_assertion_rejected',
+              problem,
+              message: err instanceof Error ? err.message : String(err),
+            });
+          }
+          return;
+        }
+      }
+    }
+
     const server = new McpServer({ name: opts.name, version: opts.version });
     registerTools(server, opts.tools);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
@@ -143,6 +217,8 @@ export function startMcpHttpServer(opts: {
         host,
         path,
         tools: opts.tools.length,
+        // 外部信任域必须**可见** —— 否则没人知道它在校验断言。
+        assertion: opts.assertion ? 'required' : 'off',
       });
       resolve(httpServer);
     });

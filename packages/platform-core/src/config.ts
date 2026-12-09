@@ -320,6 +320,40 @@ export const config = {
     ]),
     /** MCP 调用超时 */
     timeoutMs: num('MCP_TIMEOUT_MS', 60_000),
+
+    // —— 外部 MCP（Batch 2 / C4）——
+    //
+    // **默认关**：这一段全部为空时，平台行为与 C4 之前**完全一致**（零影响）。
+    // 只有显式配置了外部 MCP 才会启用「可验证身份 + 出网治理」那套契约。
+
+    /**
+     * 外部 MCP Server 注册表，格式 `serverId=url[,url2]`。
+     *
+     * 与 `servers`（内部 MCP）的区别：
+     * - 内部 MCP 走明文 `__ctx`（同信任域）；
+     * - **外部 MCP 收不到明文 `__ctx`**，只收**签名断言**（见 `mcp-assertion.ts`）。
+     */
+    externalServers: list('MCP_EXTERNAL_SERVERS', []),
+    /**
+     * 外部 MCP 的断言密钥**文件路径**（Batch 2 / C4）。
+     *
+     * 文件内容是 JSON：`{ "<serverId>": "<共享密钥>", ... }`，权限必须是 **0600**。
+     *
+     * **只接受文件，不接受环境变量明文** —— 与凭证主密钥同一口径：
+     * 环境变量会出现在 `/proc/<pid>/environ`、编排明文配置与 CI 日志里。
+     * 每个外部 MCP 一把**独立**密钥（`audience` 与密钥一一对应）。
+     */
+    externalAssertionKeysFile: env('MCP_EXTERNAL_ASSERTION_KEYS_FILE', ''),
+    /**
+     * 外部 MCP 允许的**主机**白名单。
+     *
+     * 空列表 = **拒绝一切外部 MCP**（fail closed）——
+     * 配了 `MCP_EXTERNAL_SERVERS` 却没配白名单，等于把工具调用发往任意主机。
+     * 匹配口径与出网白名单一致（精确匹配或点分隔后缀）。
+     */
+    externalAllowedHosts: list('MCP_EXTERNAL_ALLOWED_HOSTS', []),
+    /** 断言时效（秒）—— **短时效**，默认 60 秒。 */
+    assertionTtlSeconds: num('MCP_ASSERTION_TTL_SECONDS', 60),
   },
 
   store: {

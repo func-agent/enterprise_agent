@@ -26,6 +26,7 @@ import { PolicyEngine } from './policy/engine.js';
 import { GuardrailService } from './guardrails/index.js';
 import { AuditService } from './audit/service.js';
 import { McpRegistry } from './mcp/registry.js';
+import { resolveExternalMcpServersFromConfig } from './mcp/external.js';
 import { TracingService } from './observability/tracing.js';
 import { KeycloakUserError, KeycloakUserService, revokeUserAuthorization } from './identity/user-admin.js';
 import { EpochReconciler } from './identity/reconciliation.js';
@@ -136,8 +137,18 @@ export async function createContext(): Promise<AppContext> {
   });
 
   // —— MCP
+  // 外部 MCP（Batch 2 / C4）：默认关；配置不合法时**拒绝启动**（不留半配置状态）。
+  const internalMcpServers = McpClientManager.parseServers(config.mcp.servers);
+  const externalMcp = resolveExternalMcpServersFromConfig(internalMcpServers.map((s) => s.id));
+  if (!externalMcp.ok) {
+    throw new Error(
+      `外部 MCP 配置不合法（${externalMcp.problem ?? 'unknown'}）：${externalMcp.message ?? '未知原因'}` +
+        '——外部 MCP 必须配断言密钥文件、必须 https、主机必须在白名单里；' +
+        '配错了就启动失败，避免「以为有身份校验、其实没有」。',
+    );
+  }
   const clients = new McpClientManager(
-    McpClientManager.parseServers(config.mcp.servers),
+    [...internalMcpServers, ...externalMcp.servers],
     cache,
   );
   const mcp = new McpRegistry(clients, store, policy, guardrails, audit, budget);

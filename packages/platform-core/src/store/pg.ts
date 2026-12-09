@@ -180,6 +180,16 @@ CREATE TABLE IF NOT EXISTS evidence_records (
 );
 CREATE INDEX IF NOT EXISTS idx_evidence_session ON evidence_records(tenant_id, session_id);
 CREATE INDEX IF NOT EXISTS idx_evidence_doc ON evidence_records(doc_id);
+-- MCP 身份断言的防重放（Batch 2 / C4）：记录已用过的 jti。
+-- 只存 jti 与过期时刻，**不存断言内容**（断言里有身份信息）。
+CREATE TABLE IF NOT EXISTS mcp_assertion_jti (
+  audience TEXT NOT NULL,
+  jti TEXT NOT NULL,
+  expires_at BIGINT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (audience, jti)
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_jti_expires ON mcp_assertion_jti(expires_at);
 ${PG_WORKFLOW_SCHEMA}
 `;
 
@@ -1794,5 +1804,25 @@ export class PgMetadataStore implements MetadataStore {
       ` ORDER BY created_at DESC, id ASC`;
     const r = await this.pool.query(sql, params);
     return r.rows.map((row) => toEvidenceRecord(row));
+  }
+
+  // ── MCP 身份断言的防重放（Batch 2 / C4）─────────────────────
+
+  async claimMcpAssertionJti(audience: string, jti: string, expiresAt: number): Promise<boolean> {
+    // 惰性清理：顺手删掉已过期的行（不需要定时任务）。
+    await this.pool.query('DELETE FROM mcp_assertion_jti WHERE expires_at < $1', [Date.now()]);
+    // ON CONFLICT DO NOTHING + rowCount：并发下同一 jti 只有一个能插进去。
+    const r = await this.pool.query(
+      `INSERT INTO mcp_assertion_jti (audience, jti, expires_at, created_at)
+       VALUES ($1,$2,$3,$4)
+       ON CONFLICT (audience, jti) DO NOTHING`,
+      [audience, jti, expiresAt, new Date().toISOString()],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  async purgeExpiredMcpAssertionJti(now: number): Promise<number> {
+    const r = await this.pool.query('DELETE FROM mcp_assertion_jti WHERE expires_at < $1', [now]);
+    return r.rowCount ?? 0;
   }
 }

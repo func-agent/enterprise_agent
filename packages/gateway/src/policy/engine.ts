@@ -72,6 +72,22 @@ export const DEFAULT_POLICIES: Policy[] = [
     enabled: true,
   },
   {
+    // Batch 2 / C4：外部 MCP 属**跨信任域**，工具调用到它 = 数据出域。
+    //
+    // 为什么单列一条而不是复用上面那条：
+    // 上面那条的 action.service 限死为 'llm'，工具调用永远命中不了；
+    // 而 `allow-default-tool` 是**无条件的 allow** ——
+    // 没有这条 deny，涉密数据调外部 MCP 会被直接放行。
+    //
+    // 内部 MCP（knowledge / chatbi / business）走 egress='local'，不受本条影响。
+    id: 'deny-confidential-tool-egress',
+    effect: 'deny',
+    description: '涉密数据禁止通过外部 MCP 出网（Batch 2 / C4）；域内 MCP 不受此限',
+    action: { service: 'tool' },
+    condition: "principal.sensitivity == 'confidential' && request.egress == 'external'",
+    enabled: true,
+  },
+  {
     id: 'deny-write-tools-without-approval',
     effect: 'deny',
     description: '写类工具必须走 HITL 人工确认，不得自动执行',

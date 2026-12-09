@@ -119,6 +119,24 @@ export class McpRegistry {
   }
 
   /**
+   * 工具调用的**出域级别** —— 按**真实目标**算，不按工具声明算（Batch 2 / C4）。
+   *
+   * 内部 MCP（`knowledge` / `chatbi` / `business`，跑在域内）→ `local`；
+   * **外部 MCP**（显式配置、跨信任域）→ `external`。
+   *
+   * 原来的实现把这里**硬编码成 `'local'`** ——
+   * 于是 `deny-confidential-egress` 这类「涉密禁止出网」的门控
+   * 对工具调用**永远不会命中**（平台把工具调用误当成永远不出域）。
+   *
+   * 信任级别从 `listServers()` 派生 —— **单一来源**，
+   * 免得「注册表里说是内部、别处说成外部」这种不一致。
+   */
+  egressOf(serverId: string): 'local' | 'external' {
+    const trust = this.clients.listServers().find((s) => s.id === serverId)?.trust ?? 'internal';
+    return trust === 'external' ? 'external' : 'local';
+  }
+
+  /**
    * 按租户过滤的工具目录 —— MCP Federation（见 4.3）。
    * 租户工具白名单为空表示不限制；否则只下发白名单内工具。
    */
@@ -175,14 +193,14 @@ export class McpRegistry {
     }
 
     // —— 3) 策略
-    // MCP Server 部署在域内（knowledge / chatbi / business），数据不出域（见 8.1）
+    // 出域级别按**真实目标**算：内部 MCP = local，外部 MCP = external（Batch 2 / C4）。
     const decision = this.policy.evaluate({
       identity,
       service: 'tool',
       operation: 'call',
       tool: toolName,
       server: serverId,
-      egress: 'local',
+      egress: this.egressOf(serverId),
     });
     if (!decision.allowed) {
       await this.audit.record({
@@ -206,7 +224,9 @@ export class McpRegistry {
     const g = this.guardrails.apply({
       text: argsText,
       sensitivity: identity.sensitivity,
-      egress: 'local',
+      // 出域级别按真实目标算（Batch 2 / C4）——
+      // 硬编码 'local' 时「涉密禁止出网」这道门控对工具**永远不会触发**。
+      egress: this.egressOf(serverId),
     });
     if (g.blocked) {
       await this.audit.record({
@@ -301,7 +321,15 @@ export class McpRegistry {
     // —— 7) 实际调用
     let result: { content: string; isError: boolean; structured?: unknown };
     try {
-      result = await this.clients.callTool(serverId, toolName, args);
+      // 把身份**显式**传给客户端：外部 MCP 由它签发断言（内部 MCP 忽略这个参数）。
+      result = await this.clients.callTool(serverId, toolName, args, {
+        tenantId: identity.tenantId,
+        userId: identity.userId,
+        role: identity.role,
+        deptId: identity.deptId,
+        deptIds: identityDepartmentIds(identity),
+        sensitivity: identity.sensitivity,
+      });
     } catch (err: any) {
       await this.audit.record({
         workflow: params.workflow,

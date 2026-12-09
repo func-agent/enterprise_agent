@@ -5,13 +5,123 @@
  */
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { createLogger, type Cache, type JsonSchema, type ToolSpec } from '@eap/platform-core';
+import {
+  createLogger,
+  MCP_ASSERTION_PARAM,
+  assertExternalMcpTargetAllowed,
+  signMcpAssertion,
+  type Cache,
+  type JsonSchema,
+  type McpAssertionIdentity,
+  type ToolSpec,
+} from '@eap/platform-core';
 
 const log = createLogger('mcp-hub:client');
 
 export interface McpServerConfig {
   id: string;
   url: string;
+  /**
+   * 信任级别（Batch 2 / C4）。
+   *
+   * - `internal`（默认）：同信任域，走**明文 `__ctx`**（保持现状）；
+   * - `external`：**收不到明文 `__ctx`**，只收**签名断言**。
+   */
+  trust?: 'internal' | 'external';
+  /** `external` 时的受众（每个外部 MCP 独立）。 */
+  audience?: string;
+  /** `external` 时的 HS256 共享密钥。 */
+  assertionSecret?: string;
+  /** `external` 时的断言时效（秒）。 */
+  assertionTtlSeconds?: number;
+  /**
+   * `external` 时允许的主机白名单。
+   *
+   * **空 = 拒绝一切外部 MCP**（fail closed）。
+   * 装配层与连接层各查一次 —— 只在启动时查的话，
+   * 运行期被改掉配置的实例仍能连出去。
+   */
+  allowedHosts?: string[];
+}
+
+/**
+ * 按信任级别决定「发什么身份」，返回**实际发出去的工具参数**。
+ *
+ * - **内部 MCP**：原样返回（明文 `__ctx`，保持现状，不回归）；
+ * - **外部 MCP**：**删掉明文 `__ctx`**，改发**每次调用新签的断言**。
+ *
+ * 断言必须**每次调用新签**（`jti` 一次性）—— 复用同一个断言等于把防重放作废。
+ *
+ * 提成导出函数是为了**能直接单测「客户端到底发了什么」**：
+ * 只测端到端的话，服务端会覆盖 `__ctx`，
+ * 于是「客户端有没有发明文身份」这件事根本测不出来（判据恒绿）。
+ */
+export async function buildMcpCallArguments(
+  cfg: McpServerConfig,
+  args: Record<string, unknown>,
+  identity?: McpCallIdentity,
+): Promise<Record<string, unknown>> {
+  if ((cfg.trust ?? 'internal') === 'internal') return args;
+
+  const out: Record<string, unknown> = { ...args };
+  // 明文身份**一律不发**给外部 MCP —— 这正是 C4 要堵的口子。
+  // 对方可能是第三方实现（不保证会覆盖 `__ctx`），所以**这一层不能省**。
+  delete out.__ctx;
+
+  const caller = identity ?? identityFromCtx(out.__ctx);
+  if (!caller) {
+    throw new Error(`调用外部 MCP ${cfg.id} 缺少调用者身份，拒绝发送`);
+  }
+  if (!cfg.assertionSecret) {
+    // fail closed：配了外部 MCP 却没密钥时**拒绝调用**，绝不回落到明文 __ctx。
+    throw new Error(`外部 MCP ${cfg.id} 没有配断言密钥，拒绝调用`);
+  }
+  out[MCP_ASSERTION_PARAM] = await signMcpAssertion(caller, {
+    audience: cfg.audience ?? cfg.id,
+    secret: cfg.assertionSecret,
+    ttlSeconds: cfg.assertionTtlSeconds,
+  });
+  return out;
+}
+
+/**
+ * 外部 MCP 的一次工具调用时用来签发断言的身份。
+ */
+export type McpCallIdentity = McpAssertionIdentity;
+
+/**
+ * 从工具参数里的 `__ctx` 推导断言身份。
+ *
+ * 只在**外部 MCP** 上用作兜底（网关正常会显式传 identity）。
+ * `__ctx` 缺失或字段不全 → 返回 undefined（调用方据此拒绝，不做宽松兜底）。
+ */
+export function identityFromCtx(ctx: unknown): McpCallIdentity | undefined {
+  if (!ctx || typeof ctx !== 'object') return undefined;
+  const c = ctx as Record<string, unknown>;
+  const tenantId = c.tenant_id;
+  const userId = c.user_id;
+  const role = c.role;
+  const deptId = c.dept_id;
+  const sensitivity = c.sensitivity;
+  if (
+    typeof tenantId !== 'string' ||
+    typeof userId !== 'string' ||
+    typeof role !== 'string' ||
+    typeof deptId !== 'string' ||
+    typeof sensitivity !== 'string'
+  ) {
+    return undefined;
+  }
+  const raw = c.dept_ids;
+  const deptIds = Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string' && v.length > 0) : [];
+  return {
+    tenantId,
+    userId,
+    role,
+    deptId,
+    deptIds: [...new Set([...(deptId ? [deptId] : []), ...deptIds])],
+    sensitivity: sensitivity as McpCallIdentity['sensitivity'],
+  };
 }
 
 interface Connection {
@@ -43,6 +153,34 @@ export class McpClientManager {
     return out;
   }
 
+  /**
+   * 解析**外部** MCP 配置：serverId=url[,url2]，并补上信任级别。
+   *
+   * 外部 MCP 的 audience 默认取 serverId —— 每个外部 MCP 一个独立 audience。
+   */
+  static parseExternalServers(
+    spec: string[],
+    opts: { assertionSecret?: string; assertionTtlSeconds?: number } = {},
+  ): McpServerConfig[] {
+    const out: McpServerConfig[] = [];
+    for (const item of spec) {
+      const idx = item.indexOf('=');
+      if (idx <= 0) continue;
+      const id = item.slice(0, idx).trim();
+      const url = item.slice(idx + 1).trim();
+      if (!id || !url) continue;
+      out.push({
+        id,
+        url,
+        trust: 'external',
+        audience: id,
+        assertionSecret: opts.assertionSecret,
+        assertionTtlSeconds: opts.assertionTtlSeconds,
+      });
+    }
+    return out;
+  }
+
   listServers(): McpServerConfig[] {
     return this.servers;
   }
@@ -54,6 +192,15 @@ export class McpClientManager {
     const cfg = this.servers.find((s) => s.id === serverId);
     if (!cfg) throw new Error(`未注册的 MCP Server: ${serverId}`);
 
+    // 外部 MCP 的目标校验（Batch 2 / C4）：**连接前**再查一次白名单与 https。
+    // 装配层已经查过 —— 这里再查一次是为了防「运行期配置被改」。
+    if ((cfg.trust ?? 'internal') === 'external') {
+      assertExternalMcpTargetAllowed(cfg.url, cfg.allowedHosts ?? [], {
+        allowLoopbackHttp: true,
+        serverId: cfg.id,
+      });
+    }
+
     const client = new Client({ name: 'eap-gateway', version: '1.0.0' }, { capabilities: {} });
     const transport = new StreamableHTTPClientTransport(new URL(cfg.url), {
       requestInit: {
@@ -63,7 +210,7 @@ export class McpClientManager {
     await client.connect(transport);
     const conn: Connection = { client, transport, connectedAt: Date.now() };
     this.connections.set(serverId, conn);
-    log.info('MCP Server 已连接', { serverId, url: cfg.url });
+    log.info('MCP Server 已连接', { serverId, url: cfg.url, trust: cfg.trust ?? 'internal' });
     return conn;
   }
 
@@ -147,29 +294,53 @@ export class McpClientManager {
 
   /**
    * 调用工具（会话失效时丢弃连接重连一次）
+   *
+   * @param identity 外部 MCP 用来签发断言的调用者身份；
+   *                  缺省时从 `args.__ctx` 推导（两者都缺 → **拒绝调用**）。
    */
   async callTool(
     serverId: string,
     toolName: string,
     args: Record<string, unknown>,
+    identity?: McpCallIdentity,
   ): Promise<{ content: string; isError: boolean; structured?: unknown }> {
     try {
-      return await this.invokeTool(serverId, toolName, args);
+      return await this.invokeTool(serverId, toolName, args, identity);
     } catch (err) {
       if (!this.isSessionInvalid(err)) throw err;
       log.warn('MCP 会话已失效，丢弃连接后重试', { serverId, toolName });
       await this.dropConnection(serverId);
-      return this.invokeTool(serverId, toolName, args);
+      return this.invokeTool(serverId, toolName, args, identity);
     }
+  }
+
+  /**
+   * 按信任级别决定「发什么身份」：
+   *
+   * - **内部 MCP**：原样发 `__ctx`（保持现状，不回归）；
+   * - **外部 MCP**：**删掉明文 `__ctx`**，改发**每次调用新签的断言**。
+   *
+   * 断言必须**每次调用新签**（`jti` 一次性）—— 复用同一个断言等于把防重放作废。
+   */
+  private async buildArguments(
+    cfg: McpServerConfig,
+    args: Record<string, unknown>,
+    identity?: McpCallIdentity,
+  ): Promise<Record<string, unknown>> {
+    return buildMcpCallArguments(cfg, args, identity);
   }
 
   private async invokeTool(
     serverId: string,
     toolName: string,
     args: Record<string, unknown>,
+    identity?: McpCallIdentity,
   ): Promise<{ content: string; isError: boolean; structured?: unknown }> {
     const conn = await this.connect(serverId);
-    const res: any = await conn.client.callTool({ name: toolName, arguments: args });
+    const cfg = this.servers.find((s) => s.id === serverId);
+    if (!cfg) throw new Error(`未注册的 MCP Server: ${serverId}`);
+    const payload = await this.buildArguments(cfg, args, identity);
+    const res: any = await conn.client.callTool({ name: toolName, arguments: payload });
     const blocks: any[] = res.content ?? [];
     const text = blocks
       .map((b) => (typeof b.text === 'string' ? b.text : JSON.stringify(b)))
