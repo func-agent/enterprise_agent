@@ -98,8 +98,11 @@
 **两个必须记住的差异**：
 
 1. **PG 有事务，SQLite 没有。** PG 失败会整体回滚；SQLite 失败会留下「执行到一半」的库。
-2. **PG 的 advisory lock 是事务级的**（`_xact_lock`），只在 COMMIT/ROLLBACK 时释放。
+2. **PG 的 advisory lock 用的是**会话级** `pg_advisory_lock`**（**不是** `_xact_lock`）——
+   第九批改的（会话级才扛得住「取锁失败要把连接销毁掉」那条路径）。
    它能防住「多副本同时迁移」，但**防不住**「迁移执行到一半进程被杀」。
+   ⚠ **作用域是【按数据库隔离】的**（实测：同库第二个连接取同一个 key 会被挡住，
+   另一个库取同一个 key 立刻拿到）→ **不同库的迁移互不影响**。
 
 ### 2.5 缺什么
 
@@ -193,10 +196,10 @@ packages/platform-core/src/store/migrations/
   那是一个**新组件**，得单独一批、单独反向验证、单独复核；
 - 当前 V1 的脚本**不受影响**（全是 `CREATE TABLE` / `CREATE INDEX`，无分号内嵌）。
 
-⚠ **连带影响**：第十批的 DML 识别（§10.6）**用的是同一个切分器** ——
-所以它对 `$$ … $$` 里的 DML 是**保守命中**（宁可多要一次声明），
-对「字符串里的分号后面恰好跟着 DML 关键字」也是**保守命中**。
-方向一致：**宁可多拦，不漏拦**。
+⚠ **连带影响**：第十批的 DML 识别（§10.6）**也用这个切分器** ——
+但它**先剥字符串字面量再切**，所以「字符串里的分号」**不会**把语句切碎
+（第十二批复核实测并修掉的误伤之一）。
+`$$ … $$` 里的 DML 仍是**保守命中**（宁可多要一次声明，不漏）。
 
 #### ⚠ 对原设计的一处**实现偏离**：用 `.ts` 导出 SQL，而不是 `.sql` 文件
 
@@ -538,12 +541,12 @@ backfill 之后回滚应用，**旧代码读旧列、新代码读新列**，两�
 
 ### 9.1 覆盖状态（2026-12-09）
 
-落点：`tests/storage-migration.test.ts`（**57 用例** = SQLite 18 + PG 19 + 纯逻辑 14 + PG 专属 6）
+落点：`tests/storage-migration.test.ts`（**61 用例** = SQLite 18 + PG 19 + 纯逻辑 18 + PG 专属 6）
 + `tests/storage-migration-concurrency.test.ts`（场景 9 · PG 端 2 用例）
 + `tests/storage-migration-interrupt.test.ts`（演练 ① 两端 + 场景 9 · SQLite 端 · 3 用例）
 + `tests/storage-migration-schema.test.ts`（场景 3 / 4 · 两端 · 25 用例）
 + `tests/storage-migration-legacy.test.ts`（旧库升级演练 · 两端 · 11 用例）
-+ `tests/storage-migration-backup.test.ts`（真实备份 + 恢复演练 · 两端 + 版本判据纯逻辑 · 16 用例）
++ `tests/storage-migration-backup.test.ts`（真实备份 + 恢复演练 · 两端 + 版本判据纯逻辑 · 17 用例）
 + `tests/migration-baseline.test.ts`（V1 冻结守卫 · 2 用例）。
 
 > 数字随批次变 —— **以 §10.4 的现状地图为准**（那里有实测命令与日期）。
@@ -739,22 +742,22 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 
 | 设计稿章节 | 实现落点 | 测试（文件 · 用例） | 该文件的反向验证组数 | 状态 |
 |---|---|---|---|---|
-| §3.1 `schema_migrations` 表 · §3.2 迁移文件组织（`.ts` 导出 SQL · **偏离**原设计的 `.sql`） · §3.3 失败模式（**8 类**显式失败） | `migrate.ts` / `plan.ts` / `checksum.ts` / `driver.ts` / 两端 driver / `0001_baseline/` | `storage-migration.test.ts` · **57** | **19 组** | ✅ |
+| §3.1 `schema_migrations` 表 · §3.2 迁移文件组织（`.ts` 导出 SQL · **偏离**原设计的 `.sql`） · §3.3 失败模式（**8 类**显式失败） | `migrate.ts` / `plan.ts` / `checksum.ts` / `driver.ts` / 两端 driver / `0001_baseline/` | `storage-migration.test.ts` · **61** | **21 组** | ✅ |
 | §4.2 adopt 三步（只读 diff → 符合才登记 → 不符合出报告） · §4.3 差异报告（表 / 列 / 索引 / 约束） | `schema/`（8 个文件） | `storage-migration-schema.test.ts` · **25** | **3 组** | ✅ |
 | §5 锁与并发（互斥区 = 取锁 → 读状态 → 决定 → 应用） | `driver.ts` 的 `withLock` + 两端 driver | `storage-migration-concurrency.test.ts` · **2** | **2 组** | ✅ |
 | §6 中断与恢复（4 个演练） | 两端 driver 的事务边界 | `storage-migration-interrupt.test.ts` · **3** | **2 组** | ✅ |
 | §10.3 旧库升级演练（用**真实 `init()`** 造的存量库） | 现有 `init()` 路径 + adopt | `storage-migration-legacy.test.ts` · **11** | **2 组** | ✅ |
 | §3.2「V1 是冻结快照」（脚本**拒绝覆盖**） | `scripts/gen-migration-baseline.mjs` | `migration-baseline.test.ts` · **2** | **1 组** | ✅ |
-| §9 测试矩阵（11 场景） | 分散在上面 6 个文件 | 合计 **116 条** | — | ✅ 11/11 |
+| §9 测试矩阵（11 场景） | 分散在上面 6 个文件 | 合计 **121 条** | — | ✅ 11/11 |
 | §9.2 「尾部版本记录被删」的检测缺口 | `schema/objects.ts` + `migrate.ts` | 已含在上面 5 个文件里 | （在 `storage-migration.test.ts` 的 **19 组**里） | ✅（主路径 + 列级） |
 | §9.2 「纯 backfill」—— 结构上**不可见** → 改用「声明 + 纪律」 | `plan.ts` 的 `definitionChangesData()` + `types.ts` 的 `dataSafety` | 已含在 `storage-migration.test.ts` 里 | （在同一个文件的 **19 组**里，本项占 **2 组**） | ✅（拦住「悄悄进发布包」）· ⚠ **拦不住「被重跑」** |
-| §8 真实备份 + 恢复演练（备份 → 灾难 → 恢复 → 迁移器行为正确） | 两端各自的**真实**备份手段（`VACUUM INTO` / `pg_dump -Fc` + `pg_restore`）+ 演练里的**客户端来源解析**（版本约束） | `storage-migration-backup.test.ts` · **16** | **5 组** | ✅ |
+| §8 真实备份 + 恢复演练（备份 → 灾难 → 恢复 → 迁移器行为正确） | 两端各自的**真实**备份手段（`VACUUM INTO` / `pg_dump -Fc` + `pg_restore`）+ 演练里的**客户端来源解析**（版本约束） | `storage-migration-backup.test.ts` · **17** | **6 组** | ✅ |
 
-**规模（实测，2026-12-09 第十一批后）**：实现 **19 个文件 / 3043 行**
+**规模（实测，2026-12-09 第十一批后）**：实现 **19 个文件 / 3156 行**
 （`packages/platform-core/src/store/migrations/`）+ 1 个生成脚本；
-测试 **7 个文件 / 4021 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
-`tests/helpers/migration-child.mjs`）；**34 组反向验证**；
-全量 **81 文件 / 1233 用例全绿**（真实 PG/Redis，0 skipped）。
+测试 **7 个文件 / 4172 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
+`tests/helpers/migration-child.mjs`）；**37 组反向验证**；
+全量 **81 文件 / 1238 用例全绿**（真实 PG/Redis，0 skipped）。
 
 #### 评审时最该盯的 6 个点
 
@@ -832,9 +835,23 @@ interface MigrationDefinition {
   被列进 `MigrationPlan.requiresManualCare` → 让发布的人看见
   「这次发布含不可重复执行的数据变更」。
 
-**怎么认 DML**：按**语句**切开 → 去掉**注释**与**字符串字面量** → 再找关键字。
-不这么做的话，`CREATE TABLE t (note TEXT DEFAULT 'update me')` 这种
-**字符串里带关键字**的 DDL 会被误判成「改数据」→ 误伤一条无辜的迁移。
+**怎么认 DML**（2026-12-09 第三轮复核**改过**）：**先**剥掉**注释**与**字符串字面量**，
+**再**切语句，最后**只看语句的「主关键字」**（`INSERT` / `UPDATE` / `DELETE` /
+`TRUNCATE` / `MERGE` / `COPY`）。
+
+**为什么不是「整段扫关键字」**（旧写法，误伤很常见）：
+
+| 形态 | 旧写法 | 现在 |
+|---|---|---|
+| `CREATE TABLE c (id REFERENCES t(id) ON DELETE CASCADE)` | ❌ 判成改数据 | ✅ 放行 |
+| `CREATE TRIGGER … AFTER INSERT` | ❌ 判成改数据 | ✅ 放行 |
+| `SELECT … FOR UPDATE`（锁定读） | ❌ 判成改数据 | ✅ 放行 |
+| `DEFAULT 'keep; delete me'`（字符串里有分号） | ❌ 判成改数据 | ✅ 放行 |
+| `WITH c AS (…) INSERT INTO …` | ✅ 拦下 | ✅ 拦下 |
+| `DO $$ … UPDATE … $$` / `CREATE FUNCTION … $$ … $$` | ✅ 拦下 | ✅ 拦下（**保守**：体里有没有 DML 取决于运行时） |
+
+**顺序也不能反**：先切语句再剥字符串 → `'keep; delete me'` 里的分号先把语句切碎，
+碎片 `delete me')` 会被当成一条「改数据」的语句。
 
 **只算 pending**：已经应用过的本次**不会重跑** → 不报；
 接管的**只登记不执行脚本** → 压根没改数据 → 也不报。
@@ -851,16 +868,33 @@ interface MigrationDefinition {
 | ❌ **不能**保证 | 那条 backfill **真的幂等** —— 工具**不替你判断**，那是**写迁移的人**的责任 |
 | ❌ **不能**保证 | 它**不会被重跑** —— 要靠备份 + 迁移本身的幂等性（见 §8 回滚方案） |
 
-**已知边界（实测过，不是估的）**：只认 `INSERT` / `UPDATE` / `DELETE` / `TRUNCATE`
-这四个**关键字**。实测结果：
+**已知边界（实测过，不是估的）**：只认六个**主关键字**
+（`INSERT` / `UPDATE` / `DELETE` / `TRUNCATE` / `MERGE` / `COPY`）。实测结果：
 
 | 形态 | 结果 |
 |---|---|
-| `MERGE INTO … WHEN MATCHED THEN UPDATE SET …` | **会拦下**（里面含 `UPDATE`）—— 所以「`MERGE` 没认」这句话**只对关键字本身成立**，对常见写法**不成立** |
-| `COPY t FROM STDIN` | **放过**（真漏） |
-| `DO $$ … $$` / `CREATE FUNCTION … $$ … $$` 里的 DML | **会拦下**（保守方向：宁可多要一次声明，不漏） |
-| 注释 / 字符串字面量 / 双引号标识符里的关键字（`DEFAULT 'insert'`、`"update"`、`update_at`） | **不会**误判 |
-| `INSERT … ON CONFLICT` / `WITH … INSERT` / `UPDATE … RETURNING` | **会拦下** |
+| 外键 `ON DELETE` / `ON UPDATE` 级联、触发器、`SELECT … FOR UPDATE` | **放行**（纯 DDL / 只读） |
+| `DEFAULT 'keep; delete me'`（字符串里有分号 + 关键字） | **放行** |
+| 注释 / 字符串字面量 / 双引号标识符里的关键字（`DEFAULT 'insert'`、`"update"`、`update_at`） | **放行** |
+| `INSERT` / `UPDATE` / `DELETE` / `TRUNCATE` / `MERGE` / `COPY` | **拦下** |
+| `INSERT … ON CONFLICT` / `WITH … INSERT` / `UPDATE … RETURNING` | **拦下** |
+| `DO $$ … $$` / `CREATE FUNCTION … $$ … $$` 里的 DML | **拦下**（**保守**：体里有没有 DML 取决于运行时） |
+
+**仍然认不出的（如实记录，不是「不存在」）**：
+
+- **动态 SQL**：`EXECUTE 'UPDATE …'`、`EXECUTE format('DELETE FROM %I', …)` ——
+  关键字在**字符串**里，而字符串已经被剥掉了；
+- `SELECT … INTO <table>`（建表并拷数据）与 `CREATE TABLE … AS SELECT` ——
+  主关键字是 `SELECT` / `CREATE`；
+- `CALL proc()`（存储过程里改数据）。
+
+这几类**没声明**就**不会**被拦下（与本模块其它提取器
+「认不到就当没有证据」的口径一致 —— 不是更差）。
+
+**这道守卫只查 `pending`**（第三轮复核改的）：
+已经应用过的**永远不会再跑**，接管的**只登记不执行脚本** → 都不该被拦。
+不改的话，「老版本代码（在守卫存在之前）应用过的 backfill」
+会让新代码**直接拒绝启动** —— 而它根本不会跑第二次。
 
 **checksum 为什么不覆盖 `dataSafety`**：声明是**关于脚本的说明**，不是脚本本身。
 算进 checksum 的话，「给一条已发布的迁移**补一个声明**」会让**所有已迁移的库**
@@ -868,6 +902,10 @@ interface MigrationDefinition {
 给它加声明会**直接炸掉所有库**。
 所以**声明不进 checksum** —— 改声明不需要新开一条迁移，
 而**删掉**声明会被那道守卫挡成 `invalid_manifest`（**fail-fast**，正是想要的）。
+
+⚠ **代价（如实记录）**：声明**不进 checksum** ⇒ 一条**已应用**的迁移，
+它的声明可以被**静默翻转**（`not-idempotent` → `idempotent`）而**查不出来**。
+工具**不验证**声明是否属实 —— 那是**写迁移的人**的责任。
 
 ### 10.7 真实备份 + 恢复演练（2026-12-09 实施）
 
@@ -939,13 +977,21 @@ interface MigrationDefinition {
 | ② | **docker** 里的 `postgres:<服务端主版本>` 镜像 | 有 docker（**与服务端同镜像 → 版本天然一致**） |
 | ③ | —— | 都不行 → **直接失败**（不跳过） |
 
-**约束本身**：
+**约束本身**（第三轮复核**改过** —— 我原来写错了）：
 
-> **备份客户端的主版本不能比服务端新。**
-> 客户端**旧**没问题（老客户端能连新服务端）；客户端**新**就会写进服务端不认识的参数。
+> **备份客户端的主版本必须与服务端一致。**
+>
+> | 客户端 vs 服务端 | 结果 |
+> |---|---|
+> | **旧**（pg_dump 14 → PG 16） | **导出直接被拒**：`aborting because of server version mismatch`（**导都导不出来**） |
+> | **新**（pg_dump 18 → PG 16） | 导出成功，但备份里带着服务端**不认识**的参数（PG 17 起有 `transaction_timeout`）→ 恢复失败 |
+> | **同主版本** | ✅ 导出与恢复都正常 |
+>
+> ⚠ 复核前这里写的是「**客户端旧没问题**（老客户端能连新服务端）」——
+> **那是错的**：pg_dump 14 连 PG 16 服务端都导不出（上表第一行，实测）。
 
 选哪种来源的判据是**纯函数**（`chooseClientMode`），**正反成对**地测：
-版本不高于服务端 → `path` · 比服务端新 → `docker` · 读不出版本 → `docker` ·
+同主版本 → `path` · 主版本不一致（**两个方向**）→ `docker` · 读不出版本 → `docker` ·
 两条路都走不通 → `none`（**必须失败**）。
 
 > 这正是这个演练的价值：**它把一条只在真实环境里才暴露的约束，变成了 CI 里的红灯。**
@@ -969,6 +1015,51 @@ interface MigrationDefinition {
 - **真实生产库的非标准漂移** → 那是「脱敏旧库副本」的事（仍是外部条件）；
 - **数据层面的迁移**（旧数据怎么变成新结构）→ 属 C7 接线；
 - **备份窗口 / 增量备份 / PITR** → 属运维，不属迁移器。
+
+### 10.8 第三轮独立复核记录（2026-12-09）
+
+**为什么有第三轮**：前两轮各找出 **5 个真缺陷**，而且**都出在别人没看过的地方**。
+第十批（`dataSafety` 契约）与第十一批（备份演练）是那两轮之后才有的**新代码** ——
+**前两轮都没看过**。
+
+**方法**：请一个独立复核（**只看代码与设计稿、逐条取证、不许复述已有结论**），
+**同时我自己也跑了一轮** —— 两边独立，交叉验证。
+**独立复核用了约 5 小时**，期间反复跑测试取证。
+
+#### 独立复核查出 7 条
+
+| # | 缺陷 | 处理 |
+|---|---|---|
+| 1 | **版本预检方向搞反**（写的是「客户端**旧**没问题」） | **已修**：实测 pg_dump 14 → PG 16 会 `server version mismatch` **拒绝导出** → 必须**同主版本** |
+| 2 | **DML 识别误伤**：外键级联 / 触发器 / `FOR UPDATE` | **已修**：改成「只看向语句的**主关键字**」+ **先剥字符串再切语句** |
+| 3 | **`dataSafety` 守卫对已应用/已接管的也生效** | **已修**：守卫**只查 `pending`** |
+| 4 | **checksum 不覆盖 `dataSafety`** → 声明可被静默翻转 | **已记录**（代价写进 §10.6） |
+| 5 | **docker 模式所有备份产物映射到同一个文件名** | **已修**：按**真实文件名**映射 |
+| 6 | **docker 产物属主是 root** → 收尾删不掉 | **已修**：删之前先放开权限 |
+| 7 | **动态 SQL** 漏判 | **已记录**（连同 `SELECT … INTO` / `CREATE TABLE … AS SELECT` / `CALL proc()`） |
+
+#### 复核还**纠正了我一个判断**
+
+我写「PG 的 advisory lock 是**集群级**的」—— **错了**。
+实测：**同一个库**里第二个连接取同一个 key 会被**挡住**（`lock timeout`），
+**另一个库**取同一个 key **立刻拿到** → 作用域是**按数据库隔离**的。
+
+> 我原来只数了 `pg_locks` 里的行数就下了结论 —— 那个数只说明
+> 「一把锁一个持有者」，说明不了**作用域**。
+
+#### 我自己这一轮查出的 6 条
+
+见路线图 B6 节「第十二批」。其中最要紧的一条：
+**`requiresManualCare` 被算出来却没有出口**（迁移器**不产生任何输出**）——
+已写进 §10 前置条件清单。
+
+#### 这一轮暴露的**方法论教训**
+
+复核期间**独立复核**和我**同时**跑测试，两边用**同一个 PG 库** →
+有一轮全量测试 **6 个文件红**。**单独重跑就绿**。
+
+> 这不是新问题（老早就记着「测试文件互不干扰」），
+> 但它说明：**任何「看起来像回归」的红，都要先确认是不是「有人在同一个库上跑测试」**。
 
 ---
 
