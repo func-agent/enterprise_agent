@@ -67,11 +67,11 @@
 
 | 执行路径 | 路由意图 | 工具权限 | HITL | 数据密级 | 部门可见性 | 出站策略 | 证据真实性 | 中断恢复 |
 |---|---|---|---|---|---|---|---|---|
-| 必须 · 实现 `packages/agent-core/src/workflow/nodes.ts:482`（`allowedTools` 圈定 Agent 节点工具子集；点名了却不在目录里 = 越权直接拒）+ `packages/gateway/src/llm/router.ts:255`（租户模型白名单）· 测试 `tests/workflow-nodes.test.ts` · 模型白名单那半边**缺直接断言**（见 §3） | 当前缺口 · 实现 `packages/gateway/src/llm/router.ts:255`（租户模型白名单，工作流节点经网关调用时生效）· 缺「模型不在租户白名单即被拒」的断言 · 旁证 `tests/workflow-dag.test.ts` | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:284`（写工具必须先有匹配审批）+ `packages/agent-core/src/workflow/nodes.ts:185`（审批单与运行 / 身份 / 工具 / 参数绑定校验）· 测试 `tests/data-protection.test.ts` · 审批由 `ToolSpec.requiresConfirmation` 兜底；内置策略 `deny-write-tools-without-approval` **默认关闭**（`packages/gateway/src/policy/engine.ts:96`） | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:284`（写工具必须先有匹配审批）+ `packages/agent-core/src/workflow/nodes.ts:185`（审批单与运行 / 身份 / 工具 / 参数绑定校验）· 测试 `tests/data-protection.test.ts` | 必须 · 实现 `packages/agent-core/src/workflow/service.ts:105`（每次运行都重算资源范围）+ `packages/platform-core/src/identity.ts`（部门范围口径同源）· 测试 `tests/workflow-hardening.test.ts` | 会话可选 · 实现 `packages/platform-core/src/identity.ts`（部门范围由 `identityDepartmentIds` 交给下游工具消费）· 测试 `tests/workflow-hardening.test.ts` | 必须 · 实现 `packages/gateway/src/llm/egress.ts:81`（生产必须配出网代理）+ `packages/gateway/src/main.ts:49`（启动守卫）· 测试 `tests/egress-proxy.test.ts` · 工作流节点调模型 / 调工具都经网关，出网门控与其它路径同源 | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:366`（检索成功签发证据记录）+ `packages/agent-core/src/runtime.ts`（输出层按 `evidence:<ID>` 重新校验并下钻真实片段）· 测试 `tests/evidence.test.ts` · **工作流节点的输出层（`packages/agent-core/src/workflow/nodes.ts:396`）尚未接引用校验**（见 §3 第 9 条）· 默认关闭（`EVIDENCE_ENABLED=false`） | 必须 · 实现 `packages/workflow-core/src/runtime.ts:922`（步骤不完整 → 禁止产生副作用）+ `packages/workflow-core/src/runtime.ts:925`（副作用结果不明 → **禁止自动重放**）+ `packages/agent-core/src/workflow/service.ts:166`（恢复时重算资源范围）+ `packages/agent-core/src/workflow/nodes.ts:424`（审批未完成不许恢复）· 测试 `tests/workflow-recovery.test.ts` / `tests/workflow-hardening.test.ts` |
-| 工具调用读 | 不适用 · 读工具由调用方显式指定，不做意图路由 | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:174`（不在租户工具白名单即拒绝）· 测试 `tests/data-protection.test.ts` | 不适用 · 只读工具不要求确认（`requiresConfirmation` 为假）；写工具见「工具调用写」一列 | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:255`（`dept_ids` 按部门并集透传）+ `packages/mcp-hub/src/servers/knowledge.ts:147`（部门越权直接拒）· 测试 `tests/mcp-ctx-passthrough.test.ts` · **外部 MCP 的身份断言**（Batch 2 / C4）：外部收不到明文 `__ctx`，只收签名断言，服务端校验后覆盖 `__ctx` · 测试 `tests/mcp-external-identity.test.ts` · business server 的行级过滤（`packages/mcp-hub/src/servers/business.ts:33`）**无直接断言**（见 §3） | 当前缺口 · 实现 `packages/mcp-hub/src/servers/business.ts:33`（按 `dept_ids` 过滤数据行）· 缺「跨部门读不到别人的行」的断言 · 旁证 `tests/knowledge.test.ts` | 必须 · 实现 `packages/gateway/src/llm/egress.ts:81`（生产必须配出网代理）· 测试 `tests/egress-proxy.test.ts` · 内部工具在域内执行；**外部 MCP 是跨信任域**（Batch 2 / C4）：目标必须 https + 主机白名单（`packages/platform-core/src/mcp-assertion.ts` 的 `assertExternalMcpTargetAllowed`）· 测试 `tests/mcp-external-identity.test.ts` · **检索后端可指向任意外部地址**是「知识检索」那一行的缺口（见 §3 第 5 条） | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:366`（知识检索签发 `evidence:<ID>`，模型只能引用服务端签发的 ID）· 测试 `tests/evidence-gateway.test.ts` · **只覆盖 `knowledge.search`** —— 其它只读工具（`chatbi.query` 等）不签发证据，其返回值仍可被模型当事实引用 | 不适用 · 同步调用没有「恢复」语义；重试归 Agent 运行时管 |
-| 工具调用写 | 不适用 · 写工具由调用方显式指定，不做意图路由 | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:174` + `packages/gateway/src/policy/engine.ts:91`（写工具无审批不许调用）· 测试 `tests/data-protection.test.ts` | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:284` + `packages/platform-core/src/types.ts:195`（`requiresConfirmation` 契约）· 测试 `tests/data-protection.test.ts` | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:255` + `packages/mcp-hub/src/servers/knowledge.ts:288`（只能写本部门、不能抬高密级）· 测试 `tests/knowledge.test.ts` · 控制台写入路径用提权身份，**这半边二次校验被跳过**（见 §3） | 当前缺口 · 实现 `packages/mcp-hub/src/servers/business.ts:33` · 缺「跨部门写不进别人的数据」的断言 · 旁证 `tests/knowledge.test.ts` | 必须 · 实现 `packages/gateway/src/llm/egress.ts:81`（生产必须配出网代理）· 测试 `tests/egress-proxy.test.ts` · 内部写工具在域内执行；**外部 MCP 是跨信任域**（Batch 2 / C4，同上：https + 主机白名单）· 测试 `tests/mcp-external-identity.test.ts` · 外部副作用由被调服务自己负责出网 | 弱 · 实现 `packages/gateway/src/mcp/registry.ts:391`（写结果带 `traceId`，与审批单绑定）· 测试 `tests/data-protection.test.ts` · **写工具不签发证据**（首版明确不做「写工具自动签事实」）—— 写结果的真实性仍只靠审批单与审计 | 会话可选 · 实现 `packages/gateway/src/mcp/registry.ts:288`（审批单消费后不可重放）+ `packages/workflow-core/src/runtime.ts:925`（副作用结果不明 → 禁止自动重放）· 测试 `tests/workflow-nodes.test.ts` / `tests/data-protection.test.ts` · **没有幂等键**（`packages/platform-core/src/types.ts:187`），无法区分「已写未记」与「未写」（C8 处理） |
-| 知识检索 | 不适用 · 检索后端由部署配置决定，不按意图分流 | 必须 · 实现 `packages/mcp-hub/src/servers/knowledge.ts:117`（知识工具走租户工具白名单）· 测试 `tests/knowledge.test.ts` | 不适用 · 检索是只读操作 | 必须 · 实现 `packages/mcp-hub/src/servers/knowledge.ts:8`（密级准入 `CLEARANCE`）+ `packages/mcp-hub/src/servers/knowledge.ts:190`（召回前按密级过滤）· 测试 `tests/knowledge.test.ts` | 必须 · 实现 `packages/mcp-hub/src/servers/knowledge.ts:137`（部门范围）+ `packages/mcp-hub/src/servers/knowledge.ts:190`（召回前过滤，**不可见文档不参与排序**）· 测试 `tests/knowledge.test.ts` | 当前缺口 · 实现 `packages/mcp-hub/src/retrieval/http-json.ts`（检索后端可指向任意外部地址）· 缺「检索后端地址过出网守卫」的断言**与实现**（见 §3 第 5 条） | 必须 · 实现 `packages/platform-core/src/evidence.ts`（服务端签发 + 按 ID 重新校验 + 十种拒绝原因）+ `packages/gateway/src/mcp/registry.ts:366`（签发）+ `packages/agent-core/src/evidence.ts`（输出层核验 + 下钻片段）· 测试 `tests/evidence.test.ts` · 评测集 `tests/evidence-eval.test.ts`：17 条样本 / 9 类别，误报 **0** · 漏报 **0** · **默认关闭**（`EVIDENCE_ENABLED=false`，待评测的保守选择）· 首版只提示、不硬阻断 | 不适用 · 检索无中断恢复语义 |
-| 不适用 · 出站目标由模型路由决定，不在出站这一层做意图判定 | 必须 · 实现 `packages/gateway/src/llm/router.ts:374`（涉密目标只保留本地 provider）· 测试 `tests/guardrails.test.ts` | 不适用 · 出站调用不是工具调用 | 必须 · 实现 `packages/gateway/src/policy/engine.ts:67`（`deny-confidential-egress`）+ `packages/gateway/src/llm/router.ts:374`（涉密主体只保留本地目标，**这层不可配置**）+ `packages/gateway/src/guardrails/index.ts:228`（可被 `GUARDRAILS_BLOCK_CONFIDENTIAL_EGRESS` 关掉）· 测试 `tests/guardrails.test.ts` | 必须 · 实现 `packages/gateway/src/policy/engine.ts:67`（`deny-confidential-egress`）· 测试 `tests/guardrails.test.ts` | 必须 · 实现 `packages/gateway/src/llm/egress.ts:81`（生产必须配出网代理）+ `packages/gateway/src/main.ts:49`（启动守卫）+ `packages/gateway/src/llm/providers.ts:208`（域名白名单）· 测试 `tests/egress-proxy.test.ts` · **两条旁路**：OTLP 导出走裸 `fetch`（`packages/gateway/src/observability/tracing.ts:233`）、自定义 Provider 的 `dynamicHost` 绕过静态白名单（`packages/gateway/src/llm/providers.ts:210`） | 必须 · 实现 `packages/gateway/src/llm/egress.ts:81`（生产必须配出网代理）+ `packages/gateway/src/main.ts:49`（启动守卫）· 测试 `tests/egress-proxy.test.ts` | 不适用 · 出站响应不是可引用的事实 · 首版明确不覆盖无工具支撑的 `public_web` 类型 | 不适用 · 出站调用无恢复语义 |
+| 必须 · 实现 `packages/agent-core/src/workflow/nodes.ts:491`（`allowedTools` 圈定 Agent 节点工具子集；点名了却不在目录里 = 越权直接拒）+ `packages/gateway/src/llm/router.ts:257`（租户模型白名单）· 测试 `tests/workflow-nodes.test.ts` · 模型白名单那半边**缺直接断言**（见 §3） | 当前缺口 · 实现 `packages/gateway/src/llm/router.ts:257`（租户模型白名单，工作流节点经网关调用时生效）· 缺「模型不在租户白名单即被拒」的断言 · 旁证 `tests/workflow-dag.test.ts` | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:288`（写工具必须先有匹配审批）+ `packages/agent-core/src/workflow/nodes.ts:186`（审批单与运行 / 身份 / 工具 / 参数绑定校验）· 测试 `tests/data-protection.test.ts` · 审批由 `ToolSpec.requiresConfirmation` 兜底；内置策略 `deny-write-tools-without-approval` **默认关闭**（`packages/gateway/src/policy/engine.ts:115`） | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:288`（写工具必须先有匹配审批）+ `packages/agent-core/src/workflow/nodes.ts:186`（审批单与运行 / 身份 / 工具 / 参数绑定校验）· 测试 `tests/data-protection.test.ts` | 必须 · 实现 `packages/agent-core/src/workflow/service.ts:105`（每次运行都重算资源范围）+ `packages/platform-core/src/identity.ts`（部门范围口径同源）· 测试 `tests/workflow-hardening.test.ts` | 会话可选 · 实现 `packages/platform-core/src/identity.ts`（部门范围由 `identityDepartmentIds` 交给下游工具消费）· 测试 `tests/workflow-hardening.test.ts` | 必须 · 实现 `packages/gateway/src/llm/egress.ts:81`（生产必须配出网代理）+ `packages/gateway/src/main.ts:49`（启动守卫）· 测试 `tests/egress-proxy.test.ts` · 工作流节点调模型 / 调工具都经网关，出网门控与其它路径同源 · **身份准入（Batch 2 / C6）**：受限身份经网关出网同样被拒（策略 `deny-unconfirmed-identity-egress` **默认开**，`packages/gateway/src/policy/engine.ts:102`）· 测试 `tests/identity-admission.test.ts` | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:370`（检索成功签发证据记录）+ `packages/agent-core/src/runtime.ts`（输出层按 `evidence:<ID>` 重新校验并下钻真实片段）· 测试 `tests/evidence.test.ts` · **工作流节点的输出层（`packages/agent-core/src/workflow/nodes.ts:397`）尚未接引用校验**（见 §3 第 9 条）· 默认关闭（`EVIDENCE_ENABLED=false`） | 必须 · 实现 `packages/workflow-core/src/runtime.ts:922`（步骤不完整 → 禁止产生副作用）+ `packages/workflow-core/src/runtime.ts:925`（副作用结果不明 → **禁止自动重放**）+ `packages/agent-core/src/workflow/service.ts:166`（恢复时重算资源范围）+ `packages/agent-core/src/workflow/nodes.ts:425`（审批未完成不许恢复）· 测试 `tests/workflow-recovery.test.ts` / `tests/workflow-hardening.test.ts` |
+| 工具调用读 | 不适用 · 读工具由调用方显式指定，不做意图路由 | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:175`（不在租户工具白名单即拒绝）· 测试 `tests/data-protection.test.ts` | 不适用 · 只读工具不要求确认（`requiresConfirmation` 为假）；写工具见「工具调用写」一列 | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:256`（`dept_ids` 按部门并集透传）+ `packages/mcp-hub/src/servers/knowledge.ts:170`（部门越权直接拒）· 测试 `tests/mcp-ctx-passthrough.test.ts` · **外部 MCP 的身份断言**（Batch 2 / C4）：外部收不到明文 `__ctx`，只收签名断言，服务端校验后覆盖 `__ctx` · 测试 `tests/mcp-external-identity.test.ts` · business server 的行级过滤（`packages/mcp-hub/src/servers/business.ts:33`）**无直接断言**（见 §3） | 当前缺口 · 实现 `packages/mcp-hub/src/servers/business.ts:33`（按 `dept_ids` 过滤数据行）· 缺「跨部门读不到别人的行」的断言 · 旁证 `tests/knowledge.test.ts` · **身份准入（Batch 2 / C6）**：无有效部门的受限身份**只放行 `deptId='all'`** 的非涉密文档（`packages/gateway/src/routes/knowledge.ts:57`）· 测试 `tests/identity-admission.test.ts` | 必须 · 实现 `packages/gateway/src/llm/egress.ts:81`（生产必须配出网代理）· 测试 `tests/egress-proxy.test.ts` · 内部工具在域内执行；**外部 MCP 是跨信任域**（Batch 2 / C4）：目标必须 https + 主机白名单（`packages/platform-core/src/mcp-assertion.ts` 的 `assertExternalMcpTargetAllowed`）· 测试 `tests/mcp-external-identity.test.ts` · **检索后端可指向任意外部地址**是「知识检索」那一行的缺口（见 §3 第 5 条） | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:370`（知识检索签发 `evidence:<ID>`，模型只能引用服务端签发的 ID）· 测试 `tests/evidence-gateway.test.ts` · **只覆盖 `knowledge.search`** —— 其它只读工具（`chatbi.query` 等）不签发证据，其返回值仍可被模型当事实引用 | 不适用 · 同步调用没有「恢复」语义；重试归 Agent 运行时管 |
+| 工具调用写 | 不适用 · 写工具由调用方显式指定，不做意图路由 | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:175` + `packages/gateway/src/policy/engine.ts:110`（写工具无审批不许调用）· 测试 `tests/data-protection.test.ts` | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:288` + `packages/platform-core/src/types.ts:214`（`requiresConfirmation` 契约）· 测试 `tests/data-protection.test.ts` · **身份准入（Batch 2 / C6）**：受限身份**禁止任何写入**（路由层 403 `identity_attributes_unconfirmed`，`packages/gateway/src/routes/knowledge.ts:146`；MCP 侧再拦一道，`packages/mcp-hub/src/servers/knowledge.ts:322`）· 测试 `tests/identity-admission.test.ts` | 必须 · 实现 `packages/gateway/src/mcp/registry.ts:256` + `packages/mcp-hub/src/servers/knowledge.ts:337`（只能写本部门、不能抬高密级）· 测试 `tests/knowledge.test.ts` · 控制台写入路径用提权身份，**这半边二次校验被跳过**（见 §3） | 当前缺口 · 实现 `packages/mcp-hub/src/servers/business.ts:33` · 缺「跨部门写不进别人的数据」的断言 · 旁证 `tests/knowledge.test.ts` | 必须 · 实现 `packages/gateway/src/llm/egress.ts:81`（生产必须配出网代理）· 测试 `tests/egress-proxy.test.ts` · 内部写工具在域内执行；**外部 MCP 是跨信任域**（Batch 2 / C4，同上：https + 主机白名单）· 测试 `tests/mcp-external-identity.test.ts` · 外部副作用由被调服务自己负责出网 | 弱 · 实现 `packages/gateway/src/mcp/registry.ts:395`（写结果带 `traceId`，与审批单绑定）· 测试 `tests/data-protection.test.ts` · **写工具不签发证据**（首版明确不做「写工具自动签事实」）—— 写结果的真实性仍只靠审批单与审计 | 会话可选 · 实现 `packages/gateway/src/mcp/registry.ts:312`（审批单消费后不可重放）+ `packages/workflow-core/src/runtime.ts:925`（副作用结果不明 → 禁止自动重放）· 测试 `tests/workflow-nodes.test.ts` / `tests/data-protection.test.ts` · **没有幂等键**（`packages/platform-core/src/types.ts:206`），无法区分「已写未记」与「未写」（C8 处理） |
+| 知识检索 | 不适用 · 检索后端由部署配置决定，不按意图分流 | 必须 · 实现 `packages/mcp-hub/src/servers/knowledge.ts:141`（知识工具走租户工具白名单）· 测试 `tests/knowledge.test.ts` | 不适用 · 检索是只读操作 | 必须 · 实现 `packages/mcp-hub/src/servers/knowledge.ts:8`（密级准入 `CLEARANCE`）+ `packages/mcp-hub/src/servers/knowledge.ts:214`（召回前按密级过滤）· 测试 `tests/knowledge.test.ts` | 必须 · 实现 `packages/mcp-hub/src/servers/knowledge.ts:160`（部门范围）+ `packages/mcp-hub/src/servers/knowledge.ts:214`（召回前过滤，**不可见文档不参与排序**）· 测试 `tests/knowledge.test.ts` · **身份准入（Batch 2 / C6）**：受限身份的检索范围收窄到 `deptId='all'`（与控制台列表同口径，`packages/platform-core/src/identity.ts:16`）· 测试 `tests/identity-admission.test.ts` | 当前缺口 · 实现 `packages/mcp-hub/src/retrieval/http-json.ts`（检索后端可指向任意外部地址）· 缺「检索后端地址过出网守卫」的断言**与实现**（见 §3 第 5 条） | 必须 · 实现 `packages/platform-core/src/evidence.ts`（服务端签发 + 按 ID 重新校验 + 十种拒绝原因）+ `packages/gateway/src/mcp/registry.ts:370`（签发）+ `packages/agent-core/src/evidence.ts`（输出层核验 + 下钻片段）· 测试 `tests/evidence.test.ts` · 评测集 `tests/evidence-eval.test.ts`：17 条样本 / 9 类别，误报 **0** · 漏报 **0** · **默认关闭**（`EVIDENCE_ENABLED=false`，待评测的保守选择）· 首版只提示、不硬阻断 | 不适用 · 检索无中断恢复语义 |
+| 不适用 · 出站目标由模型路由决定，不在出站这一层做意图判定 | 必须 · 实现 `packages/gateway/src/llm/router.ts:376`（涉密目标只保留本地 provider）· 测试 `tests/guardrails.test.ts` | 不适用 · 出站调用不是工具调用 | 必须 · 实现 `packages/gateway/src/policy/engine.ts:71`（`deny-confidential-egress`）+ `packages/gateway/src/llm/router.ts:376`（涉密主体只保留本地目标，**这层不可配置**）+ `packages/gateway/src/guardrails/index.ts:228`（可被 `GUARDRAILS_BLOCK_CONFIDENTIAL_EGRESS` 关掉）· 测试 `tests/guardrails.test.ts` | 必须 · 实现 `packages/gateway/src/policy/engine.ts:71`（`deny-confidential-egress`）· 测试 `tests/guardrails.test.ts` · **身份准入（Batch 2 / C6）**：受限身份**禁一切商业模型外发**（策略 `deny-unconfirmed-identity-egress`，`packages/gateway/src/policy/engine.ts:102`，**默认开** + 路由层只保留本地目标 `packages/gateway/src/llm/router.ts:386`）· 测试 `tests/identity-admission.test.ts` | 必须 · 实现 `packages/gateway/src/llm/egress.ts:81`（生产必须配出网代理）+ `packages/gateway/src/main.ts:49`（启动守卫）+ `packages/gateway/src/llm/providers.ts:208`（域名白名单）· 测试 `tests/egress-proxy.test.ts` · **两条旁路**：OTLP 导出走裸 `fetch`（`packages/gateway/src/observability/tracing.ts:233`）、自定义 Provider 的 `dynamicHost` 绕过静态白名单（`packages/gateway/src/llm/providers.ts:210`） | 必须 · 实现 `packages/gateway/src/llm/egress.ts:81`（生产必须配出网代理）+ `packages/gateway/src/main.ts:49`（启动守卫）· 测试 `tests/egress-proxy.test.ts` | 不适用 · 出站响应不是可引用的事实 · 首版明确不覆盖无工具支撑的 `public_web` 类型 | 不适用 · 出站调用无恢复语义 |
 
 ## 3. 当前缺口清单
 
@@ -79,16 +79,16 @@
 
 | # | 路径 × 门控 | 位置 | 缺什么 | 性质 |
 |---|---|---|---|---|
-| 1 | 工作流节点执行 × 路由意图 | `packages/gateway/src/llm/router.ts:255` | 「模型不在租户白名单 → 调用被拒」的断言 | 缺测试 |
+| 1 | 工作流节点执行 × 路由意图 | `packages/gateway/src/llm/router.ts:257` | 「模型不在租户白名单 → 调用被拒」的断言 | 缺测试 |
 | 2 | 工具调用读 × 部门可见性 | `packages/mcp-hub/src/servers/business.ts:33` | 「跨部门读不到别人的行」的断言 | 缺测试 |
 | 3 | 工具调用写 × 部门可见性 | 同上 | 「跨部门写不进别人的数据」的断言 | 缺测试 |
-| 4 | 工具调用写 × 部门可见性 | `packages/gateway/src/routes/knowledge.ts:92` | 控制台写入路径用**提权身份**（`platform-admin` + `confidential`）构造 identity → MCP 侧 `packages/mcp-hub/src/servers/knowledge.ts:288` 的部门 / 密级二次校验被整段跳过 | **缺代码**（守卫在，但这条路径绕过它） |
+| 4 | 工具调用写 × 部门可见性 | `packages/gateway/src/routes/knowledge.ts:111` | 控制台写入路径用**提权身份**（`platform-admin` + `confidential`）构造 identity → MCP 侧 `packages/mcp-hub/src/servers/knowledge.ts:337` 的部门 / 密级二次校验被整段跳过 · **Batch 2 / C6 收掉了一半**：受限身份在**路由层**就被拒（`packages/gateway/src/routes/knowledge.ts:146`，403 `identity_attributes_unconfirmed`，不生成审批单），不再能借提权路径写入；**剩余缺口**是「已确认身份的管理员走提权路径时，MCP 侧二次校验仍被整段跳过」 | **缺代码**（守卫在，但这条路径绕过它；C6 已收掉受限身份那一半） |
 | 5 | 知识检索 × 出站策略 | `packages/mcp-hub/src/retrieval/http-json.ts` | 检索后端可以指向任意外部地址，**不过出网守卫** | **缺代码** |
 | 6 | 出站调用 × 出站策略 | `packages/gateway/src/observability/tracing.ts:233` | OTLP / Langfuse 导出走裸 `fetch`，不过代理与域名白名单 | **缺代码**（出网旁路） |
 | 7 | 出站调用 × 出站策略 | `packages/gateway/src/llm/providers.ts:210` | 自定义 Provider 走 `dynamicHost` 分支时只校验「主机名等于配置里那一个」，**绕过静态白名单** | **缺代码** |
 | 8 | 出站调用 × 数据密级 | `packages/gateway/src/guardrails/index.ts:228` | `GUARDRAILS_BLOCK_CONFIDENTIAL_EGRESS` 关掉后护栏这层失效（`router.ts:374` 的本地目标过滤不可关，仍是兜底） | 可配置的门控 |
-| 9 | 工作流节点执行 × 证据真实性 | `packages/agent-core/src/workflow/nodes.ts:396` | 工作流知识节点只把命中当 `sources` 暴露，**输出层没有按 `evidence:<ID>` 重新校验**（Agent 运行时那条路径已接，见 `packages/agent-core/src/evidence.ts`） | **缺代码** |
-| 10 | 工具调用读 / 写 × 工具权限 | `packages/mcp-hub/src/server-base.ts`（内部 MCP 监听 `0.0.0.0`） | **内部 MCP 的明文 `__ctx` 仍可被同网络其它容器伪造** —— Batch 2 / C4 只收口了**外部** MCP（外部走签名断言），内部 MCP 仍是明文身份 | **缺代码**（既有缺口，C4 未修复） |
+| 9 | 工作流节点执行 × 证据真实性 | `packages/agent-core/src/workflow/nodes.ts:397` | 工作流知识节点只把命中当 `sources` 暴露，**输出层没有按 `evidence:<ID>` 重新校验**（Agent 运行时那条路径已接，见 `packages/agent-core/src/evidence.ts`） | **缺代码** |
+| 10 | 工具调用读 / 写 × 工具权限 | `packages/mcp-hub/src/server-base.ts`（内部 MCP 监听 `0.0.0.0`） | **内部 MCP 的明文 `__ctx` 仍可被同网络其它容器伪造** —— Batch 2 / C4 只收口了**外部** MCP（外部走签名断言），内部 MCP 仍是明文身份 · **Batch 2 / C6 让这条缺口多了一层后果**：C6 的「受限身份」判定完全依赖 `__ctx` 里的 `missing_attributes`，而伪造方**只要不写这个字段**就能冒充「已确认身份」，把部门、密级、写入限制一起绕开 —— 换句话说，**C6 的准入门控强度 = 网关签发 `__ctx` 的可信度**，不是 MCP 侧的自证 | **缺代码**（既有缺口，C4 未修复；C6 未修复它，只是把后果放大了） |
 | 11 | 工具调用读 / 写 × 出站策略 | `packages/mcp-hub/src/client.ts`（外部 MCP 连接） | **「重定向到未授权主机」这条验收项未覆盖** —— MCP SDK 默认不跟随跨源重定向，但本轮**没有**为它写专门判据 | 缺测试 |
 
 > **「缺测试」与「缺代码」不是一回事**：第 1–3、11 条补断言就行；
@@ -99,7 +99,7 @@
 ## 4. 每条路径的当前已知边界
 
 ### 4.1 工作流节点执行
-- 节点执行**经网关**完成（`packages/agent-core/src/workflow/nodes.ts:292`、`:322` 用用户的
+- 节点执行**经网关**完成（`packages/agent-core/src/workflow/nodes.ts:293`、`:323` 用用户的
   `accessToken` 调网关），所以网关那道门控**同样生效** —— 但这也意味着
   **工作流路径的授权强度 = 网关路径的授权强度**，没有额外加固。
 - 恢复（`resume` / `recover`）会**重算资源范围**（`packages/agent-core/src/workflow/service.ts:105`），
@@ -114,7 +114,7 @@
 - 门控集中在**网关的 `McpRegistry.call`** 一处；工具自身的 `meta.sensitivity` /
   `dataScope` 由 **MCP 服务器自己**执行（`packages/mcp-hub/src/servers/business.ts:33`），
   **网关管不到** —— 这正是缺口 2、3 的来源。
-- 审批单**消费后不可重放**（`packages/gateway/src/mcp/registry.ts:288`），
+- 审批单**消费后不可重放**（`packages/gateway/src/mcp/registry.ts:312`），
   这是幂等的一半；另一半（下游真实写入的幂等键）尚未实现（路线图 C8）。
 - `readOnly` 目前**只用于声明**（`packages/gateway/src/routes/mcp.ts:50`），
   **不参与门控判定** —— B5 的工具契约设计稿要处理这件事（待评审）。
@@ -122,9 +122,16 @@
   （`packages/mcp-hub/src/servers/business.ts:33`）没有直接断言（§3 第 2、3 条）。
 - **控制台写入路径绕过了二次校验**（§3 第 4 条）：它用提权身份构造 identity，
   MCP 侧的部门 / 密级校验因此被整段跳过。
+- **空部门既不是「无权限」也不是「有权限」**（Batch 2 / C6）：
+  `ctxDepartments()` 只返回**有效**部门（空串不算部门，与
+  `canViewKnowledgeDoc` 的 `!!deptId` 同口径），于是「无有效部门」时写入与删除都被拒
+  （`packages/mcp-hub/src/servers/knowledge.ts:334`）。
+  ⚠ 这道守卫曾经是**死的** —— 旧实现把空串也算成一个部门，
+  `depts.size === 0` **永远不可达**，而 `depts.has('')` 为真 ⇒ 空部门写入被放行。
+  见 `docs/implementation-roadmap.md` 的 C6 节「判据缺陷与加固」。
 
 ### 4.3 知识检索
-- 过滤发生在**召回之前**（`packages/mcp-hub/src/servers/knowledge.ts:190`），
+- 过滤发生在**召回之前**（`packages/mcp-hub/src/servers/knowledge.ts:214`），
   不可见文档不参与排序 —— 这比「召回后再过滤」强，但也意味着
   **过滤条件本身成了信息侧信道**（不同部门看到的候选集不同）。
 - 检索后端的出网**没有守卫**（缺口 5）。
@@ -143,6 +150,25 @@
 - `mcp-hub` 是**独立进程**，它自己的出网（检索后端）不在网关这道守卫里。
 - 涉密出网有**三层**：护栏层（可配关闭）、策略层（`deny-confidential-egress`）、
   路由层（只保留本地目标，**不可配置**）—— 最底那层才是真兜底。
+
+### 4.5 身份准入（跨切面，Batch 2 / C6）
+- 身份属性缺失时**不再静默兜底**（原来兜底 `dept-general` + `internal`）：
+  缺哪个属性就记哪个（`packages/platform-core/src/identity.ts:35`），
+  身份因此进入**受限状态**（`packages/platform-core/src/identity.ts:50`）。
+- 受限身份的边界是**只读公开资源**：
+  能看 `deptId='all'` 的非涉密文档（`packages/gateway/src/routes/knowledge.ts:57`），
+  **禁止写入**（`packages/gateway/src/routes/knowledge.ts:146` +
+  `packages/mcp-hub/src/servers/knowledge.ts:322`），
+  **禁止一切商业模型外发**（策略 `deny-unconfirmed-identity-egress`，
+  `packages/gateway/src/policy/engine.ts:102` **默认开** +
+  路由层只保留本地目标 `packages/gateway/src/llm/router.ts:386`，
+  这层**不可配置**，是真正的兜底）。
+- 这道门控**默认开、不加开关**（用户 2026-12-08 拍板）——
+  不留「可以关掉的安全门控」这种缺口。
+- ⚠ **它拦不住伪造 `__ctx`**：MCP 侧直接信任网关下发的 `__ctx`，
+  内部 MCP 的明文 `__ctx` 仍可被同网络其它容器伪造（§3 第 10 条）——
+  伪造方只要**不写** `missing_attributes` 就能冒充「已确认身份」。
+  **C6 的准入门控强度 = 网关签发 `__ctx` 的可信度**，不是 MCP 侧的自证。
 
 ## 5. 测试映射
 
@@ -165,6 +191,7 @@
 | `__ctx` 透传与缺失时的最小权限兜底 | `tests/mcp-ctx-passthrough.test.ts` | 「`__ctx` 完整传下去命中 d-east」「`__ctx` 缺失按最小权限」 |
 | 出网分级（本地 / 外部混合目标） | `tests/provider-security.test.ts` | 「混合本地与外部按外部级别执行护栏」 |
 | 证据真实性（签发 / 重新校验 / 下钻片段） | `tests/evidence.test.ts`、`tests/evidence-eval.test.ts`、`tests/evidence-gateway.test.ts` | 「伪造 ID / 跨用户 / 旧知识版本 / 空结果 / `isError` 都不能成为有效引用」「正确改写原文不被误判」「检索成功时签发证据记录」 |
+| 身份准入（属性缺失 → 受限 → 只读公开资源） | `tests/identity-admission.test.ts` | 「属性缺失 → 不再兜底 `dept-general`」「受限身份 + 出网 → 拒绝」「受限身份只能看 `deptId='all'`」「空部门上下文写入 / 删除被拒」 |
 
 ## 6. 验收规则
 
@@ -198,3 +225,9 @@
 > 最后一条是已知盲区，写在这里而不是藏起来：
 > 引用带行号是为了可核对，但行号会漂 —— 真正的长期解法是**用符号名而不是行号**，
 > 本轮还没做到。
+>
+> **本轮（C6）又校正了 43 处因 C6 改动而漂移的行号**（本文档 38 处，
+> `docs/tool-contract-design.md` 4 处，`docs/implementation-roadmap.md` 1 处）——
+> 这恰好印证上面那条局限：**行号会漂，而守卫查不出来**。
+> 守卫只校验「文件存在」，不校验「行号仍指向同一段代码」；
+> 本轮的漂移是靠**逐个比对文件当前内容**算出来的，不是靠守卫发现的。

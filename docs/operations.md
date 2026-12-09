@@ -967,6 +967,64 @@ export MCP_ASSERTION_TTL_SECONDS=60
 | 工具调用被拒，理由含 `deny-confidential-tool-egress` | 涉密数据调外部 MCP → 预期行为，换内部 MCP 或降密级 |
 
 
+### 外部 IdP 接入：受限身份怎么排查（Batch 2 / C6）
+
+外部 IdP（企业微信 / 钉钉 / 飞书）的**属性映射可能没生效**。
+平台不再静默兜底 —— 缺属性的用户会进入**受限状态**，
+症状是「知识库写不了」「模型不可用」「知识库列表里只有全员可见的文档」。
+
+#### 先确认是不是受限状态
+
+控制台侧栏展开「当前登录身份」即可看到：
+
+```
+角色    员工
+租户    t-default
+部门    未配置        ← 受限身份没有有效部门
+密级    内部普通
+```
+
+并在下方显示：
+
+> **受限状态** —— 身份属性未配置（缺少：dept_id、sensitivity）。
+> 当前禁止知识写入与商业模型外发，只能读取全员可见的非涉密资源。
+> 请联系管理员补齐属性后重新登录。
+
+也可以直接看服务端日志/审计里 `missing_attributes` 字段。
+
+#### 补属性的正确做法
+
+**在控制台「用户与权限」里改**（`packages/gateway/src/identity/user-admin.ts`）：
+平台会写 Keycloak 的用户属性，并**回读校验**。
+若报 `Keycloak 未保存属性 dept_id，请检查 unmanagedAttributePolicy 是否为 ENABLED`，
+说明目标 realm 不允许写入该属性 —— 这是 **realm 配置问题**，不是平台 bug。
+
+> ⚠ realm 里**没有 `userProfile` 段** → `unmanagedAttributePolicy` 未设 →
+> IdP Mapper 写入 `role` / `tenant_id` / `dept_id` / `sensitivity` 会**静默失败**。
+> 接入外部 IdP 前必须先在目标环境实测：
+> 用一个测试 IdP 登录，检查 `eap-context` scope 的四个 claim
+> **真的出现在 access token 里**。只看 realm JSON 保存成功是不够的。
+
+#### 补完之后
+
+**必须重新登录**才能拿到新令牌 —— 旧令牌里没有这些 claim，
+`missingAttributes` 是从**令牌 claim** 推导的，不是从数据库读的。
+
+#### 排查表
+
+| 现象 | 原因与处理 |
+|---|---|
+| 用户看不到自己部门的文档，但能看到 `deptId='all'` 的 | 该用户处于**受限状态**（无有效部门）→ 按上面补 `dept_id` |
+| 用户写知识库报 403 `identity_attributes_unconfirmed` | 受限状态的写入拦截 → 补齐属性后重新登录 |
+| 用户调模型报「身份属性未配置…」 | 受限状态的出网拦截 → 补齐属性 |
+| 用户**已有部门**却仍被拒 | 检查令牌里 `dept_id` 是否为空串（Keycloak 无属性时下发空串，空串按缺失处理） |
+| **Agent / 工作流**请求写工具时报「身份属性未确认…禁止发起写操作」 | 受限状态的写操作拦截 —— 门禁落在**生成审批单之前**，所以**不会留下待审批单**（控制台审批列表里也看不到）→ 补齐属性后重新登录 |
+| 写入报「缺少归属部门（deptId），拒绝写入」 | 目标部门为空 —— 写入必须落到一个**真实部门**。查调用方传的 `deptId` 与令牌里的 `dept_id` |
+| 写入报「当前身份没有有效部门，禁止写入知识库」 | 身份没有有效部门（空串按无部门处理）→ 先补 `dept_id` |
+| 删除报「无权删除部门 … 的文档」 | 身份不在该文档的部门范围内；**空部门里的文档也不许被空部门身份删掉** |
+| 控制台显示的部门与后端判定不一致 | 前端 `identityFromClaims` 与后端 `toIdentity` 的兜底口径曾不一致 —— **C6 已统一**，若仍出现说明前端没重新构建 |
+| Keycloak 里属性写不进去 | realm 的 `unmanagedAttributePolicy` 未设（realm 无 `userProfile` 段）→ 改 realm 配置 |
+
 ### 多副本部署必须用共享缓存（`CACHE_KIND=redis`）
 
 `CACHE_KIND` 默认 `memory`，此时缓存与工作流并发计数都只存在于**单个进程内存**里。

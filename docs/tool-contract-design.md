@@ -39,7 +39,7 @@
 ### 2.2 三个维度**已经**是正交的
 
 关键事实：`requiresConfirmation` 与 `readOnly` **互相独立**，
-代码里有显式注释承认这一点（`packages/agent-core/src/workflow/nodes.ts:255-258`）：
+代码里有显式注释承认这一点（`packages/agent-core/src/workflow/nodes.ts:256-259`）：
 
 > `requiresConfirmation` 只决定是否需要审批，不代表工具是否只读。
 
@@ -48,8 +48,8 @@
 | 位置 | 行为 | 证据 |
 |---|---|---|
 | 网关执行闸门 | `requiresConfirmation` → 必须带**匹配**的人工审批（tenant / user / tool / session / traceId / args 逐项比对） | `packages/gateway/src/mcp/registry.ts:284-300` |
-| 工作流工具节点 | `readOnly !== true` → 按「有写副作用」处理：失败记为**结果不明**，不自动重放 | `packages/agent-core/src/workflow/nodes.ts:266-275` |
-| 工作流 Agent 节点 | 只允许 `readOnly === true` **且** `requiresConfirmation === false` 的工具 | `packages/agent-core/src/workflow/nodes.ts:497-511` |
+| 工作流工具节点 | `readOnly !== true` → 按「有写副作用」处理：失败记为**结果不明**，不自动重放 | `packages/agent-core/src/workflow/nodes.ts:267-276` |
+| 工作流 Agent 节点 | 只允许 `readOnly === true` **且** `requiresConfirmation === false` 的工具 | `packages/agent-core/src/workflow/nodes.ts:506-520` |
 | 策略引擎 | `deny` 优先于 `allow`，无命中按 `defaultDecision` | `packages/gateway/src/policy/engine.ts:294-310` |
 
 ### 2.3 全部 11 个存量工具的当前分类
@@ -85,7 +85,7 @@
 ### 2.4 缺口：平台对工具元数据**没有收紧能力**
 
 现在 `readOnly` / `requiresConfirmation` 全部来自 **MCP Server 自声明**
-（`packages/mcp-hub/src/client.ts:343`、`packages/gateway/src/mcp/registry.ts:325`）。
+（`packages/mcp-hub/src/client.ts:343`、`packages/gateway/src/mcp/registry.ts:329`）。
 平台**只能信任远端**，不能收紧。
 
 后果：一个配置错误的远端 MCP Server 把写工具声明成 `readOnly: true`，
