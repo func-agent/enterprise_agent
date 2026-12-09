@@ -682,7 +682,7 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 | §9.2 「尾部版本记录被删」的检测缺口 | `schema/objects.ts` + `migrate.ts` | 已含在上面 5 个文件里 | （含在上面 **17 组**里） | ✅（主路径 + 列级） |
 
 **规模（实测）**：实现 **19 个文件 / 2716 行**（`packages/platform-core/src/store/migrations/`）
-+ 1 个生成脚本；测试 **6 个文件 / 2514 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
++ 1 个生成脚本；测试 **6 个文件 / 2567 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
 `tests/helpers/migration-child.mjs`）；**17 组反向验证**；
 全量 **80 文件 / 1195 用例全绿**（真实 PG/Redis，0 skipped）。
 
