@@ -776,6 +776,108 @@ describe('迁移判据（纯逻辑，不碰库）', () => {
     expect(() => planMigrations([def('0001_base'), ddl], [])).not.toThrow();
   });
 
+  it('**外键级联 / 触发器 / `FOR UPDATE`** → **不**当成改数据（第三轮复核修的误伤）', () => {
+    // —— 复核发现：旧版「整段扫关键字」把这些**纯 DDL / 只读**语句全判成「改数据」。
+    //    几乎每条带外键的迁移都会中 → 守卫成了噪音 → 迟早被人绕过。
+    const cases: Array<[string, string]> = [
+      ['外键 ON DELETE CASCADE', 'CREATE TABLE c (id TEXT REFERENCES t(id) ON DELETE CASCADE);'],
+      ['外键 ON UPDATE CASCADE', 'CREATE TABLE c (id TEXT REFERENCES t(id) ON UPDATE CASCADE);'],
+      ['外键 ON DELETE SET NULL', 'CREATE TABLE c (id TEXT REFERENCES t(id) ON DELETE SET NULL);'],
+      ['触发器 AFTER INSERT', 'CREATE TRIGGER g AFTER INSERT ON t BEGIN SELECT 1; END;'],
+      ['触发器 BEFORE DELETE', 'CREATE TRIGGER g BEFORE DELETE ON t BEGIN SELECT 1; END;'],
+      ['锁定读 FOR UPDATE', 'SELECT * FROM t WHERE id = 1 FOR UPDATE;'],
+      // —— 字符串里的分号**先把语句切碎** → 碎片 `delete me')` 会被误判。
+      ['默认值里带分号 + delete', "CREATE TABLE t (a TEXT DEFAULT 'keep; delete me');"],
+    ];
+    for (const [name, sql] of cases) {
+      const ddl = def('0002_ddl');
+      ddl.scripts = { sqlite: sql, postgres: sql };
+      expect(
+        () => planMigrations([def('0001_base'), ddl], []),
+        `${name} 不该被判成改数据`,
+      ).not.toThrow();
+    }
+  });
+
+  it('`MERGE` / `COPY` → **当成**改数据（主关键字就是它们，不能漏）', () => {
+    // —— 反向对照：旧版只靠 `MERGE … THEN UPDATE` 里那个 `UPDATE` 顺带命中，很脆。
+    for (const sql of [
+      'MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN UPDATE SET x = 1;',
+      'COPY t (a) FROM STDIN WITH (FORMAT csv);',
+    ]) {
+      const dml = def('0002_dml');
+      dml.scripts = { sqlite: sql, postgres: sql };
+      expect(() => planMigrations([def('0001_base'), dml], [])).toThrowError(
+        expect.objectContaining({ kind: 'invalid_manifest' }),
+      );
+    }
+  });
+
+  it('`WITH … INSERT` → 改数据；`WITH … SELECT` → 不改数据（CTE 的主语句在括号外）', () => {
+    const withInsert = def('0002_dml');
+    withInsert.scripts = {
+      sqlite: 'WITH c AS (SELECT 1) INSERT INTO t SELECT * FROM c;',
+      postgres: 'WITH c AS (SELECT 1) INSERT INTO t SELECT * FROM c;',
+    };
+    expect(() => planMigrations([def('0001_base'), withInsert], [])).toThrowError(
+      expect.objectContaining({ kind: 'invalid_manifest' }),
+    );
+
+    const withSelect = def('0002_ddl');
+    withSelect.scripts = {
+      sqlite: 'WITH c AS (SELECT 1) SELECT * FROM c;',
+      postgres: 'WITH c AS (SELECT 1) SELECT * FROM c;',
+    };
+    expect(() => planMigrations([def('0001_base'), withSelect], [])).not.toThrow();
+  });
+
+  it('**已应用 / 已接管**的改数据迁移 → **不该被拦**（第三轮复核修的误伤）', () => {
+    // —— 守卫改成**只查 pending**：已经应用过的**永远不会再跑**，
+    //    接管的**只登记不执行脚本** → 都不该被拦。
+    //
+    //    不改的话：「老版本代码（在守卫存在之前）应用过的 backfill」
+    //    会让新代码**直接拒绝启动** —— 而它根本不会跑第二次。
+    const backfill = def('0002_backfill');
+    backfill.scripts = {
+      sqlite: 'UPDATE tenants SET name = name;',
+      postgres: 'UPDATE tenants SET name = name;',
+    };
+
+    // —— 已经应用过（版本记录在）→ 放行。
+    const base = def('0001_base');
+    const appliedRow = {
+      version: '0002_backfill',
+      checksum: computeMigrationChecksum(backfill),
+      appliedAt: '2026-01-01T00:00:00.000Z',
+      appliedBy: 'test',
+      durationMs: 1,
+    };
+    const baseRow = {
+      version: '0001_base',
+      checksum: computeMigrationChecksum(base),
+      appliedAt: '2026-01-01T00:00:00.000Z',
+      appliedBy: 'test',
+      durationMs: 1,
+    };
+    const afterApplied = planMigrations([base, backfill], [baseRow, appliedRow]);
+    expect(afterApplied.pending).toEqual([]);
+    expect(afterApplied.requiresManualCare).toEqual([]);
+
+    // —— 被**接管**的（脚本根本不执行）→ 放行。
+    const afterAdopt = planMigrations([def('0001_base'), backfill], [], {
+      adopt: ['0002_backfill'],
+    });
+    expect(afterAdopt.adopted.map((d) => d.id)).toEqual(['0002_backfill']);
+    // —— 被接管的那条**不在 pending 里**（它不会跑）。
+    //    `0001_base` 仍然 pending 是对的（这里只接管了 backfill 那一条）。
+    expect(afterAdopt.pending.map((d) => d.id)).not.toContain('0002_backfill');
+
+    // —— **待应用**的同一条 → 仍然必须被拦（这道守卫不能被削弱）。
+    expect(() => planMigrations([def('0001_base'), backfill], [])).toThrowError(
+      expect.objectContaining({ kind: 'invalid_manifest' }),
+    );
+  });
+
   it('版本历史为空但库里有表 → 显式失败（不能当成空库重跑 baseline）', () => {
     expect(() => planMigrations([def('0001_a')], [], { databaseHasContent: true })).toThrowError(
       expect.objectContaining({ kind: 'missing_version' }),

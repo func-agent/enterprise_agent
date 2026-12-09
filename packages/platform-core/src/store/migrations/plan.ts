@@ -95,25 +95,6 @@ export function planMigrations(
         `迁移 ID 重复：${definition.id}。发布包里同一个 ID 出现了两次。`,
       );
     }
-    // —— **改数据的迁移必须显式声明数据安全**。
-    //
-    // 「尾部版本记录被删」那道检测看的是**结构**；
-    // 只改数据的迁移（backfill）在结构上**不可见** → 记录被删时**检测不到**
-    // → 被重跑 → **重复改数据** → 静默损坏。
-    //
-    // 工具**不能**替你判断一条 backfill 幂不幂等（那是写迁移的人的责任），
-    // 但它能保证：**不许一条改数据的迁移悄悄进发布包**。
-    if (definition.dataSafety === undefined && definitionChangesData(definition)) {
-      throw new MigrationError(
-        'invalid_manifest',
-        `迁移 ${definition.id} 的脚本里有改数据的语句（INSERT / UPDATE / DELETE），` +
-          '但**没有声明** `dataSafety`。' +
-          '这类迁移在结构上查不出「是否已被应用过」——版本记录一旦丢失，' +
-          '它会被重跑并**重复改数据**。' +
-          '请显式声明 `dataSafety: \'idempotent\'`（重跑安全）或 ' +
-          '`dataSafety: \'not-idempotent\'`（重跑可能重复改数据）。',
-      );
-    }
     byId.set(definition.id, definition);
   }
 
@@ -197,6 +178,34 @@ export function planMigrations(
     .filter((definition) => !appliedIds.has(definition.id) && !adoptIds.has(definition.id))
     .sort(bySequence);
 
+  // —— **改数据的迁移必须显式声明数据安全**（**只管本次真的会跑的那些**）。
+  //
+  // 「尾部版本记录被删」那道检测看的是**结构**；
+  // 只改数据的迁移（backfill）在结构上**不可见** → 记录被删时**检测不到**
+  // → 被重跑 → **重复改数据** → 静默损坏。
+  //
+  // 工具**不能**替你判断一条 backfill 幂不幂等（那是写迁移的人的责任），
+  // 但它能保证：**不许一条改数据的迁移悄悄进发布包**。
+  //
+  // ⚠ **只查 pending**：
+  //   已经应用过的（`applied`）本次**不会重跑** → 不该被拦；
+  //   接管的（`adopted`）**只登记不执行脚本** → 压根没改数据 → 也不该被拦。
+  //   把这道守卫套在**全部**迁移上，会让「老版本代码（在守卫存在之前）应用过的
+  //   backfill」在新代码上**直接拒绝启动** —— 而它**永远不会再跑一次**。
+  for (const definition of pending) {
+    if (definition.dataSafety === undefined && definitionChangesData(definition)) {
+      throw new MigrationError(
+        'invalid_manifest',
+        `迁移 ${definition.id} 的脚本里有改数据的语句（INSERT / UPDATE / DELETE），` +
+          '但**没有声明** `dataSafety`。' +
+          '这类迁移在结构上查不出「是否已被应用过」——版本记录一旦丢失，' +
+          '它会被重跑并**重复改数据**。' +
+          '请显式声明 `dataSafety: \'idempotent\'`（重跑安全）或 ' +
+          '`dataSafety: \'not-idempotent\'`（重跑可能重复改数据）。',
+      );
+    }
+  }
+
   // —— 「需要人工留意」= **这次发布**要应用的、且声明为不可重复执行的改数据迁移。
   //
   // ⚠ **只算 pending**：已经应用过的（`applied`）本次**不会重跑** → 不该报；
@@ -213,34 +222,138 @@ export function planMigrations(
 /**
  * 这条迁移的脚本里**有没有改数据的语句**（DML）。
  *
- * ## 怎么判的
+ * ## 怎么判的（2026-12-09 第十二批改过 —— 复核发现**误伤**）
  *
- * 按**语句**切开再找关键字（而不是整段正则扫）——
- * 否则 `CREATE TABLE t (note TEXT DEFAULT 'update me')` 这种
- * **字符串里带关键字**的 DDL 会被误判成「改数据」。
+ * **先剥注释与字符串字面量，再切语句，最后只看语句的「主关键字」**。
  *
- * ⚠ 只认最常见的四种：`INSERT` / `UPDATE` / `DELETE` / `TRUNCATE`。
- * `MERGE` / `COPY` 这类**没认** → 没声明的它们**不会**被拦下
- * （与本模块其它提取器「认不到就当没有证据」的口径一致 —— 不是更差）。
+ * 三个顺序都反过来就会误伤：
+ *
+ * 1. **先切语句再剥字符串** → `DEFAULT 'keep; delete me'` 里的分号先把语句切碎，
+ *    碎片 `delete me')` 会被当成一条「改数据」的语句；
+ * 2. **只看「有没有这个关键字」** → `CREATE TABLE c (id REFERENCES t(id) ON DELETE CASCADE)`
+ *    （外键级联）、`CREATE TRIGGER … AFTER INSERT`（触发器）、
+ *    `SELECT … FOR UPDATE`（锁定读）全都会被误判成「改数据」——
+ *    而它们**全是纯 DDL / 只读语句**。这类误伤很常见（几乎每条带外键的迁移都会中），
+ *    守卫一旦成了噪音，就会被人绕过。
+ *
+ * **主关键字** = 语句的**第一个关键字**；`WITH` 开头的例外 ——
+ * 它的主语句在 CTE 列表之后（`WITH c AS (…) INSERT INTO …`），
+ * 这时按**括号外**（顶层）找数据关键字。
+ *
+ * ## 仍然会**保守命中**的（故意的）
+ *
+ * `DO $$ … $$` / `CREATE FUNCTION … $$ … $$` 这类**代码体**：
+ * 体里有没有 DML 取决于**运行时**，静态判不准 → **要求声明**（宁可多要，不漏）。
+ *
+ * ## 认不到的（已知边界）
+ *
+ * 只认 `INSERT` / `UPDATE` / `DELETE` / `TRUNCATE` / `MERGE` / `COPY` 六个**主关键字**。
+ * 以下**认不出**（**如实记录**，不是「不存在」）：
+ *
+ * - 动态 SQL：`EXECUTE 'UPDATE …'`、`EXECUTE format('DELETE FROM %I', …)` ——
+ *   关键字在**字符串**里，而字符串已经被剥掉了；
+ * - `SELECT … INTO <table>`（建表并拷数据）与 `CREATE TABLE … AS SELECT` ——
+ *   主关键字是 `SELECT` / `CREATE`；
+ * - `CALL proc()`（存储过程里改数据）。
+ *
+ * 这几类**没声明**就**不会**被拦下（与本模块其它提取器
+ * 「认不到就当没有证据」的口径一致 —— 不是更差）。
  */
 function definitionChangesData(definition: MigrationDefinition): boolean {
-  const statements: string[] = [];
   for (const dialect of ['sqlite', 'postgres'] as const) {
-    statements.push(...splitSqlStatements(definition.scripts[dialect]));
-    statements.push(...(definition.nonTransactional?.[dialect] ?? []));
+    const scripts = [definition.scripts[dialect], ...(definition.nonTransactional?.[dialect] ?? [])];
+    for (const script of scripts) {
+      // —— **先**剥注释与字符串字面量，**再**切语句（顺序不能反，见上）。
+      const code = stripCommentsAndLiterals(script);
+      for (const statement of splitSqlStatements(code)) {
+        if (statementChangesData(statement)) return true;
+      }
+    }
   }
-  for (const statement of statements) {
-    // —— 先去掉**注释**与**字符串字面量**再看关键字 ——
-    //    否则 `DEFAULT 'update me'` 这种**字符串里带关键字**的 DDL
-    //    会被误判成「改数据」→ 误伤一条无辜的迁移。
-    //    （双引号在两端都是**标识符**（PG 的 `"col"` / SQLite 的 `"col"`），
-    //      一并去掉，免得列名叫 update。）
-    const code = statement
-      .replace(/--[^\n]*/g, ' ')
-      .replace(/\/\*[\s\S]*?\*\//g, ' ')
-      .replace(/'(?:[^']|'')*'/g, "''")
-      .replace(/"(?:[^"]|"")*"/g, '""');
-    if (/\b(INSERT|UPDATE|DELETE|TRUNCATE)\b/i.test(code)) return true;
+  return false;
+}
+
+/** 去掉**注释**与**字符串字面量**（双引号标识符一并去掉，免得列名叫 update）。 */
+function stripCommentsAndLiterals(sql: string): string {
+  return sql
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .replace(/'(?:[^']|'')*'/g, "''")
+    .replace(/"(?:[^"]|"")*"/g, '""');
+}
+
+/**
+ * 会**改数据**的语句主关键字。
+ *
+ * `MERGE` / `COPY` 也在这里 —— 它们各自的主关键字**就是**自己，
+ * 所以加上它们**不会**带来误伤（而旧版「整段扫关键字」的写法只靠
+ * `MERGE … WHEN MATCHED THEN UPDATE` 里那个 `UPDATE` 顺带命中，很脆）。
+ */
+const DATA_STATEMENT_KEYWORDS = ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE', 'MERGE', 'COPY'];
+
+/**
+ * 判断一条（已剥掉注释与字符串的）语句**改不改数据**。
+ */
+function statementChangesData(statement: string): boolean {
+  const trimmed = statement.trim();
+  if (trimmed.length === 0) return false;
+
+  const firstWord = (trimmed.match(/^[A-Za-z_]+/)?.[0] ?? '').toUpperCase();
+
+  if (firstWord === 'WITH') {
+    // —— CTE 列表在括号里 → 主语句在**顶层**。
+    //    `WITH c AS (SELECT 1) INSERT INTO t SELECT * FROM c` → 顶层有 INSERT ✓
+    //    `WITH c AS (SELECT 1) SELECT * FROM c` → 顶层没有 → 不改数据 ✓
+    return hasDataKeywordAtTopLevel(trimmed);
+  }
+
+  if (DATA_STATEMENT_KEYWORDS.includes(firstWord)) return true;
+
+  // —— **代码体**（DO / CREATE FUNCTION / CREATE PROCEDURE）：
+  //    体里有没有 DML 取决于运行时 → 静态判不准 → **保守要求声明**。
+  if (
+    firstWord === 'DO' ||
+    /\bCREATE\s+(OR\s+REPLACE\s+)?(FUNCTION|PROCEDURE)\b/i.test(trimmed)
+  ) {
+    return hasDataKeyword(trimmed);
+  }
+
+  // —— 其它（CREATE / ALTER / DROP / SELECT / GRANT …）：**不改数据**。
+  //    注意 `CREATE TRIGGER … AFTER INSERT` 也归到这里 ——
+  //    触发器**要等 DML 发生时才跑**，创建它本身不改数据 ✓
+  return false;
+}
+
+/** 语句里有没有数据关键字（不限位置）。 */
+function hasDataKeyword(statement: string): boolean {
+  return new RegExp(`\\b(${DATA_STATEMENT_KEYWORDS.join('|')})\\b`, 'i').test(statement);
+}
+
+/**
+ * 语句里有没有数据关键字**出现在括号外**（顶层）。
+ *
+ * 用于 `WITH …` 的主语句判定：CTE 的子查询在括号里，不算数。
+ */
+function hasDataKeywordAtTopLevel(statement: string): boolean {
+  const upper = statement.toUpperCase();
+  let depth = 0;
+  for (let i = 0; i < upper.length; i += 1) {
+    const ch = upper[i];
+    if (ch === '(') {
+      depth += 1;
+      continue;
+    }
+    if (ch === ')') {
+      depth = Math.max(0, depth - 1);
+      continue;
+    }
+    if (depth !== 0) continue;
+    for (const keyword of DATA_STATEMENT_KEYWORDS) {
+      if (!upper.startsWith(keyword, i)) continue;
+      const before = i === 0 ? ' ' : upper[i - 1] ?? ' ';
+      const after = upper[i + keyword.length] ?? ' ';
+      if (!/[A-Z0-9_]/.test(before) && !/[A-Z0-9_]/.test(after)) return true;
+    }
   }
   return false;
 }

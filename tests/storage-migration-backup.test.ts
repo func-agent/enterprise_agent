@@ -52,13 +52,13 @@
  * - **备份窗口 / 增量备份 / PITR** → 属运维，不属迁移器。
  */
 import { execFile } from 'node:child_process';
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { basename, delimiter, join } from 'node:path';
 import { promisify } from 'node:util';
 import { Client, Pool } from 'pg';
 import Database from 'better-sqlite3';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { SqliteMetadataStore } from '../packages/platform-core/src/store/metadata.js';
 import { PgMetadataStore } from '../packages/platform-core/src/store/pg.js';
 import { SqliteMigrationDriver } from '../packages/platform-core/src/store/migrations/sqlite-driver.js';
@@ -163,7 +163,9 @@ export function chooseClientMode(
   serverVersionNum: number,
   hasDocker: boolean,
 ): ClientMode {
+  // —— **同主版本**才用 PATH 上的客户端（两个方向不一致都会失败，见上）。
   if (clientMajor !== null && !backupClientMismatch(clientMajor, serverVersionNum)) return 'path';
+  // —— 否则改用与服务端**同镜像**里的客户端（版本天然一致）。
   if (hasDocker) return 'docker';
   return 'none';
 }
@@ -245,8 +247,10 @@ function dockerToolRunner(serverMajor: number, backupDir: string): PgToolRunner 
       }
       dockerArgs.push(`postgres:${serverMajor}`, tool);
       for (const arg of args) {
-        // —— 宿主文件 → 容器内 /backup 下的固定名。
-        dockerArgs.push(arg === '{file}' ? '/backup/dump.bin' : arg);
+        // —— 宿主文件 → 容器内 /backup 下的**同名**文件。
+        //    （早先这里一律映射成 `/backup/dump.bin`，于是**所有**备份产物
+        //      共用同一个名字 —— 换个文件名就静默覆盖别人。已按真实文件名映射。）
+        dockerArgs.push(arg === '{file}' ? `/backup/${basename(hostFile)}` : arg);
       }
       return runTool('docker', dockerArgs);
     },
@@ -362,19 +366,21 @@ export function parseClientMajorVersion(text: string): number | null {
 }
 
 /**
- * **客户端比服务端新** → 恢复会失败，返回可执行的诊断；否则返回 `null`。
+ * **客户端与服务端主版本不一致** → 备份或恢复必失败，返回可执行的诊断；
+ * 一致则返回 `null`。
  *
- * ## 为什么这是个真问题（CI 上真的踩到了）
+ * ## 两个方向都会失败（实测，2026-12-09 第三轮复核）
  *
- * PG 17 加了 `transaction_timeout` 这个参数，于是 **PG 17+ 的 `pg_dump`**
- * 写出的备份里会带一句 `SET transaction_timeout = 0;`。
- * 拿它去恢复一个 **PG 16** 的库 → 服务端**不认识**这个参数 →
+ * | 客户端 vs 服务端 | 结果 |
+ * |---|---|
+ * | **旧**（如 pg_dump 14 → PG 16） | **导出直接被拒**：`pg_dump: error: server version: 16.16; pg_dump version: 14.25` / `aborting because of server version mismatch` |
+ * | **新**（如 pg_dump 18 → PG 16） | 导出**成功**，但备份里带着服务端**不认识**的参数（PG 17 起有 `transaction_timeout`）→ `pg_restore: error: could not execute query: ERROR: unrecognized configuration parameter "transaction_timeout"` |
+ * | **同主版本** | ✅ 导出与恢复都正常 |
  *
- * > `pg_restore: error: could not execute query: ERROR: unrecognized configuration
- * > parameter "transaction_timeout"`
+ * → 所以判据是 **必须同主版本**（不是「不高于」）。
  *
- * 客户端**比服务端旧**没问题（老客户端能连新服务端）；
- * 客户端**比服务端新**才会踩这个坑 —— 所以判据是 `客户端主版本 > 服务端主版本`。
+ * ⚠ 复核前这里写的是「客户端**旧**没问题（老客户端能连新服务端）」——
+ * **那是错的**：pg_dump 14 连 PG 16 服务端都**导不出**（上表第一行，实测）。
  */
 export function backupClientMismatch(
   clientMajor: number | null,
@@ -382,14 +388,32 @@ export function backupClientMismatch(
 ): string | null {
   if (clientMajor === null) return '无法从 `pg_dump --version` 的输出里读出客户端主版本。';
   const serverMajor = Math.floor(serverVersionNum / 10000);
-  if (clientMajor <= serverMajor) return null;
+  if (clientMajor === serverMajor) return null;
+  const why =
+    clientMajor < serverMajor
+      ? `pg_dump ${clientMajor} 比服务端**旧** → 导出会被直接拒绝` +
+        `（"aborting because of server version mismatch"）。`
+      : `pg_dump ${clientMajor} 比服务端**新** → 写出的备份里带着服务端**不认识**的参数` +
+        `（PG 17 起有 transaction_timeout）→ pg_restore 会报 ` +
+        `unrecognized configuration parameter。`;
   return (
-    `备份客户端主版本 ${clientMajor} 比服务端主版本 ${serverMajor} **新** —— ` +
-    `pg_dump ${clientMajor} 写出的备份里带着服务端不认识的参数` +
-    `（PG 17 起有 transaction_timeout），pg_restore 会报 ` +
-    `unrecognized configuration parameter。` +
-    `必须装与服务端**同主版本**的客户端（apt-get install postgresql-client-${serverMajor}）。`
+    `备份客户端主版本 ${clientMajor} 与服务端主版本 ${serverMajor} **不一致** —— ${why}` +
+    `必须用与服务端**同主版本**的客户端（apt-get install postgresql-client-${serverMajor}）。`
   );
+}
+
+/**
+ * 删目录 —— **先放开权限**再删。
+ *
+ * docker 里跑出来的备份产物属主是 **root**，宿主用户（非 root）删它可能 EACCES。
+ */
+function removeDirForce(dir: string): void {
+  try {
+    chmodSync(dir, 0o777);
+  } catch {
+    // —— 目录可能已经不在了：忽略（rmSync 有 force）。
+  }
+  rmSync(dir, { recursive: true, force: true });
 }
 
 /** 问服务端的主版本（`server_version_num` → 160016 → 16）。 */
@@ -650,20 +674,29 @@ describe('备份客户端与服务端的**版本预检**（纯逻辑，不碰库
     expect(backupClientMismatch(16, 160016)).toBeNull();
   });
 
-  it('客户端**比服务端旧** → 放行（老客户端能连新服务端）', () => {
-    expect(backupClientMismatch(14, 160016)).toBeNull();
-    expect(backupClientMismatch(16, 170002)).toBeNull();
+  it('客户端**比服务端旧** → **也必须报错**（pg_dump 会拒绝导出）', () => {
+    // —— 复核前这里写的是「客户端旧 → 放行」—— **那是错的**。
+    //    实测：pg_dump 14.25 → PG 16.16 服务端 →
+    //    `aborting because of server version mismatch`（导都导不出来）。
+    const message = backupClientMismatch(14, 160016);
+    expect(message).toBeTruthy();
+    expect(message).toContain('server version mismatch');
+    // —— 反向：客户端旧、服务端新 → 同样不行。
+    expect(backupClientMismatch(16, 170002)).toBeTruthy();
   });
 
   it('读不出客户端版本 → **当成有问题**（不能猜）', () => {
     expect(backupClientMismatch(null, 160016)).toBeTruthy();
   });
 
-  it('选客户端：版本不高于服务端 → 用 `PATH` 上的', () => {
+  it('选客户端：**同主版本** → 用 `PATH` 上的', () => {
     expect(chooseClientMode(16, 160016, true)).toBe('path');
-    expect(chooseClientMode(14, 160016, true)).toBe('path');
-    // —— 客户端**旧**、服务端**新** → 仍然能用 `PATH` 上的。
-    expect(chooseClientMode(16, 170002, true)).toBe('path');
+  });
+
+  it('选客户端：主版本**不一致** → 不用 `PATH` 上的（两个方向都不行）', () => {
+    // —— 客户端旧 → pg_dump 拒绝导出；客户端新 → 恢复时被服务端拒绝。
+    expect(chooseClientMode(14, 160016, true)).toBe('docker');
+    expect(chooseClientMode(16, 170002, true)).toBe('docker');
   });
 
   it('选客户端：客户端比服务端新 → **改用同版本镜像**（docker）', () => {
@@ -698,14 +731,30 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     //    否则用与服务端**同镜像**里的客户端（docker）。
     //    两条都不行 → **直接失败**，不跳过（见 `resolvePgToolRunner`）。
     runner = await resolvePgToolRunner(serverVersionNum, dir);
+  });
 
+  /**
+   * 每条用例**之前**都把两个库重置一遍。
+   *
+   * ⚠ **为什么必须这样**：原来只在 `beforeAll` 重置一次，靠「上一条用例的
+   * 『灾难』步骤把源库删掉」来保证下一条从干净状态开始。
+   * 于是**上一条一旦在中途失败**（没走到那一步），下一条 `buildSourceDb()`
+   * 的种子数据 INSERT 就撞**主键重复** → **一条失败级联成四条**。
+   *
+   * 教训（和「并行跑文件会互相 DROP 表」同一类）：**用例之间不能有隐式依赖**。
+   */
+  beforeEach(async () => {
+    if (!postgresAvailable) return;
     await resetDatabase(PG_SOURCE_DB);
     await resetDatabase(PG_RESTORE_DB);
   });
 
   afterAll(async () => {
     if (!postgresAvailable) return;
-    rmSync(dir, { recursive: true, force: true });
+    // —— docker 里跑出来的产物**属主是 root** → 宿主用户删它可能 EACCES。
+    //    先把权限放开再删（删目录里的文件靠的是**目录**的写权限，
+    //    但万一目录本身被容器改过属主/权限，就会删不掉 → 测试收尾报错）。
+    removeDirForce(dir);
     await resetDatabase(PG_SOURCE_DB);
     await resetDatabase(PG_RESTORE_DB);
   });
