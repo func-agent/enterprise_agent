@@ -59,6 +59,17 @@ jobs:
       # 测试目录曾经完全不受类型检查（写 `const n: number = 'str'` 也能过）。
       # 这一步把 `tests/` 纳入类型门禁。
       - run: npm run typecheck
+      # 真实备份 + 恢复演练（B6 第十一批）需要 PostgreSQL 官方客户端
+      # （`pg_dump` / `pg_restore`）。
+      # ⚠ **刻意不跳过**：演练缺工具时测试会**直接失败** —— 跳过等于
+      # 「这个演练没做」，而那正是这一批要关掉的那条缺口。
+      # 所以工具必须**显式装上**，而不是靠 runner 镜像「碰巧有」。
+      - name: Install PostgreSQL client tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client
+          pg_dump --version
+          pg_restore --version
       - run: npm test
       # 启动期故障注入：错配必须失败即退出、Redis 不可达必须降级继续。
       # 探针跑的是 dist 产物，必须在 build 之后。
