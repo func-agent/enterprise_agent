@@ -83,18 +83,24 @@
 | 2 | 工具调用读 × 部门可见性 | `packages/mcp-hub/src/servers/business.ts:33` | 「跨部门读不到别人的行」的断言 | 缺测试 |
 | 3 | 工具调用写 × 部门可见性 | 同上 | 「跨部门写不进别人的数据」的断言 | 缺测试 |
 | 4 | 工具调用写 × 部门可见性 | `packages/gateway/src/routes/knowledge.ts:111` | 控制台写入路径用**提权身份**（`platform-admin` + `confidential`）构造 identity → MCP 侧 `packages/mcp-hub/src/servers/knowledge.ts:337` 的部门 / 密级二次校验被整段跳过 · **Batch 2 / C6 收掉了一半**：受限身份在**路由层**就被拒（`packages/gateway/src/routes/knowledge.ts:146`，403 `identity_attributes_unconfirmed`，不生成审批单），不再能借提权路径写入；**剩余缺口**是「已确认身份的管理员走提权路径时，MCP 侧二次校验仍被整段跳过」 | **缺代码**（守卫在，但这条路径绕过它；C6 已收掉受限身份那一半） |
-| 5 | 知识检索 × 出站策略 | `packages/mcp-hub/src/retrieval/http-json.ts` | 检索后端可以指向任意外部地址，**不过出网守卫** | **缺代码** |
-| 6 | 出站调用 × 出站策略 | `packages/gateway/src/observability/tracing.ts:233` | OTLP / Langfuse 导出走裸 `fetch`，不过代理与域名白名单 | **缺代码**（出网旁路） |
-| 7 | 出站调用 × 出站策略 | `packages/gateway/src/llm/providers.ts:210` | 自定义 Provider 走 `dynamicHost` 分支时只校验「主机名等于配置里那一个」，**绕过静态白名单** | **缺代码** |
+| 5 | 知识检索 × 出站策略 | `packages/mcp-hub/src/retrieval/http-json.ts` | ✅ **已收口**（2026-12-10 第十四批）：请求**发出前**过出网守卫（`platform-core` 的 `isEgressTargetAllowed`）—— 公网主机**既不在 `EGRESS_ALLOWED_HOSTS` 里、也不是内网/集群服务名** → 直接拒绝。⚠ mcp-hub **不能**用网关的 `egressFetch`（依赖方向 gateway → mcp-hub）→ 这条路径**只**有应用层判定，**不经 Envoy** | ~~**缺代码**~~ → 已补 |
+| 6 | 出站调用 × 出站策略 | `packages/gateway/src/observability/tracing.ts:233` | ✅ **已收口**（2026-12-10 第十四批）：导出**前**过出网守卫（拒绝时**不构造 OTLP body**、**不发任何请求**），并改走 `egressFetch` → **经 Envoy 唯一出口**（SNI 白名单在那一层） | ~~**缺代码**~~ → 已补 |
+| 7 | 出站调用 × 出站策略 | `packages/gateway/src/llm/providers.ts:210` | ✅ **已收口**（2026-12-10 第十四批）：`dynamicHost` 分支原来判「hostname **等于**它」→ **恒真**（主机名就来自同一个 `baseUrl`）→ 白名单形同虚设。现在自定义 Provider 的主机必须**要么**在 `EGRESS_ALLOWED_HOSTS` 里、**要么**是内网/集群服务名；内置商业 Provider 仍**只认白名单**（两套规则互斥） | ~~**缺代码**~~ → 已补 |
 | 8 | 出站调用 × 数据密级 | `packages/gateway/src/guardrails/index.ts:228` | `GUARDRAILS_BLOCK_CONFIDENTIAL_EGRESS` 关掉后护栏这层失效（`router.ts:374` 的本地目标过滤不可关，仍是兜底） | 可配置的门控 |
 | 9 | 工作流节点执行 × 证据真实性 | `packages/agent-core/src/workflow/nodes.ts:397` | 工作流知识节点只把命中当 `sources` 暴露，**输出层没有按 `evidence:<ID>` 重新校验**（Agent 运行时那条路径已接，见 `packages/agent-core/src/evidence.ts`） | **缺代码** |
 | 10 | 工具调用读 / 写 × 工具权限 | `packages/mcp-hub/src/server-base.ts`（内部 MCP 监听 `0.0.0.0`） | **内部 MCP 的明文 `__ctx` 仍可被同网络其它容器伪造** —— Batch 2 / C4 只收口了**外部** MCP（外部走签名断言），内部 MCP 仍是明文身份 · **Batch 2 / C6 让这条缺口多了一层后果**：C6 的「受限身份」判定完全依赖 `__ctx` 里的 `missing_attributes`，而伪造方**只要不写这个字段**就能冒充「已确认身份」，把部门、密级、写入限制一起绕开 —— 换句话说，**C6 的准入门控强度 = 网关签发 `__ctx` 的可信度**，不是 MCP 侧的自证 | **缺代码**（既有缺口，C4 未修复；C6 未修复它，只是把后果放大了） |
 | 11 | 工具调用读 / 写 × 出站策略 | `packages/mcp-hub/src/client.ts`（外部 MCP 连接） | **「重定向到未授权主机」这条验收项未覆盖** —— MCP SDK 默认不跟随跨源重定向，但本轮**没有**为它写专门判据 | 缺测试 |
 
 > **「缺测试」与「缺代码」不是一回事**：第 1–3、11 条补断言就行；
-> 第 4–7、9、10 条**光补测试补不出来** —— 守卫要么被绕过，要么根本不存在，
+> 第 4、9、10 条**光补测试补不出来** —— 守卫要么被绕过，要么根本不存在，
 > 得改代码（属于 Batch 2 的实施项，不是本文档能解决的）。
 > 第 10 条是 Batch 2 / C4 **明确留下的边界**：外部 MCP 已经收口，内部 MCP 还没有。
+>
+> **第 5、6、7 条已于 2026-12-10 收口**（第十四批）——
+> 三条出网旁路统一收敛到 `platform-core` 的 `egress-policy.ts`：
+> 判定**一处**说了算，`gateway` 与 `mcp-hub` **都**用它。
+> 剩余 **8 条**：3 条「缺代码」（第 4、9、10 条）+ 4 条「缺测试」（第 1–3、11 条）
+> + 1 条「可配置」（第 8 条）。
 
 ## 4. 每条路径的当前已知边界
 

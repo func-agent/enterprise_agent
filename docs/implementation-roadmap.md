@@ -2281,6 +2281,53 @@ C3 之后这尤其危险：主密钥是**加密控制台凭证**的那把钥匙�
 
 ---
 
+#### 第十四批：门控契约 §3 的**出网旁路三条**（2026-12-10 实施）
+
+**背景**：C2 盘点出的 11 条缺口里，有 3 条是**出网旁路** —— 出网判定散在三个地方、
+各写各的，于是三处都能绕过去：
+
+| # | 出网面 | 以前 | 后果 |
+|---|---|---|---|
+| 5 | 检索后端（Infinity / RAGFlow） | `node:http` **直连** | 既不过应用层白名单，**也根本不经 Envoy** → 网络层白名单也兜不住 |
+| 6 | OTLP / Langfuse 导出 | 裸 `fetch` | 同上（可配的外部地址 = 一条不经唯一出口的路） |
+| 7 | 自定义 Provider 的 `dynamicHost` | 判「hostname **等于**它」 | 那**恒真**（主机名就来自同一个 `baseUrl`）→ 应用层白名单**形同虚设** |
+
+**改法**：判定**收敛到一处** —— 新增 `packages/platform-core/src/egress-policy.ts`
+（`platform-core` 是 `gateway` 与 `mcp-hub` **都能**依赖的底座）：
+
+| 目标类型 | 允许的主机 | 用在哪 |
+|---|---|---|
+| **商业 API** | **只认** `EGRESS_ALLOWED_HOSTS` | 内置 Provider（两套规则**互斥** —— 内网地址在商业 API 这条路上**不**放行） |
+| **自建服务** | 白名单 **或** 内网 / 集群服务名 | 自定义 Provider · OTLP 导出 · 检索后端 |
+
+「集群服务名」= **裸主机名**（不含点，如 `infinity-ragflow`）——
+它只能被集群内 DNS 解析；带点的域名**不匹配**。
+
+**连带收口**：`isEgressAllowed` 从 `platform-core/src/logger.ts` **挪进** `egress-policy.ts`
+（出网判定要**一处**说了算），`logger.ts` 保留转发免得老引用点断掉。
+
+**反向验证 3 组（各 1 条红）**：
+把自定义 Provider 的判据退回「hostname === dynamicHost」→ **1 条红**；
+去掉 OTLP 导出的守卫 → **1 条红**（守卫没了就会**真的发请求**）；
+去掉检索后端的守卫 → **1 条红**（守卫没了报的是 DNS 错，不是「出网守卫拒绝」）。
+
+⚠ **如实记录的限制**：mcp-hub **不能**用网关的 `egressFetch`（依赖方向 gateway → mcp-hub），
+所以**检索后端这条路径只有应用层判定、不过 Envoy** —— 那道判定是它**唯一**的防线。
+
+**第十四批交付记录**（门控契约 §3 的出网旁路三条）：
+
+| 字段 | 内容 |
+|---|---|
+| **需求来源** | C2 门控契约 §3 盘点出的 11 条缺口里的第 5 / 6 / 7 条（**「缺代码」**，不是「缺测试」）—— 路线图 §7 的门槛写着「B5、B6 有评审后的契约……未评审不进入 C7」，而 C2 的缺口是**实施项**，不依赖评审 |
+| **根因** | **证据**：① 判定**散在三处、各写各的** —— 网关 Provider 有判定、OTLP 导出**裸 `fetch`**（既不过白名单也**不过代理**）、检索后端用 `node:http` **直连**（**根本不经 Envoy** → 网络层白名单也兜不住）；② 自定义 Provider 那条 `dynamicHost ? hostname === dynamicHost : …` —— `dynamicHost` **就是从同一个 `baseUrl` 取出来的主机名** → 「hostname 等于它」**永远成立** → 应用层白名单**形同虚设**（任何主机名都能配成自定义 Provider） |
+| **改法** | ① 新增 `packages/platform-core/src/egress-policy.ts` —— 出网判定**一处**说了算（`platform-core` 是 `gateway` 与 `mcp-hub` **都能**依赖的底座）：`isCommercialEgressHost`（`EGRESS_ALLOWED_HOSTS`）· `isInternalEgressHost`（环回 / 私有网段 / **裸主机名**= 集群服务名）· `isEgressTargetAllowed(hostname, allowInternal)`；② 三条旁路各自接上：自定义 Provider（`dynamicHost` 分支）· OTLP 导出（**构造 body 之前**就判 → 拒绝时不发任何请求，并改走 `egressFetch` 经 Envoy）· 检索后端（**发请求之前**就判）；③ `isEgressAllowed` 从 `platform-core/src/logger.ts` **挪进** `egress-policy.ts`，`logger.ts` 保留转发（免得老引用点断掉） |
+| **刻意不做** | ① **不**让 mcp-hub 用网关的 `egressFetch` —— 依赖方向是 gateway → mcp-hub，反过来会**破坏分层**（`tests/arch-boundaries.test.ts` 会红）→ 检索那条路径**只**有应用层判定（**如实记录**：不过 Envoy）；② **不**放宽内置商业 Provider 的规则 —— 仍**只认** `EGRESS_ALLOWED_HOSTS`（两套规则**互斥**：内网地址在商业 API 这条路上**不**放行，否则嵌入请求会把业务数据发到外部）；③ **不**改 `EGRESS_ALLOWED_HOSTS` 的默认清单（那是**运维的杠杆**，加主机名即可）；④ **不**动 §3 的另外 8 条（#4 / #9 / #10 的「缺代码」与 #1–3 / #11 的「缺测试」另起批次）；⑤ **不**把 `assertEgressAllowed` 从 providers.ts 里删掉（**导出**是为了能**行为级**测它，而不是靠源码文本匹配） |
+| **行为变化** | ① 自定义 Provider 指向**公网主机**（既不在 `EGRESS_ALLOWED_HOSTS` 里、也不是内网）→ **现在被拒**（以前**恒真放行**）；② OTLP / Langfuse 导出指向**公网主机** → **现在被拒**（以前**裸 fetch 直连**）；③ 检索后端指向**公网主机** → **现在被拒**（以前**直连**）；④ 三者指向**内网 / 集群服务名 / 白名单主机** → **不受影响**（自建形态照常工作） |
+| **验证** | `npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）· 全量 **84 文件 / 1273 用例全绿**（默认 82 passed + 2 skipped / **1150 passed + 123 skipped**；带真实 PG/Redis **1273 passed / 0 skipped**）· 新增 `tests/egress-target-guard.test.ts`（**13 用例**）· **反向验证 3 组（各 1 条红）**：自定义 Provider 退回「hostname === dynamicHost」→ **1 条红**；去掉 OTLP 守卫 → **1 条红**（守卫没了就**真的发请求**）；去掉检索守卫 → **1 条红**（报的是 DNS 错，不是「出网守卫拒绝」）· 受影响的既有测试全绿：`egress-proxy` + `provider-security` + `egress-target-guard`（3 文件 / 22 用例）· `gating-contract` + `knowledge` + `knowledge-api` + `mcp-client` + `mcp-ctx-passthrough` + `mcp-external-identity`（6 文件 / 97 用例） |
+| **未执行** | ① **在真实 Envoy 代理下验「检索后端经代理」** —— 未做（这条路径**不经**代理，如实记录）；② **真实外部 IdP / 外部托管的 RAG 后端** —— 未做（外部条件）；③ §3 的另外 **8 条**（#4 控制台提权写入 · #9 工作流输出层证据校验 · #10 内部 MCP 明文 `__ctx` · #1–3 与 #11 缺测试 · #8 可配置门控）—— 另起批次；④ 因此**未覆盖**的部分：经代理的检索路径、外部托管后端、其余 8 条缺口 |
+| **状态** | `done`（§3 的出网旁路三条 **5 / 6 / 7** 全部收口 + 3 组反向验证）· `open`（§3 剩余 8 条 · B5 / B6 评审 · 脱敏旧库副本 · C6 阶段 B · C7 / C8） |
+| **日期** | 2026-12-10 |
+
 ### ☑ C3 — 主密钥轮换（2026-12-08 实施完成）
 
 **目标**：换 `EAP_CREDENTIAL_MASTER_KEY` 不再等于「所有控制台凭证报废」。
