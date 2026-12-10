@@ -21,6 +21,7 @@
  */
 import { computeMigrationChecksum } from './checksum.js';
 import { splitSqlStatements } from './driver.js';
+import { stripSqlNoise } from './sql-lex.js';
 import {
   MigrationError,
   migrationSequence,
@@ -220,58 +221,68 @@ export function planMigrations(
 }
 
 /**
- * 这条迁移的脚本里**有没有改数据的语句**（DML）。
+ * 这条迁移的脚本里**有没有改数据的操作**。
  *
- * ## 怎么判的（2026-12-09 第十二批改过 —— 复核发现**误伤**）
+ * ## ⚠ **刻意不依赖切分器的语句边界**（2026-12-09 第十四批 · 第四轮独立复核）
  *
- * **先剥注释与字符串字面量，再切语句，最后只看语句的「主关键字」**。
+ * 第四轮复核查出一条**静默失效**：切分器把 PG 词法里**不是**美元引号的 `$` 序列
+ * 当成美元引号起点 → 未闭合时**吞掉脚本剩余全部内容** → 多条语句被**合并成一条**；
+ * 而「按语句 + 只看每条的**第一个关键字**」的判据 →
+ * 合并段之后的 `INSERT` / `UPDATE` / `DELETE` **完全不可见** →
+ * **改数据的迁移不声明 `dataSafety` 也放行**，数据**真的被改了**、版本**照常登记**。
  *
- * 三个顺序都反过来就会误伤：
+ * → 所以这里扫**整段脚本**（去注释、去字符串字面量），
+ * 判据是**关键字 + 操作数形态**，与切分器**完全无关**：
+ * 切分器任何一处漏判，都**不可能**再变成数据安全守卫的静默放行。
  *
- * 1. **先切语句再剥字符串** → `DEFAULT 'keep; delete me'` 里的分号先把语句切碎，
- *    碎片 `delete me')` 会被当成一条「改数据」的语句；
- * 2. **只看「有没有这个关键字」** → `CREATE TABLE c (id REFERENCES t(id) ON DELETE CASCADE)`
- *    （外键级联）、`CREATE TRIGGER … AFTER INSERT`（触发器）、
- *    `SELECT … FOR UPDATE`（锁定读）全都会被误判成「改数据」——
- *    而它们**全是纯 DDL / 只读语句**。这类误伤很常见（几乎每条带外键的迁移都会中），
- *    守卫一旦成了噪音，就会被人绕过。
+ * ## 判据：关键字 + **操作数形态**（不是裸关键字）
  *
- * **主关键字** = 语句的**第一个关键字**；`WITH` 开头的例外 ——
- * 它的主语句在 CTE 列表之后（`WITH c AS (…) INSERT INTO …`），
- * 这时按**括号外**（顶层）找数据关键字。
+ * 用裸关键字会**误伤**：外键级联 `ON DELETE CASCADE`、触发器 `AFTER INSERT ON t`、
+ * 锁定读 `SELECT … FOR UPDATE` —— 全都含关键字，但**都不改数据**。
+ * 加上**操作数形态**（`INSERT INTO` / `UPDATE … SET` / `DELETE FROM` / …）之后，
+ * 这三类**都不再命中**。
  *
  * ## 仍然会**保守命中**的（故意的）
  *
- * `DO $$ … $$` / `CREATE FUNCTION … $$ … $$` 这类**代码体**：
- * 体里有没有 DML 取决于**运行时**，静态判不准 → **要求声明**（宁可多要，不漏）。
- *
- * ## 认不到的（已知边界）
- *
- * 只认 `INSERT` / `UPDATE` / `DELETE` / `TRUNCATE` / `MERGE` / `COPY` 六个**主关键字**。
- * 以下**认不出**（**如实记录**，不是「不存在」）：
- *
- * - 动态 SQL：`EXECUTE 'UPDATE …'`、`EXECUTE format('DELETE FROM %I', …)` ——
- *   关键字在**字符串**里，而字符串已经被剥掉了；
- * - `SELECT … INTO <table>`（建表并拷数据）与 `CREATE TABLE … AS SELECT` ——
- *   主关键字是 `SELECT` / `CREATE`；
- * - `CALL proc()`（存储过程里改数据）。
- *
- * 这几类**没声明**就**不会**被拦下（与本模块其它提取器
- * 「认不到就当没有证据」的口径一致 —— 不是更差）。
+ * 触发器**体里**真的写数据（`CREATE TRIGGER … BEGIN INSERT INTO audit … END`）→
+ * 命中。代价：这条迁移要**多声明一次** `dataSafety`。
+ * 换来的好处：守卫**不再依赖切分器** → 切分器的任何一处漏判都**不会**静默放行。
+ * 方向一致：**宁可多要一次声明，不漏**。
  */
 function definitionChangesData(definition: MigrationDefinition): boolean {
   for (const dialect of ['sqlite', 'postgres'] as const) {
     const scripts = [definition.scripts[dialect], ...(definition.nonTransactional?.[dialect] ?? [])];
     for (const script of scripts) {
-      // —— **先切语句**（切分器认得引号里的分号），**再**剥字符串与注释，
-      //    最后只看语句的**主关键字**。顺序不能反。
-      for (const statement of splitSqlStatements(script)) {
-        if (statementChangesData(stripCommentsAndLiterals(statement))) return true;
-      }
+      if (scriptChangesData(script)) return true;
     }
   }
   return false;
 }
+
+/**
+ * 会**改数据**的操作形态。
+ *
+ * ⚠ 每一条都带**操作数** —— 裸关键字会误伤外键级联 / 触发器 / 锁定读。
+ */
+const DATA_OPERATION_PATTERNS: readonly RegExp[] = [
+  /\bINSERT\s+INTO\b/i,
+  /\bMERGE\s+INTO\b/i,
+  /\bUPDATE\s+(?:ONLY\s+)?\S+\s+SET\b/i,
+  /\bDELETE\s+FROM\b/i,
+  /\bTRUNCATE\s+(?:TABLE\s+)?\S+/i,
+  /\bCOPY\s+\S+[^;]*\bFROM\b/i,
+];
+
+/**
+ * 整段脚本里**有没有改数据的操作**。
+ *
+ * 去注释（**嵌套感知**）与字符串字面量后，匹配上面的**操作数形态**。
+ */
+function scriptChangesData(script: string): boolean {
+  const code = stripSqlNoise(script);
+  return DATA_OPERATION_PATTERNS.some((pattern) => pattern.test(code));
+}
+
 
 /** 去掉**注释**与**字符串字面量**（双引号标识符一并去掉，免得列名叫 update）。 */
 function stripCommentsAndLiterals(sql: string): string {

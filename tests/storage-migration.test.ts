@@ -831,6 +831,32 @@ describe('迁移判据（纯逻辑，不碰库）', () => {
     expect(() => planMigrations([def('0001_base'), withSelect], [])).not.toThrow();
   });
 
+  it('**合并成一条语句**时也不能漏判（第四轮复核修的静默放行）', () => {
+    // —— 第四轮独立复核点名的 6 个形态：切分器若把 `$$` 误当美元引号起点，
+    //    就会**吞掉脚本剩余全部** → 多条语句被**合并成一条** →
+    //    「按语句 + 只看第一个关键字」的判据会**看不见**后面的 DML →
+    //    **改数据的迁移不声明 dataSafety 也放行，而数据真的被改了**。
+    //
+    // → 现在守卫扫**整段脚本**，与切分器**无关** → 这六条必须**全部拦下**。
+    const cases: Array<[string, string]> = [
+      ['D2 别名 probe$$x', 'SELECT 1 AS probe$$x;\nINSERT INTO t (id) VALUES (1);'],
+      ['D2 别名 probe$tag$x', 'SELECT 1 AS probe$tag$x;\nINSERT INTO t (id) VALUES (1);'],
+      ['D2 连续 $$', 'SELECT $$a$$b$$;\nINSERT INTO t (id) VALUES (1);'],
+      ["D3 B'…' 反斜杠不是转义", "SELECT B'01\\';\nINSERT INTO t (id) VALUES (1);"],
+      ["D3 X'…' 反斜杠不是转义", "SELECT X'1F\\';\nINSERT INTO t (id) VALUES (1);"],
+      ['D4 非 ASCII 标识符后的 E 前缀', "SELECT caf\u00e9E'a\\';\nINSERT INTO t (id) VALUES (1);"],
+      ['D6 嵌套块注释在语句开头', '/* a /* b */ c */\nINSERT INTO t (id) VALUES (1);'],
+    ];
+    for (const [name, sql] of cases) {
+      const dml = def('0002_dml');
+      dml.scripts = { sqlite: sql, postgres: sql };
+      expect(
+        () => planMigrations([def('0001_base'), dml], []),
+        `${name} 必须被拦下 —— 合并成一条语句也不能漏判`,
+      ).toThrowError(expect.objectContaining({ kind: 'invalid_manifest' }));
+    }
+  });
+
   it('**已应用 / 已接管**的改数据迁移 → **不该被拦**（第三轮复核修的误伤）', () => {
     // —— 守卫改成**只查 pending**：已经应用过的**永远不会再跑**，
     //    接管的**只登记不执行脚本** → 都不该被拦。

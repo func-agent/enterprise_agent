@@ -31,6 +31,12 @@
 import type { MigrationPlan } from './plan.js';
 import type { SchemaSnapshot } from './schema/types.js';
 import { MigrationError, type AppliedMigrationRow, type MigrationDefinition } from './types.js';
+import {
+  matchDollarTag,
+  scanBlockComment,
+  scanLineComment,
+  scanQuoted,
+} from './sql-lex.js';
 
 /** 迁移用的 advisory lock 常量 —— 与 schema 初始化共用一把锁。 */
 export const MIGRATION_ADVISORY_LOCK_KEY = 1163155543;
@@ -101,8 +107,7 @@ export function splitSqlStatements(sql: string): string[] {
 
     // —— 行注释 `-- …`（吃到行尾；行尾本身留给下一轮）。
     if (ch === '-' && next === '-') {
-      const end = sql.indexOf('\n', index);
-      const stop = end === -1 ? sql.length : end;
+      const stop = scanLineComment(sql, index);
       current += sql.slice(index, stop);
       index = stop;
       continue;
@@ -110,23 +115,7 @@ export function splitSqlStatements(sql: string): string[] {
 
     // —— 块注释 `/* … *`（**PG 允许嵌套**）。
     if (ch === '/' && next === '*') {
-      let depth = 0;
-      let scan = index;
-      while (scan < sql.length) {
-        if (sql[scan] === '/' && sql[scan + 1] === '*') {
-          depth += 1;
-          scan += 2;
-          continue;
-        }
-        if (sql[scan] === '*' && sql[scan + 1] === '/') {
-          depth -= 1;
-          scan += 2;
-          if (depth === 0) break;
-          continue;
-        }
-        scan += 1;
-      }
-      const stop = Math.min(scan, sql.length);
+      const stop = scanBlockComment(sql, index);
       current += sql.slice(index, stop);
       index = stop;
       continue;
@@ -134,7 +123,7 @@ export function splitSqlStatements(sql: string): string[] {
 
     // —— 引号字符串 / 引号标识符。
     if (ch === "'" || ch === '"') {
-      const stop = scanQuoted(sql, index, ch, ch === "'" && hasEscapePrefix(sql, index));
+      const stop = scanQuoted(sql, index);
       current += sql.slice(index, stop);
       index = stop;
       continue;
@@ -166,67 +155,6 @@ export function splitSqlStatements(sql: string): string[] {
   return statements;
 }
 
-/**
- * 从 `index` 处的引号开始，扫到**配对的**那个引号之后，返回结束位置。
- *
- * @param backslashEscapes `E'…'` 这类带前缀的字符串里，**反斜杠也是转义**。
- */
-function scanQuoted(
-  sql: string,
-  index: number,
-  quote: string,
-  backslashEscapes: boolean,
-): number {
-  let i = index + 1;
-  while (i < sql.length) {
-    const ch = sql[i];
-    if (backslashEscapes && ch === '\\') {
-      i += 2;
-      continue;
-    }
-    if (ch === quote) {
-      // —— `''` 是**转义**（不是结束）。
-      if (sql[i + 1] === quote) {
-        i += 2;
-        continue;
-      }
-      return i + 1;
-    }
-    i += 1;
-  }
-  // —— 没闭合：吞到结尾。执行时会让数据库报错 —— **响亮地失败**，不静默。
-  return sql.length;
-}
-
-/**
- * 这个引号**前面**是不是 `E` / `B` / `X` / `U&` 这类前缀。
- *
- * 带前缀时（`E'…'`）字符串里可以用**反斜杠转义**引号（`E'it\'s'`）——
- * 不认这个就会在 `\'` 处**提前结束**，把后面的内容当语句切开。
- */
-function hasEscapePrefix(sql: string, index: number): boolean {
-  let i = index - 1;
-  // —— `U&'…'`
-  if (i >= 1 && sql[i] === '&' && (sql[i - 1] === 'U' || sql[i - 1] === 'u')) {
-    if (i - 2 < 0 || !/[A-Za-z0-9_$]/.test(sql[i - 2] ?? ' ')) return true;
-    return false;
-  }
-  // —— `E'…'` / `B'…'` / `X'…'`
-  if (i >= 0 && 'EeBbXx'.includes(sql[i] ?? '')) {
-    if (i === 0 || !/[A-Za-z0-9_$]/.test(sql[i - 1] ?? ' ')) return true;
-  }
-  return false;
-}
-
-/**
- * `index` 处是不是**美元引号的起始标记**（`$$` 或 `$tag$`）。
- *
- * ⚠ tag 必须以**字母或下划线**开头 → `$1`（占位符）、`$1$` 都不会被误认。
- */
-function matchDollarTag(sql: string, index: number): string | null {
-  const match = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(sql.slice(index));
-  return match ? match[0] : null;
-}
 
 /** 执行一批迁移的驱动。 */
 export interface MigrationDriver {

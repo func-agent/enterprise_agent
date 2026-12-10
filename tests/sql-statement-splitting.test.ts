@@ -132,6 +132,92 @@ function withoutLeadingComments(statement: string): string {
   }
 }
 
+/**
+ * **性质测试（生成器）**：随机生成「里面藏了分号」的脚本，
+ * 断言切分器切出来的**就是**生成的那些语句。
+ *
+ * ## 为什么要有这个
+ *
+ * 逐个形态写死用例，只能覆盖**想到的**形态。
+ * 而切分器是**解析器** —— 本仓的规矩是「解析不出来时很容易被当成『结构一致』，
+ * 那是最危险的一种静默」。所以要让它**被随机地戳**。
+ *
+ * ## 为什么用**确定性** PRNG
+ *
+ * 不用 `Math.random` —— 测试必须**可复现**：CI 上红一次要能**原样复现**。
+ */
+describe('SQL 语句切分的**性质测试**（生成器 · 确定性随机）', () => {
+  /** xorshift32 —— 确定性、可复现。 */
+  function makeRng(seed: number): () => number {
+    let state = seed >>> 0 || 1;
+    return () => {
+      state ^= state << 13;
+      state >>>= 0;
+      state ^= state >>> 17;
+      state ^= state << 5;
+      state >>>= 0;
+      return state / 0x1_0000_0000;
+    };
+  }
+
+  it('随机生成的脚本 → 切出来的**就是**生成的那些语句（200 轮）', () => {
+    const rng = makeRng(20261209);
+
+    /** 一个「里面藏着分号」的片段。 */
+    const fragments: Array<() => string> = [
+      () => 'CREATE TABLE t (id TEXT)',
+      () => "INSERT INTO t VALUES ('a;b')",
+      () => "INSERT INTO t VALUES ('it''s; ok')",
+      () => "SELECT E'a\\'; b'",
+      () => 'SELECT "col;name" FROM t',
+      () => 'DO $$ BEGIN UPDATE t SET x=1; END $$',
+      () => 'CREATE FUNCTION f() AS $body$ BEGIN SELECT 1; END $body$',
+      () => '/* 注释 ; 里有分号 */ SELECT 1',
+      () => '/* 外层 /* 内层 ; */ 结束 */ SELECT 2',
+      () => "SELECT '普通字符串'",
+      // —— 第四轮独立复核点名的三类形态（**PG 自己的词法**）：
+      //    ① `$` 在**标识符**里（PG：跟在前面的标识符后面 → 并入标识符）
+      () => 'SELECT 1 AS probe$$x',
+      () => 'SELECT 1 AS probe$tag$x',
+      //    ② 非 ASCII 的**美元引号 tag**（PG 认：tag 遵循未加引号标识符规则）
+      () => 'SELECT $caf\u00e9$a;b$caf\u00e9$',
+      //    ③ `B'…'` / `X'…'` —— **反斜杠不是转义**（只允许 `0/1` / 十六进制位）
+      () => "SELECT B'01\\'",
+      () => "SELECT X'1F\\'",
+      //    ④ 非 ASCII 标识符后面的 `E'` —— `caf\u00e9E` 是**一个标识符**，
+      //       所以那个 `E` **不是**前缀 → 那是普通字符串（反斜杠也不转义）
+      () => "SELECT caf\u00e9E'a\\'",
+    ];
+
+    for (let round = 0; round < 200; round += 1) {
+      const statements: string[] = [];
+      const count = 1 + Math.floor(rng() * 4);
+      for (let i = 0; i < count; i += 1) {
+        // —— 每条语句 = 可选的行注释 + 1~3 个片段。
+        const parts: string[] = [];
+        if (rng() < 0.3) parts.push(`-- 第 ${round} 轮第 ${i} 条的说明\n`);
+        const fragmentCount = 1 + Math.floor(rng() * 3);
+        for (let j = 0; j < fragmentCount; j += 1) {
+          parts.push(fragments[Math.floor(rng() * fragments.length)]!());
+        }
+        statements.push(parts.join(' '));
+      }
+
+      // —— 边界：**未闭合的引号**（只在最后一条语句末尾）——
+      //    切分器应当**吞到结尾**当成一条语句（由数据库报错），而不是乱切。
+      if (rng() < 0.15) {
+        statements[statements.length - 1] = `${statements[statements.length - 1]} '未闭合`;
+      }
+
+      const script = statements.map((statement) => statement.trim()).join(';\n');
+
+      expect(splitSqlStatements(script), `第 ${round} 轮切错了`).toEqual(
+        statements.map((statement) => statement.trim()),
+      );
+    }
+  });
+});
+
 describe('V1 baseline 的切分**没有回归**（冻结快照）', () => {
   it('sqlite 脚本切出来的每一条（去掉开头的注释后）都以 `CREATE` 开头', () => {
     const statements = splitSqlStatements(SQLITE_SQL);
