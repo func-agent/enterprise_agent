@@ -12,6 +12,7 @@ import {
   signMcpAssertion,
   type Cache,
   type JsonSchema,
+  MCP_INTERNAL_ASSERTION_AUDIENCE,
   type McpAssertionIdentity,
   type ToolSpec,
 } from '@eap/platform-core';
@@ -61,23 +62,38 @@ export async function buildMcpCallArguments(
   args: Record<string, unknown>,
   identity?: McpCallIdentity,
 ): Promise<Record<string, unknown>> {
-  if ((cfg.trust ?? 'internal') === 'internal') return args;
-
+  const isExternal = (cfg.trust ?? 'internal') === 'external';
   const out: Record<string, unknown> = { ...args };
-  // 明文身份**一律不发**给外部 MCP —— 这正是 C4 要堵的口子。
-  // 对方可能是第三方实现（不保证会覆盖 `__ctx`），所以**这一层不能省**。
-  delete out.__ctx;
+
+  // —— 内部 MCP **没有**配断言密钥 → 保持现状（明文 `__ctx`），零影响。
+  //    ⚠ 生产环境**不允许**走到这一支（见 `assertInternalMcpAssertionConfigured`）。
+  if (!isExternal && !cfg.assertionSecret) return out;
+
+  // —— 外部 MCP：**删掉明文身份** —— 这正是 C4 要堵的口子。
+  //    对方可能是第三方实现（不保证会覆盖 `__ctx`），所以**这一层不能省**。
+  if (isExternal) delete out.__ctx;
 
   const caller = identity ?? identityFromCtx(out.__ctx);
   if (!caller) {
-    throw new Error(`调用外部 MCP ${cfg.id} 缺少调用者身份，拒绝发送`);
+    throw new Error(`调用${isExternal ? '外部' : '内部'} MCP ${cfg.id} 缺少调用者身份，拒绝发送`);
   }
   if (!cfg.assertionSecret) {
     // fail closed：配了外部 MCP 却没密钥时**拒绝调用**，绝不回落到明文 __ctx。
-    throw new Error(`外部 MCP ${cfg.id} 没有配断言密钥，拒绝调用`);
+    throw new Error(`${isExternal ? '外部' : '内部'} MCP ${cfg.id} 没有配断言密钥，拒绝调用`);
   }
+
+  // —— **内部** MCP 也签（门控契约 §3 第 10 条）：
+  //    内部 MCP Server 监听 0.0.0.0 → 同网络其它容器都能连上它 →
+  //    以前它**直接信任明文 `__ctx`** → 伪造方只要不写 `missing_attributes`
+  //    就能冒充「已确认身份」，把部门、密级、写入限制一起绕开。
+  //
+  //    ⚠ 内部这条**保留**明文 `__ctx`（外部那条删掉）：
+  //    内部两端是**同一个部署**（同一个密钥、同一个开关）→ 服务端会用断言里的
+  //    身份**覆盖**它；万一服务端没启用断言，它仍然是个**能用的**明文身份，
+  //    而不是「被剥掉后 ctxFrom() 退化成硬编码默认值 → 过滤看起来生效、实际按
+  //    固定身份过滤」的那种**静默降级**。
   out[MCP_ASSERTION_PARAM] = await signMcpAssertion(caller, {
-    audience: cfg.audience ?? cfg.id,
+    audience: cfg.audience ?? (isExternal ? cfg.id : MCP_INTERNAL_ASSERTION_AUDIENCE),
     secret: cfg.assertionSecret,
     ttlSeconds: cfg.assertionTtlSeconds,
   });

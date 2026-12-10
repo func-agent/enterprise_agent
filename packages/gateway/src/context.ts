@@ -2,14 +2,17 @@
  * 服务容器 —— 组装网关全部依赖（见 2.1 总体架构分层）。
  */
 import {
+  assertInternalMcpAssertionConfigured,
   config,
   createLogger,
   createMetadataStore,
   epochSourceFromStore,
   FsObjectStore,
+  MCP_INTERNAL_ASSERTION_AUDIENCE,
   MemoryCache,
   MinioObjectStore,
   RedisCache,
+  resolveInternalAssertionSecret,
   type Cache,
   type MetadataStore,
   type ObjectStore,
@@ -57,6 +60,25 @@ export interface AppContext {
   epochReconciler: EpochReconciler;
   /** 未处理 rejection 的计数与限速日志（见 unhandled-rejections.ts）。 */
   rejections: UnhandledRejectionTracker;
+}
+
+/**
+ * 读内部 MCP 的断言密钥（门控契约 §3 第 10 条）。
+ *
+ * 与外部 MCP 的差别：**一把密钥、一个 audience**（内部是同一个信任域）。
+ *
+ * 判读逻辑在**平台层**（`resolveInternalAssertionSecret`）——
+ * 网关与 MCP Hub 共用一份，不各写一套。
+ *
+ * @returns 密钥；没配则返回 `undefined`（= 保持明文 `__ctx` 的现状）。
+ * @throws 配了却读不了 / 缺条目时抛错 —— **不静默回落到明文**。
+ */
+function readInternalAssertionSecret(): string | undefined {
+  const path = config.mcp.internalAssertionKeysFile.trim();
+  if (!path) return undefined;
+  const resolved = resolveInternalAssertionSecret(path);
+  if (!resolved.ok) throw new Error(resolved.message);
+  return resolved.secret;
 }
 
 export async function createContext(): Promise<AppContext> {
@@ -139,6 +161,18 @@ export async function createContext(): Promise<AppContext> {
   // —— MCP
   // 外部 MCP（Batch 2 / C4）：默认关；配置不合法时**拒绝启动**（不留半配置状态）。
   const internalMcpServers = McpClientManager.parseServers(config.mcp.servers);
+
+  // —— **内部 MCP 的身份断言**（门控契约 §3 第 10 条）。
+  //
+  //    内部 MCP Server 监听 `0.0.0.0` → **同网络其它容器**都能连上它 →
+  //    以前它**直接信任明文 `__ctx`** → 伪造方只要不写 `missing_attributes`
+  //    就能冒充「已确认身份」，把部门、密级、写入限制一起绕开。
+  //
+  //    配了密钥文件 → 网关调内部 MCP 时**带上签名断言**，
+  //    内部 MCP 收不到就**拒绝**（401）。
+  //    没配 → 保持现状（明文），但**生产环境拒绝启动**（fail closed）。
+  assertInternalMcpAssertionConfigured();
+  const internalAssertionSecret = readInternalAssertionSecret();
   const externalMcp = resolveExternalMcpServersFromConfig(internalMcpServers.map((s) => s.id));
   if (!externalMcp.ok) {
     throw new Error(
@@ -148,7 +182,18 @@ export async function createContext(): Promise<AppContext> {
     );
   }
   const clients = new McpClientManager(
-    [...internalMcpServers, ...externalMcp.servers],
+    [
+      ...internalMcpServers.map((server) => ({
+        ...server,
+        ...(internalAssertionSecret
+          ? {
+              assertionSecret: internalAssertionSecret,
+              audience: MCP_INTERNAL_ASSERTION_AUDIENCE,
+            }
+          : {}),
+      })),
+      ...externalMcp.servers,
+    ],
     cache,
   );
   const mcp = new McpRegistry(clients, store, policy, guardrails, audit, budget);

@@ -354,6 +354,32 @@ export const config = {
     externalAllowedHosts: list('MCP_EXTERNAL_ALLOWED_HOSTS', []),
     /** 断言时效（秒）—— **短时效**，默认 60 秒。 */
     assertionTtlSeconds: num('MCP_ASSERTION_TTL_SECONDS', 60),
+
+    // —— 内部 MCP 的身份断言（Batch 2 / C4 遗留 · 门控契约 §3 第 10 条）——
+
+    /**
+     * 内部 MCP（网关自带的 knowledge / chatbi / business）的**共享断言密钥**。
+     *
+     * ## 为什么内部 MCP 也要签名
+     *
+     * 内部 MCP Server 监听 `0.0.0.0`（容器内必须如此，同网络容器按服务名互访）→
+     * **同网络其它容器**都能连上它 → 而它以前**直接信任明文 `__ctx`** →
+     * 伪造方**只要不写 `missing_attributes`** 就能冒充「已确认身份」，
+     * 把部门、密级、写入限制一起绕开。
+     *
+     * 配了它之后：内部 MCP 也**要求**签名断言（**收不到就 401**），
+     * 并用断言里的身份**覆盖**请求体里的明文 `__ctx`。
+     *
+     * ## 为什么用**文件**而不是环境变量
+     *
+     * 与外部 MCP 的密钥文件、凭证主密钥**同一口径**：环境变量会出现在
+     * `/proc/<pid>/environ`、编排明文配置与 CI 日志里。
+     * 文件内容是 JSON：`{ "<audience>": "<共享密钥>" }`，权限必须 **0600**。
+     *
+     * ⚠ **不配 = 保持现状**（明文 `__ctx`）—— 与外部 MCP 的「默认关」一致，
+     * 但**生产环境会拒绝启动**（见 `assertInternalMcpAssertionConfigured`）。
+     */
+    internalAssertionKeysFile: env('MCP_INTERNAL_ASSERTION_KEYS_FILE', ''),
   },
 
   store: {

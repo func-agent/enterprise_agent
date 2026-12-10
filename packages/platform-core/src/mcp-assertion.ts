@@ -50,6 +50,7 @@
 import { SignJWT, jwtVerify, errors } from 'jose';
 import { randomUUID } from 'node:crypto';
 import { readPermittedFile, validateMasterKey } from './keys.js';
+import { config } from './config.js';
 import type { MetadataStore } from './store/metadata.js';
 import type { SensitivityLevel } from './types.js';
 
@@ -66,6 +67,52 @@ export const MCP_ASSERTION_ALG = 'HS256';
 
 /** 工具参数里携带断言的键名。 */
 export const MCP_ASSERTION_PARAM = '__assertion';
+
+/**
+ * **内部 MCP 信任域**的 audience（门控契约 §3 第 10 条）。
+ *
+ * 内部 MCP（网关自带的 knowledge / chatbi / business）**共用一把密钥、一个 audience** ——
+ * 它们本来就是**同一个信任域**（同一个部署、同一批运维）。
+ *
+ * 外部 MCP 则是**每个一把独立密钥 + 独立 audience**（跨信任域）✓。
+ */
+export const MCP_INTERNAL_ASSERTION_AUDIENCE = 'eap-internal-mcp';
+
+/**
+ * **启动守卫**：生产环境必须给内部 MCP 配断言密钥，否则**拒绝启动**。
+ *
+ * ## 为什么内部 MCP 也要这道门（门控契约 §3 第 10 条）
+ *
+ * 内部 MCP Server 监听 `0.0.0.0`（容器内必须如此，同网络容器按服务名互访）→
+ * **同网络其它容器**都能连上它 → 而它以前**直接信任明文 `__ctx`** →
+ * 伪造方**只要不写 `missing_attributes`** 就能冒充「已确认身份」，
+ * 把部门、密级、写入限制一起绕开。
+ *
+ * ## 为什么是 **fail-closed**
+ *
+ * 与 `assertEgressProxyConfigured` 同一口径：生产形态**漏配** = 所有入站
+ * 的身份校验**形同虚设** —— 那属于**不可接受**的安全缺口 → **拒绝启动**，
+ * 而不是「打个警告继续跑」。
+ *
+ * @param env 环境名（`prod` / `production` / `staging` 才要求）。
+ * @param keysConfigured 是否已配置内部断言密钥文件。
+ * @throws 缺少密钥文件时抛错。
+ */
+export function assertInternalMcpAssertionConfigured(
+  env: string = process.env.EAP_ENVIRONMENT ?? 'local',
+  keysConfigured: boolean = Boolean(config.mcp.internalAssertionKeysFile.trim()),
+): void {
+  const isProd = /^(prod|production|staging)$/i.test(env);
+  if (!isProd) return;
+  if (!keysConfigured) {
+    throw new Error(
+      `EAP_ENVIRONMENT=${env} 要求给内部 MCP 配身份断言密钥（` +
+        'MCP_INTERNAL_ASSERTION_KEYS_FILE），否则**同网络其它容器可以伪造身份**。' +
+        '按门控契约 §3 第 10 条，内部 MCP 与外部 MCP 用同一套签名断言机制；' +
+        '拒绝启动，避免「以为有身份校验、其实明文 `__ctx` 谁都能伪造」。',
+    );
+  }
+}
 
 // ── 类型 ────────────────────────────────────────────────────
 
@@ -410,12 +457,24 @@ export function readExternalAssertionKeys(path: string): {
   ok: true;
   keys: Map<string, string>;
 } | ExternalMcpFailure {
+  return readAssertionKeys(path, '外部 MCP');
+}
+
+/**
+ * 读断言密钥文件（**外部 / 内部共用**）。
+ *
+ * @param label 出错信息里的域名字样（外部 / 内部）。
+ */
+export function readAssertionKeys(
+  path: string,
+  label: string,
+): { ok: true; keys: Map<string, string> } | ExternalMcpFailure {
   const read = readPermittedFile(path);
   if (!read.ok) {
     return {
       ok: false,
       problem: 'assertion_keys_unreadable',
-      message: `外部 MCP 断言密钥文件不可用：${read.message}`,
+      message: `${label} 断言密钥文件不可用：${read.message}`,
     };
   }
   let parsed: unknown;
@@ -425,14 +484,14 @@ export function readExternalAssertionKeys(path: string): {
     return {
       ok: false,
       problem: 'assertion_keys_unreadable',
-      message: `外部 MCP 断言密钥文件不是合法 JSON：${path}`,
+      message: `${label} 断言密钥文件不是合法 JSON：${path}`,
     };
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     return {
       ok: false,
       problem: 'assertion_keys_unreadable',
-      message: `外部 MCP 断言密钥文件必须是 { serverId: 密钥 } 形式：${path}`,
+      message: `${label} 断言密钥文件必须是 { serverId: 密钥 } 形式：${path}`,
     };
   }
   const keys = new Map<string, string>();
@@ -441,7 +500,7 @@ export function readExternalAssertionKeys(path: string): {
       return {
         ok: false,
         problem: 'assertion_keys_unreadable',
-        message: `外部 MCP 断言密钥 ${id} 不是字符串`,
+        message: `${label} 断言密钥 ${id} 不是字符串`,
       };
     }
     // 复用凭证主密钥的形态校验 —— 不重复实现「什么算合格密钥」。
@@ -450,12 +509,48 @@ export function readExternalAssertionKeys(path: string): {
       return {
         ok: false,
         problem: 'assertion_keys_unreadable',
-        message: `外部 MCP 断言密钥 ${id} 形态不合格：${validation.message}`,
+        message: `${label} 断言密钥 ${id} 形态不合格：${validation.message}`,
       };
     }
     keys.set(id, value);
   }
   return { ok: true, keys };
+}
+
+/**
+ * 解析**内部 MCP 的断言密钥**（门控契约 §3 第 10 条）。
+ *
+ * ## 为什么是**单一实现**
+ *
+ * 网关（签发侧）与 MCP Hub（校验侧）都要读**同一把**密钥 ——
+ * 两边各写一份判读逻辑，迟早会漂移（一边改了错误文案、另一边没改，
+ * 或者更糟：一边放宽了形态校验、另一边还收紧着）。
+ * 所以判读逻辑放在**平台层**，两边共用。
+ *
+ * ## 失败口径
+ *
+ * **配了却读不了 / 缺条目 → 明确失败**，绝不静默回落到明文 `__ctx` ——
+ * 那正是这条缺口要堵的东西（静默回落 = 以为有身份校验、其实谁都能伪造）。
+ *
+ * @param path 密钥文件路径（JSON：`{ "<audience>": "<密钥>" }`，权限 0600）。
+ */
+export function resolveInternalAssertionSecret(path: string):
+  | { ok: true; secret: string; audience: string }
+  | { ok: false; message: string } {
+  const trimmed = path.trim();
+  if (!trimmed) {
+    return { ok: false, message: '未配置内部 MCP 断言密钥文件路径' };
+  }
+  const keys = readAssertionKeys(trimmed, '内部 MCP');
+  if (!keys.ok) return { ok: false, message: keys.message };
+  const secret = keys.keys.get(MCP_INTERNAL_ASSERTION_AUDIENCE);
+  if (!secret) {
+    return {
+      ok: false,
+      message: `内部 MCP 断言密钥文件缺少条目「${MCP_INTERNAL_ASSERTION_AUDIENCE}」：${trimmed}`,
+    };
+  }
+  return { ok: true, secret, audience: MCP_INTERNAL_ASSERTION_AUDIENCE };
 }
 
 /**

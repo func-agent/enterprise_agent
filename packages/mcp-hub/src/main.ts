@@ -8,7 +8,12 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import Database from 'better-sqlite3';
-import { config, createLogger } from '@eap/platform-core';
+import {
+  assertInternalMcpAssertionConfigured,
+  config,
+  createLogger,
+  resolveInternalAssertionSecret,
+} from '@eap/platform-core';
 import { startMcpHttpServer } from './server-base.js';
 import { createKnowledgeTools } from './servers/knowledge.js';
 import { createChatbiTools } from './servers/chatbi.js';
@@ -109,6 +114,37 @@ export function seedChatbiDatabase(dbPath: string): void {
   tx();
   db.close();
   log.info('ChatBI 演示数据集已生成', { dbPath });
+}
+
+/**
+ * 读内部 MCP 的断言密钥（门控契约 §3 第 10 条）。
+ *
+ * 与外部 MCP 的差别：**一把密钥、一个 audience**（内部是同一个信任域）。
+ *
+ * 判读逻辑在**平台层**（`resolveInternalAssertionSecret`）——
+ * 网关与 MCP Hub 共用一份，不各写一套。
+ *
+ * @returns 给 `startMcpHttpServer` 的 `assertion` 选项；没配则返回 `undefined`
+ *   （= 保持明文 `__ctx` 的现状）。
+ * @throws 配了却读不了 / 缺条目时抛错 —— **不静默回落到明文**。
+ */
+function resolveInternalAssertion(): { secret: string; audience: string } | undefined {
+  // —— 生产环境**必须**有断言密钥，否则拒绝启动（fail closed）。
+  assertInternalMcpAssertionConfigured();
+
+  const path = config.mcp.internalAssertionKeysFile.trim();
+  if (!path) {
+    log.warn('内部 MCP 未配身份断言密钥 —— 明文 `__ctx` 可被同网络容器伪造', {
+      env: process.env.EAP_ENVIRONMENT ?? 'local',
+    });
+    return undefined;
+  }
+  const resolved = resolveInternalAssertionSecret(path);
+  if (!resolved.ok) {
+    // 配了却读不了 → **拒绝启动**（不静默回落到明文）。
+    throw new Error(resolved.message);
+  }
+  return { secret: resolved.secret, audience: resolved.audience };
 }
 
 async function main() {
@@ -230,11 +266,24 @@ async function main() {
     }
   }
 
+  // —— **内部 MCP 的身份断言**（门控契约 §3 第 10 条）。
+  //
+  //    内部 MCP Server 监听 `0.0.0.0`（容器内必须如此，同网络容器按服务名互访）
+  //    → **同网络其它容器**都能连上它 → 以前它**直接信任明文 `__ctx`** →
+  //    伪造方只要不写 `missing_attributes` 就能冒充「已确认身份」，
+  //    把部门、密级、写入限制一起绕开。
+  //
+  //    配了密钥文件 → 内部 MCP 也**要求**签名断言（收不到就 401），
+  //    并用断言里的身份**覆盖**请求体里的明文 `__ctx`。
+  //    没配 → 保持现状（明文），但**生产环境拒绝启动**（见 `resolveInternalAssertion`）。
+  const internalAssertion = resolveInternalAssertion();
+
   await startMcpHttpServer({
     name: 'eap-knowledge',
     version: '1.0.0',
     port: Number(process.env.MCP_KNOWLEDGE_PORT ?? 8091),
     tools: createKnowledgeTools(store, { infinity, tei }),
+    assertion: internalAssertion,
   });
 
   await startMcpHttpServer({
@@ -242,6 +291,7 @@ async function main() {
     version: '1.0.0',
     port: Number(process.env.MCP_CHATBI_PORT ?? 8092),
     tools: createChatbiTools(chatbiDb),
+    assertion: internalAssertion,
   });
 
   await startMcpHttpServer({
@@ -249,6 +299,7 @@ async function main() {
     version: '1.0.0',
     port: Number(process.env.MCP_BUSINESS_PORT ?? 8093),
     tools: createBusinessTools(),
+    assertion: internalAssertion,
   });
 
   // 报**实际**引擎（store.kind），与网关的启动日志口径一致 ——
