@@ -396,6 +396,39 @@ packages/platform-core/src/store/migrations/
 **SQLite 侧对应**：没有独立的锁表，靠 `BEGIN IMMEDIATE` **本身**取得写锁；
 `busy_timeout` 让第二个副本**等待**而不是立刻失败。
 
+#### ⚠ 第三处修正（2026-12-09 第十六批）：影子库在互斥区内 —— **一条改不动的改动**
+
+「决定」这一步里有一件**很慢**的事：**建影子库** —— PG 上**实测 3.4–4.1 秒**
+（分解：执行 V1 的 DDL **3.2 秒** · 读回结构 **0.3 秒** · `DROP SCHEMA` **0.6 秒**）。
+
+它在**互斥区内** → 互斥区被**按住近 4 秒** → 此刻**其它进程全在等这把锁**
+（迁移与 schema 初始化**共用**同一把锁）→ 慢机器上可能撞上 `lock_timeout`
+→ **平台起不来**。
+
+**看起来该把它挪到锁外**（影子只取决于**迁移定义**，什么时候算都一样）。
+**第十六批真的去改了，然后自己否决了** —— 理由如下：
+
+> **挪到锁外必须在锁外读一次状态**（不然不知道该不该预建影子）。
+> 而「读状态必须在互斥区内」正是 §5「第二处修正」那条**结构断言**守着的。
+> 那条断言防的是**更糟**的失败：两个副本各自读到**同一份过期状态**、
+> 都去应用同一批迁移 → 第二个副本写版本记录时撞**主键冲突** →
+> **迁移失败、平台拒绝启动**（场景 9，实测会报
+> `duplicate key value violates unique constraint "pg_type_typname_nsp_index"`）。
+>
+> → 性能上的「锁多按 4 秒」 vs 正确性上的「两个副本都去应用」：
+> **后者更严重**。**保留互斥区语义**，这条记为**已知风险**。
+
+**要真正挪出去，需要下面之一（都是设计变更，要单独评审）**：
+
+1. **锁的「让出-再取」**：锁内读到状态 → 若要接管，**放开锁**建影子 → **再取锁** →
+   **重读**状态（权威判定仍在锁内 ✓）→ 再决定。窗口期里别的进程可能已经迁过 →
+   重读会看出来 → 跳过接管 ✓（**正确**，但语义变复杂）；
+2. **由调用方（C7 接线）预热影子**并传进来 —— `runMigrations` 接受一个可选的
+   「预建期望结构」参数，**调用方**决定何时预热；
+3. **把期望结构做成构建期产物**（生成 V1 时一并生成快照）——
+   ⚠ **不可行**：快照的形状**取决于 PG 版本**，跨版本会**误报漂移**；
+   影子库的优势正在于「由**目标自己的引擎**当场说出答案」。
+
 #### ⚠ 第二处修正：互斥区必须盖住「**读状态 → 决定 → 应用**」
 
 原设计只说了「用锁防多副本并发迁移」，**没说锁的边界到哪**。
@@ -756,7 +789,7 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 |---|---|---|---|---|
 | §3.1 `schema_migrations` 表 · §3.2 迁移文件组织（`.ts` 导出 SQL · **偏离**原设计的 `.sql`） · §3.3 失败模式（**8 类**显式失败） | `migrate.ts` / `plan.ts` / `checksum.ts` / `driver.ts` / 两端 driver / `0001_baseline/` | `storage-migration.test.ts` · **61** | **21 组** | ✅ |
 | §4.2 adopt 三步（只读 diff → 符合才登记 → 不符合出报告） · §4.3 差异报告（表 / 列 / 索引 / 约束） | `schema/`（8 个文件） | `storage-migration-schema.test.ts` · **25** | **3 组** | ✅ |
-| §5 锁与并发（互斥区 = 取锁 → 读状态 → 决定 → 应用） | `driver.ts` 的 `withLock` + 两端 driver | `storage-migration-concurrency.test.ts` · **2** | **2 组** | ✅ |
+| §5 锁与并发（互斥区 = 取锁 → 读状态 → 决定 → 应用；**影子库在互斥区内** —— 一条改不动的改动，见 §5「第三处修正」） | `driver.ts` 的 `withLock` + 两端 driver | `storage-migration-concurrency.test.ts` · **2** | **3 组** | ✅ |
 | §6 中断与恢复（4 个演练） | 两端 driver 的事务边界 | `storage-migration-interrupt.test.ts` · **3** | **2 组** | ✅ |
 | §10.3 旧库升级演练（用**真实 `init()`** 造的存量库） | 现有 `init()` 路径 + adopt | `storage-migration-legacy.test.ts` · **11** | **2 组** | ✅ |
 | §3.2「V1 是冻结快照」（脚本**拒绝覆盖**） | `scripts/gen-migration-baseline.mjs` | `migration-baseline.test.ts` · **2** | **1 组** | ✅ |
@@ -769,7 +802,7 @@ V1 baseline 正是由前两个常量生成的（`scripts/gen-migration-baseline.
 **规模（实测，2026-12-09 第十一批后）**：实现 **20 个文件 / 3483 行**
 （`packages/platform-core/src/store/migrations/`）+ 1 个生成脚本；
 测试 **9 个文件 / 4496 行** + 2 个夹具（`tests/helpers/compile-migrations.ts` ·
-`tests/helpers/migration-child.mjs`）；**42 组反向验证**；
+`tests/helpers/migration-child.mjs`）；**43 组反向验证**；
 全量 **83 文件 / 1260 用例全绿**（真实 PG/Redis，0 skipped）。
 
 #### 评审时最该盯的 6 个点
