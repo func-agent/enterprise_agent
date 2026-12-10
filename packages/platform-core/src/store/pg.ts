@@ -16,7 +16,7 @@ import type {
   TraceRecord,
   VirtualModel,
 } from '../types.js';
-import type { EvidenceRecord } from '../evidence.js';
+import { evidenceCutoffIso, type EvidenceRecord } from '../evidence.js';
 import { sensitivitiesUpTo, type KnowledgeDocScope } from '../knowledge.js';
 import {
   clampAuditLimit,
@@ -207,6 +207,8 @@ export class PgMetadataStore implements MetadataStore {
   readonly kind = 'postgres' as const;
 
   private pool: Pool;
+  /** 上次**自动**清理证据记录的时刻（epoch 毫秒）—— 用于节流。 */
+  private lastEvidencePurgeAt?: number;
   private readonly connectTimeoutMs: number;
   private readonly statementTimeoutMs: number;
   private readonly initQueryTimeoutMs: number;
@@ -1770,6 +1772,8 @@ export class PgMetadataStore implements MetadataStore {
   // ── 知识检索证据链（Batch 2 / C1）────────────────────────────
 
   async createEvidence(record: EvidenceRecord): Promise<EvidenceRecord> {
+    // —— 惰性清理：写入时顺手删掉过期记录（**节流**）。
+    await this.purgeEvidenceIfDue();
     // 幂等：同 ID 重复签发不报错、不覆盖（证据 ID 不可复用）。
     const r = await this.pool.query(
       `INSERT INTO evidence_records
@@ -1803,6 +1807,31 @@ export class PgMetadataStore implements MetadataStore {
     const existing = await this.getEvidence(record.id);
     if (!existing) throw new Error('证据记录写入失败');
     return existing;
+  }
+
+  async purgeExpiredEvidence(now: number, retentionDays?: number): Promise<number> {
+    const cutoff = evidenceCutoffIso(now, retentionDays);
+    if (!cutoff) return 0;
+    const r = await this.pool.query('DELETE FROM evidence_records WHERE created_at < $1', [cutoff]);
+    return r.rowCount ?? 0;
+  }
+
+  /**
+   * 惰性清理的**节流**：距上次自动清理不足间隔就不清。
+   *
+   * ⚠ 节流状态是**进程内**的 ⇒ 多副本各清各的（删除幂等，无害）。
+   */
+  private async purgeEvidenceIfDue(): Promise<void> {
+    const intervalMs = Math.max(0, config.evidence.purgeIntervalMinutes) * 60_000;
+    if (intervalMs <= 0) return;
+    const now = Date.now();
+    if (this.lastEvidencePurgeAt !== undefined && now - this.lastEvidencePurgeAt < intervalMs) return;
+    this.lastEvidencePurgeAt = now;
+    try {
+      await this.purgeExpiredEvidence(now);
+    } catch {
+      // 清理失败**不阻塞**写入 —— 证据链的可用性优先于「顺手清理」。
+    }
   }
 
   async getEvidence(id: string): Promise<EvidenceRecord | undefined> {

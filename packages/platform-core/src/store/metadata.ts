@@ -18,6 +18,8 @@ import type {
   ApprovalIdentityScope,
 } from '../types.js';
 import type { EvidenceRecord } from '../evidence.js';
+import { config } from '../config.js';
+import { evidenceCutoffIso } from '../evidence.js';
 import { sensitivitiesUpTo, type KnowledgeDocScope } from '../knowledge.js';
 import {
   SQLITE_WORKFLOW_SCHEMA,
@@ -417,6 +419,23 @@ export interface MetadataStore extends WorkflowStore {
   createEvidence(record: EvidenceRecord): Promise<EvidenceRecord>;
   /** 按 ID 取一条证据记录。 */
   getEvidence(id: string): Promise<EvidenceRecord | undefined>;
+  /**
+   * 清掉**已过期**的证据记录（返回删除的行数）。
+   *
+   * @param now 截止时刻（epoch 毫秒）—— 删掉 `created_at` 早于
+   *   `now - 保留期` 的行。
+   *
+   * ## 为什么要有**显式**入口
+   *
+   * 惰性清理只在**写入**时顺手做 ⇒ 「平台不再产生证据」时，
+   * 过期记录会一直留着 ⇒ 必须有一个能**主动**调的入口
+   * （`scripts/purge-evidence.ts`）。
+   *
+   * ⚠ **不动表结构**：`evidence_records` 上**没有** `created_at` 索引
+   * （加索引会改 B6 的 **V1 冻结基线** ⇒ checksum 变 ⇒
+   * **所有已迁移的库都报「checksum 不一致」**）⇒ 这里接受全表扫描。
+   */
+  purgeExpiredEvidence(now: number, retentionDays?: number): Promise<number>;
   /** 按归属 / 文档列出证据记录。 */
   listEvidence(filter: {
     tenantId?: string;
@@ -554,6 +573,9 @@ export class SqliteMetadataStore implements MetadataStore {
   readonly kind = 'sqlite' as const;
 
   private db: Database.Database;
+
+  /** 上次**自动**清理证据记录的时刻（epoch 毫秒）—— 用于节流。 */
+  private lastEvidencePurgeAt?: number;
 
   constructor(private readonly file: string) {
     mkdirSync(dirname(file), { recursive: true });
@@ -1997,6 +2019,8 @@ export class SqliteMetadataStore implements MetadataStore {
   // ── 知识检索证据链（Batch 2 / C1）────────────────────────────
 
   async createEvidence(record: EvidenceRecord): Promise<EvidenceRecord> {
+    // —— 惰性清理：写入时顺手删掉过期记录（**节流**，见 `config.evidence.purgeIntervalMinutes`）。
+    await this.purgeEvidenceIfDue();
     // 幂等：同 ID 重复签发不报错、不覆盖（证据 ID 不可复用）。
     this.db
       .prepare(
@@ -2034,6 +2058,31 @@ export class SqliteMetadataStore implements MetadataStore {
     const row = this.db.prepare('SELECT * FROM evidence_records WHERE id=?').get(id) as any;
     if (!row) return undefined;
     return toEvidenceRecord(row);
+  }
+
+  async purgeExpiredEvidence(now: number, retentionDays?: number): Promise<number> {
+    const cutoff = evidenceCutoffIso(now, retentionDays);
+    if (!cutoff) return 0;
+    return this.db.prepare('DELETE FROM evidence_records WHERE created_at < ?').run(cutoff).changes;
+  }
+
+  /**
+   * 惰性清理的**节流**：距上次自动清理不足间隔就不清。
+   *
+   * ⚠ 节流状态是**进程内**的 ⇒ 多副本各清各的（删除幂等，无害）；
+   * 重启后第一次写入会清一次（也无害）。
+   */
+  private async purgeEvidenceIfDue(): Promise<void> {
+    const intervalMs = Math.max(0, config.evidence.purgeIntervalMinutes) * 60_000;
+    if (intervalMs <= 0) return;
+    const now = Date.now();
+    if (this.lastEvidencePurgeAt !== undefined && now - this.lastEvidencePurgeAt < intervalMs) return;
+    this.lastEvidencePurgeAt = now;
+    try {
+      await this.purgeExpiredEvidence(now);
+    } catch {
+      // 清理失败**不阻塞**写入 —— 证据链的可用性优先于「顺手清理」。
+    }
   }
 
   async listEvidence(filter: {

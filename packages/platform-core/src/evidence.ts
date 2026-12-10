@@ -32,7 +32,25 @@
  *   但**不拦截答案本身**（拦答案要等评测出误报率再决定，见 `config.evidence.enabled`）。
  */
 
+import { config } from './config.js';
+
 /** 一条证据记录 —— 服务端签发，模型只能引用它的 ID。 */
+/**
+ * 证据记录的**过期截止时刻**（ISO 字符串）—— 两端共用。
+ *
+ * @param now 当前时刻（epoch 毫秒）。
+ * @param retentionDays **覆盖**配置里的保留期（天）—— 供「一次性清积压」用。
+ * @returns 截止时刻的 ISO 字符串；**保留期关闭**（`<= 0`）时返回 `undefined`
+ *   （= **不清理**，记录永久留存 —— 需要**明确理由**）。
+ *
+ * ⚠ `created_at` 在两端都是 **TEXT**（ISO 8601 UTC）⇒ 字符串比较即时间比较 ✓
+ */
+export function evidenceCutoffIso(now: number, retentionDays?: number): string | undefined {
+  const days = retentionDays ?? config.evidence.retentionDays;
+  if (!Number.isFinite(days) || days <= 0) return undefined;
+  return new Date(now - days * 24 * 60 * 60 * 1000).toISOString();
+}
+
 export interface EvidenceRecord {
   /** 证据 ID（不可伪造：随机 UUID，服务端签发）。 */
   id: string;
