@@ -20,7 +20,7 @@
  *
  * 少一道门就是一条越权面，所以这三道门**都在这里**，调用方不允许自己少判。
  */
-import type { SensitivityLevel } from './types.js';
+import { SENSITIVITY_LEVELS, type SensitivityLevel } from './types.js';
 
 /**
  * 密级 → 数值（从低到高）。
@@ -50,6 +50,64 @@ export interface KnowledgeViewer {
    * 否则「用 deptScope 检索到的文档」会被自己的校验判成不可见（误报）。
    */
   extraDeptIds?: string[];
+}
+
+/**
+ * 可见性口径 → **可下推到存储层**的过滤条件。
+ *
+ * ## 为什么需要它
+ *
+ * 本地 BM25 以前把**整个租户**的文档（含 `content`）全量拉进内存，
+ * 再在应用层过滤 —— 知识库一大就慢（台账里的「检索侧全量扫」）。
+ *
+ * 而可见性口径本来就在本文件（`canViewKnowledgeDoc`）⇒ 可以**编译成**
+ * 存储层的过滤条件 ⇒ 拉进来的**就是能看见的那些**。
+ *
+ * ## 等价性要求（改这里必须守住）
+ *
+ * 条件必须与 `canViewKnowledgeDoc` **同口径**：
+ * - **更宽** → 漏召回（文档在库里，但没被拉出来 ⇒ 检索结果凭空少一条）；
+ * - **更窄** → 误拒（明明能看见，却没进候选集）。
+ */
+export interface KnowledgeDocScope {
+  /**
+   * 允许的部门集合（含 `all` —— 全员可见对任何调用方都成立）。
+   *
+   * **空数组 = 不限部门**（调用者没有任何有效部门，且口径允许看 `all`）。
+   */
+  deptIds: string[];
+  /** 允许的**最高**密级。 */
+  maxSensitivity: SensitivityLevel;
+}
+
+/**
+ * 把可见性口径编译成存储层过滤条件。
+ *
+ * 与 `canViewKnowledgeDoc` **同源** —— 改一处必须改两处，所以放在同一个文件里。
+ */
+export function knowledgeDocScope(viewer: KnowledgeViewer): KnowledgeDocScope {
+  if (viewer.restricted) {
+    // 受限身份：只能读**全员可见**的**非涉密**资源。
+    // `maxSensitivity='internal'` ⇔ `clearance < clearance('confidential')`。
+    return { deptIds: ['all'], maxSensitivity: 'internal' };
+  }
+  const depts = [...viewer.deptIds, ...(viewer.extraDeptIds ?? [])].filter((deptId) => !!deptId);
+  return {
+    // `all` 全员可见 —— 任何调用方都能看见它 ⇒ 必须放进集合。
+    deptIds: depts.length > 0 ? [...new Set([...depts, 'all'])] : ['all'],
+    maxSensitivity: viewer.sensitivity,
+  };
+}
+
+/**
+ * 某个密级上限之下**允许**的密级集合。
+ *
+ * ⚠ 库里存的是**字符串**（`'public' < 'internal' < 'confidential'` **不是**字典序）⇒
+ * 必须**枚举**出集合，不能在 SQL 里比字符串大小。
+ */
+export function sensitivitiesUpTo(max: SensitivityLevel): SensitivityLevel[] {
+  const limit = sensitivityClearance(max);
+  return SENSITIVITY_LEVELS.filter((level) => sensitivityClearance(level) <= limit);
 }
 
 /** 被判定对象的最小形状。 */

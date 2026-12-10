@@ -18,6 +18,7 @@ import type {
   ApprovalIdentityScope,
 } from '../types.js';
 import type { EvidenceRecord } from '../evidence.js';
+import { sensitivitiesUpTo, type KnowledgeDocScope } from '../knowledge.js';
 import {
   SQLITE_WORKFLOW_SCHEMA,
   assertWorkflowLockVersion,
@@ -369,7 +370,15 @@ export interface MetadataStore extends WorkflowStore {
   // 知识库
   upsertKnowledgeDoc(d: KnowledgeDoc): Promise<boolean>;
   deleteKnowledgeDoc(id: string, tenantId: string): Promise<boolean>;
-  listKnowledgeDocs(tenantId: string): Promise<KnowledgeDoc[]>;
+  /**
+   * 列出租户的知识库文档。
+   *
+   * @param scope **可见性范围**（可选）—— 传了就**下推到 SQL**，
+   *   拉回来的**就是能看见的那些**（台账待办「检索侧全量扫」）。
+   *   ⚠ 口径必须与 `canViewKnowledgeDoc` **同源**（`knowledgeDocScope`）——
+   *   更宽会漏召回，更窄会误拒。不传 = 全量（**行为不变**）。
+   */
+  listKnowledgeDocs(tenantId: string, scope?: KnowledgeDocScope): Promise<KnowledgeDoc[]>;
 
   // 撤权 epoch（Batch 2 / C5）—— 权威源
   /** 取某个用户当前的撤权状态；从未撤权过则返回 undefined。 */
@@ -1874,8 +1883,28 @@ export class SqliteMetadataStore implements MetadataStore {
     return this.db.prepare('DELETE FROM knowledge_docs WHERE id=? AND tenant_id=?').run(id, tenantId).changes === 1;
   }
 
-  async listKnowledgeDocs(tenantId: string): Promise<KnowledgeDoc[]> {
-    const rows = this.db.prepare('SELECT * FROM knowledge_docs WHERE tenant_id=? ORDER BY updated_at DESC').all(tenantId) as any[];
+  async listKnowledgeDocs(tenantId: string, scope?: KnowledgeDocScope): Promise<KnowledgeDoc[]> {
+    // —— scope **下推到 SQL**（不是拉回来再过滤）：
+    //    拉回来的**就是能看见的那些**，知识库再大也不用把全文搬进内存。
+    //
+    // ⚠ 口径必须与 `canViewKnowledgeDoc` **同源**（`knowledgeDocScope`）：
+    //    更宽会漏召回，更窄会误拒。不传 scope = 全量（**行为不变**）。
+    const where: string[] = ['tenant_id=?'];
+    const params: unknown[] = [tenantId];
+    if (scope) {
+      if (scope.deptIds.length > 0) {
+        where.push(`dept_id IN (${scope.deptIds.map(() => '?').join(',')})`);
+        params.push(...scope.deptIds);
+      }
+      const levels = sensitivitiesUpTo(scope.maxSensitivity);
+      if (levels.length > 0) {
+        where.push(`sensitivity IN (${levels.map(() => '?').join(',')})`);
+        params.push(...levels);
+      }
+    }
+    const rows = this.db
+      .prepare(`SELECT * FROM knowledge_docs WHERE ${where.join(' AND ')} ORDER BY updated_at DESC`)
+      .all(...params) as any[];
     return rows.map((r) => ({
       id: r.id,
       tenantId: r.tenant_id,

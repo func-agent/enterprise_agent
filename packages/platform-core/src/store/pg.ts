@@ -17,6 +17,7 @@ import type {
   VirtualModel,
 } from '../types.js';
 import type { EvidenceRecord } from '../evidence.js';
+import { sensitivitiesUpTo, type KnowledgeDocScope } from '../knowledge.js';
 import {
   clampAuditLimit,
   packApprovalArgs,
@@ -1669,8 +1670,28 @@ export class PgMetadataStore implements MetadataStore {
     return result.rowCount === 1;
   }
 
-  async listKnowledgeDocs(tenantId: string): Promise<KnowledgeDoc[]> {
-    const r = await this.pool.query('SELECT * FROM knowledge_docs WHERE tenant_id=$1 ORDER BY updated_at DESC', [tenantId]);
+  async listKnowledgeDocs(tenantId: string, scope?: KnowledgeDocScope): Promise<KnowledgeDoc[]> {
+    // —— scope **下推到 SQL**（与 SQLite 端**同一套条件**，见 `knowledgeDocScope`）。
+    //    ⚠ 密级在库里是**字符串** ⇒ 必须**枚举**出集合，不能比字符串大小。
+    const where: string[] = ['tenant_id=$1'];
+    const params: unknown[] = [tenantId];
+    if (scope) {
+      if (scope.deptIds.length > 0) {
+        const placeholders = scope.deptIds.map((_, i) => `$${params.length + i + 1}`);
+        where.push(`dept_id IN (${placeholders.join(',')})`);
+        params.push(...scope.deptIds);
+      }
+      const levels = sensitivitiesUpTo(scope.maxSensitivity);
+      if (levels.length > 0) {
+        const placeholders = levels.map((_, i) => `$${params.length + i + 1}`);
+        where.push(`sensitivity IN (${placeholders.join(',')})`);
+        params.push(...levels);
+      }
+    }
+    const r = await this.pool.query(
+      `SELECT * FROM knowledge_docs WHERE ${where.join(' AND ')} ORDER BY updated_at DESC`,
+      params,
+    );
     return r.rows.map((row) => ({
       id: row.id,
       tenantId: row.tenant_id,

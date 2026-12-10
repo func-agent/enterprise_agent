@@ -8,6 +8,7 @@
 import { z } from 'zod';
 import {
   canViewKnowledgeDoc,
+  knowledgeDocScope,
   createLogger,
   CLEARANCE,
   SqliteMetadataStore,
@@ -183,7 +184,16 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         // 多部门用户的范围是并集，与工作流资源白名单口径一致，
         // 否则会出现「白名单放行、检索层拒绝」的互相打架。
         const searchDepts = new Set([...ownDepts, ...scopeDepts]);
-        const all = await store.listKnowledgeDocs(ctx.tenant_id);
+
+        // —— 可见性范围**编译成**存储层过滤条件（口径与 `canViewKnowledgeDoc` **同源**）。
+        //    ⚠ 必须用 `knowledgeDocScope(viewer)` 而不是把 `searchDepts` 直接丢进去：
+        //    受限身份的口径是「只能看全员可见的非涉密资源」，**不是**「自己的部门范围」。
+        const scope = knowledgeDocScope({
+          tenantId: ctx.tenant_id,
+          deptIds: [...searchDepts],
+          sensitivity: ctx.sensitivity,
+          restricted,
+        });
 
         // —— 优先走 Infinity 检索引擎：过滤条件直接下推到 SQL WHERE，
         //    比应用层过滤更强（见 5.2 禁止全库召回后再过滤）
@@ -223,6 +233,9 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           }
         }
 
+        // —— 本地 BM25 降级路径：这时才把候选集从存储层取回来。
+        //    scope 已经**下推到 SQL** ⇒ 取回的就是能看见的那些，不用把全库搬进内存。
+        const all = await store.listKnowledgeDocs(ctx.tenant_id, scope);
         const visible = all.filter((d) =>
           canViewKnowledgeDoc(
             {
