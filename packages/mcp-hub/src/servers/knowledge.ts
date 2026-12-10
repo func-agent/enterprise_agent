@@ -92,13 +92,18 @@ export function ctxFrom(args: Record<string, any>): ToolCtx {
  * 口径必须与 `canViewKnowledgeDoc` 一致：那里用 `!!deptId` 明确排除了空串
  * （`packages/platform-core/src/knowledge.ts`），读侧拒、写侧放，两套口径会打架。
  */
-function ctxDepartments(ctx: ToolCtx): Set<string> {
+export function ctxDepartments(ctx: ToolCtx): Set<string> {
   const ids = ctx.dept_ids?.length ? ctx.dept_ids : [ctx.dept_id];
   return new Set(ids.filter((deptId) => deptId.length > 0));
 }
 
-/** 上下文是否具备跨部门管理权限。 */
-function ctxIsAdmin(ctx: ToolCtx): boolean {
+/**
+ * 上下文是否具备跨部门管理权限。
+ *
+ * ⚠ **导出**（Batch 2 / C2 第十八批）：`business.ts` 的读写工具也要用同一套口径 ——
+ * 两边各写一份「什么叫管理员 / 什么叫有效部门」，迟早会漂移。
+ */
+export function ctxIsAdmin(ctx: ToolCtx): boolean {
   return ctx.role === 'admin' || ctx.role === 'platform-admin';
 }
 
