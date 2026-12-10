@@ -2369,6 +2369,85 @@ C3 之后这尤其危险：主密钥是**加密控制台凭证**的那把钥匙�
 **新增** `tests/workflow-evidence.test.ts`（**4 用例**，驱动**真实的节点处理器**，
 不是直接调判定函数 —— 「函数是对的但没接线」正是这类缺口最常见的形态）。
 
+#### 第十六批：内部 MCP 的**身份断言**（2026-12-10 实施）
+
+**背景**：门控契约 §3 第 10 条 —— 内部 MCP（网关自带的 knowledge / chatbi / business）
+监听 `0.0.0.0`（容器内必须如此，同网络容器按服务名互访）→ **同网络其它容器都能连上它**
+→ 而它**直接信任明文 `__ctx`** → 伪造方**只要不写 `missing_attributes`**
+就能冒充「已确认身份」，把部门、密级、写入限制一起绕开。
+
+Batch 2 / C4 只收口了**外部** MCP（外部走签名断言），内部一直没跟上；
+C6 又把后果放大了一层 —— C6 的「受限身份」判定**完全依赖** `__ctx` 里的
+`missing_attributes`，所以**网关签发 `__ctx` 的可信度 = C6 准入门控的强度**。
+
+**改法**：内部 MCP 也走**同一套签名断言**（`__assertion`）——
+但内部是**一把共享密钥 + 一个 audience**（`eap-internal-mcp`），
+因为内部三台本来就是**同一个信任域**（同一个部署、同一批运维）。
+
+| 位置 | 改法 |
+|---|---|
+| `packages/platform-core/src/mcp-assertion.ts` | 新增 `MCP_INTERNAL_ASSERTION_AUDIENCE` · `assertInternalMcpAssertionConfigured()`（**生产 fail-closed**）· `readAssertionKeys()`（把 `readExternalAssertionKeys` 通用化，**外部那份保留为包装**，老引用点不断）· `resolveInternalAssertionSecret()`（**读密钥文件的唯一实现**，网关与 MCP Hub 共用一份，不各写一套） |
+| `packages/mcp-hub/src/client.ts` | `buildMcpCallArguments` **内部也签断言**；但**保留明文 `__ctx`**（外部那条仍然删） |
+| `packages/mcp-hub/src/main.ts` | 三个内部 server 都传 `assertion` |
+| `packages/gateway/src/context.ts` | 内部 server 配置带上 `assertionSecret` / `audience` |
+| `packages/platform-core/src/config.ts` | 新增 `mcp.internalAssertionKeysFile`（env `MCP_INTERNAL_ASSERTION_KEYS_FILE`） |
+
+**两个刻意保留的设计**：
+
+1. **内部保留明文 `__ctx`**（外部删掉）—— 服务端会用断言里的身份**覆盖**它；
+   万一服务端没启用断言，它仍是个**能用的**明文身份，
+   而不是「被剥掉后 `ctxFrom()` 退化成硬编码默认值（t-default / dept-general /
+   internal / anonymous）→ 过滤看起来生效、实际按固定身份过滤」的那种**静默降级**。
+2. **生产没配密钥 → 拒绝启动**（fail-closed），与 `assertEgressProxyConfigured` 同一口径：
+   生产形态**漏配** = 入站身份校验**形同虚设** → 不可接受 → 拒绝启动，
+   而不是「打个警告继续跑」。本地留空 = 保持明文现状，**不回归**本地 POC。
+
+**反向验证 8 组**（7 组注入**全部实测变红** + 1 组对照组仍绿）：
+
+| # | 注入的缺陷 | 实测结果 |
+|---|---|---|
+| 1 | 服务端不覆盖明文 `__ctx`（用断言身份） | ❌ 变红：1 条 |
+| 2 | 服务端收不到断言也放行（不 401） | ❌ 变红：1 条 |
+| 3 | 客户端不再给内部 MCP 签断言 | ❌ 变红：1 条 |
+| 4 | `jwtVerify` 不校验 audience | ❌ 变红：1 条 |
+| 5 | 生产 fail-closed 守卫失效 | ❌ 变红：1 条 |
+| 6 | 密钥文件缺条目时静默兜底一把空密钥 | ❌ 变红：1 条 |
+| 7 | 不检查密钥文件权限 | ❌ 变红：1 条 |
+| 8 | **对照组**：全部还原后 | ✅ 仍绿 |
+
+⚠ **一处判据缺陷被反向验证暴露并纠正**：第一次注入「删掉 `wrong_audience` 那行」时，
+探针**没有变红** → 查明那行只是 **jose 异常的分类映射**，
+真正的 audience 校验在 `jwtVerify(..., { audience })` 里 → 改注 `jwtVerify` 后探针如期变红。
+**判据本身没问题，是注入点选错了** —— 但如果没做反向验证，这个「删了也不红」
+会被当成「这道校验不重要」而放过。
+
+⚠ **一处流程事故（如实记录）**：反向验证脚本用 `git checkout -- <file>` 恢复注入，
+把**两个还没提交**的改动（`mcp-assertion.ts` / `client.ts`）**覆盖回 HEAD**，
+差点丢掉本批的全部代码。**恢复办法**：改注入前先 `cp` 一份到 `/tmp`，
+恢复时用 `cp` 回去 —— **有未提交改动的工作区里，`git checkout --` 不是安全的恢复手段**。
+
+**新增** `tests/mcp-internal-identity.test.ts`（**14 用例**，驱动**真实的 MCP HTTP Server**
+与**真实的客户端**，不是直接调判定函数）：
+客户端实际发出的参数（内部配了密钥就带断言 · 没配就保持明文 · 没身份就拒绝发送）·
+服务端（伪造的明文 `__ctx` 没有断言 → **401** · 带正确断言 → 工具看到的身份**来自断言**、
+明文被覆盖 · audience 不对 → 被拒）· 密钥文件判读（合法 → 拿到密钥 · 权限太开 /
+缺条目 / 非法 JSON / 路径为空 → **明确失败**，不静默回落明文）·
+生产启动守卫（`prod` / `production` / `staging` 没配密钥 → 拒绝启动；本地 / 开发放行）。
+
+**第十六批交付记录**（内部 MCP 的身份断言）：
+
+| 字段 | 内容 |
+|---|---|
+| **需求来源** | 门控契约 §3 第 10 条（「缺代码」）—— Batch 2 / C4 **明确留下的边界**：外部 MCP 已收口，内部 MCP 一直是明文身份；C6 又把后果放大（C6 的受限身份判定完全依赖 `__ctx`，伪造方只要不写 `missing_attributes` 就能冒充「已确认身份」） |
+| **根因** | **证据**：① `packages/mcp-hub/src/server-base.ts` 的 `assertion` 选项**只给外部 MCP 用**，内部三台 server（`packages/mcp-hub/src/main.ts` 的 knowledge / chatbi / business）**启动时不传** → `opts.assertion` 为空 → 校验那段 `if (opts.assertion)` **整段跳过** → 明文 `__ctx` 被直接信任；② 内部 server 监听 `0.0.0.0`（容器内必须如此，同网络容器按服务名互访）→ **同网络其它容器都能连上它**；③ `packages/mcp-hub/src/client.ts` 的 `buildMcpCallArguments` 对内部 MCP **提前 return**，不签名（外部才签） |
+| **改法** | ① `packages/platform-core/src/mcp-assertion.ts`：新增 `MCP_INTERNAL_ASSERTION_AUDIENCE`（`'eap-internal-mcp'`）· `assertInternalMcpAssertionConfigured()`（**生产 fail-closed**）· `readAssertionKeys()`（把 `readExternalAssertionKeys` 通用化，**外部那份保留为包装**）· `resolveInternalAssertionSecret()`（**读密钥文件的唯一实现**）；② `packages/mcp-hub/src/client.ts`：`buildMcpCallArguments` **内部也签断言**（**保留明文 `__ctx`**，外部那条仍然删）；③ `packages/mcp-hub/src/main.ts`：三个内部 server 传 `assertion`（**一把共享密钥 + 一个 audience**）；④ `packages/gateway/src/context.ts`：内部 server 配置带上 `assertionSecret` / `audience`，并在建 client 前过 fail-closed 守卫；⑤ `packages/platform-core/src/config.ts`：新增 `mcp.internalAssertionKeysFile`（env `MCP_INTERNAL_ASSERTION_KEYS_FILE`）；⑥ `deploy/compose/docker-compose.yml`：网关与 mcp-hub 各注入该变量（**默认空** = 保持明文现状） |
+| **刻意不做** | ① **不**给内部三台 MCP 各配一把独立密钥 —— 它们本来就是**同一个信任域**（同一个部署、同一批运维），一把共享密钥 + 一个 audience 才对得上这个事实（独立密钥是外部那种**跨信任域**的形态）；② **不**删内部的明文 `__ctx`（外部那条才删）—— 服务端会用断言身份**覆盖**它，保留是为了避免「服务端没启用断言时 `ctxFrom()` 退化成硬编码默认值 → 过滤看起来生效、实际按固定身份过滤」的**静默降级**；③ **不**改判定的**口令/算法**（`__assertion` / HS256 / `jti` 防重放 / `exp` 时效）—— 与外部**同一套**机制，另起一套只会多一处漂移；④ **不**把内部 MCP 改成只监听回环 —— 容器内必须按服务名互访（`0.0.0.0` 是容器网络的常态），改成回环等于**同网络容器互相连不上**，功能直接坏掉；⑤ **不**给这个能力加开关 —— 与 C6 的身份准入门控同一口径（**默认开、不加开关**），要关就意味着回到「谁都能伪造」；⑥ **不**改写既有提交历史 |
+| **行为变化** | ① 配了 `MCP_INTERNAL_ASSERTION_KEYS_FILE` 之后：**同网络其它容器**只发明文 `__ctx`（不签断言）→ **401**，工具**根本没被调用**；② 带正确断言的调用 → 工具看到的身份**来自断言**（伪造的明文被覆盖）；③ **生产环境**没配密钥 → 网关与 MCP Hub **拒绝启动**（以前照常启动）；④ **本地**没配密钥 → **行为逐字不变**（明文 `__ctx`，不回归 POC） |
+| **验证** | `npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）· 全量 **86 文件 / 1291 用例全绿**（默认 84 passed + 2 skipped / **1168 passed + 123 skipped**；带真实 PG/Redis **1291 passed / 0 skipped**）· 新增 `tests/mcp-internal-identity.test.ts`（**14 用例**）· **反向验证 8 组**（7 组注入**全部实测变红** + 1 组对照组仍绿）· 受影响的既有测试全绿：`mcp-internal-identity` + `mcp-external-identity` + `mcp-ctx-passthrough` + `mcp-client` + `gating-contract` + `markdown-tables` + `ui-tokens`（**7 文件 / 95 passed + 4 skipped**）· 文档门禁（`markdown-tables` + `gating-contract` + `ui-tokens`）**27 用例全绿** |
+| **未执行** | ① **真实 compose 起整套栈**验「容器间调用 + 密钥文件注入」—— 未做（compose 只改了**配置**，**没有起过**整套 compose 验证）；② **真实网络**下的容器间伪造实验（另一个容器直连 mcp-hub 的 8091 端口发明文 `__ctx`）—— 未做（端到端用的是本仓 `startMcpHttpServer` 起的参考服务，**存在共模错误**：客户端与参考服务端都由本仓实现）；③ **共享密钥轮换**（换密钥后旧的断言立即失效）—— 未做（当前只有单把密钥，轮换属运维流程）；④ §3 的另外 **6 条**（#4 控制台提权写入 · #1–3 与 #11 缺测试 · #8 可配置门控）—— 另起批次；⑤ 因此**未覆盖**的部分：真实容器网络、真实 compose 启动、密钥轮换、其余 6 条缺口 |
+| **状态** | `done`（§3 第 10 条收口 + 14 用例 + 8 组反向验证）· `open`（§3 剩余 6 条 · C1 / C3 / C4 / C5 的 14 条遗留 · B5 / B6 评审 · 脱敏旧库副本 · C6 阶段 B · C7 / C8） |
+| **日期** | 2026-12-10 |
+
 ### ☑ C3 — 主密钥轮换（2026-12-08 实施完成）
 
 **目标**：换 `EAP_CREDENTIAL_MASTER_KEY` 不再等于「所有控制台凭证报废」。
