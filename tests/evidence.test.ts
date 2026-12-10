@@ -659,11 +659,12 @@ describe('输出层引用核验', () => {
 // ── 7. 默认开关 ────────────────────────────────────────────
 
 describe('证据链默认开关', () => {
-  it('默认关闭（待评测期间的保守选择，不是永久产品决策）', () => {
-    // 用配置项的默认语义断言：显式没设环境变量时必须是 false。
+  it('默认**开**（2026-12-10 用户拍板 —— 评测集已跑出误报 0 / 漏报 0）', () => {
+    // 用配置项的默认语义断言：显式没设环境变量时必须是 true。
     // （有环境变量时以环境变量为准 —— CI 与本地都允许覆盖。）
     if (process.env.EVIDENCE_ENABLED === undefined) {
-      expect(config.evidence.enabled).toBe(false);
+      expect(config.evidence.enabled).toBe(true);
     }
   });
+
 });

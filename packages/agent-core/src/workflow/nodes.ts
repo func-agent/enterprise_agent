@@ -300,7 +300,7 @@ function assertToolOutcome(
  *
  * ## 口径与 Agent 运行时**完全一致**
  *
- * - 开关关闭（`config.evidence.enabled`，**默认关**）→ 原样返回；
+ * - 开关关闭（`config.evidence.enabled`，**默认开**）→ 原样返回；
  * - 核验失败 → **不阻断**（宁可原样返回，也不吞掉用户的答案）；
  * - 无效引用**不附加任何内容**（有效引用才附真实片段）。
  *

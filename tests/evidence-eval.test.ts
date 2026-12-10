@@ -13,6 +13,9 @@
  *
  * 两个数都必须是 **0**，否则 `config.evidence.enabled` 不能从 false 改成 true。
  *
+ * ✅ **前提已满足**（2026-12-10）：误报 **0** · 漏报 **0** · 拒绝原因不符 **0**
+ * ⇒ 用户拍板**默认开启**（仍可用 `EVIDENCE_ENABLED=false` 显式关掉）。
+ *
  * ## 口径
  *
  * - 判定走**真实输出层**（`verifyAnswerCitations`），不是纯函数 ——
@@ -27,6 +30,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import {
+  config,
   EVIDENCE_PREFIX,
   EMPTY_RESULT_DOC_ID,
   SqliteMetadataStore,
@@ -445,6 +449,16 @@ describe('证据链评测集', () => {
     expect(falsePositives, `误报（有效被判无效）：\n${falsePositives.join('\n')}\n${summary}`).toEqual([]);
     expect(falseNegatives, `漏报（无效被判有效）：\n${falseNegatives.join('\n')}\n${summary}`).toEqual([]);
     expect(reasonMismatches, `拒绝原因与期望不符：\n${reasonMismatches.join('\n')}\n${summary}`).toEqual([]);
+  });
+
+  it('前提已满足 ⇒ 证据链**默认开**（用户 2026-12-10 拍板）', () => {
+    // —— 「默认开」这个决定的**依据**是本文件：误报 0 / 漏报 0（上面那条用例断言）。
+    //    前提与结论放在**同一次运行**里 ⇒ 评测集退化时，这条会**跟着红**，
+    //    而不会让「默认开」悄悄失去依据。
+    //    （刻意**不**从别的文件 import 结论 —— 结论必须由它自己断言。）
+    if (process.env.EVIDENCE_ENABLED === undefined) {
+      expect(config.evidence.enabled).toBe(true);
+    }
   });
 
   it('每个样本都被解析出引用（抽取口径不能漏）', async () => {
