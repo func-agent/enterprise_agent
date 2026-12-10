@@ -1,22 +1,22 @@
 import { Router, type Request, type Response } from 'express';
 import { requireIdentity } from '@eap/auth-middleware';
 import {
+  asyncHandler,
   canReviewWorkflowVersion,
   formatWorkflowCursor,
   resolveWorkflowDepartment,
-  uuid,
   type Identity,
   type MetadataStore,
   type WorkflowRecord,
   type WorkflowVersionRecord,
   type WorkflowVisibility,
+  uuid,
 } from '@eap/platform-core';
 import {
   validateDefinition,
   type WorkflowDefinition,
   type WorkflowResourceScope,
 } from '@eap/workflow-core';
-import { asyncHandler } from '../async-handler.js';
 import { defaultWorkflowDefinition, definitionThroughNode, workflowChecksum } from './definition.js';
 import {
   WorkflowHttpError,
@@ -474,8 +474,8 @@ export function workflowRunRoutes(options: WorkflowRouteOptions): Router {
     res.status(202).json({ data: run });
   };
 
-  router.post('/:id/debug-runs', asyncHandler((req, res) => start(req, res, 'debug')));
-  router.post('/:id/runs', asyncHandler((req, res) => start(req, res, 'published')));
+  router.post('/:id/debug-runs', asyncHandler((req: Request, res: Response) => start(req, res, 'debug')));
+  router.post('/:id/runs', asyncHandler((req: Request, res: Response) => start(req, res, 'published')));
 
   return router;
 }

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
-import { asyncHandler } from '../packages/agent-core/src/async-handler.js';
+import type { Request, Response } from 'express';
+import { asyncHandler } from '@eap/platform-core';
 import { agentErrorHandler } from '../packages/agent-core/src/error-handler.js';
 
 describe('Agent 内核异步错误处理', () => {
@@ -14,14 +15,14 @@ describe('Agent 内核异步错误处理', () => {
     // 模拟会话删除时的数据库写入失败
     app.delete(
       '/api/sessions/:id',
-      asyncHandler(async (_req, res) => {
+      asyncHandler(async (_req: Request, res: Response) => {
         throw new Error('数据库写入失败');
       }),
     );
     // 模拟 SSE 已写出头部后失败
     app.get(
       '/ag-ui',
-      asyncHandler(async (_req, res) => {
+      asyncHandler(async (_req: Request, res: Response) => {
         res.status(200);
         res.setHeader('Content-Type', 'text/event-stream');
         res.flushHeaders?.();

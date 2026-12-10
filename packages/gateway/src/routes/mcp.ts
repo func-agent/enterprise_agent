@@ -2,11 +2,13 @@
  * MCP 工具治理接口 —— 网关下发工具目录并代理工具调用。
  */
 import { Router, type Request, type Response } from 'express';
-import { createLogger } from '@eap/platform-core';
+import {
+  asyncHandler,
+  createLogger,
+} from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { parseWorkflowAuditContext } from './workflow-context.js';
 import { requireIdentity } from '@eap/auth-middleware';
-import { asyncHandler } from '../async-handler.js';
 
 const log = createLogger('gateway:route:mcp');
 

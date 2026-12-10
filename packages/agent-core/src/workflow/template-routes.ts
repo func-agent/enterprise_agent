@@ -10,8 +10,8 @@
 import { Router, type Request, type Response } from 'express';
 import { requireIdentity } from '@eap/auth-middleware';
 import {
+  asyncHandler,
   formatWorkflowCursor,
-  uuid,
   type Identity,
   type MetadataStore,
   type WorkflowRecord,
@@ -19,9 +19,9 @@ import {
   type WorkflowTemplateScope,
   type WorkflowTemplateVersionRecord,
   type WorkflowVersionRecord,
+  uuid,
 } from '@eap/platform-core';
 import { validateDefinition, type WorkflowDefinition } from '@eap/workflow-core';
-import { asyncHandler } from '../async-handler.js';
 import { workflowChecksum } from './definition.js';
 import {
   WorkflowHttpError,

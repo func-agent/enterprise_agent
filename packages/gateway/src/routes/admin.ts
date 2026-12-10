@@ -3,7 +3,15 @@
  * 管理操作全部记录审计（见 8.4 审计要求：租户开通 / 配额变更 / Key 轮换全记录）。
  */
 import { Router, type Request, type Response } from 'express';
-import { config, createLogger, uuid, ADMIN_ROLES, APPROVER_ROLES, type AuditEvent } from '@eap/platform-core';
+import {
+  ADMIN_ROLES,
+  APPROVER_ROLES,
+  asyncHandler,
+  config,
+  createLogger,
+  type AuditEvent,
+  uuid,
+} from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { Tenant } from '@eap/platform-core';
@@ -17,7 +25,6 @@ import {
   type ManagedUserInput,
   type ManagedUserUpdate,
 } from '../identity/user-admin.js';
-import { asyncHandler } from '../async-handler.js';
 import { buildReadinessReport } from '../production/collect.js';
 import type { Policy } from '../policy/engine.js';
 import { DEFAULT_POLICIES } from '../policy/engine.js';

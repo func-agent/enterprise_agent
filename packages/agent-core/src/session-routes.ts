@@ -9,8 +9,9 @@ import { Router, type Request, type Response } from 'express';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { MetadataStore } from '@eap/platform-core';
 import { hasSessionAccess } from './session-auth.js';
-import { asyncHandler } from './async-handler.js';
 import { SessionConflictError, SessionLifecycle } from './session-lifecycle.js';
+import { asyncHandler } from '@eap/platform-core';
+
 
 export function sessionRoutes(store: MetadataStore, lifecycle: SessionLifecycle): Router {
   const router = Router();

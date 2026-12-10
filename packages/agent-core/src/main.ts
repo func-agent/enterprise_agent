@@ -5,13 +5,14 @@
  */
 import express, { type Request, type Response } from 'express';
 import {
+  asyncHandler,
   config,
   corsMiddleware,
   createLogger,
   createMetadataStore,
   epochSourceFromStore,
-  uuid,
   type MetadataStore,
+  uuid,
 } from '@eap/platform-core';
 import { authMiddleware, requireIdentity, AuthService } from '@eap/auth-middleware';
 import { GatewayClient } from './gateway-client.js';
@@ -22,7 +23,6 @@ import { createAguiHandler } from './agui.js';
 import { hasSessionAccess } from './session-auth.js';
 import { sessionRoutes } from './session-routes.js';
 import { SessionConflictError, SessionLifecycle } from './session-lifecycle.js';
-import { asyncHandler } from './async-handler.js';
 import { agentErrorHandler } from './error-handler.js';
 import { WorkflowService } from './workflow/service.js';
 import { RedisWorkflowConcurrencyPort } from './workflow/redis-concurrency.js';

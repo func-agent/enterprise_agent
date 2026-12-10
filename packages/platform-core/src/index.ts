@@ -20,5 +20,6 @@ export * from './knowledge.js';
 export * from './mcp-assertion.js';
 export * from './auth/dev-token.js';
 export * from './auth/service-token.js';
+export * from './http/async-handler.js';
 export * from './http/cors.js';
 export * from './cache.js';

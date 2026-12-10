@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from 'express';
 import { requireIdentity } from '@eap/auth-middleware';
 import {
+  asyncHandler,
   formatWorkflowCursor,
   type Identity,
   type MetadataStore,
@@ -8,7 +9,6 @@ import {
   type WorkflowRunRecord,
   type WorkflowRunStatus,
 } from '@eap/platform-core';
-import { asyncHandler } from '../async-handler.js';
 import type { WorkflowEventBroker } from './events.js';
 import {
   WorkflowHttpError,

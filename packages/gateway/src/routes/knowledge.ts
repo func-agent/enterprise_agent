@@ -17,19 +17,19 @@
  */
 import { Router, type Request, type Response } from 'express';
 import {
+  asyncHandler,
   createLogger,
   identityDepartmentIds,
   identityIsRestricted,
   identityRestrictionMessage,
   snapshotApprovalAuthorizationEpoch,
-  uuid,
   type ApprovalRequest,
   type Identity,
   type KnowledgeDoc,
+  uuid,
 } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
-import { asyncHandler } from '../async-handler.js';
 
 const log = createLogger('gateway:route:knowledge');
 

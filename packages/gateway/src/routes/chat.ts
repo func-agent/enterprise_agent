@@ -3,12 +3,16 @@
  * （见 4.1 关键配置：模型名使用网关的虚拟模型名，不感知真实 Provider）。
  */
 import { Router, type Request, type Response } from 'express';
-import { config, createLogger, type ChatMessage } from '@eap/platform-core';
+import {
+  asyncHandler,
+  config,
+  createLogger,
+  type ChatMessage,
+} from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
 import { ProviderError } from '../llm/providers.js';
 import { workflowContextFromHeaders } from './workflow-context.js';
-import { asyncHandler } from '../async-handler.js';
 
 const log = createLogger('gateway:route:chat');
 
