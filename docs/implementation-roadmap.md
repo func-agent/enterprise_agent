@@ -2593,6 +2593,92 @@ MCP SDK 的默认行为**本来就是**「不跨源跟随」，但**依赖默认
 | **状态** | `done`（§3 第 **2**、**3** 条收口 —— **定性从「缺测试」纠正为「缺代码」**，代码 + 断言一起补）· `open`（§3 剩余 2 条 · C1 / C3 / C4 / C5 的遗留见**台账**（22 条，其中待办 6 条）· B5 / B6 评审 · 脱敏旧库副本 · C6 阶段 B · C7 / C8） |
 | **日期** | 2026-12-10 |
 
+#### 第十九批：审批后的写入**不再提权**（2026-12-10 实施）
+
+**背景**：门控契约 §3 第 4 条 —— 审批通过后，平台要**代申请人**执行知识库写入，
+而那条路径用的是一个**硬编码的提权身份**：
+
+```ts
+{ role: 'platform-admin', sensitivity: 'confidential', deptId: args.deptId ?? 'dept-general' }
+```
+
+⇒ MCP 侧那道「部门 / 密级二次校验」对着一个**虚构身份**跑，**永远不可能失败**
+→ 那道校验是**装饰品**。
+
+**决定性证据**（不是推测）：审批绑定校验
+（`packages/gateway/src/mcp/registry.ts:293`）要求
+`approval.userId === identity.userId` ⇒ 执行身份**本来就必须**是**申请人本人**。
+可旧实现**只**对齐了 `userId`，**role / 部门 / 密级全是编的** ⇒
+「审批绑定身份」这条契约**只兑现了一半**。
+
+**改法**：
+
+| 位置 | 改法 |
+|---|---|
+| `packages/platform-core/src/types.ts` | 新增 `ApprovalIdentityScope`（role / deptId / deptIds / sensitivity）+ `ApprovalRequest.identityScope?` |
+| `packages/platform-core/src/store/metadata.ts` | 新增 `packApprovalArgs` / `unpackApprovalArgs`（**两端共用**，见下）；SQLite 端读写接上 |
+| `packages/platform-core/src/store/pg.ts` | PostgreSQL 端读写接上（**同一个**打包函数） |
+| `packages/agent-core/src/hitl.ts` | `HitlManager.request()` 记录**申请时的真实范围** |
+| `packages/gateway/src/routes/knowledge.ts` | 控制台创建审批时记录范围；**执行时用它构造 identity**（不再提权）；**老审批单 → fail-closed** |
+
+**为什么范围必须随审批单存下来**：平台**没有** `userId → 身份` 的存储
+（身份来自令牌）→ 执行时（可能是几天后、由**另一个**管理员点批准）
+**无法**重建申请人的部门与密级；而审批绑定又要求执行身份**必须**是申请人本人
+→ 申请时的范围**必须**存下来。
+
+**为什么不动表结构**：审批单的表结构是**冻结**的（B6 的 V1 是冻结快照）→ 加列会动到迁移基线。
+所以把 `args` 列的**内容**换成一个**带版本号**的包装
+（`{ "__v": 2, "args": {...}, "identityScope": {...} }`）→ **表结构不变**，
+**旧行**（裸 args）**仍能读**（只是没有身份范围）。打包格式**只此一处**说了算
+（`packApprovalArgs` / `unpackApprovalArgs`，SQLite 与 PG **共用**）。
+
+**执行语义**：审批**只**解除「需要人工确认」那道门，**不**抬高申请人的权限范围
+—— 谁能申请，就以谁的范围写。
+
+**红-绿闭环（实测）**：把实现回退（`git stash`）→ **5 条红**；恢复 → **9 条全绿**。
+
+⚠ **顺带修掉一个既有隐患（不是本批的缺口，但挡住了本批的验证）**：
+全量跑时 `tests/workflow-store.test.ts` 与别的文件并行会红 **4 条**
+（`PgMetadataStore.init()` 报 PG `42P01` = relation does not exist）。
+根因：该文件每个用例前都要 `dropWorkflowTables()`，而它在**共享库**
+（`WORKFLOW_TEST_POSTGRES_URL`）里 DROP 工作流表 —— vitest **并行跑文件**，
+这个 DROP 会打到**别的文件**正在用的表上。
+⇒ 正是 `AGENTS.md` 测试纪律写的那条（「并行跑文件共用同一个 PG 库会互相 DROP 表
+→ 每个测试文件必须用独立数据库」）—— **那个文件一直没遵守**。
+改法：给它**独立数据库** `eap_workflow_store_test`（自己建、自己删，
+与 `tests/mcp-external-identity.test.ts` / `tests/storage-migration-backup.test.ts` 同一口径）。
+改完：单独跑 **92 用例全绿**；与其它文件并行的全量跑 **90 文件 / 1327 用例全绿**。
+
+**反向验证 5 组**（4 组注入实测变红 + 1 组对照组全绿）：
+
+| # | 注入的缺陷 | 实测结果 |
+|---|---|---|
+| 1 | 执行身份退回硬编码提权身份 | ❌ 变红：1 条 |
+| 2 | 缺范围时不 fail-closed（改为放行） | ❌ 变红：1 条 |
+| 3 | 存的时候把身份范围丢掉 | ❌ 变红：1 条 |
+| 4 | 读的时候不还原身份范围 | ❌ 变红：1 条 |
+| 5 | 对照组：全部还原后 | ✅ 全绿（9 条） |
+
+⚠ **一处必要的既有测试更新（如实记录）**：`tests/admin-api.test.ts`（2 条）与
+`tests/knowledge-api.test.ts`（1 条）**手工构造审批单** → 审批单的**形态变了**
+（真实审批单现在一定带 `identityScope`）→ 这三处改成**按当前形态**构造。
+**不是**为了让断言变绿而放宽判据：**旧形态**审批单 → **拒绝执行**这条行为
+由 `tests/approval-write-scope.test.ts` 单独钉住。
+
+**第十九批交付记录**（审批后的写入不再提权）：
+
+| 字段 | 内容 |
+|---|---|
+| **需求来源** | 门控契约 §3 第 **4** 条（「缺代码」—— 守卫在，但这条路径绕过它） |
+| **根因** | **证据**：① `packages/gateway/src/routes/knowledge.ts` 的 `executeApprovedKnowledgeWrite` 构造的 identity 是 `role: 'platform-admin'` + `sensitivity: 'confidential'` + `deptId: args.deptId ?? 'dept-general'` —— **三项全是编的**；② MCP 侧 `packages/mcp-hub/src/servers/knowledge.ts` 的写侧校验整段包在 `if (!ctxIsAdmin(ctx))` 里 → 执行身份是 admin → **整段跳过**；③ 而审批绑定（`packages/gateway/src/mcp/registry.ts:293`）要求 `approval.userId === identity.userId` ⇒ 执行身份**本该**是申请人本人，**旧实现只兑现了一半**（userId 对齐，权限编造） |
+| **改法** | ① `types.ts`：新增 `ApprovalIdentityScope` + `ApprovalRequest.identityScope?`；② `store/metadata.ts` + `store/pg.ts`：新增 `packApprovalArgs` / `unpackApprovalArgs`（**两端共用**，`args` 列换成带版本号的包装，**表结构不变**、**旧行仍能读**），两端读写接上；③ `agent-core/src/hitl.ts`：`HitlManager.request()` 记录申请时的真实范围；④ `gateway/src/routes/knowledge.ts`：控制台创建审批时记录范围；**执行时用它构造 identity**（不再提权）；**旧形态审批单 → fail-closed**（拒绝执行 + 明确文案） |
+| **刻意不做** | ① **不**改审批单的**表结构** —— B6 的 V1 是**冻结快照**，加列会动到迁移基线（改用 `args` 列的带版本号包装）；② **不**让审批**抬高**申请人的权限范围（审批只解除「需要人工确认」那道门）—— 这是与「审批绑定身份」一致的推论；③ **不**改 MCP 侧 `ctxIsAdmin` 的**管理员逃逸口** —— 管理员跨部门写是**平台的能力**，不是漏洞（收掉的是「**非管理员**的请求被提权执行」那条洞）；④ **不**动**工作流**绑定的审批（那条走工作流节点按**原身份**恢复，本来就不经这条路径）；⑤ **不**把审批人的权限并进来（那需要**审批人**的身份范围，而审批单**不**记录它 —— 要做就得另加一个字段，是**另一个设计决定**）；⑥ **不**改写既有提交历史 |
+| **行为变化** | ① **非管理员**经审批的知识库写入 → **真的**受部门 / 密级校验约束（写别的部门、抬密级 → **被拒**）；② **管理员**经审批的写入 → 行为**不变**（仍是管理员，跨部门写照旧）；③ **旧形态**审批单（无身份范围）→ **拒绝执行**（以前会提权执行）；④ 审批单的可读形态变了：`args` 列现在是 `{__v, args, identityScope}` 包装（**旧行仍能读**） |
+| **验证** | `npm run build` 通过 · `npm run typecheck` 通过（含 `tests/`）· 全量 **90 文件 / 1327 用例全绿**（默认 88 passed + 2 skipped / **1203 passed + 124 skipped**；带真实 PG/Redis **1327 passed / 0 skipped**；基线 89 文件 / 1317 用例 → **+1 文件 / +10 用例**）· **红-绿闭环实测**：回退实现 → **5 条红**；恢复 → **9 条全绿** · **反向验证 5 组**（4 组注入实测变红 + 1 组对照组全绿）· 新增 `tests/approval-write-scope.test.ts`（**10 用例**，含 **PostgreSQL 端同构**用例 · 独立库 `eap_approval_scope_test`）· **顺带修掉**既有隐患：`tests/workflow-store.test.ts` 改用**独立数据库**（原在共享库里 DROP 工作流表 → 与并行文件互相干扰）· **3 条既有用例**按**当前形态**更新（`admin-api` 2 条 + `knowledge-api` 1 条 —— 手工构造的审批单形态变了，见「刻意不做」外的说明） |
+| **未执行** | ① **真实 IdP / 真实管理员**的端到端审批 —— 未做（用桩身份）；② **工作流**绑定的审批的恢复路径 —— 未改（不走这条路径）；③ 审批**发起**侧的「谁能发起写」（`WRITER_ROLES`）—— 未动（既有判据）；④ §3 的**最后 1 条**（第 8 条「可配置的门控」）—— 另起批次；⑤ 因此**未覆盖**的部分：真实身份链路、工作流审批恢复、§3 第 8 条 |
+| **状态** | `done`（§3 第 **4** 条收口 —— **缺代码**那一条也关掉了 · 9 用例 · 5 组反向验证）· `open`（§3 剩余 **1** 条（第 8 条）· C1 / C3 / C4 / C5 的遗留见**台账**（22 条，其中待办 6 条）· B5 / B6 评审 · 脱敏旧库副本 · C6 阶段 B · C7 / C8） |
+| **日期** | 2026-12-10 |
+
 ### ☑ C3 — 主密钥轮换（2026-12-08 实施完成）
 
 **目标**：换 `EAP_CREDENTIAL_MASTER_KEY` 不再等于「所有控制台凭证报废」。
