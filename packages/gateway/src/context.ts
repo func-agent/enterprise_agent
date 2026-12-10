@@ -21,7 +21,7 @@ import { AuthService } from '@eap/auth-middleware';
 import { McpClientManager } from '@eap/mcp-hub';
 import { ProviderRegistry } from './llm/providers.js';
 import { CredentialService } from './llm/credentials.js';
-import { logMasterKeyState, resolveMasterKey, type MasterKeyState } from './llm/master-key.js';
+import { logMasterKeyState, resolveMasterKeyAsync, type MasterKeyState } from './llm/master-key.js';
 import { BudgetService } from './llm/budget.js';
 import { LlmRouter } from './llm/router.js';
 import { pricingStatus } from './llm/pricing.js';
@@ -119,7 +119,8 @@ export async function createContext(): Promise<AppContext> {
   // 凭证主密钥（Batch 2 / C3）：先解析出密钥环，再建凭证服务。
   // 密钥不可用**不阻断启动** —— 控制台写入禁用、已存凭证降级为不可用，
   // 平台回落到环境变量；打掉整个网关代价更大。
-  const masterKey = resolveMasterKey();
+  // —— 异步版：支持 **Kubernetes Secret** 来源（要走 API）⇒ 密钥不进 Pod 文件系统。
+  const masterKey = await resolveMasterKeyAsync();
   logMasterKeyState(masterKey);
   // 厂商凭证服务先于 provider 注册表启动：控制台写入的 key 要在注册时就可见，
   // 否则「启动后才配 key」的 provider 不会被注册（见 llm/credentials.ts）

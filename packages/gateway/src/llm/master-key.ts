@@ -7,8 +7,20 @@
  * |---|---|
  * | 只配 `EAP_CREDENTIAL_MASTER_KEY` | 用环境变量里的值 |
  * | 只配 `EAP_CREDENTIAL_MASTER_KEY_FILE` | 用文件里的值（**一个字节都不改**） |
- * | **两处都配** | **来源歧义 → 拒绝**（不知道该用哪把，比只配一处更危险） |
+ * | 只配 `EAP_CREDENTIAL_MASTER_KEY_SECRET` | 用 **Kubernetes Secret** 里的值（`<ns>/<name>/<key>`）|
+ * | **配了不止一处** | **来源歧义 → 拒绝**（不知道该用哪把，比只配一处更危险） |
  * | 都没配 | 缺失 → 控制台写入禁用（fail closed），已存凭证降级为不可用 |
+ *
+ * ## 同步版与异步版
+ *
+ * | 函数 | 支持的来源 | 用途 |
+ * |---|---|---|
+ * | `resolveMasterKey()` | env / file | **同步**调用点（默认参数、脚本的兜底） |
+ * | `resolveMasterKeyAsync()` | env / file / **k8s secret** | **启动路径**（`createContext`） |
+ *
+ * 为什么要分两个：Kubernetes Secret 要走 **API**（异步）⇒ 同步版**读不了**它。
+ * 同步版遇到 k8s 来源时**明确报 invalid**（而不是悄悄忽略它）——
+ * **静默忽略 = 配了却没生效 = 以为有密钥、其实没有**。
  *
  * ## 失败时只暴露「原因类别」
  *
@@ -26,6 +38,12 @@ import {
   type Keyring,
   type MasterKeyProblem,
 } from '@eap/platform-core';
+import {
+  parseKubernetesSecretRef,
+  readKubernetesSecret,
+  type KubernetesSecretRef,
+  type KubernetesSecretResult,
+} from './kubernetes-secret.js';
 
 const log = createLogger('gateway:master-key');
 
@@ -85,6 +103,18 @@ export function resolveMasterKey(): MasterKeyState {
   const fromEnv = config.gateway.credentialMasterKey;
   const fromFile = config.gateway.credentialMasterKeyFile;
 
+  // —— k8s 来源**同步读不了**（要走 API）⇒ 明确报 invalid，不静默忽略。
+  if (config.gateway.credentialMasterKeySecret) {
+    return {
+      status: 'invalid',
+      problem: 'ambiguous_source',
+      message:
+        'EAP_CREDENTIAL_MASTER_KEY_SECRET 需要异步解析路径（resolveMasterKeyAsync）；'
+        + '此处的同步解析不支持它 —— 请改用 resolveMasterKeyAsync() 或改配其它来源。',
+      previousProblems: [],
+    };
+  }
+
   if (fromEnv && fromFile) {
     return {
       status: 'invalid',
@@ -132,6 +162,113 @@ export function resolveMasterKey(): MasterKeyState {
     status: 'ok',
     ring: buildKeyring(currentKey, previousKeys),
     // 示例值判定（**只给布尔值**）—— 主密钥是公开值 = 凭证密文等于明文。
+    isExample: isExampleSecret(currentKey),
+    previousProblems,
+  };
+}
+
+/**
+ * **异步**解析主密钥 —— 支持 **Kubernetes Secret** 来源（要走 API）。
+ *
+ * 网关的**启动路径**用它（`createContext`）；同步的 `resolveMasterKey()`
+ * 给「拿不到就降级」的调用点用（默认参数、脚本兜底）。
+ *
+ * ## 三个来源**互斥**
+ *
+ * 配了**不止一处** ⇒ **来源歧义 → 拒绝**（与两个来源时的口径一致）。
+ *
+ * ## 失败一律失败关闭
+ *
+ * Secret 读不到 / 键不存在 / API 报错 ⇒ **invalid**（不回落成「没有密钥」）。
+ */
+export async function resolveMasterKeyAsync(
+  options: {
+    /** 注入的 Secret 读取（测试用；默认走真实的 Kubernetes API）。 */
+    secretReader?: (ref: KubernetesSecretRef) => Promise<KubernetesSecretResult>;
+  } = {},
+): Promise<MasterKeyState> {
+  const fromEnv = config.gateway.credentialMasterKey;
+  const fromFile = config.gateway.credentialMasterKeyFile;
+  const fromSecret = config.gateway.credentialMasterKeySecret;
+
+  const sources = [fromEnv, fromFile, fromSecret].filter((v) => v.length > 0);
+  if (sources.length > 1) {
+    return {
+      status: 'invalid',
+      problem: 'ambiguous_source',
+      message:
+        'EAP_CREDENTIAL_MASTER_KEY / EAP_CREDENTIAL_MASTER_KEY_FILE / EAP_CREDENTIAL_MASTER_KEY_SECRET '
+        + '同时配置了多处，无法判断该用哪一把；请只保留一处。',
+      previousProblems: [],
+    };
+  }
+
+  let currentKey = '';
+  if (fromSecret) {
+    const ref = parseKubernetesSecretRef(fromSecret);
+    if (!ref) {
+      return {
+        status: 'invalid',
+        problem: 'ambiguous_source',
+        message:
+          `EAP_CREDENTIAL_MASTER_KEY_SECRET 格式不对：${fromSecret}`
+          + '（应为 <namespace>/<secretName>/<key>）。',
+        previousProblems: [],
+      };
+    }
+    const result = options.secretReader
+      ? await options.secretReader(ref)
+      : await readKubernetesSecret(ref);
+    if (!result.ok) {
+      return { status: 'invalid', problem: result.problem, message: result.message, previousProblems: [] };
+    }
+    // —— **一个字节都不改**（与文件来源同口径）⇒ 再走一次形态校验。
+    const validation = validateMasterKey(result.key);
+    if (!validation.ok) {
+      return {
+        status: 'invalid',
+        problem: validation.problem,
+        message: validation.message,
+        previousProblems: [],
+      };
+    }
+    currentKey = result.key;
+  } else if (fromFile) {
+    const result = readMasterKeyFile(fromFile);
+    if (!result.ok) {
+      return { status: 'invalid', problem: result.problem, message: result.message, previousProblems: [] };
+    }
+    currentKey = result.key;
+  } else if (fromEnv) {
+    const validation = validateMasterKey(fromEnv);
+    if (!validation.ok) {
+      return {
+        status: 'invalid',
+        problem: validation.problem,
+        message: validation.message,
+        previousProblems: [],
+      };
+    }
+    currentKey = fromEnv;
+  } else {
+    return { status: 'missing', problem: 'missing', previousProblems: [] };
+  }
+
+  // 历史密钥：读不到的**不阻断启动**，但必须被记下来。
+  const previousProblems: string[] = [];
+  const previousKeys: string[] = [];
+  for (const path of config.gateway.credentialPreviousKeyFiles) {
+    const result = readMasterKeyFile(path);
+    if (!result.ok) {
+      previousProblems.push(result.message);
+      continue;
+    }
+    previousKeys.push(result.key);
+  }
+
+  return {
+    status: 'ok',
+    ring: buildKeyring(currentKey, previousKeys),
     isExample: isExampleSecret(currentKey),
     previousProblems,
   };

@@ -1,0 +1,58 @@
+{{/* ===================================================================
+  网关的最小 RBAC —— 只为「从 Kubernetes Secret 读凭证主密钥」
+
+  为什么需要：网关通过 **Kubernetes API** 读主密钥（不是挂载成文件）
+  ⇒ 需要 ServiceAccount + **只允许读那一个 Secret** 的 Role。
+
+  为什么用 **Role 而不是 ClusterRole**：主密钥在 **app** namespace 里，
+  Role 只在**本 namespace** 生效 ⇒ 就算别的 namespace 也有同名 Secret，
+  这个 ServiceAccount 也**读不到**。
+
+  为什么用**专用 ServiceAccount** 而不是 default：default SA 可能被别的
+  工作负载复用 ⇒ 给了它读密钥的权限，就等于把权限**扩散**给了那些工作负载。
+
+  ⚠ 只有 `.Values.secrets.credentialMasterKey.existingSecret` 非空时才创建 ——
+     不用这个来源就不该给任何 Secret 读权限。
+  =================================================================== */}}
+{{- if and .Values.gatewayLayer.gateway.enabled .Values.secrets.credentialMasterKey.existingSecret }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "eap.fullname" . }}-agentgateway
+  namespace: {{ include "eap.ns.app" . }}
+  labels:
+    {{- include "eap.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "eap.fullname" . }}-agentgateway-secret-reader
+  namespace: {{ include "eap.ns.app" . }}
+  labels:
+    {{- include "eap.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+rules:
+  # —— **只**允许读那一个 Secret 的那一个键（不是 list、不是 watch、不是别的 Secret）。
+  - apiGroups: [""]
+    resources: ["secrets"]
+    resourceNames: ["{{ .Values.secrets.credentialMasterKey.existingSecret }}"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "eap.fullname" . }}-agentgateway-secret-reader
+  namespace: {{ include "eap.ns.app" . }}
+  labels:
+    {{- include "eap.labels" . | nindent 4 }}
+    app.kubernetes.io/component: gateway
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "eap.fullname" . }}-agentgateway-secret-reader
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "eap.fullname" . }}-agentgateway
+    namespace: {{ include "eap.ns.app" . }}
+{{- end }}

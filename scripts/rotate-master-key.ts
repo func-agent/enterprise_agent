@@ -32,7 +32,7 @@ import {
   renderRotationReport,
   rotateProviderCredentials,
 } from '@eap/platform-core';
-import { resolveMasterKey } from '../packages/gateway/src/llm/master-key.js';
+import { resolveMasterKeyAsync } from '../packages/gateway/src/llm/master-key.js';
 
 interface Args {
   toFiles: string[];
@@ -92,7 +92,7 @@ async function main(): Promise<void> {
     const keys = args.toFiles.map(loadKey);
     toRing = buildKeyring(keys[0]!, keys.slice(1));
   } else {
-    const state = resolveMasterKey();
+    const state = await resolveMasterKeyAsync();
     if (state.status !== 'ok' || !state.ring) {
       throw new Error(
         `无法确定目标密钥：${state.message ?? '当前配置的凭证主密钥不可用'}`
@@ -105,7 +105,7 @@ async function main(): Promise<void> {
   // —— 源密钥（旧钥）：优先用 --from-file，否则用配置的 EAP_CREDENTIAL_PREVIOUS_KEY_FILES
   const fromKeys = args.fromFiles.length
     ? args.fromFiles.map(loadKey)
-    : (resolveMasterKey().ring?.previous.map((entry) => entry.key) ?? []);
+    : ((await resolveMasterKeyAsync()).ring?.previous.map((entry) => entry.key) ?? []);
   const fromRing = buildKeyring(fromKeys[0] ?? '', fromKeys.slice(1));
 
   const store = createMetadataStore();

@@ -89,6 +89,21 @@ export const config = {
      */
     credentialMasterKeyFile: env('EAP_CREDENTIAL_MASTER_KEY_FILE', ''),
     /**
+     * **Kubernetes Secret** 引用（形如 `<namespace>/<secretName>/<key>`）——
+     * 主密钥的**第三种来源**（前两种：环境变量 / 文件）。
+     *
+     * ## 为什么需要它
+     *
+     * 文件来源读的是**运维自己放的文件**（挂进 Pod 的文件系统，
+     * 同容器里的任何东西都读得到）；这里读的是**K8s 管理的 Secret** ——
+     * 密钥**不进** Pod 的文件系统，只在内存里经过一次 API 调用。
+     *
+     * ## 三个来源**互斥**
+     *
+     * 配了**一处以上** ⇒ **来源歧义 → 拒绝**（不知道该用哪一把，比只配一处更危险）。
+     */
+    credentialMasterKeySecret: env('EAP_CREDENTIAL_MASTER_KEY_SECRET', ''),
+    /**
      * **历史**主密钥文件路径列表（逗号分隔）—— 轮换期的双读用。
      *
      * 换密钥的顺序是：① 把旧密钥路径加进来 → ② 重启（新写入用新密钥，

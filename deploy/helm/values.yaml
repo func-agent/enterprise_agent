@@ -445,6 +445,22 @@ secrets:
   # 中分别准备同名 Secret，并包含各层引用的键；留空则使用 chart 内置占位 Secret。
   existingSecret: ""
   create: true
+  # —— **凭证主密钥**（Batch 2 / C3 · 「Secret 管理器取钥」的部署侧）
+  #
+  # 网关通过 **Kubernetes API** 读这个 Secret（不是挂载成文件）⇒
+  # 密钥**不进** Pod 的文件系统，只在内存里经过一次 API 调用。
+  #
+  # 留空 `existingSecret` ⇒ 不启用该来源（网关改用
+  # `EAP_CREDENTIAL_MASTER_KEY` / `EAP_CREDENTIAL_MASTER_KEY_FILE`）。
+  # 填了 ⇒ 网关用 `<namespace>/<name>/<key>` 引用它，并给网关的
+  # ServiceAccount **只读这一个 Secret** 的最小权限（见 templates/rbac.yaml）。
+  #
+  # ⚠ `value` 只是 **POC 占位符** —— 生产准入报告会把它判成 blocker
+  #   （见 B7「示例密钥不得使用」），生产必须由 CI / Secret 流程覆盖。
+  credentialMasterKey:
+    existingSecret: ""
+    key: "credential-master-key"
+    value: ""
 
 # —— Pod 安全上下文基线
 podSecurityContext:

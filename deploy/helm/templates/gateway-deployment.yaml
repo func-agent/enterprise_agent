@@ -24,6 +24,11 @@ spec:
         app.kubernetes.io/component: gateway
     spec:
       {{- include "eap.imagePullSecrets" . | nindent 6 }}
+      {{- if .Values.secrets.credentialMasterKey.existingSecret }}
+      # —— 专用 ServiceAccount：只带「读那一个 Secret」的最小权限（见 templates/rbac.yaml）。
+      #    不用 default SA —— 它可能被别的��载复用 ⇒ 权限会扩散出去。
+      serviceAccountName: {{ include "eap.fullname" . }}-agentgateway
+      {{- end }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- with .Values.priorityClassName }}
@@ -72,6 +77,14 @@ spec:
                   key: KEYCLOAK_REALM
             - name: KEYCLOAK_USER_ADMIN_CLIENT_ID
               value: {{ .Values.identityLayer.keycloak.auth.userAdminClientId | quote }}
+            # —— 凭证主密钥的 **Kubernetes Secret** 引用（Batch 2 / C3 · 「Secret 管理器取钥」）。
+            #    网关通过 **API** 读它 ⇒ 密钥**不进** Pod 的文件系统。
+            #    ⚠ 三个主密钥来源**互斥**：这个变量与
+            #    EAP_CREDENTIAL_MASTER_KEY / EAP_CREDENTIAL_MASTER_KEY_FILE **不能同时配**。
+            {{- if .Values.secrets.credentialMasterKey.existingSecret }}
+            - name: EAP_CREDENTIAL_MASTER_KEY_SECRET
+              value: {{ printf "%s/%s/%s" (include "eap.ns.app" .) .Values.secrets.credentialMasterKey.existingSecret .Values.secrets.credentialMasterKey.key | quote }}
+            {{- end }}
             - name: KEYCLOAK_USER_ADMIN_CLIENT_SECRET
               valueFrom:
                 secretKeyRef:
