@@ -881,7 +881,9 @@ npx tsx scripts/rotate-master-key.ts --to-file /etc/eap/credential-master.key \
 
 | 现象 | 原因 |
 |---|---|
-| 启动报 `ambiguous_source` | `EAP_CREDENTIAL_MASTER_KEY` 与 `EAP_CREDENTIAL_MASTER_KEY_FILE` 同时配了 —— 只留一处 |
+| 启动报 `ambiguous_source` | `EAP_CREDENTIAL_MASTER_KEY` / `EAP_CREDENTIAL_MASTER_KEY_FILE` / `EAP_CREDENTIAL_MASTER_KEY_SECRET` **配了不止一处** —— 只留一处 |
+| 启动报「无权读取 Kubernetes Secret」（HTTP 403） | 网关的 ServiceAccount 没有该 Secret 的读权限 —— 用 helm 时给 `secrets.credentialMasterKey.existingSecret` 指向已存在的 Secret（chart 会建最小 Role） |
+| 启动报「Kubernetes Secret 不存在」（HTTP 404） | 引用的 `<ns>/<name>` 不存在，或 Secret 在**别的 namespace** |
 | 启动报 `file_permissions_too_open` | 密钥文件权限不是 0600 → `chmod 600` |
 | 启动报 `leading_or_trailing_whitespace` | 文件末尾多一个换行 → 用 `printf '%s'` 重写 |
 | 启动报 `invisible_characters` | 文件里混进了 BOM / 零宽字符 → 重新写文件 |

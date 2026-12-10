@@ -177,7 +177,7 @@ ES256（私钥只在网关、公钥分发给外部 MCP）**尚未实现**，留�
 | 维度 | 做法 |
 |---|---|
 | 落库 | AES-256-GCM 加密（`platform-core/src/crypto.ts`），密文格式 `v2:<kid>:<iv>:<tag>:<ct>`（旧格式 `v1:<iv>:<tag>:<ct>` 仍可读）；库里没有明文 |
-| 主密钥 | `EAP_CREDENTIAL_MASTER_KEY`（环境变量）或 `EAP_CREDENTIAL_MASTER_KEY_FILE`（权限 0600 的文件）；不入库、不进版本库；**没配就禁写**（fail closed）。轮换见「凭证主密钥轮换」一节 |
+| 主密钥 | 三个来源**互斥**：`EAP_CREDENTIAL_MASTER_KEY`（环境变量）· `EAP_CREDENTIAL_MASTER_KEY_FILE`（权限 0600 的文件）· `EAP_CREDENTIAL_MASTER_KEY_SECRET`（**Kubernetes Secret**，`<ns>/<name>/<key>`，网关走 **API** 读 ⇒ **密钥不进 Pod 文件系统**）；不入库、不进版本库；**没配就禁写**（fail closed）；**配不止一处 → 来源歧义 → 拒绝**。轮换见「凭证主密钥轮换」一节 |
 | 谁能写 | 只有 `admin` / `platform-admin` 能写删；普通登录用户只能读视图 |
 | 视图返回 | 只回掩码（`***xxxx`）+ 来源 + 更新时间，**明文永不回传浏览器** |
 | 生效 | 写入时网关当场刷新进程内快照，**不重启即生效**；多副本靠 30s TTL 兜底刷新 |

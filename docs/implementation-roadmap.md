@@ -2932,6 +2932,76 @@ SQLite 与 PostgreSQL **同一套条件**；检索侧**先算 scope**，
 | **状态** | `done`（台账 C3#4 收口 · 3 用例 · 4 组反向验证）· `open`（台账剩余 **3** 条待办（C3#1 · C4#3、#6）+ 1 条待用户决策 + C6 阶段 B · B5 / B6 评审 · 脱敏旧库副本 · C7 / C8） |
 | **日期** | 2026-12-10 |
 
+#### 第二十五批：主密钥的第三个来源 —— **Kubernetes Secret**（2026-12-10 实施）
+
+**背景**：台账 C3#1 —— 「**Secret 管理器取钥未实现**」。主密钥此前只有**两个**来源：
+环境变量、文件（权限 0600）。文件来源读的是**运维自己放的文件** ——
+挂进 Pod 的文件系统，同容器里的任何东西都读得到。
+
+**为什么选 Kubernetes Secret**：Secret 管理器有很多种（Vault / AWS Secrets Manager /
+云厂商 KMS），每一个都要**外部账号与网络** ⇒ 在本仓的条件下都不可独立完成。
+而 **Kubernetes Secret 是本仓本来就在用的部署形态**（`deploy/helm/`），
+唯一需要的是**最小 RBAC** ⇒ **不依赖任何外部条件**。
+
+**改法**：
+
+| 位置 | 改法 |
+|---|---|
+| `packages/gateway/src/llm/kubernetes-secret.ts`（新） | `parseKubernetesSecretRef`（解析 `<ns>/<name>/<key>`）+ `readKubernetesSecret`（走 API，**IO 可注入**） |
+| `packages/platform-core/src/config.ts` | 新增 `gateway.credentialMasterKeySecret`（`EAP_CREDENTIAL_MASTER_KEY_SECRET`） |
+| `packages/gateway/src/llm/master-key.ts` | 新增 `resolveMasterKeyAsync()`（支持**三个**来源）；同步版 `resolveMasterKey()` 遇到 k8s 来源**明确报 invalid**（不静默忽略） |
+| `packages/gateway/src/context.ts` · `scripts/rotate-master-key.ts` | 改用**异步版**（K8s API 是异步的） |
+| `deploy/helm/templates/rbac.yaml`（新） | **专用 ServiceAccount** + **只读那一个 Secret** 的 `Role` + `RoleBinding` |
+| `deploy/helm/templates/gateway-deployment.yaml` · `values.yaml` | 注入 `EAP_CREDENTIAL_MASTER_KEY_SECRET` 引用（**不是**密钥本身）+ `serviceAccountName` |
+
+**三条关键口径**：
+
+1. **三个来源互斥**：配了**不止一处** ⇒ **来源歧义 → 拒绝**（与两处时的口径一致）。
+   ⚠ 而同步版**读不了** k8s 来源（要��� API）⇒ 它**明确报 invalid** 而不是静默忽略 ——
+   **静默忽略 = 配了却没生效 = 以为有密钥、其实没有**。
+2. **失败一律失败关闭**：token 读不到 · 404 · 403（提示 RBAC）· 非 200 · 键不存在
+   ⇒ **明确失败**，绝不回落到「没有密钥」。
+3. **RBAC 给到最小**：`Role`（不是 `ClusterRole`）+ `resourceNames` 限定**那一个** Secret
+   + 只给 `get`（不给 list/watch）+ **专用** ServiceAccount（不用 default ——
+   default 可能被别的工作负载复用 ⇒ 权限会扩散）。
+
+**反向验证 6 组**（5 组注入实测变红 + 1 组对照组全绿）：
+
+| # | 注入的缺陷 | 实测结果 |
+|---|---|---|
+| 1 | **不**做 base64 解码（把编码值当密钥） | ❌ 变红：1 条 |
+| 2 | 404 **不**当作失败 | ❌ 变红：1 条 |
+| 3 | **不**做来源互斥检查 | ❌ 变红：1 条 |
+| 4 | Secret 来源**不**做形态校验 | ❌ 变红：1 条 |
+| 5 | 同步版**静默忽略** k8s 来源 | ❌ 变红：1 条 |
+| 6 | 对照组：全部还原后 | ✅ 全绿（12 条） |
+
+⚠ **顺带修掉一个既有盲区（不是本批的缺口，但挡住了本批的验证）**：
+`scripts/` 目录**不在类型检查范围**内（`npm run typecheck` 只查 `packages/` 与 `tests/`）
+⇒ 我改 `scripts/rotate-master-key.ts` 时引入的一个 **`await` 优先级错误**
+（`await resolveMasterKeyAsync().ring?.…` ⇒ `await` 只作用在前半段 ⇒ 运行时 `undefined.map` 崩溃）
+**TSC 根本没报** ⇒ **假绿**。
+修法：新增 `scripts/tsconfig.json` 并把 `tsc -p scripts/tsconfig.json --noEmit` 加进
+`npm run typecheck` ⇒ 5 个脚本**全部**纳入类型检查（当场全绿）。
+
+⚠ **一处过程失误（如实记录）**：`/tmp/helm_values.py` 写完**没执行** ⇒ helm 渲染出
+`%!s(<nil>)` 才暴露出来 ⇒ 靠 `helm template` 的输出**反查**才发现 ⇒
+「**写脚本 ≠ 执行脚本**」。判据自检在这里帮上了忙（渲染结果是判据）。
+
+**第二十五批交付记录**（主密钥的第三个来源）：
+
+| 字段 | 内容 |
+|---|---|
+| **需求来源** | 台账 C3#1（「Secret 管理器取钥未实现」，归类为**待办**） |
+| **根因** | **证据**：① `packages/gateway/src/llm/master-key.ts` 的 `resolveMasterKey()` 只有**两个**来源（`EAP_CREDENTIAL_MASTER_KEY` / `EAP_CREDENTIAL_MASTER_KEY_FILE`），**没有**任何 Secret 管理器的通路；② `deploy/helm/templates/` 下**没有**主密钥的 Secret 注入，也**没有**任何 RBAC 模板（`ls` 确认）⇒ 生产部署实际上**配不出**主密钥；③ 文件来源把密钥放进 Pod 的**文件系统** ⇒ 同容器里任何东西都读得到 |
+| **改法** | ① 新增 `packages/gateway/src/llm/kubernetes-secret.ts`：`parseKubernetesSecretRef` + `readKubernetesSecret`（走 **Kubernetes API**，IO 可注入；用**集群 CA** 校验服务端证书；base64 解码后**一个字节都不改**）；② `config.ts` 新增 `credentialMasterKeySecret`；③ `master-key.ts` 新增 `resolveMasterKeyAsync()`（**三个**来源 + **互斥**检查 + 形态校验），同步版遇 k8s 来源**明确报 invalid**；④ `context.ts` 与 `scripts/rotate-master-key.ts` 改用异步版；⑤ `deploy/helm/templates/rbac.yaml`：**专用 SA** + 只读那一个 Secret 的 `Role` + 绑定；⑥ `gateway-deployment.yaml` + `values.yaml`：注入**引用**（不是密钥本身）+ `serviceAccountName`；⑦ **顺带**把 `scripts/` 纳入 `npm run typecheck` |
+| **刻意不做** | ① **不**支持 Vault / AWS Secrets Manager 等**其它** Secret 管理器 —— 它们需要**外部账号与网络**，是**外部条件**不是代码缺口（如实留档）；② **不**把 Kubernetes Secret **挂载成文件**来「假装实现了」—— 那与现有 file 来源**没区别**，只是文字游戏；③ **不**把密钥**注入环境变量** —— 那等于把它放进 Pod 的环境（`ps` / `/proc` 可见），与「密钥不进文件系统」的初衷相反；④ **不**给 `list` / `watch` 权限，只给 `get` + `resourceNames`；⑤ **不**用 **ClusterRole**（主密钥在 app namespace，Role 就够）；⑥ **不**清理既有的 `scripts/` 类型盲区之外的东西（只补类型检查这一项）；⑦ **不**改写既有提交历史 |
+| **行为变化** | ① 配了 `EAP_CREDENTIAL_MASTER_KEY_SECRET` ⇒ 主密钥**从 Kubernetes Secret 取**，**不进** Pod 文件系统；② 三个来源**同时**配 ⇒ **拒绝**（以前两处同时配就拒）；③ **默认行为不变**（不配第三个来源 ⇒ 一切照旧）；④ helm **默认不注入、不建 RBAC**（`existingSecret` 为空 ⇒ 零变化，已用 `helm template` 验证） |
+| **验证** | `npm run build` 通过 · `npm run typecheck` 通过（含**新增的** `scripts/`）· `helm lint deploy/helm` 通过 · `helm template` 验证：配 `existingSecret` 时产出 SA + Role + RoleBinding + 注入（值格式 `eap-app/<name>/<key>` 正确）· 默认渲染**零** RBAC/注入（`grep -c` = 0）· **反向验证 6 组**（5 组注入实测变红 + 1 组对照组全绿）· 新增 `tests/master-key-secret-source.test.ts`（**12 用例**）· 全量 **96 文件 / 1389 用例全绿**（默认 94 passed + 2 skipped / **1264 passed + 125 skipped**；带真实 PG/Redis **1389 passed / 0 skipped**）· `guards.md` 登记表逐个核对：**96 == 磁盘上 96 个 `tests/*.test.ts`，零遗漏** |
+| **未执行** | ① **真实 Kubernetes** 集群 —— 未连（IO 全部**注入**）⇒ 不覆盖 ServiceAccount token 的真实格式、集群 CA 的真实 PEM、`undici.Agent` 的真实 TLS 校验；② Secret 的**多键**与 `stringData` vs `data` 的差异 —— 未覆盖；③ helm 的 RBAC **实际生效**（只验证**渲染结果**）—— **集群里的授权未实测**；④ Secret 内容**轮转**时的行为 —— 未覆盖（网关在启动时取一次）；⑤ 因此**未覆盖**的部分：真实集群交互、RBAC 实际授权、Secret 轮转 |
+| **状态** | `done`（台账 C3#1 收口 · 12 用例 · 6 组反向验证）· `open`（台账剩余 **2** 条待办（C4#3 ES256 · C4#6 密钥轮换）+ 1 条待用户决策 + C6 阶段 B · B5 / B6 评审 · 脱敏旧库副本 · C7 / C8） |
+| **日期** | 2026-12-10 |
+
 ### ☑ C3 — 主密钥轮换（2026-12-08 实施完成）
 
 **目标**：换 `EAP_CREDENTIAL_MASTER_KEY` 不再等于「所有控制台凭证报废」。
@@ -3021,7 +3091,10 @@ SQLite 与 PostgreSQL **同一套条件**；检索侧**先算 scope**，
    守卫本身不依赖 C3，混在一个提交里会让「C3 的改动」与「既有缺陷的修复」互相遮蔽。
 
 **已知边界（不掩盖）**：
-- **Secret 管理器取钥未实现** —— 本轮只支持「权限受限的本机文件」。
+- ✅ **已支持从 Kubernetes Secret 取钥**（2026-12-10 第二十五批）——
+  `EAP_CREDENTIAL_MASTER_KEY_SECRET=<ns>/<name>/<key>`：网关通过 **API** 读（不是挂载成文件）
+  ⇒ 密钥**不进** Pod 的文件系统。⚠ 三个来源**互斥**（配不止一处 → **来源歧义 → 拒绝**）；
+  ⚠ **其它** Secret 管理器（Vault / AWS Secrets Manager …）**仍未实现** —— 它们需要**外部账号与网络**。
 - **密钥环在进程启动时快照** —— 轮换靠**重启**生效，运行中不重新读盘。
 - **旧密钥的退役时机由备份恢复窗口决定**，不是「迁完就删」——
   备份里可能还有用旧密钥加密的快照。
@@ -3501,7 +3574,7 @@ queued 有接管者，审批 / 执行 / 对账状态可查询，权限撤销后�
 | C1 | 5 | 无工具支撑的 `public_web` 类内容不覆盖 | 设计取舍 | 首版范围外 |
 | C1 | 6 | 证据记录没有清理机制（无 TTL、无定时任务） | **已收口**（2026-12-10 第二十三批） | 保留期 `EVIDENCE_RETENTION_DAYS`（默认 30 天）+ **惰性清理**（写入时顺手删 · 节流）+ **显式入口** `scripts/purge-evidence.ts`（惰性清理只在**有写入**时触发）· ⚠ 清理是**全表扫描** —— **不能给表加索引**（会改 B6 的 V1 冻结基线 ⇒ checksum 变）|
 | C1 | 7 | 检索侧用 `listKnowledgeDocs` 全量扫 | **已收口**（2026-12-10 第二十二批） | 可见性口径（`canViewKnowledgeDoc`）**编译成**存储层过滤条件（`knowledgeDocScope`），随 `listKnowledgeDocs(tenantId, scope)` **下推到 SQL**（两端同条件）；**Infinity 可用时不再拉全量**（以前那次全量拉取照样发生，拉了没用）· ⚠ **按 id 查单篇**（写 / 删除路径）仍走全量后 `find` —— 本条只说检索侧 |
-| C3 | 1 | Secret 管理器取钥未实现 | **待办** | 本轮只支持「权限受限的本机文件」 |
+| C3 | 1 | Secret 管理器取钥未实现 | **已收口**（2026-12-10 第二十五批） | 支持 **Kubernetes Secret**（通过 **API** 读 ⇒ 密钥**不进** Pod 文件系统）；三个来源**互斥** · ⚠ **其它** Secret 管理器（Vault / AWS …）**仍未实现**（需外部账号与网络）|
 | C3 | 2 | 密钥环在进程启动时快照（轮换靠重启） | 设计取舍 | 有意的简单化；改成热重载要另做设计 |
 | C3 | 3 | 旧密钥的退役时机由备份恢复窗口决定 | 设计取舍 | 运维口径，不是代码缺口 |
 | C3 | 4 | 形态守卫查不出「具名函数引用」形式的 handler | **已收口**（2026-12-10 第二十四批） | `asyncHandler` 给包装后的函数打**标记** → 守卫改成**运行时**检查真实注册的 handler ⇒ 内联 / 具名引用 / 跨文件 import **一律**要求带标记 ⇒ **盲区关闭** |
@@ -3517,10 +3590,10 @@ queued 有接管者，审批 / 执行 / 对账状态可查询，权限撤销后�
 | C5 | 3 | 对账只覆盖「有基线」的用户 | 设计取舍 | 第一轮只建基线，是刻意的 |
 | C5 | 4 | SLA = 缓存 TTL + 对账周期，不是端到端零延迟 | 设计取舍 | 跨副本传播依赖 TTL 到期 |
 
-**汇总**：**22 条** = 待办 **3** · 待用户决策 **1** · 外部条件 **2** · 设计取舍 **10** · 已知盲区 **2** · 已收口 **4**
-（待办的 **3** 条 = C3 的 1 · C4 的 3、6）。
+**汇总**：**22 条** = 待办 **2** · 待用户决策 **1** · 外部条件 **2** · 设计取舍 **10** · 已知盲区 **2** · 已收口 **5**
+（待办的 **2** 条 = C4 的 3、6）。
 
-> ⚠ **这个「3」才是能排期的数**。此前的「14 条」既没有清单，也无法区分
+> ⚠ **这个「2」才是能排期的数**。此前的「14 条」既没有清单，也无法区分
 > 「**刻意不做的取舍**」与「**真正的缺口**」——
 > 而这两类的处理方式完全不同（前者**不该**改，后者**该**排期）。
 > **§3 的 11 条缺口是另一套账**（那是**门控契约**的缺口，有独立的清单与状态），
