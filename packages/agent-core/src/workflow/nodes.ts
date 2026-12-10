@@ -1,4 +1,12 @@
-import type { ApprovalRequest, Identity, MetadataStore, ToolSpec } from '@eap/platform-core';
+import {
+  config,
+  createLogger,
+  type ApprovalRequest,
+  type Identity,
+  type MetadataStore,
+  type ToolSpec,
+} from '@eap/platform-core';
+import { appendVerificationBlock, verifyAnswerCitations } from '../evidence.js';
 import {
   WorkflowNodeError,
   type WorkflowNode,
@@ -22,6 +30,8 @@ export interface WorkflowExecutionContext {
 export type WorkflowGatewayPort = Pick<GatewayClient, 'chat' | 'callTool' | 'listTools'>;
 export type WorkflowApprovalPort = Pick<HitlManager, 'request'>;
 export type WorkflowApprovalStore = Pick<MetadataStore, 'getApproval'>;
+
+
 
 const WORKFLOW_REVIEW_TOOL = 'workflow.review';
 
@@ -173,6 +183,8 @@ function findTool(tools: ToolSpec[], serverId: string, tool: string): ToolSpec {
  * Agent 节点没有 `userPrompt` 配置项（任务写在 `instruction` 里），
  * 上游产物就作为「材料」整体交给模型：JSON 形态最忠实，不做字段挑选。
  */
+const log = createLogger('agent:workflow:nodes');
+
 function renderAgentInput(input: Record<string, unknown>): string {
   const text = JSON.stringify(input ?? {}, null, 2);
   return text && text !== '{}' ? text : '（本次没有上游输入）';
@@ -277,10 +289,64 @@ function assertToolOutcome(
   );
 }
 
+/**
+ * 工作流输出层的**引用核验**（Batch 2 / C1 · 门控契约 §3 第 9 条）。
+ *
+ * ## 为什么工作流这条路径以前没有
+ *
+ * Agent 运行时（`runtime.ts` 的 `verifyCitations`）**已经**接了；
+ * 工作流节点那条路径**没有** —— 模型写的 `evidence:<id>` 直接进最终输出，
+ * 没有任何「记录还在吗 / 文档还在吗 / 还看得见吗」的复核。
+ *
+ * ## 口径与 Agent 运行时**完全一致**
+ *
+ * - 开关关闭（`config.evidence.enabled`，**默认关**）→ 原样返回；
+ * - 核验失败 → **不阻断**（宁可原样返回，也不吞掉用户的答案）；
+ * - 无效引用**不附加任何内容**（有效引用才附真实片段）。
+ *
+ * ## sessionId / runId 为什么用 `context.run.id`
+ *
+ * 证据记录是**签发时**按当时的会话 / 运行绑定的（见网关的 `issueEvidence`）：
+ * 工作流的知识节点调网关时传的就是 `sessionId: context.run.id` +
+ * `workflow.runId: context.run.id` → 核验必须用**同一组**值，
+ * 否则会被判成 `session_mismatch` / `run_mismatch`（**误报**）。
+ */
+async function verifyWorkflowCitations(
+  answer: string,
+  context: WorkflowNodeExecutionContext,
+  identity: Identity,
+  store: MetadataStore,
+): Promise<string> {
+  if (!config.evidence.enabled) return answer;
+  try {
+    const verification = await verifyAnswerCitations({
+      answer,
+      store,
+      identity,
+      sessionId: context.run.id,
+      runId: context.run.id,
+    });
+    return appendVerificationBlock(answer, verification.block);
+  } catch (err) {
+    // —— 核验失败**不阻断**（与 Agent 运行时一致）。
+    log.warn('工作流输出层引用核验失败（不阻断输出）', {
+      runId: context.run.id,
+      nodeId: context.node.id,
+      error: String(err),
+    });
+    return answer;
+  }
+}
+
 export function createWorkflowNodeHandlers(
   gateway: WorkflowGatewayPort,
   hitl: WorkflowApprovalPort,
-  store: WorkflowApprovalStore,
+  /**
+   * ⚠ 完整 `MetadataStore`（不是只含 `getApproval` 的窄类型）——
+   * 输出层的引用核验（门控契约 §3 第 9 条）还要用 `getEvidence`
+   * 与 `listKnowledgeDocs`。实际传入的就是它（见 `service.ts`）。
+   */
+  store: MetadataStore,
 ): Record<string, WorkflowNodeHandler> {
   const callTool = async (
     context: WorkflowNodeExecutionContext,
@@ -338,6 +404,16 @@ export function createWorkflowNodeHandlers(
         } catch {
           structured = undefined;
         }
+        // —— **输出层的引用核验**（Batch 2 / C1 · 门控契约 §3 第 9 条）。
+        //
+        //    工作流这条路径以前**没有**核验 —— 模型写的 `evidence:<id>`
+        //    直接进最终输出。Agent 运行时那条路径**已经**接了
+        //    （`runtime.ts` 的 `verifyCitations`），这里用**同一个**判定。
+        //
+        //    口径与 Agent 运行时**完全一致**：开关关闭时原样返回；
+        //    核验失败**不阻断**（宁可原样返回，也不吞掉用户的答案）；
+        //    无效引用**不附加任何内容**。
+        const text = await verifyWorkflowCitations(response.content, context, execution.identity, store);
         return {
           kind: 'success',
           output: {
@@ -346,7 +422,7 @@ export function createWorkflowNodeHandlers(
             // 模型返回的 JSON 是对象时把声明过的字段提到顶层，
             // 否则声明了自定义字段的 LLM 节点必然以 invalid_output 失败。
             ...customOutputFields(context.node, structured),
-            text: response.content,
+            text,
             structured,
             promptTokens: response.promptTokens,
             completionTokens: response.completionTokens,
