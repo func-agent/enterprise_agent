@@ -6,6 +6,7 @@
  */
 import {
   createLogger,
+  identityDepartmentIds,
   identityIsRestricted,
   identityMissingAttributes,
   uuid,
@@ -66,6 +67,24 @@ export class HitlManager {
       reason: params.reason,
       status: 'pending',
       createdAt: new Date().toISOString(),
+      // —— **记录申请人的身份范围**（Batch 2 / C2 第十九批 · 门控契约 §3 第 4 条）。
+      //
+      // 审批通过后平台要**代申请人**执行这次写入；平台**没有** `userId → 身份`
+      // 的存储（身份来自令牌）→ 执行时（可能几天后、由**另一个**管理员点批准）
+      // **无法**重建申请人的部门与密级。
+      //
+      // 而审批绑定要求 `approval.userId === identity.userId`
+      // （`packages/gateway/src/mcp/registry.ts`）→ 执行身份**必须**是申请人本人
+      // → 申请时的范围**必须**存下来。
+      //
+      // 存的是**真实**范围，**不**提权 —— 审批**只**解除「需要人工确认」那道门，
+      // **不**抬高申请人的权限范围。
+      identityScope: {
+        role: params.identity.role,
+        deptId: params.identity.deptId,
+        deptIds: identityDepartmentIds(params.identity),
+        sensitivity: params.identity.sensitivity,
+      },
     };
     await this.store.createApproval(approval);
     log.info('已生成人工确认请求', { id: approval.id, tool: params.tool, sessionId: params.sessionId });

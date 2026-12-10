@@ -107,15 +107,42 @@ export async function executeApprovedKnowledgeWrite(
     return { ok: false, message: '不是知识库写操作' };
   }
   const args = (approval.args ?? {}) as Record<string, unknown>;
-  // 以申请人身份执行：owner_id 应记为发起人，而不是审批人
+
+  // —— **用审批单里记录的申请人身份范围**执行（Batch 2 / C2 第十九批 ·
+  //    门控契约 §3 第 4 条）。
+  //
+  // 以前这里硬编码了一个**提权身份**（`role: 'platform-admin'` +
+  // `sensitivity: 'confidential'` + 目标部门）→ MCP 侧的部门 / 密级
+  // **二次校验**对着一个**虚构身份**跑，**永远不可能失败** → 那是装饰品。
+  //
+  // 现在执行身份 = **申请人本人**（审批绑定本来就要求
+  // `approval.userId === identity.userId`，见 `packages/gateway/src/mcp/registry.ts`），
+  // 其角色 / 部门 / 密级取**申请时记录的真实范围** ——
+  // 审批**只**解除「需要人工确认」那道门，**不**抬高申请人的权限范围。
+  //
+  // ⚠ 旧审批单没有这个字段（**没有**记录申请人的范围）→ **fail-closed**：
+  //   拒绝执行，而不是「提权跑一次看看」。
+  const scope = approval.identityScope;
+  if (!scope) {
+    return {
+      ok: false,
+      message:
+        '该审批单没有记录申请人的身份范围，无法安全执行（拒绝提权写入）。请让申请人重新发起一次写请求。',
+    };
+  }
   const identity: Identity = {
     tenantId: approval.tenantId,
     userId: approval.userId,
-    role: 'platform-admin',
-    deptId: String(args.deptId ?? 'dept-general'),
+    role: scope.role,
+    deptId: scope.deptId,
     scopes: [],
-    sensitivity: 'confidential',
-    claims: { approvedBy: decidedBy },
+    sensitivity: scope.sensitivity,
+    claims: {
+      approvedBy: decidedBy,
+      // —— 多部门范围走 `claims`（与 `identityDepartmentIds()` 同口径：
+      //    网关把它转成 `__ctx.dept_ids` 交给 MCP 侧做范围判定）。
+      ...(scope.deptIds?.length ? { dept_ids: scope.deptIds } : {}),
+    },
   };
   const outcome = await ctx.mcp.call({
     identity,
@@ -179,6 +206,15 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       reason,
       status: 'pending',
       createdAt: new Date().toISOString(),
+      // —— **记录申请人的身份范围**（门控契约 §3 第 4 条）——
+      // 审批通过后要**代申请人**执行这次写入，而平台**无法**事后重建
+      // 申请人的部门与密级（身份来自令牌，没有 `userId → 身份` 的存储）。
+      identityScope: {
+        role: identity.role,
+        deptId: identity.deptId,
+        deptIds: identityDepartmentIds(identity),
+        sensitivity: identity.sensitivity,
+      },
     };
     await ctx.store.createApproval(approval);
     await ctx.audit.record({

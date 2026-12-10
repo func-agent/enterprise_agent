@@ -320,6 +320,18 @@ describe('审批通过后执行知识库写入', () => {
       reason: '控制台写入',
       status: 'approved' as const,
       createdAt: '2026-01-01T00:00:00.000Z',
+      // —— 审批单**记录申请人的身份范围**（门控契约 §3 第 4 条 · 第十九批）。
+      // 真实审批单由创建方写入这个字段；这里手工构造，必须**按当前形态**构造。
+      // ⚠ 没有这个字段的**旧形态**审批单 → 执行时 **fail-closed**（拒绝写入），
+      //    那是**刻意**的行为，见 `tests/approval-write-scope.test.ts`。
+      identityScope: {
+        role: 'platform-admin',
+        deptId: 'dept-general',
+        deptIds: ['dept-general'],
+        // ⚠ 这个字面量没有上下文类型（不是直接传给 `createApproval`）→
+        //   `sensitivity` 必须标 `as const`，否则被推成 `string`。
+        sensitivity: 'confidential' as const,
+      },
     };
     const result = await executeApprovedKnowledgeWrite(fakeCtx(calls), approval, 'u-ops');
     expect(result.ok).toBe(true);

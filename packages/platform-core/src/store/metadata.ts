@@ -15,6 +15,7 @@ import type {
   VirtualModel,
   ProviderCredential,
   ProviderDefinition,
+  ApprovalIdentityScope,
 } from '../types.js';
 import type { EvidenceRecord } from '../evidence.js';
 import {
@@ -212,6 +213,72 @@ export function toEvidenceRecord(row: Record<string, unknown>): EvidenceRecord {
     toolError: row.tool_error === null || row.tool_error === undefined ? undefined : Boolean(row.tool_error),
     createdAt: String(row.created_at),
   };
+}
+
+/**
+ * 审批单 `args` 列的**打包 / 解包**（Batch 2 / C2 第十九批）。
+ *
+ * ## 为什么要在 `args` 列里加东西
+ *
+ * 审批单的**表结构是冻结的**（B6 的 V1 是冻结快照）→ 加列会动到迁移基线。
+ * 但审批单必须**带上申请人的身份范围**（`ApprovalIdentityScope`），
+ * 否则执行时无法重建申请人的部门与密级（平台没有 `userId → 身份` 的存储）。
+ *
+ * ⇒ 把 `args` 列的**内容**换成一个**带版本号**的包装：
+ * `{ "__v": 2, "args": {...}, "identityScope": {...} }`。
+ *
+ * ## 兼容
+ *
+ * - **旧行**（裸 args 对象）→ 按老格式读，**没有** `identityScope`；
+ * - 新行的 `__v` 是 **2** → 按新格式读。
+ * `__v` 是**平台内部**标记，用户**不可能**在工具入参里造出它
+ * （工具入参被整体塞进 `args`，但 `__v` 只在**列的顶层**，
+ * 而用户的 args 被放在 `args` 子对象里 —— 两层，不会混淆）。
+ *
+ * **两端（SQLite / PostgreSQL）共用这两个函数** —— 打包格式**只此一处**说了算。
+ */
+export const APPROVAL_ARGS_FORMAT_VERSION = 2;
+
+/** 把审批单打包成 `args` 列的内容。 */
+export function packApprovalArgs(approval: {
+  args: Record<string, unknown>;
+  identityScope?: ApprovalIdentityScope;
+}): string {
+  if (!approval.identityScope) return JSON.stringify(approval.args ?? {});
+  return JSON.stringify({
+    __v: APPROVAL_ARGS_FORMAT_VERSION,
+    args: approval.args ?? {},
+    identityScope: approval.identityScope,
+  });
+}
+
+/** 从 `args` 列的内容里解出 `args` 与 `identityScope`（旧格式也能读）。 */
+export function unpackApprovalArgs(raw: unknown): {
+  args: Record<string, unknown>;
+  identityScope?: ApprovalIdentityScope;
+} {
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { args: {} };
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { args: {} };
+  const obj = parsed as Record<string, unknown>;
+  if (obj.__v === APPROVAL_ARGS_FORMAT_VERSION && obj.args && typeof obj.args === 'object' && !Array.isArray(obj.args)) {
+    const scope = obj.identityScope;
+    return {
+      args: obj.args as Record<string, unknown>,
+      identityScope:
+        scope && typeof scope === 'object' && !Array.isArray(scope)
+          ? (scope as ApprovalIdentityScope)
+          : undefined,
+    };
+  }
+  // —— 旧格式：裸 args。
+  return { args: obj };
 }
 
 export interface MetadataStore extends WorkflowStore {
@@ -767,7 +834,7 @@ export class SqliteMetadataStore implements MetadataStore {
         `INSERT INTO approvals (id,tenant_id,user_id,session_id,trace_id,tool,args,reason,status,created_at,decided_at,decided_by)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
-      .run(a.id, a.tenantId, a.userId, a.sessionId, a.traceId, a.tool, JSON.stringify(a.args), a.reason, a.status, a.createdAt, a.decidedAt ?? null, a.decidedBy ?? null);
+      .run(a.id, a.tenantId, a.userId, a.sessionId, a.traceId, a.tool, packApprovalArgs(a), a.reason, a.status, a.createdAt, a.decidedAt ?? null, a.decidedBy ?? null);
   }
 
   async updateApproval(id: string, patch: Partial<ApprovalRequest>): Promise<void> {
@@ -797,6 +864,7 @@ export class SqliteMetadataStore implements MetadataStore {
   async getApproval(id: string): Promise<ApprovalRequest | undefined> {
     const r = this.db.prepare('SELECT * FROM approvals WHERE id=?').get(id) as any;
     if (!r) return undefined;
+    const unpacked = unpackApprovalArgs(r.args);
     return {
       id: r.id,
       tenantId: r.tenant_id,
@@ -804,7 +872,8 @@ export class SqliteMetadataStore implements MetadataStore {
       sessionId: r.session_id,
       traceId: r.trace_id,
       tool: r.tool,
-      args: JSON.parse(r.args),
+      args: unpacked.args,
+      identityScope: unpacked.identityScope,
       reason: r.reason,
       status: r.status,
       createdAt: r.created_at,

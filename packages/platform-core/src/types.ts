@@ -325,6 +325,35 @@ export interface ToolCallRequest {
 }
 
 /** HITL 人工确认请求（见 4.1 HITL） */
+/**
+ * 审批**申请人的身份范围**（Batch 2 / C2 第十九批 · 门控契约 §3 第 4 条）。
+ *
+ * ## 为什么需要它
+ *
+ * 审批通过后，平台要**代申请人**执行这次写入。此前那条路径用的是一个
+ * **硬编码的提权身份**（`role: 'platform-admin'` + `sensitivity: 'confidential'`
+ * + 目标部门）→ MCP 侧的部门 / 密级**二次校验**对着一个**虚构身份**跑，
+ * **永远不可能失败** → 那道校验是**装饰品**。
+ *
+ * ## 为什么审批单里必须**存**这份范围
+ *
+ * 平台**没有** `userId → 身份` 的存储（身份来自令牌）→ 执行时（可能是几天后、
+ * 由**另一个**管理员点批准）**无法**重建申请人的部门与密级。
+ * 而审批绑定本身要求 `approval.userId === identity.userId`
+ * （`packages/gateway/src/mcp/registry.ts`）→ 执行身份**必须**是申请人本人。
+ * ⇒ 申请时的范围**必须随审批单存下来**。
+ */
+export interface ApprovalIdentityScope {
+  /** 申请人的真实角色（**不**提权成 platform-admin）。 */
+  role: string;
+  /** 申请人的主部门。 */
+  deptId: string;
+  /** 申请人的完整部门范围（多部门用户取并集）。 */
+  deptIds?: string[];
+  /** 申请人的真实密级（**不**硬编码成 confidential）。 */
+  sensitivity: SensitivityLevel;
+}
+
 export interface ApprovalRequest {
   id: string;
   tenantId: string;
@@ -338,4 +367,11 @@ export interface ApprovalRequest {
   createdAt: string;
   decidedAt?: string;
   decidedBy?: string;
+  /**
+   * 申请人的身份范围（**可选** —— 旧审批单没有这个字段）。
+   *
+   * 执行审批时用它构造 identity，**不再提权**。
+   * 缺失时按 **fail-closed** 处理：拒绝执行（见网关的知识库写执行函数）。
+   */
+  identityScope?: ApprovalIdentityScope;
 }

@@ -83,6 +83,17 @@ describe('管理接口授权与审批状态迁移', () => {
       tool: KB_UPSERT_TOOL,
       args: { id: `doc-${id}`, title: 'title', content: 'content', deptId: 'd', sensitivity: 'internal' },
       reason: 'test',
+      // —— 审批单**记录申请人的身份范围**（门控契约 §3 第 4 条 · 第十九批）。
+      // 真实审批单由创建方（控制台路由 / HITL）写入这个字段；
+      // 这里手工构造审批单，必须**按当前形态**构造。
+      // ⚠ 没有这个字段的**旧形态**审批单 → 执行时 **fail-closed**（拒绝写入），
+      //    那是**刻意**的行为，见 `tests/approval-write-scope.test.ts`。
+      identityScope: {
+        role: 'platform-admin',
+        deptId: 'dept-general',
+        deptIds: ['dept-general'],
+        sensitivity: 'confidential',
+      },
       status: 'pending',
       createdAt: new Date().toISOString(),
     });
@@ -110,6 +121,13 @@ describe('管理接口授权与审批状态迁移', () => {
       reason: 'test',
       status: 'pending',
       createdAt: new Date().toISOString(),
+      // —— 同上：按**当前形态**构造（带申请人的身份范围）。
+      identityScope: {
+        role: 'employee',
+        deptId: 'dept-general',
+        deptIds: ['dept-general'],
+        sensitivity: 'internal',
+      },
     });
 
     const res = await call('/v1/admin/approvals', 'employee');

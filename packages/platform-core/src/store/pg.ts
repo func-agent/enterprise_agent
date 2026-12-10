@@ -19,7 +19,9 @@ import type {
 import type { EvidenceRecord } from '../evidence.js';
 import {
   clampAuditLimit,
+  packApprovalArgs,
   toEvidenceRecord,
+  unpackApprovalArgs,
   type AuditListFilter,
   type AuthEpochRecord,
   type KnowledgeDoc,
@@ -609,7 +611,7 @@ export class PgMetadataStore implements MetadataStore {
     await this.pool.query(
       `INSERT INTO approvals (id,tenant_id,user_id,session_id,trace_id,tool,args,reason,status,created_at,decided_at,decided_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12)`,
-      [a.id, a.tenantId, a.userId, a.sessionId, a.traceId, a.tool, JSON.stringify(a.args), a.reason, a.status, a.createdAt, a.decidedAt ?? null, a.decidedBy ?? null],
+      [a.id, a.tenantId, a.userId, a.sessionId, a.traceId, a.tool, packApprovalArgs(a), a.reason, a.status, a.createdAt, a.decidedAt ?? null, a.decidedBy ?? null],
     );
   }
 
@@ -645,6 +647,7 @@ export class PgMetadataStore implements MetadataStore {
     const r = await this.pool.query('SELECT * FROM approvals WHERE id=$1', [id]);
     if (!r.rows.length) return undefined;
     const row = r.rows[0];
+    const unpacked = unpackApprovalArgs(row.args);
     return {
       id: row.id,
       tenantId: row.tenant_id,
@@ -652,7 +655,8 @@ export class PgMetadataStore implements MetadataStore {
       sessionId: row.session_id,
       traceId: row.trace_id,
       tool: row.tool,
-      args: row.args ?? {},
+      args: unpacked.args,
+      identityScope: unpacked.identityScope,
       reason: row.reason,
       status: row.status,
       createdAt: new Date(row.created_at).toISOString(),

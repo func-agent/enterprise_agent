@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import Database from 'better-sqlite3';
 import { Client } from 'pg';
 import {
@@ -1823,14 +1823,79 @@ registerContract({
 });
 
 const postgresUrl = process.env.WORKFLOW_TEST_POSTGRES_URL;
+
+/**
+ * **本文件专用**的 PostgreSQL 库（独立库）。
+ *
+ * ## 为什么必须是**独立**的
+ *
+ * 本文件的每个用例前都要 `dropWorkflowTables()` —— 而 vitest **并行跑文件**，
+ * 所有文件共用 `WORKFLOW_TEST_POSTGRES_URL` 那个库时，
+ * 本文件 **DROP 工作流表**的动作会打到**别的文件**正在用的表上
+ * → 那边报 `42P01`（relation does not exist）。
+ *
+ * **实测踩到过**：2026-12-10 第十九批的全量跑里，
+ * `tests/workflow-store.test.ts` 与别的文件并行时红了 4 条
+ * （`PgMetadataStore.init()` 里报 `42P01`）。
+ * ⇒ 这正是 `AGENTS.md` 的测试纪律写的那条：
+ * **「vitest 并行跑文件、共用同一个 PG 库会互相 DROP 表 → 每个测试文件必须用独立数据库」。**
+ *
+ * 与 `tests/mcp-external-identity.test.ts`、`tests/storage-migration-backup.test.ts`
+ * 同一口径（自己建、自己删）。
+ */
+const PG_WORKFLOW_STORE_DB = 'eap_workflow_store_test';
+
+function withDatabase(url: string, db: string): string {
+  return url.replace(/\/[^/]*$/, `/${db}`);
+}
+
+/** 本文件**专用**的 PG 库地址（没配 `WORKFLOW_TEST_POSTGRES_URL` 则返回 undefined）。 */
+function ownPgUrl(): string | undefined {
+  return postgresUrl ? withDatabase(postgresUrl, PG_WORKFLOW_STORE_DB) : undefined;
+}
+
+/** 建出本文件的独立库（幂等：先删再建）。 */
+async function prepareOwnDatabase(): Promise<void> {
+  const url = postgresUrl;
+  if (!url) return;
+  const admin = new Client({ connectionString: withDatabase(url, 'postgres') });
+  await admin.connect();
+  try {
+    await admin.query('DROP DATABASE IF EXISTS ' + PG_WORKFLOW_STORE_DB);
+    await admin.query('CREATE DATABASE ' + PG_WORKFLOW_STORE_DB);
+  } finally {
+    await admin.end();
+  }
+}
+
+/** 删掉本文件的独立库（并掐断残留连接）。 */
+async function cleanupOwnDatabase(): Promise<void> {
+  const url = postgresUrl;
+  if (!url) return;
+  const admin = new Client({ connectionString: withDatabase(url, 'postgres') });
+  await admin.connect();
+  try {
+    await admin.query(
+      'SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1',
+      [PG_WORKFLOW_STORE_DB],
+    );
+    await admin.query('DROP DATABASE IF EXISTS ' + PG_WORKFLOW_STORE_DB);
+  } finally {
+    await admin.end();
+  }
+}
+
+// —— 文件级钩子：独立库的建 / 删。
+beforeAll(prepareOwnDatabase);
+afterAll(cleanupOwnDatabase);
 registerContract({
   name: 'PostgreSQL',
   available: Boolean(postgresUrl),
   create: async () => {
     // 共享库里会残留历史数据（platform 模板对所有租户可见），
     // 每个用例前先清掉工作流表，保证与 SQLite 的 :memory: 同等隔离。
-    await dropWorkflowTables(postgresUrl!);
-    return new PgMetadataStore(postgresUrl!);
+    await dropWorkflowTables(ownPgUrl()!);
+    return new PgMetadataStore(ownPgUrl()!);
   },
 });
 
@@ -2004,8 +2069,8 @@ describe('老库补列迁移', () => {
   });
 
   it('PostgreSQL：init() 补列后可以正常写入缺失引用', async () => {
-    if (!postgresUrl) return; // 未提供专用测试库时跳过。
-    const client = new Client({ connectionString: postgresUrl });
+    if (!ownPgUrl()) return; // 未提供专用测试库时跳过。
+    const client = new Client({ connectionString: ownPgUrl()! });
     await client.connect();
     try {
       await client.query('DROP TABLE IF EXISTS workflow_step_runs, workflow_runs, workflow_versions, workflows CASCADE');
@@ -2016,7 +2081,7 @@ describe('老库补列迁移', () => {
     } finally {
       await client.end();
     }
-    const store = new PgMetadataStore(postgresUrl);
+    const store = new PgMetadataStore(ownPgUrl()!);
     try {
       await store.init();
       await assertLegacyMigration(store);
@@ -2026,10 +2091,10 @@ describe('老库补列迁移', () => {
   });
 
   it('PostgreSQL：多副本并发及重复 init() 均成功，幂等约束仍然有效', async () => {
-    if (!postgresUrl) return;
-    await dropWorkflowTables(postgresUrl);
-    const first = new PgMetadataStore(postgresUrl);
-    const second = new PgMetadataStore(postgresUrl);
+    if (!ownPgUrl()) return;
+    await dropWorkflowTables(ownPgUrl()!);
+    const first = new PgMetadataStore(ownPgUrl()!);
+    const second = new PgMetadataStore(ownPgUrl()!);
     try {
       await Promise.all([first.init(), second.init()]);
       await Promise.all([first.init(), second.init()]);
@@ -2045,13 +2110,13 @@ describe('老库补列迁移', () => {
       })).toBe(false);
     } finally {
       await Promise.all([first.close(), second.close()]);
-      await dropWorkflowTables(postgresUrl);
+      await dropWorkflowTables(ownPgUrl()!);
     }
   });
 
   it('PostgreSQL：幂等唯一索引建不上时 init() 必须报错，不能静默吞掉 23505', async () => {
-    if (!postgresUrl) return; // 未提供专用测试库时跳过。
-    const client = new Client({ connectionString: postgresUrl });
+    if (!ownPgUrl()) return; // 未提供专用测试库时跳过。
+    const client = new Client({ connectionString: ownPgUrl()! });
     await client.connect();
     try {
       await client.query('DROP TABLE IF EXISTS workflow_runs CASCADE');
@@ -2070,13 +2135,13 @@ describe('老库补列迁移', () => {
     } finally {
       await client.end();
     }
-    const store = new PgMetadataStore(postgresUrl);
+    const store = new PgMetadataStore(ownPgUrl()!);
     try {
       // 必须让运维看到「先清理重复数据」，而不是带着缺失的唯一索引继续跑
       await expect(store.init()).rejects.toThrow();
     } finally {
       await store.close();
-      const cleanup = new Client({ connectionString: postgresUrl });
+      const cleanup = new Client({ connectionString: ownPgUrl()! });
       await cleanup.connect();
       try {
         await cleanup.query('DROP TABLE IF EXISTS workflow_runs CASCADE');
