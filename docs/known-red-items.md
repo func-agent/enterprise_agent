@@ -223,13 +223,13 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 
 ---
 
-## R-03 —— 默认 `npm test` 少跑 124 个真实 PG / Redis 契约用例（静默跳过，非失败）
+## R-03 —— 默认 `npm test` 少跑 125 个真实 PG / Redis 契约用例（静默跳过，非失败）
 
 | 字段 | 内容 |
 | --- | --- |
 | **状态** | `open`（属测试基础设施问题：不是红，是**看不见的绿**） |
 | **首次观测** | 2026-12-08（当时 56 项） |
-| **最近观测** | 2026-12-10（跨层身份与审批修复之后）：默认 1237 passed + 124 skipped；当前 SHA 的真实 CI 已提供 PG/Redis 并全绿 |
+| **最近观测** | 2026-12-10（跨层身份与审批修复之后）：默认 1249 passed + 125 skipped；当前 SHA 的真实 CI 已提供 PG/Redis 并全绿 |
 | **环境** | 本机默认路径受影响；CI 已显式提供两个依赖 URL，不受此缺口影响 |
 
 ### 精确命令
@@ -238,19 +238,19 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 cd /opt/agent
 
 npx vitest run 2>&1 | tail -5
-# → Test Files  91 passed | 2 skipped (93)
-# → Tests  1237 passed + 124 skipped (1361)
+# → Test Files  92 passed | 2 skipped (94)
+# → Tests  1249 passed + 125 skipped (1374)
 
 WORKFLOW_TEST_POSTGRES_URL='postgres://eap:eap-local-password@127.0.0.1:5432/eap_workflow_test' \
 WORKFLOW_TEST_REDIS_URL='redis://127.0.0.1:6379' \
 npx vitest run 2>&1 | tail -5
-# → Test Files  93 passed (93)
-# → Tests  1361 passed (1361)
+# → Test Files  94 passed (94)
+# → Tests  1374 passed (1374)
 ```
 
 ### 根因证据与影响
 
-124 个 skipped 的构成（113 项 PG 契约 + 11 项 Redis 并发端口）：
+125 个 skipped 的构成（114 项 PG 契约 + 11 项 Redis 并发端口）：
 
 | 来源 | 数量 | 机制 |
 | --- | ---: | --- |
@@ -270,19 +270,20 @@ npx vitest run 2>&1 | tail -5
 | `tests/mcp-external-identity.test.ts` 的 PostgreSQL jti 契约（C4） | 4 | 同上 —— 独立库 `eap_mcp_assertion_test` |
 | `tests/auth-epoch.test.ts` 的 PostgreSQL 存储契约（C5） | 6 | 同上 —— 独立库 `eap_epoch_test` |
 | `tests/approval-write-scope.test.ts` 的 PostgreSQL 审批身份范围与 epoch 往返 | 1 | 同上 —— 独立库 `eap_approval_scope_test` |
+| `tests/evidence-retention.test.ts` 的 PostgreSQL 证据保留期与清理契约 | 1 | 同上 —— 独立库 `eap_evidence_retention_test` |
 | `tests/startup-dependencies.test.ts` 的真实 PG 锁等待 | 1 | 缺 PG URL 时仅该服务端语句预算用例 `describe.skip`；其余 7 项故障测试照常执行 |
 
-113 项 PG 契约覆盖租户隔离、可见范围、版本状态机、软删除、撤权 epoch、审批身份范围、证据记录、主密钥轮换三态判定
+114 项 PG 契约覆盖租户隔离、可见范围、版本状态机、软删除、撤权 epoch、审批身份范围、证据记录与保留期清理、主密钥轮换三态判定
 MCP 断言的 jti 一次性占用，以及**版本化迁移的两端执行 · 多副本并发 · 中断恢复 · 存量库结构 diff 与接管**契约；
 11 项 Redis 契约覆盖分布式并发持有者语义；1 项覆盖真实 `statement_timeout`。
 本地默认跑不会验证这些行为，另外 R-05 的 3 个 PG 用例仍会被空跑计为 passed。
 
-CI 的 `.github/workflows/ci.yml` 设置了两个变量并启动对应 service 容器，因此 CI 能跑满 1361 项。
+CI 的 `.github/workflows/ci.yml` 设置了两个变量并启动对应 service 容器，因此 CI 能跑满 1374 项。
 是否增加 `test:full` 或缺变量警告仍是待决策项，不能把本次新增显式 skip 当作该问题已解决。
 
 ### 复验与首次变绿记录
 
-跑上面的两条命令：默认应为 124 skipped，显式提供依赖后应为 0。
+跑上面的两条命令：默认应为 125 skipped，显式提供依赖后应为 0。
 本条只有在**默认路径不再静默跳过**时才能转 resolved；目前尚未变绿。
 
 ---
