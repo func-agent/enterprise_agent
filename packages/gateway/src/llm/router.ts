@@ -339,12 +339,25 @@ export class LlmRouter {
       : strictEgressClassOf(vm.targets.map((t) => t.provider));
     const guardedMessages: ChatMessage[] = [];
     const allPiiHits: Record<string, number> = {};
+    // —— ⚠ Batch 2 / C2 第二十批 · 门控契约 §3 第 8 条：
+    //    **文本级密级判定**的结果，**顺手**在这里收集起来
+    //    （护栏服务本来就算这个 —— `effectiveSensitivity` 是它的输出之一）。
+    //
+    //    为什么路由层要它：护栏那层的「涉密禁止出网」**可以关掉**
+    //    （`GUARDRAILS_BLOCK_CONFIDENTIAL_EGRESS`），
+    //    而**路由层的本地目标过滤是不可关的** ——
+    //    把文本级判定也用到那一层，「涉密文本不出网」就**不再依赖那个开关**。
+    //
+    //    ⚠ 这里**只读护栏的输出**，不另调 `classifyText` ——
+    //    路由层不该新增对护栏内部方法的依赖（既有测试的桩护栏也没有那个方法）。
+    let textConfidential = false;
     for (const m of req.messages) {
       const g = this.guardrails.apply({
         text: m.content,
         sensitivity: identity.sensitivity,
         egress: guardrailEgress,
       });
+      if (g.effectiveSensitivity === 'confidential') textConfidential = true;
       if (g.blocked) {
         await this.audit.record({
           workflow: req.workflow,
@@ -383,7 +396,20 @@ export class LlmRouter {
     // 两者都不能「换个目标就算了」—— 但提示口径必须不一样，
     // 否则用户会以为是自己数据涉密，而真因是「属性没配，去找管理员」。
     const restricted = identityIsRestricted(identity);
-    const localOnly = confidential || restricted;
+
+    // —— ⚠ Batch 2 / C2 第二十批 · 门控契约 §3 第 8 条：
+    //    **文本级密级判定**提升到**这一层**（路由层的本地目标过滤，**不可关**）。
+    //
+    //    护栏那层能通过 `GUARDRAILS_BLOCK_CONFIDENTIAL_EGRESS` 关掉 ——
+    //    以前**只有**它拦「文本被判为涉密」，而路由层的兜底只按
+    //    **`identity.sensitivity`** 判（**管不到文本**）
+    //    → 关掉开关，**声明为 internal 但文本含机密标记**的请求就能出网。
+    //
+    //    现在：文本被判为涉密（`textConfidential`，上面护栏循环里收集的）
+    //    → **同样只保留本地目标**。
+    //    ⇒ 开关**不再是**「能不能保护」的开关，只是「护栏那层是**直接拦截**
+    //    还是**改走本地目标**」的开关 —— **保护本身不可关**。
+    const localOnly = confidential || restricted || textConfidential;
     const targets = orderRouteTargets(
       localOnly ? vm.targets.filter((t) => isLocalProvider(t.provider)) : vm.targets,
       this.random,
@@ -391,7 +417,9 @@ export class LlmRouter {
     if (localOnly && targets.length === 0) {
       const reason = restricted
         ? identityRestrictionMessage(identity)
-        : `虚拟模型 '${vm.name}' 无本地推理目标，涉密数据禁止出网（见 8.1）`;
+        : textConfidential && !confidential
+          ? `请求文本含机密内容，而虚拟模型 '${vm.name}' 无本地推理目标，涉密内容禁止出网（见 8.1）`
+          : `虚拟模型 '${vm.name}' 无本地推理目标，涉密数据禁止出网（见 8.1）`;
       await this.audit.record({
         workflow: req.workflow,
         kind: 'llm',
