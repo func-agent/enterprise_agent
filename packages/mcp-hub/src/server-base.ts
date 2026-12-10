@@ -126,8 +126,14 @@ export function startMcpHttpServer(opts: {
    * 不配它 = 内部信任域，行为与 C4 之前完全一致（明文 `__ctx`）。
    */
   assertion?: {
-    /** HS256 共享密钥。 */
+    /** HS256 共享密钥（单把的便捷写法）。 */
     secret: string;
+    /**
+     * HS256 共享密钥（**多把**）—— **任一把**验过即可。
+     *
+     * ⚠ 与 `secret` **并存**时两把都有效 ⇒ 不存在「哪个为准」的两套真相。
+     */
+    secrets?: string[];
     /** 期望的 audience。 */
     audience: string;
     /** 防重放守卫（不给就不防重放）。 */
@@ -167,7 +173,9 @@ export function startMcpHttpServer(opts: {
               : undefined,
             {
               audience: opts.assertion.audience,
-              secret: opts.assertion.secret,
+              // —— **全部**密钥逐把试（任一把验过即可）——
+              //    密钥轮换窗口内，旧的断言仍要能验过。
+              secrets: opts.assertion.secrets ?? [opts.assertion.secret],
               replayGuard: opts.assertion.replayGuard,
             },
           );

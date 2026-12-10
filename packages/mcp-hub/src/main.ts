@@ -128,7 +128,7 @@ export function seedChatbiDatabase(dbPath: string): void {
  *   （= 保持明文 `__ctx` 的现状）。
  * @throws 配了却读不了 / 缺条目时抛错 —— **不静默回落到明文**。
  */
-function resolveInternalAssertion(): { secret: string; audience: string } | undefined {
+function resolveInternalAssertion(): { secret: string; secrets: string[]; audience: string } | undefined {
   // —— 生产环境**必须**有断言密钥，否则拒绝启动（fail closed）。
   assertInternalMcpAssertionConfigured();
 
@@ -144,7 +144,8 @@ function resolveInternalAssertion(): { secret: string; audience: string } | unde
     // 配了却读不了 → **拒绝启动**（不静默回落到明文）。
     throw new Error(resolved.message);
   }
-  return { secret: resolved.secret, audience: resolved.audience };
+  // —— **全部**密钥（第一把是当前签发用的，其余是轮换窗口内的旧把）。
+  return { secret: resolved.secrets[0]!, secrets: resolved.secrets, audience: resolved.audience };
 }
 
 async function main() {

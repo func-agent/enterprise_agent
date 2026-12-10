@@ -69,7 +69,7 @@ describe('内部 MCP 的客户端侧：配了密钥就**带断言**', () => {
     id: 'knowledge',
     url: 'http://mcp-hub:8091/mcp',
     trust: 'internal' as const,
-    assertionSecret: SECRET,
+    assertionSecrets: [SECRET],
     audience: AUDIENCE,
   };
 
@@ -174,7 +174,7 @@ describe('内部 MCP 的服务端侧：**伪造的明文身份进不来**', () =
         id: 'knowledge',
         url: serverUrl,
         trust: 'internal',
-        assertionSecret: SECRET,
+        assertionSecrets: [SECRET],
         audience: AUDIENCE,
       },
     ]);
@@ -203,7 +203,7 @@ describe('内部 MCP 的服务端侧：**伪造的明文身份进不来**', () =
     const restricted = { ...IDENTITY, missingAttributes: ['sensitivity'] };
     const manager = new McpClientManager([
       {
-        id: 'knowledge', url: serverUrl, trust: 'internal', assertionSecret: SECRET, audience: AUDIENCE,
+        id: 'knowledge', url: serverUrl, trust: 'internal', assertionSecrets: [SECRET], audience: AUDIENCE,
       },
     ]);
     await manager.callTool(
@@ -283,7 +283,7 @@ describe('内部 MCP 的密钥文件读取（**配了却读不了 → 明确失�
     const resolved = resolveInternalAssertionSecret(path);
     expect(resolved.ok).toBe(true);
     if (!resolved.ok) throw new Error('应当成功');
-    expect(resolved.secret).toBe(SECRET);
+    expect(resolved.secrets[0]).toBe(SECRET);
     expect(resolved.audience).toBe(MCP_INTERNAL_ASSERTION_AUDIENCE);
   });
 

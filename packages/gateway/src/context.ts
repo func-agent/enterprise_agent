@@ -73,12 +73,13 @@ export interface AppContext {
  * @returns 密钥；没配则返回 `undefined`（= 保持明文 `__ctx` 的现状）。
  * @throws 配了却读不了 / 缺条目时抛错 —— **不静默回落到明文**。
  */
-function readInternalAssertionSecret(): string | undefined {
+function readInternalAssertionSecret(): string[] | undefined {
   const path = config.mcp.internalAssertionKeysFile.trim();
   if (!path) return undefined;
   const resolved = resolveInternalAssertionSecret(path);
   if (!resolved.ok) throw new Error(resolved.message);
-  return resolved.secret;
+  // —— **全部**密钥（第一把是当前签发用的，其余是轮换窗口内的旧把）。
+  return resolved.secrets;
 }
 
 export async function createContext(): Promise<AppContext> {
@@ -188,7 +189,7 @@ export async function createContext(): Promise<AppContext> {
         ...server,
         ...(internalAssertionSecret
           ? {
-              assertionSecret: internalAssertionSecret,
+              assertionSecrets: internalAssertionSecret,
               audience: MCP_INTERNAL_ASSERTION_AUDIENCE,
             }
           : {}),

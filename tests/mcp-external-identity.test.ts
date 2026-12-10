@@ -300,7 +300,7 @@ describe('外部 MCP 的装配', () => {
     const path = writeKeysFile(JSON.stringify({ [AUDIENCE]: SECRET }), 0o600);
     const result = readExternalAssertionKeys(path);
     expect(result.ok).toBe(true);
-    if (result.ok) expect(result.keys.get(AUDIENCE)).toBe(SECRET);
+    if (result.ok) expect(result.keys.get(AUDIENCE)).toEqual([SECRET]);
   });
 
   it('密钥文件权限过宽 → 不可读', () => {
@@ -326,7 +326,7 @@ describe('外部 MCP 的装配', () => {
     const result = resolveExternalMcpServers({
       specs: ['partner-a=https://mcp.other.net/mcp'],
       internalIds: [],
-      keys: new Map([[AUDIENCE, SECRET]]),
+      keys: new Map([[AUDIENCE, [SECRET]]]),
       allowedHosts: ['example.com'],
     });
     expect(result.ok).toBe(false);
@@ -348,7 +348,7 @@ describe('外部 MCP 的装配', () => {
     const result = resolveExternalMcpServers({
       specs: ['knowledge=https://mcp.example.com/mcp'],
       internalIds: ['knowledge'],
-      keys: new Map([['knowledge', SECRET]]),
+      keys: new Map([['knowledge', [SECRET]]]),
       allowedHosts: ['example.com'],
     });
     expect(result.ok).toBe(false);
@@ -359,7 +359,7 @@ describe('外部 MCP 的装配', () => {
     const result = resolveExternalMcpServers({
       specs: ['partner-a=https://mcp.example.com/mcp', 'partner-a=https://mcp2.example.com/mcp'],
       internalIds: [],
-      keys: new Map([[AUDIENCE, SECRET]]),
+      keys: new Map([[AUDIENCE, [SECRET]]]),
       allowedHosts: ['example.com'],
     });
     expect(result.ok).toBe(false);
@@ -370,13 +370,13 @@ describe('外部 MCP 的装配', () => {
     const result = resolveExternalMcpServers({
       specs: ['partner-a=https://mcp.example.com/mcp'],
       internalIds: [],
-      keys: new Map([[AUDIENCE, SECRET]]),
+      keys: new Map([[AUDIENCE, [SECRET]]]),
       allowedHosts: ['example.com'],
     });
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.servers[0]!.audience).toBe('partner-a');
-      expect(result.servers[0]!.secret).toBe(SECRET);
+      expect(result.servers[0]!.secrets).toEqual([SECRET]);
     }
   });
 });
@@ -542,7 +542,7 @@ describe('客户端实际发出的参数（信任分级的直接判据）', () =
     url: 'https://mcp.example.com/mcp',
     trust: 'external' as const,
     audience: AUDIENCE,
-    assertionSecret: SECRET,
+    assertionSecrets: [SECRET],
     allowedHosts: ['example.com'],
   };
   const INTERNAL_CFG = { id: 'knowledge', url: 'http://127.0.0.1:8091/mcp' };
@@ -573,7 +573,7 @@ describe('客户端实际发出的参数（信任分级的直接判据）', () =
 
   it('外部 MCP：没有断言密钥 → 拒绝发送（fail closed）', async () => {
     await expect(
-      buildMcpCallArguments({ ...EXTERNAL_CFG, assertionSecret: undefined }, { query: 'hi' }, IDENTITY),
+      buildMcpCallArguments({ ...EXTERNAL_CFG, assertionSecrets: undefined }, { query: 'hi' }, IDENTITY),
     ).rejects.toThrow(/没有配断言密钥/);
   });
 
@@ -645,7 +645,7 @@ describe('外部 MCP 端到端', () => {
         url: serverUrl,
         trust: 'external',
         audience: opts.audience ?? AUDIENCE,
-        assertionSecret: opts.secret ?? SECRET,
+        assertionSecrets: opts.secret ? [opts.secret] : [SECRET],
         allowedHosts: ['127.0.0.1'],
       },
     ]);
@@ -739,7 +739,7 @@ describe('外部 MCP 端到端', () => {
         url: serverUrl,
         trust: 'external',
         audience: 'partner-b',
-        assertionSecret: SECRET,
+        assertionSecrets: [SECRET],
         allowedHosts: ['127.0.0.1'],
       },
     ]);

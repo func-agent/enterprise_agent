@@ -83,7 +83,8 @@ export function resolveExternalMcpServersFromConfig(internalIds: readonly string
     url: s.url,
     trust: 'external' as const,
     audience: s.audience,
-    assertionSecret: s.secret,
+    // —— **全部**密钥（第一把签发用，其余是轮换窗口内的旧把）。
+    assertionSecrets: s.secrets,
     assertionTtlSeconds: config.mcp.assertionTtlSeconds,
     allowedHosts: s.allowedHosts,
   }));

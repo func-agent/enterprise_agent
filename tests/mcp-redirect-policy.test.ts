@@ -93,7 +93,7 @@ describe('外部 MCP 的重定向策略（§3 第 11 条）', () => {
         url: sourceUrl,
         trust: 'external',
         audience: 'ext',
-        assertionSecret: SECRET,
+        assertionSecrets: [SECRET],
         allowedHosts: ['127.0.0.1'],
       },
     ]);
@@ -130,7 +130,7 @@ describe('外部 MCP 的重定向策略（§3 第 11 条）', () => {
         url: `${base}/redirect`,
         trust: 'external',
         audience: 'ext',
-        assertionSecret: SECRET,
+        assertionSecrets: [SECRET],
         allowedHosts: ['127.0.0.1'],
       },
     ]);

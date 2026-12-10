@@ -249,8 +249,20 @@ export async function signMcpAssertion(
 export interface VerifyMcpAssertionOptions {
   /** 期望的 audience —— **必须**与签发时一致。 */
   audience: string;
-  /** HS256 共享密钥。 */
-  secret: string;
+  /** HS256 共享密钥（单把的便捷写法）。 */
+  secret?: string;
+  /**
+   * HS256 共享密钥（**多把**）—— **任一把**验过即可。
+   *
+   * ## 为什么需要多把
+   *
+   * 密钥**轮换窗口**内，旧的断言（TTL 未到）还要能验过 ⇒ 验证方得**同时**持有
+   * 新旧两把。多网关副本共用同一把外部密钥时，**每个副本都得有两把** ——
+   * 否则轮换的瞬间会出现「A 副本签的、B 副本验不过」的随机失败。
+   *
+   * ⚠ 与 `secret` **并存**时两把都有效（不是「哪个为准」）⇒ 不存在两套真相。
+   */
+  secrets?: string[];
   /** 期望的签发方，默认 `eap-gateway`。 */
   issuer?: string;
   /** 当前时刻（毫秒）—— 可注入，便于测试过期。 */
@@ -275,7 +287,8 @@ export async function verifyMcpAssertion(
   if (!token || typeof token !== 'string') {
     throw new McpAssertionError('missing', '缺少 MCP 身份断言');
   }
-  if (!options.secret) {
+  const secrets = [...(options.secrets ?? []), ...(options.secret ? [options.secret] : [])];
+  if (secrets.length === 0) {
     throw new McpAssertionError('bad_signature', 'MCP 断言校验失败：未配置共享密钥');
   }
   if (!options.audience) {
@@ -286,18 +299,26 @@ export async function verifyMcpAssertion(
   }
 
   const now = options.now ?? Date.now();
-  let payload: Record<string, unknown>;
-  try {
-    const verified = await jwtVerify(token, new TextEncoder().encode(options.secret), {
-      algorithms: [MCP_ASSERTION_ALG],
-      issuer: options.issuer ?? MCP_ASSERTION_ISSUER,
-      audience: options.audience,
-      currentDate: new Date(now),
-    });
-    payload = verified.payload as Record<string, unknown>;
-  } catch (err) {
-    throw toAssertionError(err);
+  let payload: Record<string, unknown> | undefined;
+  let lastError: unknown;
+  // —— **逐把试**：任一把验过即可（密钥轮换窗口内，旧断言仍要能验过）。
+  for (const secret of secrets) {
+    try {
+      const verified = await jwtVerify(token, new TextEncoder().encode(secret), {
+        algorithms: [MCP_ASSERTION_ALG],
+        issuer: options.issuer ?? MCP_ASSERTION_ISSUER,
+        audience: options.audience,
+        currentDate: new Date(now),
+      });
+      payload = verified.payload as Record<string, unknown>;
+      lastError = undefined;
+      break;
+    } catch (err) {
+      lastError = err;
+    }
   }
+  // —— 一把都没验过（`secrets` 非空 ⇒ 循环至少跑过一次）⇒ 报**最后一次**的错误。
+  if (!payload) throw toAssertionError(lastError);
 
   // ── jti 一次性语义 ──
   const jti = typeof payload.jti === 'string' ? payload.jti : '';
@@ -422,8 +443,14 @@ export interface ExternalMcpConfig {
   url: string;
   /** 受众 —— 每个外部 MCP 独立，必须与断言里的 `aud` 一致。 */
   audience: string;
-  /** HS256 共享密钥。 */
-  secret: string;
+  /**
+   * HS256 共享密钥（**一把或多把**）。
+   *
+   * **第一把是当前签发用的**；其余是**密钥轮换窗口**内仍可验签的旧把 ——
+   * 多网关副本共用同一把外部密钥时，轮换瞬间新旧副本各签各的，
+   * 对方**必须**还能验过旧的那把。
+   */
+  secrets: string[];
   /** 允许的主机白名单（连接前再查一次）。 */
   allowedHosts: string[];
 }
@@ -468,7 +495,7 @@ export interface ExternalMcpFailure {
  */
 export function readExternalAssertionKeys(path: string): {
   ok: true;
-  keys: Map<string, string>;
+  keys: Map<string, string[]>;
 } | ExternalMcpFailure {
   return readAssertionKeys(path, '外部 MCP');
 }
@@ -481,7 +508,7 @@ export function readExternalAssertionKeys(path: string): {
 export function readAssertionKeys(
   path: string,
   label: string,
-): { ok: true; keys: Map<string, string> } | ExternalMcpFailure {
+): { ok: true; keys: Map<string, string[]> } | ExternalMcpFailure {
   const read = readPermittedFile(path);
   if (!read.ok) {
     return {
@@ -507,25 +534,47 @@ export function readAssertionKeys(
       message: `${label} 断言密钥文件必须是 { serverId: 密钥 } 形式：${path}`,
     };
   }
-  const keys = new Map<string, string>();
+  const keys = new Map<string, string[]>();
   for (const [id, value] of Object.entries(parsed as Record<string, unknown>)) {
-    if (typeof value !== 'string') {
+    // —— 值可以是**一把**（字符串）或**多把**（数组）。
+    //
+    //    多把的用途是**密钥轮换窗口**：多网关副本共用同一把外部密钥时，
+    //    轮换瞬间会��**新旧两个副本各签各的** —— 若只有一把，
+    //    另一个副本签的断言就**验不过**（随机失败）。
+    //    ⇒ 数组**第一把是当前签发用的**，其余是**轮换窗口内仍可验签**的旧把。
+    //
+    //    ⚠ 向后兼容：老格式（字符串）**逐字不变**。
+    const values: string[] = Array.isArray(value)
+      ? (value as unknown[]).filter((v): v is string => typeof v === 'string')
+      : typeof value === 'string'
+        ? [value]
+        : [];
+    if (values.length === 0) {
       return {
         ok: false,
         problem: 'assertion_keys_unreadable',
-        message: `${label} 断言密钥 ${id} 不是字符串`,
+        message: `${label} 断言密钥 ${id} 不是字符串，也不是非空的字符串数组`,
       };
     }
-    // 复用凭证主密钥的形态校验 —— 不重复实现「什么算合格密钥」。
-    const validation = validateMasterKey(value);
-    if (!validation.ok) {
+    if (Array.isArray(value) && values.length !== (value as unknown[]).length) {
       return {
         ok: false,
         problem: 'assertion_keys_unreadable',
-        message: `${label} 断言密钥 ${id} 形态不合格：${validation.message}`,
+        message: `${label} 断言密钥 ${id} 的数组里有非字符串元素`,
       };
     }
-    keys.set(id, value);
+    for (const one of values) {
+      // 复用凭证主密钥的形态校验 —— 不重复实现「什么算合格密钥」。
+      const validation = validateMasterKey(one);
+      if (!validation.ok) {
+        return {
+          ok: false,
+          problem: 'assertion_keys_unreadable',
+          message: `${label} 断言密钥 ${id} 形态不合格：${validation.message}`,
+        };
+      }
+    }
+    keys.set(id, values);
   }
   return { ok: true, keys };
 }
@@ -548,7 +597,7 @@ export function readAssertionKeys(
  * @param path 密钥文件路径（JSON：`{ "<audience>": "<密钥>" }`，权限 0600）。
  */
 export function resolveInternalAssertionSecret(path: string):
-  | { ok: true; secret: string; audience: string }
+  | { ok: true; secrets: string[]; audience: string }
   | { ok: false; message: string } {
   const trimmed = path.trim();
   if (!trimmed) {
@@ -556,14 +605,14 @@ export function resolveInternalAssertionSecret(path: string):
   }
   const keys = readAssertionKeys(trimmed, '内部 MCP');
   if (!keys.ok) return { ok: false, message: keys.message };
-  const secret = keys.keys.get(MCP_INTERNAL_ASSERTION_AUDIENCE);
-  if (!secret) {
+  const secrets = keys.keys.get(MCP_INTERNAL_ASSERTION_AUDIENCE);
+  if (!secrets || secrets.length === 0) {
     return {
       ok: false,
       message: `内部 MCP 断言密钥文件缺少条目「${MCP_INTERNAL_ASSERTION_AUDIENCE}」：${trimmed}`,
     };
   }
-  return { ok: true, secret, audience: MCP_INTERNAL_ASSERTION_AUDIENCE };
+  return { ok: true, secrets, audience: MCP_INTERNAL_ASSERTION_AUDIENCE };
 }
 
 /**
@@ -638,8 +687,8 @@ export function assertExternalMcpTargetAllowed(
   specs: readonly string[];
   /** 内部 serverId 列表（用于查冲突）。 */
   internalIds: readonly string[];
-  /** 断言密钥。 */
-  keys: ReadonlyMap<string, string>;
+  /** 断言密钥（每个 serverId 一组；**第一把是当前签发用的**，其余是轮换窗口内的旧把）。 */
+  keys: ReadonlyMap<string, string[]>;
   /** 允许的主机白名单。 */
   allowedHosts: readonly string[];
   /** 是否允许环回地址用 http（本地实测用；生产不允许）。 */
@@ -697,8 +746,8 @@ export function assertExternalMcpTargetAllowed(
       throw err;
     }
 
-    const secret = input.keys.get(id);
-    if (!secret) {
+    const secrets = input.keys.get(id);
+    if (!secrets || secrets.length === 0) {
       return {
         ok: false,
         problem: 'missing_assertion_key',
@@ -706,7 +755,7 @@ export function assertExternalMcpTargetAllowed(
       };
     }
 
-    servers.push({ id, url, audience: id, secret, allowedHosts: [...input.allowedHosts] });
+    servers.push({ id, url, audience: id, secrets: [...secrets], allowedHosts: [...input.allowedHosts] });
   }
 
   return { ok: true, servers };
