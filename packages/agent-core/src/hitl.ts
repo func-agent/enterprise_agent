@@ -9,6 +9,7 @@ import {
   identityDepartmentIds,
   identityIsRestricted,
   identityMissingAttributes,
+  snapshotApprovalAuthorizationEpoch,
   uuid,
   type ApprovalRequest,
   type Identity,
@@ -56,6 +57,11 @@ export class HitlManager {
     args: Record<string, unknown>;
     reason: string;
   }): Promise<ApprovalRequest> {
+    const authorizationEpoch = await snapshotApprovalAuthorizationEpoch(
+      this.store,
+      params.identity.tenantId,
+      params.identity.userId,
+    );
     const approval: ApprovalRequest = {
       id: uuid(),
       tenantId: params.identity.tenantId,
@@ -85,6 +91,7 @@ export class HitlManager {
         deptIds: identityDepartmentIds(params.identity),
         sensitivity: params.identity.sensitivity,
       },
+      authorizationEpoch,
     };
     await this.store.createApproval(approval);
     log.info('已生成人工确认请求', { id: approval.id, tool: params.tool, sessionId: params.sessionId });

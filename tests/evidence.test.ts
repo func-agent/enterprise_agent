@@ -358,6 +358,13 @@ describe('知识可见性口径（检索侧与引用侧同源）', () => {
     ).toBe(false);
   });
 
+  it('受限身份只能读取全员非涉密文档，部门与角色声明不改变边界', () => {
+    const restricted = { ...viewer, restricted: true };
+    expect(canViewKnowledgeDoc(restricted, { tenantId: 't1', deptId: 'd1', sensitivity: 'internal' })).toBe(false);
+    expect(canViewKnowledgeDoc(restricted, { tenantId: 't1', deptId: 'all', sensitivity: 'internal' })).toBe(true);
+    expect(canViewKnowledgeDoc(restricted, { tenantId: 't1', deptId: 'all', sensitivity: 'confidential' })).toBe(false);
+  });
+
   it('全员文档可见', () => {
     expect(
       canViewKnowledgeDoc(viewer, { tenantId: 't1', deptId: 'all', sensitivity: 'public' }),

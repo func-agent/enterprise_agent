@@ -657,6 +657,7 @@ export class PgMetadataStore implements MetadataStore {
       tool: row.tool,
       args: unpacked.args,
       identityScope: unpacked.identityScope,
+      authorizationEpoch: unpacked.authorizationEpoch,
       reason: row.reason,
       status: row.status,
       createdAt: new Date(row.created_at).toISOString(),

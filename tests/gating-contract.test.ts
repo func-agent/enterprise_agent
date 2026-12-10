@@ -28,6 +28,7 @@ const MATRIX_SECTION = '## 2. 门控矩阵';
 
 /** 允许的状态词。`不适用` 与 `当前缺口` 是一等公民（路线图原文）。 */
 const ALLOWED_STATUS = ['必须', '不适用', '弱', '会话可选', '外部自管', '当前缺口'];
+const EXPECTED_MATRIX_PATHS = ['工作流节点执行', '工具调用读', '工具调用写', '知识检索', '出站调用'];
 
 const repo = (rel: string) => fileURLToPath(new URL(`../${rel}`, import.meta.url));
 
@@ -83,6 +84,14 @@ function parseMatrix(markdown: string): { header: string[]; cells: MatrixCell[] 
     }
   }
   return { header, cells };
+}
+
+function findPathProblems(cells: MatrixCell[]): string[] {
+  const actual = [...new Set(cells.map((cell) => cell.path))];
+  return [
+    ...EXPECTED_MATRIX_PATHS.filter((path) => !actual.includes(path)).map((path) => `缺少路径：${path}`),
+    ...actual.filter((path) => !EXPECTED_MATRIX_PATHS.includes(path)).map((path) => `未知路径：${path}`),
+  ];
 }
 
 /** 空格子（既没有状态词也没有内容）。 */
@@ -147,6 +156,29 @@ describe('门控契约文档（C2）', () => {
     for (const [path, count] of perRow) {
       expect(`${path}:${count}`).toBe(`${path}:${header.length - 1}`);
     }
+  });
+
+  it('矩阵路径恰好是约定的五条，不能用门控内容冒充路径名', () => {
+    expect(findPathProblems(cells)).toEqual([]);
+  });
+
+  it('反向对照：缺路径或用门控内容冒充路径名都会被抓住', () => {
+    const synthetic = [
+      '## 2. 门控矩阵',
+      '',
+      '| 路径 | 工具权限 |',
+      '| --- | --- |',
+      '| 工作流节点执行 | 必须 · 测试 `tests/policy.test.ts` |',
+      '| 必须 · 实现 `packages/gateway/src/policy/engine.ts` · 测试 `tests/policy.test.ts` | 不适用 · 原因 |',
+    ].join('\n');
+    const { cells: fake } = parseMatrix(synthetic);
+    expect(findPathProblems(fake)).toEqual([
+      '缺少路径：工具调用读',
+      '缺少路径：工具调用写',
+      '缺少路径：知识检索',
+      '缺少路径：出站调用',
+      '未知路径：必须 · 实现 `packages/gateway/src/policy/engine.ts` · 测试 `tests/policy.test.ts`',
+    ]);
   });
 
   it('矩阵里没有空格子', () => {

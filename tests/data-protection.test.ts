@@ -150,6 +150,7 @@ describe('写工具审批与知识库租户条件', () => {
     const store = {
       getTenant: async () => ({ id: 't-1', models: [], tools: [], enabled: true }),
       getApproval: async () => approval,
+      getAuthEpoch: async () => undefined,
       transitionApproval: async () => { approval.status = 'executed'; return true; },
     } as unknown as MetadataStore;
     const registry = new McpRegistry(

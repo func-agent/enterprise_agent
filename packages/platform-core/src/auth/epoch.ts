@@ -157,6 +157,40 @@ export function epochSourceFromStore(store: AuthEpochStore): AuthEpochSource {
 }
 
 /**
+ * 记录审批创建时的撤权状态。没有历史记录用 0/0 表示，便于与后来新建的基线区分。
+ */
+export async function snapshotApprovalAuthorizationEpoch(
+  store: AuthEpochStore,
+  tenantId: string,
+  userId: string,
+): Promise<AuthEpochState> {
+  const current = await store.getAuthEpoch(tenantId, userId);
+  return current ? { epoch: current.epoch, revokedAt: current.revokedAt } : { epoch: 0, revokedAt: 0 };
+}
+
+/**
+ * 审批执行前比对撤权状态。
+ *
+ * 老审批没有快照时，仅在权威源仍未发生撤权时兼容；一旦 revokedAt 非零就拒绝。
+ * 新审批严格要求状态不变，但允许创建后才补建“从未撤权”的基线（0/0 → epoch/0）。
+ */
+export function approvalAuthorizationEpochMatches(
+  snapshot: AuthEpochState | undefined,
+  current: AuthEpochState | undefined,
+): boolean {
+  if (!snapshot) return !current || current.revokedAt <= 0;
+  if (
+    !Number.isInteger(snapshot.epoch) || snapshot.epoch < 0 ||
+    !Number.isFinite(snapshot.revokedAt) || snapshot.revokedAt < 0
+  ) {
+    return false;
+  }
+  if (!current) return snapshot.epoch === 0 && snapshot.revokedAt === 0;
+  if (current.epoch === snapshot.epoch && current.revokedAt === snapshot.revokedAt) return true;
+  return snapshot.epoch === 0 && snapshot.revokedAt === 0 && current.revokedAt === 0;
+}
+
+/**
  * 用户授权状态指纹 —— 用于「直接在 Keycloak 改了用户」的对账。
  *
  * 只纳入**影响授权**的字段：启用状态、角色、租户、部门、密级。

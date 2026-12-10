@@ -2,6 +2,7 @@
  * 平台共享类型定义
  * 对应《企业级 AI Agent 平台建设方案》2.1 架构分层与 3.1 组件总览。
  */
+import type { AuthEpochState } from './auth/epoch.js';
 
 /** 身份上下文 —— Keycloak JWT 签发后由鉴权中间件注入（见 4.1 / 7.1） */
 export interface Identity {
@@ -374,4 +375,6 @@ export interface ApprovalRequest {
    * 缺失时按 **fail-closed** 处理：拒绝执行（见网关的知识库写执行函数）。
    */
   identityScope?: ApprovalIdentityScope;
+  /** 创建审批时的撤权状态；执行前必须仍与权威源一致。旧审批缺失时仅在从未撤权的情况下兼容。 */
+  authorizationEpoch?: AuthEpochState;
 }

@@ -21,6 +21,7 @@ import {
   identityDepartmentIds,
   identityIsRestricted,
   identityRestrictionMessage,
+  snapshotApprovalAuthorizationEpoch,
   uuid,
   type ApprovalRequest,
   type Identity,
@@ -56,6 +57,10 @@ export interface KnowledgeSummary {
 /** 判断文档对某身份是否可见（密级优先，其次部门） */
 export function isDocVisible(doc: KnowledgeDoc, identity: Identity): boolean {
   if (doc.tenantId !== identity.tenantId) return false;
+  // 未确认的身份不信任部门、角色或密级声明，只能读取全员可见的非涉密文档。
+  if (identityIsRestricted(identity)) {
+    return doc.deptId === 'all' && (CLEARANCE[doc.sensitivity] ?? CLEARANCE.internal) < CLEARANCE.confidential;
+  }
   // 密级是硬约束：管理员也不越级查看
   const clearance = CLEARANCE[identity.sensitivity] ?? CLEARANCE.internal;
   if ((CLEARANCE[doc.sensitivity] ?? CLEARANCE.internal) > clearance) return false;
@@ -195,6 +200,11 @@ export function knowledgeRoutes(ctx: AppContext): Router {
   ): Promise<void> => {
     const identity = requireIdentity(req);
     const traceId = `knowledge-${uuid()}`;
+    const authorizationEpoch = await snapshotApprovalAuthorizationEpoch(
+      ctx.store,
+      identity.tenantId,
+      identity.userId,
+    );
     const approval: ApprovalRequest = {
       id: uuid(),
       tenantId: identity.tenantId,
@@ -215,6 +225,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
         deptIds: identityDepartmentIds(identity),
         sensitivity: identity.sensitivity,
       },
+      authorizationEpoch,
     };
     await ctx.store.createApproval(approval);
     await ctx.audit.record({

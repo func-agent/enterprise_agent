@@ -252,13 +252,13 @@ export class TracingService {
     }
 
     try {
-      // —— 走 `egressFetch` → 有代理就**经 Envoy 唯一出口**（SNI 白名单在那一层）。
+      // 内网 Langfuse 直连，避免被只允许商业域名的 Envoy 误拒；外部目标仍经出网代理。
       const res = await egressFetch(url, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(this.options.timeoutMs ?? 3_000),
-      });
+      }, true);
       if (!res.ok) {
         const text = await res.text().catch(() => '');
         log.warn('OTLP 导出失败', { status: res.status, traceId: span.traceId, body: text.slice(0, 200) });

@@ -125,6 +125,8 @@ export interface McpAssertionIdentity {
   /** 多部门用户的完整部门范围（主部门已在 deptId 中）。 */
   deptIds: string[];
   sensitivity: SensitivityLevel;
+  /** 未确认的身份属性；非空时下游必须按受限身份执行。缺省仅用于兼容正常身份的旧调用方。 */
+  missingAttributes?: string[];
 }
 
 /**
@@ -230,6 +232,7 @@ export async function signMcpAssertion(
     dept_id: identity.deptId,
     dept_ids: identity.deptIds,
     sensitivity: identity.sensitivity,
+    missing_attributes: identity.missingAttributes ?? [],
   })
     .setProtectedHeader({ alg: MCP_ASSERTION_ALG, typ: 'JWT' })
     .setSubject(identity.userId)
@@ -364,6 +367,13 @@ export function identityFromAssertionPayload(payload: Record<string, unknown>): 
   const deptIds = Array.isArray(rawDeptIds)
     ? rawDeptIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
     : [];
+  const rawMissingAttributes = payload.missing_attributes;
+  if (
+    !Array.isArray(rawMissingAttributes) ||
+    rawMissingAttributes.some((value) => typeof value !== 'string' || value.length === 0)
+  ) {
+    throw new McpAssertionError('claim_missing', 'MCP 断言缺少有效的 missing_attributes claim');
+  }
   return {
     tenantId,
     userId: sub,
@@ -372,6 +382,7 @@ export function identityFromAssertionPayload(payload: Record<string, unknown>): 
     // 主部门必须在范围内：只有 dept_ids 没有 dept_id 的畸形断言按最小权限处理。
     deptIds: [...new Set([...(deptId ? [deptId] : []), ...deptIds])],
     sensitivity: sensitivity as SensitivityLevel,
+    missingAttributes: [...new Set(rawMissingAttributes as string[])],
   };
 }
 
@@ -383,6 +394,7 @@ export function ctxFromAssertionIdentity(identity: McpAssertionIdentity): {
   dept_id: string;
   dept_ids: string[];
   sensitivity: SensitivityLevel;
+  missing_attributes: string[];
 } {
   return {
     tenant_id: identity.tenantId,
@@ -391,6 +403,7 @@ export function ctxFromAssertionIdentity(identity: McpAssertionIdentity): {
     dept_id: identity.deptId,
     dept_ids: identity.deptIds,
     sensitivity: identity.sensitivity,
+    missing_attributes: identity.missingAttributes ?? [],
   };
 }
 

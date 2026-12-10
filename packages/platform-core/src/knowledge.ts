@@ -40,6 +40,8 @@ export interface KnowledgeViewer {
   deptIds: string[];
   /** 调用者的数据密级 —— 决定能看到多高的密级。 */
   sensitivity: SensitivityLevel;
+  /** 身份属性未确认时，只能读取全员可见的非涉密文档。 */
+  restricted?: boolean;
   /**
    * 额外允许的部门。
    *
@@ -74,6 +76,10 @@ export function canViewKnowledgeDoc(
 ): boolean {
   // 1) 租户
   if (doc.tenantId !== viewer.tenantId) return false;
+  // 身份属性未确认时，不信任其部门声明；全员可见的非涉密资源仍可读。
+  if (viewer.restricted) {
+    return doc.deptId === 'all' && sensitivityClearance(doc.sensitivity) < sensitivityClearance('confidential');
+  }
   // 2) 密级
   if (sensitivityClearance(doc.sensitivity) > sensitivityClearance(viewer.sensitivity)) return false;
   // 3) 部门：`all` 全员可见；否则要落在调用方的部门范围里。

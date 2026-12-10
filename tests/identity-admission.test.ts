@@ -730,3 +730,96 @@ describe('Agent / 工作流路径：受限身份不得发起写操作', () => {
     }
   });
 });
+
+
+describe('受限身份的 MCP 知识读写与管理员边界', () => {
+  const restrictedCtx = {
+    tenant_id: 't-1', user_id: 'u-1', role: 'admin', dept_id: 'dept-east',
+    dept_ids: ['dept-east'], sensitivity: 'confidential', missing_attributes: ['dept_id'],
+  };
+
+  async function seededStore() {
+    const { SqliteMetadataStore } = await import('@eap/platform-core');
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    await store.upsertTenant({
+      id: 't-1', name: '租户', models: [], tools: [], knowledgeBases: [],
+      monthlyBudgetUsd: 0, monthlyTokenBudget: 0, enabled: true,
+    });
+    for (const doc of [
+      { id: 'dept-internal', deptId: 'dept-east', sensitivity: 'internal' },
+      { id: 'all-internal', deptId: 'all', sensitivity: 'internal' },
+      { id: 'all-confidential', deptId: 'all', sensitivity: 'confidential' },
+    ] as const) {
+      await store.upsertKnowledgeDoc({
+        ...doc, tenantId: 't-1', title: '制度', content: '正文', ownerId: 'u-0',
+        updatedAt: '2026-12-10T00:00:00.000Z',
+      });
+    }
+    return store;
+  }
+
+  it('本地检索与列表只返回全员可见的非涉密文档', async () => {
+    const store = await seededStore();
+    try {
+      const { createKnowledgeTools } = await import('../packages/mcp-hub/src/servers/knowledge.js');
+      const tools = createKnowledgeTools(store);
+      const search = await tools.find((tool) => tool.name === 'knowledge.search')!.handler({
+        query: '制度', __ctx: restrictedCtx,
+      });
+      const searchData = search.structuredContent as { count: number; hits: { docId: string }[] };
+      expect(searchData.count).toBe(1);
+      expect(searchData.hits.map((hit) => hit.docId)).toEqual(['all-internal']);
+
+      const list = await tools.find((tool) => tool.name === 'knowledge.list_documents')!.handler({
+        __ctx: restrictedCtx,
+      });
+      expect((list.structuredContent as { count: number }).count).toBe(1);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('Infinity 下推条件与返回后复核都只允许全员非涉密文档', async () => {
+    const store = await seededStore();
+    let scope: Record<string, unknown> | undefined;
+    try {
+      const { createKnowledgeTools } = await import('../packages/mcp-hub/src/servers/knowledge.js');
+      const infinity = {
+        isAvailable: true,
+        capabilities: { vector: false, fullText: true },
+        search: async (_query: string, filter: Record<string, unknown>) => {
+          scope = filter;
+          return [
+            { docId: 'dept-internal', title: '制度', deptId: 'dept-east', sensitivity: 'internal', score: 1, snippet: '正文' },
+            { docId: 'all-internal', title: '制度', deptId: 'all', sensitivity: 'internal', score: 1, snippet: '正文' },
+            { docId: 'all-confidential', title: '制度', deptId: 'all', sensitivity: 'confidential', score: 1, snippet: '正文' },
+          ];
+        },
+      };
+      const tools = createKnowledgeTools(store, { infinity: infinity as never });
+      const result = await tools.find((tool) => tool.name === 'knowledge.search')!.handler({
+        query: '制度', __ctx: restrictedCtx,
+      });
+      const data = result.structuredContent as { count: number; hits: { docId: string }[] };
+      expect(scope).toMatchObject({ deptId: 'all', maxSensitivity: 'internal', extraDepts: ['all'] });
+      expect(data.count).toBe(1);
+      expect(data.hits.map((hit) => hit.docId)).toEqual(['all-internal']);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('受限管理员不能删除知识文档，文档保持原样', async () => {
+    const store = await seededStore();
+    try {
+      const { createKnowledgeTools } = await import('../packages/mcp-hub/src/servers/knowledge.js');
+      const tool = createKnowledgeTools(store).find((item) => item.name === 'knowledge.delete_document')!;
+      const result = await tool.handler({ id: 'dept-internal', __ctx: restrictedCtx });
+      expect(result.isError).toBe(true);
+      expect((await store.listKnowledgeDocs('t-1')).some((doc) => doc.id === 'dept-internal')).toBe(true);
+    } finally {
+      await store.close();
+    }
+  });
+});

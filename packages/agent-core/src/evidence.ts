@@ -24,6 +24,7 @@ import {
   canViewKnowledgeDoc,
   extractEvidenceCitations,
   identityDepartmentIds,
+  identityIsRestricted,
   parseEvidenceScope,
   resolveEvidenceCitations,
   type CitationContext,
@@ -112,6 +113,7 @@ function buildCitationContext(input: {
     tenantId: identity.tenantId,
     deptIds: identityDepartmentIds(identity),
     sensitivity: identity.sensitivity,
+    restricted: identityIsRestricted(identity),
     // 签发时的部门范围（检索可能带了 deptScope）—— 少了这一项，
     // 「用 deptScope 检索到的文档」会被自己的校验判成不可见（误报）。
     extraDeptIds: scope?.deptId ? [scope.deptId] : [],

@@ -130,6 +130,10 @@ export function identityFromCtx(ctx: unknown): McpCallIdentity | undefined {
   }
   const raw = c.dept_ids;
   const deptIds = Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string' && v.length > 0) : [];
+  const rawMissing = c.missing_attributes;
+  if (rawMissing !== undefined && !Array.isArray(rawMissing)) return undefined;
+  const missingAttributes = (rawMissing ?? []) as unknown[];
+  if (missingAttributes.some((value) => typeof value !== 'string' || value.length === 0)) return undefined;
   return {
     tenantId,
     userId,
@@ -137,6 +141,7 @@ export function identityFromCtx(ctx: unknown): McpCallIdentity | undefined {
     deptId,
     deptIds: [...new Set([...(deptId ? [deptId] : []), ...deptIds])],
     sensitivity: sensitivity as McpCallIdentity['sensitivity'],
+    missingAttributes: [...new Set(missingAttributes as string[])],
   };
 }
 

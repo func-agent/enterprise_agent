@@ -63,6 +63,7 @@ const IDENTITY: McpAssertionIdentity = {
   deptId: 'dept-east',
   deptIds: ['dept-east', 'dept-north'],
   sensitivity: 'confidential',
+  missingAttributes: [],
 };
 
 describe('MCP 身份断言：签发与校验', () => {
@@ -70,6 +71,31 @@ describe('MCP 身份断言：签发与校验', () => {
     const token = await signMcpAssertion(IDENTITY, { audience: AUDIENCE, secret: SECRET });
     const identity = await verifyMcpAssertion(token, { audience: AUDIENCE, secret: SECRET });
     expect(identity).toEqual(IDENTITY);
+  });
+
+  it('受限属性随断言往返，缺该 claim 的旧断言 fail-closed', async () => {
+    const restricted = { ...IDENTITY, missingAttributes: ['dept_id'] };
+    const token = await signMcpAssertion(restricted, { audience: AUDIENCE, secret: SECRET });
+    expect(await verifyMcpAssertion(token, { audience: AUDIENCE, secret: SECRET })).toEqual(restricted);
+
+    const { SignJWT } = await import('jose');
+    const legacy = await new SignJWT({
+      tenant_id: IDENTITY.tenantId,
+      role: IDENTITY.role,
+      dept_id: IDENTITY.deptId,
+      dept_ids: IDENTITY.deptIds,
+      sensitivity: IDENTITY.sensitivity,
+    })
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' })
+      .setSubject(IDENTITY.userId)
+      .setIssuer('eap-gateway')
+      .setAudience(AUDIENCE)
+      .setJti('legacy-without-missing-attributes')
+      .setIssuedAt()
+      .setExpirationTime('60s')
+      .sign(new TextEncoder().encode(SECRET));
+    await expect(verifyMcpAssertion(legacy, { audience: AUDIENCE, secret: SECRET }))
+      .rejects.toMatchObject({ problem: 'claim_missing' });
   });
 
   it('每次签发的 jti 都不同（防重放的前提）', async () => {
@@ -199,6 +225,7 @@ describe('MCP 身份断言：签发与校验', () => {
       dept_id: 'dept-east',
       dept_ids: ['dept-east', 'dept-north'],
       sensitivity: 'confidential',
+      missing_attributes: [],
     });
   });
 });
@@ -653,6 +680,7 @@ describe('外部 MCP 端到端', () => {
       dept_id: 'dept-east',
       dept_ids: ['dept-east', 'dept-north'],
       sensitivity: 'confidential',
+      missing_attributes: [],
     });
     // 断言本身用完即弃，不留在工具参数里
     expect(args[MCP_ASSERTION_PARAM]).toBeUndefined();

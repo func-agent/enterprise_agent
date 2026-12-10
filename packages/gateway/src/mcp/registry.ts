@@ -13,6 +13,7 @@
  *   9) 审计（记录 user + tool + data_scope）
  */
 import {
+  approvalAuthorizationEpochMatches,
   buildEvidenceRecords,
   config,
   createLogger,
@@ -309,6 +310,35 @@ export class McpRegistry {
           traceId,
         };
       }
+      let epochRejection: { reason: string; code: string } | undefined;
+      try {
+        const current = await this.store.getAuthEpoch(approval.tenantId, approval.userId);
+        if (!approvalAuthorizationEpochMatches(approval.authorizationEpoch, current)) {
+          epochRejection = {
+            reason: '审批创建后申请人的授权状态已变化，旧审批已失效。请重新发起写请求。',
+            code: 'approval_authorization_changed',
+          };
+        }
+      } catch {
+        epochRejection = {
+          reason: '审批撤权状态不可用，按 fail-closed 拒绝执行。',
+          code: 'approval_authorization_unavailable',
+        };
+      }
+      if (epochRejection) {
+        await this.audit.record({
+          workflow: params.workflow,
+          kind: 'tool', identity, traceId, tool: toolName, serverId, status: 'blocked',
+          reason: epochRejection.reason, sessionId: params.sessionId, appId: params.appId,
+          detail: { approvalId: approval.id },
+        });
+        return {
+          ok: false,
+          content: epochRejection.reason,
+          reason: epochRejection.code,
+          traceId,
+        };
+      }
       const consumed = await this.store.transitionApproval(approval.id, identity.tenantId, 'approved', {
         status: 'executed',
       });
@@ -333,6 +363,7 @@ export class McpRegistry {
         deptId: identity.deptId,
         deptIds: identityDepartmentIds(identity),
         sensitivity: identity.sensitivity,
+        missingAttributes: identityMissingAttributes(identity),
       });
     } catch (err: any) {
       await this.audit.record({

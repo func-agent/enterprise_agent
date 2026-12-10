@@ -141,3 +141,53 @@ describe('缺口 #6：OTLP / Langfuse 导出必须过出网守卫', () => {
     }
   });
 });
+
+
+describe('OTLP 在代理开启时的内网 / 外网分流', () => {
+  async function listen(server: import('node:http').Server): Promise<number> {
+    server.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    return (server.address() as import('node:net').AddressInfo).port;
+  }
+
+  async function close(server: import('node:http').Server): Promise<void> {
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+  }
+
+  it('内网 Langfuse 直连，外部白名单目标仍走代理', async () => {
+    const { default: http } = await import('node:http');
+    const { config } = await import('@eap/platform-core');
+    const { mutableConfig } = await import('./helpers/mutable-config.js');
+    const cfg = mutableConfig(config);
+    let internalTargetRequests = 0;
+    let externalTargetRequests = 0;
+    let proxyRequests = 0;
+    const internalTarget = http.createServer((_req, res) => { internalTargetRequests++; res.end('{}'); });
+    const externalTarget = http.createServer((_req, res) => { externalTargetRequests++; res.end('{}'); });
+    const proxy = http.createServer((_req, res) => { proxyRequests++; res.end('{}'); });
+    const internalPort = await listen(internalTarget);
+    const externalPort = await listen(externalTarget);
+    const proxyPort = await listen(proxy);
+    const original = cfg.gateway.egressProxyUrl;
+    cfg.gateway.egressProxyUrl = `http://127.0.0.1:${proxyPort}`;
+    try {
+      const internal = new TracingService({} as never, {
+        otlpEndpoint: `http://127.0.0.1:${internalPort}`, timeoutMs: 1_000,
+      } as never);
+      await internal.exportSpan({ traceId: 'internal', name: 'n', spanId: 's1', attributes: {} } as never);
+      expect({ internalTargetRequests, proxyRequests }).toEqual({ internalTargetRequests: 1, proxyRequests: 0 });
+
+      const external = new TracingService({} as never, {
+        otlpEndpoint: `http://api.openai.com:${externalPort}`, timeoutMs: 1_000,
+      } as never);
+      await external.exportSpan({ traceId: 'external', name: 'n', spanId: 's2', attributes: {} } as never);
+      expect({ externalTargetRequests, proxyRequests }).toEqual({ externalTargetRequests: 0, proxyRequests: 1 });
+    } finally {
+      cfg.gateway.egressProxyUrl = original;
+      await Promise.all([close(internalTarget), close(externalTarget), close(proxy)]);
+    }
+  });
+});

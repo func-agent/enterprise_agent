@@ -75,6 +75,7 @@ function approval(over: Partial<ApprovalRequest> = {}): ApprovalRequest {
     decidedAt: new Date().toISOString(),
     decidedBy: 'u-admin',
     identityScope: EMPLOYEE_SCOPE,
+    authorizationEpoch: { epoch: 0, revokedAt: 0 },
     ...over,
   };
 }
@@ -284,10 +285,12 @@ describe('审批单里的身份范围：能存能取（两端同构）', () => {
       const got = await store.getApproval(ap.id);
       expect(got).toBeDefined();
       expect(got!.identityScope).toEqual(EMPLOYEE_SCOPE);
+      expect(got!.authorizationEpoch).toEqual(ap.authorizationEpoch);
       // —— 用户的入参**没有被塞进**平台内部字段。
       expect(got!.args).toEqual(ap.args);
       expect(Object.keys(got!.args)).not.toContain('__v');
       expect(Object.keys(got!.args)).not.toContain('identityScope');
+      expect(Object.keys(got!.args)).not.toContain('authorizationEpoch');
     } finally {
       await store.close();
     }
@@ -377,9 +380,11 @@ describe('审批单身份范围：PostgreSQL 端**同构**', () => {
       const got = await store.getApproval(ap.id);
       expect(got).toBeDefined();
       expect(got!.identityScope).toEqual(EMPLOYEE_SCOPE);
+      expect(got!.authorizationEpoch).toEqual(ap.authorizationEpoch);
       expect(got!.args).toEqual(ap.args);
       expect(Object.keys(got!.args)).not.toContain('__v');
       expect(Object.keys(got!.args)).not.toContain('identityScope');
+      expect(Object.keys(got!.args)).not.toContain('authorizationEpoch');
     });
   });
 });

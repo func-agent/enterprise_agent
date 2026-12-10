@@ -26,7 +26,7 @@
  */
 import { z } from 'zod';
 import { errorResult, textResult, type McpToolDef } from '../server-base.js';
-import { ctxDepartments, ctxFrom, ctxIsAdmin } from './knowledge.js';
+import { ctxDepartments, ctxFrom, ctxIsAdmin, type ToolCtx } from './knowledge.js';
 
 /** 模拟业务数据（生产由 ERP/OA REST API → OpenAPI → MCP 转化封装，见 5.1 ③） */
 const MOCK_TASKS = [
@@ -53,8 +53,10 @@ const MOCK_CONTRACTS = [
 /** 行级过滤 —— 只能看到与自己部门/角色相关的记录 */
 function visibleByScope<T extends { dept?: string; applicant?: string }>(
   rows: T[],
-  ctx: { dept_id: string; dept_ids?: string[]; user_id: string; role: string },
+  ctx: ToolCtx,
 ): T[] {
+  // 业务数据没有可验证的「全员公开」形态，受限身份读取直接 fail-closed。
+  if ((ctx.missing_attributes?.length ?? 0) > 0) return [];
   if (ctx.role === 'admin' || ctx.role === 'platform-admin') return rows;
   // 多部门用户的可见范围是部门并集，与知识库、工作流白名单同口径。
   const depts = new Set(ctx.dept_ids?.length ? ctx.dept_ids : [ctx.dept_id]);
@@ -82,15 +84,15 @@ function visibleByScope<T extends { dept?: string; applicant?: string }>(
  * @returns 错误文案；`null` 表示**通过**。
  */
 function checkWriteScope(
-  ctx: { role: string; dept_id: string; dept_ids?: string[]; missing_attributes?: string[] },
+  ctx: ToolCtx,
   targetDept: string | undefined,
 ): string | null {
   // —— 受限身份（属性未确认）→ 一律拒绝写入（C6 的口径）。
   if ((ctx.missing_attributes?.length ?? 0) > 0) {
     return `身份属性未确认（缺少：${ctx.missing_attributes!.join('、')}），禁止写入业务系统。请联系管理员补齐身份属性后重试。`;
   }
-  const depts = ctxDepartments(ctx as never);
-  if (depts.size === 0) {
+  const depts = ctxDepartments(ctx);
+  if (!ctxIsAdmin(ctx) && depts.size === 0) {
     return '当前身份没有有效部门，禁止写入业务系统。请联系管理员补齐部门属性后重试。';
   }
   if (!targetDept) {
@@ -169,6 +171,9 @@ export function createBusinessTools(): McpToolDef[] {
         const ctx = ctxFrom(args);
         // —— 归属部门：没指定就用**调用者自己的主部门**（不指定 = 不越权）。
         const targetDept = args.deptId ? String(args.deptId) : ctx.dept_id;
+        // —— 判的是「**归属部门**没定下来」（未指定 `deptId` 且当前身份也没有部门），
+        //    不是「当前身份没有有效部门」—— 管理员指定了 `deptId` 就能写。
+        if (!targetDept) return errorResult('未指定归属部门，且当前身份没有有效部门，无法写入业务系统。请指定归属部门或联系管理员补齐部门属性后重试。');
         const scopeError = checkWriteScope(ctx, args.deptId ? targetDept : undefined);
         if (scopeError) return errorResult(scopeError);
         const id = `EXP-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Math.floor(Math.random() * 9000 + 1000)}`;
@@ -198,12 +203,9 @@ export function createBusinessTools(): McpToolDef[] {
         if (ctx.role !== 'admin' && ctx.role !== 'manager') {
           return errorResult(`当前角色 ${ctx.role} 无审批权限`);
         }
-        // —— **部门范围**校验：只能审批**自己部门范围内**的待办。
-        // 以前只判**角色** → 部门外的 manager 能审批别的部门的单子（跨部门写进别人的数据）。
-        if (!ctxIsAdmin(ctx)) {
-          const scopeError = checkWriteScope(ctx, found.dept);
-          if (scopeError) return errorResult(scopeError);
-        }
+        // 受限身份无论角色都不能写；非管理员还只能审批自己部门范围内的待办。
+        const scopeError = checkWriteScope(ctx, ctxIsAdmin(ctx) ? undefined : found.dept);
+        if (scopeError) return errorResult(scopeError);
         return textResult(
           `待办 ${taskId} 已${action === 'approve' ? '通过' : '驳回'}（审批人 ${ctx.user_id}${args.comment ? `，意见：${args.comment}` : ''}）。`,
           { taskId, action },

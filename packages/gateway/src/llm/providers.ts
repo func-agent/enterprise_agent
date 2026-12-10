@@ -5,7 +5,7 @@
  *  - anthropic : Anthropic Messages API（x-api-key + anthropic-version）
  *  - openai    : OpenAI Chat Completions 兼容协议
  *
- * 所有出网请求必须经出网代理并通过 SNI 白名单校验（见 8.3）。
+ * 商业出网请求必须经出网代理并通过 SNI 白名单校验；已判定的内网自建服务可直连（见 8.3）。
  */
 import {
   config,

@@ -163,7 +163,8 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
 
         // —— 召回前过滤（tenant / 部门 / 密级）
         const clearance = CLEARANCE[ctx.sensitivity];
-        const ownDepts = ctxDepartments(ctx);
+        const restricted = (ctx.missing_attributes?.length ?? 0) > 0;
+        const ownDepts = restricted ? new Set(['all']) : ctxDepartments(ctx);
         const scopeDepts = new Set(
           String(args.deptScope ?? '')
             .split(',')
@@ -172,7 +173,10 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         );
         // 显式请求的部门必须落在调用者的部门范围内：
         // 否则任何用户都能把 deptScope 指到别人的部门去检索。
-        if (!ctxIsAdmin(ctx) && [...scopeDepts].some((deptId) => !ownDepts.has(deptId))) {
+        if (
+          (restricted && [...scopeDepts].some((deptId) => deptId !== 'all')) ||
+          (!ctxIsAdmin(ctx) && [...scopeDepts].some((deptId) => !ownDepts.has(deptId)))
+        ) {
           return errorResult('deptScope 超出当前用户的部门权限，已拒绝检索');
         }
         // 检索范围 = 调用者所属部门 ∪ 显式请求的部门。
@@ -197,17 +201,20 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
               query,
               {
                 tenantId: ctx.tenant_id,
-                deptId: ctx.dept_id,
-                maxSensitivity: ctx.sensitivity,
-                extraDepts: [...searchDepts],
+                deptId: restricted ? 'all' : ctx.dept_id,
+                maxSensitivity: restricted ? 'internal' : ctx.sensitivity,
+                extraDepts: restricted ? ['all'] : [...searchDepts],
               },
               topK,
               queryVector,
             );
-            if (infHits.length) {
-              return textResult(renderHits(infHits), {
-                count: infHits.length,
-                hits: infHits,
+            const visibleInfHits = restricted
+              ? infHits.filter((hit) => hit.deptId === 'all' && hit.sensitivity !== 'confidential')
+              : infHits;
+            if (visibleInfHits.length) {
+              return textResult(renderHits(visibleInfHits), {
+                count: visibleInfHits.length,
+                hits: visibleInfHits,
                 engine: 'infinity',
               });
             }
@@ -222,6 +229,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
               tenantId: ctx.tenant_id,
               deptIds: [...searchDepts],
               sensitivity: ctx.sensitivity,
+              restricted,
             },
             d,
           ),
@@ -272,6 +280,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
       async handler(args) {
         const ctx = ctxFrom(args);
         const clearance = CLEARANCE[ctx.sensitivity];
+        const restricted = (ctx.missing_attributes?.length ?? 0) > 0;
         const depts = ctxDepartments(ctx);
         // 列表同样要按密级过滤：只按部门过滤会让低密级用户
         // 看到本部门「绝密」文档的标题与存在性（见 8.1 数据分级）。
@@ -281,6 +290,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
               tenantId: ctx.tenant_id,
               deptIds: [...depts],
               sensitivity: ctx.sensitivity,
+              restricted,
             },
             d,
           ),
@@ -400,6 +410,11 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
       async handler(args) {
         const ctx = ctxFrom(args);
         const id = String(args.id ?? '');
+        if ((ctx.missing_attributes?.length ?? 0) > 0) {
+          return errorResult(
+            `身份属性未配置（缺少：${ctx.missing_attributes!.join('、')}），禁止删除知识库文档。请联系管理员补齐属性后重试。`,
+          );
+        }
         // 删除同样要受部门授权约束：非管理员只能删本部门的文档，
         // 否则「审批一次即可删掉别人部门整库文档」是明确的越权面。
         if (!ctxIsAdmin(ctx)) {

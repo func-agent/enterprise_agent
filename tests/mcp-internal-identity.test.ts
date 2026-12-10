@@ -51,6 +51,7 @@ const IDENTITY: McpAssertionIdentity = {
   deptId: 'dept-east',
   deptIds: ['dept-east'],
   sensitivity: 'confidential',
+  missingAttributes: [],
 };
 
 /** 伪造方会写的明文身份（**不带** `missing_attributes` → 冒充「已确认身份」）。 */
@@ -189,11 +190,30 @@ describe('内部 MCP 的服务端侧：**伪造的明文身份进不来**', () =
     expect(ctx.dept_id).toBe(IDENTITY.deptId);
     expect(ctx.role).toBe(IDENTITY.role);
     expect(ctx.dept_ids).toEqual(IDENTITY.deptIds);
+    expect(ctx.missing_attributes).toEqual([]);
     // —— 伪造方写的那些值**一个都没进来**。
     expect(ctx.tenant_id).not.toBe(FORGED_CTX.tenant_id);
     expect(ctx.dept_id).not.toBe(FORGED_CTX.dept_id);
     // —— 断言本身用完即弃，不留在工具参数里。
     expect(seen[MCP_ASSERTION_PARAM]).toBeUndefined();
+  });
+
+  it('受限属性随签名断言完整传递，明文缺失也不能把它抹掉', async () => {
+    const serverUrl = await startInternalServer();
+    const restricted = { ...IDENTITY, missingAttributes: ['sensitivity'] };
+    const manager = new McpClientManager([
+      {
+        id: 'knowledge', url: serverUrl, trust: 'internal', assertionSecret: SECRET, audience: AUDIENCE,
+      },
+    ]);
+    await manager.callTool(
+      'knowledge',
+      'echo',
+      { query: 'hi', __ctx: { ...FORGED_CTX, missing_attributes: ['dept_id'] } },
+      restricted,
+    );
+    const ctx = received[0]!.__ctx as Record<string, unknown>;
+    expect(ctx.missing_attributes).toEqual(['sensitivity']);
   });
 
   it('**audience 不对**的断言 → 被拒', async () => {

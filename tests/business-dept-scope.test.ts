@@ -236,3 +236,34 @@ describe('business 的写侧部门范围（§3 第 3 条）', () => {
     expect(out.text).toMatch(/无审批权限/);
   });
 });
+
+
+describe('business 的受限身份边界（含管理员）', () => {
+  it('属性缺失但有部门声明时，读取待办仍然返回空集', async () => {
+    const out = await call('business.query_todo', {
+      status: 'all',
+      __ctx: ctx({ missing_attributes: ['sensitivity'] }),
+    });
+    expect(out.structured?.count).toBe(0);
+    expect(out.structured?.tasks).toEqual([]);
+  });
+
+  it('属性缺失的管理员读取合同也不能靠角色绕过', async () => {
+    const out = await call('business.query_contract', {
+      keyword: '',
+      __ctx: ctx({ role: 'admin', missing_attributes: ['dept_id'] }),
+    });
+    expect(out.structured?.count).toBe(0);
+    expect(out.structured?.contracts).toEqual([]);
+  });
+
+  it('属性缺失的管理员审批待办仍被拒绝', async () => {
+    const out = await call('business.write.approve_task', {
+      taskId: 'OA-2024-001',
+      action: 'approve',
+      __ctx: ctx({ role: 'admin', missing_attributes: ['dept_id'] }),
+    });
+    expect(out.isError).toBe(true);
+    expect(out.text).toMatch(/身份属性未确认/);
+  });
+});

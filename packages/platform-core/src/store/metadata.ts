@@ -225,12 +225,13 @@ export function toEvidenceRecord(row: Record<string, unknown>): EvidenceRecord {
  * 否则执行时无法重建申请人的部门与密级（平台没有 `userId → 身份` 的存储）。
  *
  * ⇒ 把 `args` 列的**内容**换成一个**带版本号**的包装：
- * `{ "__v": 2, "args": {...}, "identityScope": {...} }`。
+ * `{ "__v": 2, "args": {...}, "identityScope": {...}, "authorizationEpoch": {...} }`。
+ * `authorizationEpoch` 用于阻止撤权前的历史权限继续执行，可选字段不改变表结构。
  *
  * ## 兼容
  *
- * - **旧行**（裸 args 对象）→ 按老格式读，**没有** `identityScope`；
- * - 新行的 `__v` 是 **2** → 按新格式读。
+ * - **旧行**（裸 args 对象）→ 按老格式读，**没有** `identityScope` / `authorizationEpoch`；
+ * - 新行的 `__v` 是 **2** → 按新格式读；早期 v2 行可能没有 `authorizationEpoch`。
  * `__v` 是**平台内部**标记，用户**不可能**在工具入参里造出它
  * （工具入参被整体塞进 `args`，但 `__v` 只在**列的顶层**，
  * 而用户的 args 被放在 `args` 子对象里 —— 两层，不会混淆）。
@@ -243,12 +244,14 @@ export const APPROVAL_ARGS_FORMAT_VERSION = 2;
 export function packApprovalArgs(approval: {
   args: Record<string, unknown>;
   identityScope?: ApprovalIdentityScope;
+  authorizationEpoch?: ApprovalRequest['authorizationEpoch'];
 }): string {
-  if (!approval.identityScope) return JSON.stringify(approval.args ?? {});
+  if (!approval.identityScope && !approval.authorizationEpoch) return JSON.stringify(approval.args ?? {});
   return JSON.stringify({
     __v: APPROVAL_ARGS_FORMAT_VERSION,
     args: approval.args ?? {},
     identityScope: approval.identityScope,
+    authorizationEpoch: approval.authorizationEpoch,
   });
 }
 
@@ -256,6 +259,7 @@ export function packApprovalArgs(approval: {
 export function unpackApprovalArgs(raw: unknown): {
   args: Record<string, unknown>;
   identityScope?: ApprovalIdentityScope;
+  authorizationEpoch?: ApprovalRequest['authorizationEpoch'];
 } {
   let parsed: unknown = raw;
   if (typeof raw === 'string') {
@@ -269,11 +273,21 @@ export function unpackApprovalArgs(raw: unknown): {
   const obj = parsed as Record<string, unknown>;
   if (obj.__v === APPROVAL_ARGS_FORMAT_VERSION && obj.args && typeof obj.args === 'object' && !Array.isArray(obj.args)) {
     const scope = obj.identityScope;
+    const epoch = obj.authorizationEpoch;
+    const validEpoch = epoch && typeof epoch === 'object' && !Array.isArray(epoch)
+      ? epoch as Record<string, unknown>
+      : undefined;
     return {
       args: obj.args as Record<string, unknown>,
       identityScope:
         scope && typeof scope === 'object' && !Array.isArray(scope)
           ? (scope as ApprovalIdentityScope)
+          : undefined,
+      authorizationEpoch:
+        validEpoch &&
+        Number.isInteger(validEpoch.epoch) && Number(validEpoch.epoch) >= 0 &&
+        typeof validEpoch.revokedAt === 'number' && Number.isFinite(validEpoch.revokedAt) && validEpoch.revokedAt >= 0
+          ? { epoch: Number(validEpoch.epoch), revokedAt: validEpoch.revokedAt }
           : undefined,
     };
   }
@@ -874,6 +888,7 @@ export class SqliteMetadataStore implements MetadataStore {
       tool: r.tool,
       args: unpacked.args,
       identityScope: unpacked.identityScope,
+      authorizationEpoch: unpacked.authorizationEpoch,
       reason: r.reason,
       status: r.status,
       createdAt: r.created_at,
