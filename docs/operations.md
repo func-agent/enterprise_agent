@@ -881,6 +881,7 @@ npx tsx scripts/rotate-master-key.ts --to-file /etc/eap/credential-master.key \
 
 | 现象 | 原因 |
 |---|---|
+| **对话页**发消息报 **403 `deny-confidential-egress`**（「涉密数据禁止通过商业模型出网」） | 登录账号的 `sensitivity` 是 **`confidential`** ⇒ 只能走**本地**推理目标；而本地演示栈里**所有对话模型的目标都是商业 API**（`minimax` / `qwen` / `deepseek` / `openai`），唯一的本地目标 `embedding-model` 是**嵌入模型、不能对话** ⇒ 必然被拒。**这是门控在正常工作**，不是缺陷。解法：① 把该账号的 `sensitivity` 调成 `internal`（Keycloak 用户属性，改动可逆）；② 或给它配一个**有本地对话目标**的模型（`local` / `vllm` / `ollama`）；③ 或用**非涉密**账号登录 |
 | 启动报 `ambiguous_source` | `EAP_CREDENTIAL_MASTER_KEY` / `EAP_CREDENTIAL_MASTER_KEY_FILE` / `EAP_CREDENTIAL_MASTER_KEY_SECRET` **配了不止一处** —— 只留一处 |
 | 启动报「无权读取 Kubernetes Secret」（HTTP 403） | 网关的 ServiceAccount 没有该 Secret 的读权限 —— 用 helm 时给 `secrets.credentialMasterKey.existingSecret` 指向已存在的 Secret（chart 会建最小 Role） |
 | 启动报「Kubernetes Secret 不存在」（HTTP 404） | 引用的 `<ns>/<name>` 不存在，或 Secret 在**别的 namespace** |
