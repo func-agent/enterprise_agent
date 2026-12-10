@@ -1,7 +1,6 @@
 /**
  * 结构化 JSON 日志。日志中强制脱敏 Authorization Header（见 4.4 Key 治理第 4 条）。
  */
-import { config } from './config.js';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
@@ -75,10 +74,9 @@ export function createLogger(scope: string): Logger {
 
 /**
  * 出网检查：仅允许白名单域名出网（见 8.3 出网安全第 1 条）。
- * 出网代理是唯一出口，网关在发起请求前先做 SNI 级白名单校验。
+ *
+ * ⚠ **已挪到 `./egress-policy.js`** —— 出网判定要**一处**说了算
+ * （网关的 Provider、OTLP 导出、mcp-hub 的检索后端三处都要用）。
+ * 这里保留**转发**，免得老引用点断掉。
  */
-export function isEgressAllowed(hostname: string): boolean {
-  return config.gateway.egressAllowedHosts.some(
-    (allowed) => hostname === allowed || hostname.endsWith('.' + allowed),
-  );
-}
+export { isCommercialEgressHost as isEgressAllowed } from './egress-policy.js';

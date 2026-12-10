@@ -11,7 +11,14 @@
  *   - 即时入库: x-langfuse-ingestion-version: 4
  *   - 观察类型: span / generation / embedding / agent / tool / chain / retriever ...
  */
-import { createLogger, type MetadataStore, type TraceRecord } from '@eap/platform-core';
+import {
+  createLogger,
+  egressRejectionReason,
+  isEgressTargetAllowed,
+  type MetadataStore,
+  type TraceRecord,
+} from '@eap/platform-core';
+import { egressFetch } from '../llm/egress.js';
 
 const log = createLogger('gateway:tracing');
 
@@ -189,6 +196,21 @@ export class TracingService {
   async exportSpan(span: SpanPayload): Promise<void> {
     if (!this.options.otlpEndpoint) return;
     const url = `${this.options.otlpEndpoint.replace(/\/$/, '')}/v1/traces`;
+
+    // —— **出网守卫**（门控契约 §3 第 6 条）：原来这里是**裸 `fetch`** ——
+    //    既不过应用层白名单，**也不过出网代理** → OTLP / Langfuse 是个可配的
+    //    外部地址，就等于一条**不经唯一出口**的旁路。
+    //
+    //    放在**构造 body 之前**：守卫拒绝时**不为不会发出的请求构造整个 OTLP body**。
+    const { hostname } = new URL(url);
+    if (!isEgressTargetAllowed(hostname, true)) {
+      log.warn('OTLP 导出被出网守卫拒绝', {
+        hostname,
+        reason: egressRejectionReason(hostname, 'OTLP / Langfuse 导出', true),
+      });
+      return;
+    }
+
     const body = {
       resourceSpans: [
         {
@@ -230,7 +252,8 @@ export class TracingService {
     }
 
     try {
-      const res = await fetch(url, {
+      // —— 走 `egressFetch` → 有代理就**经 Envoy 唯一出口**（SNI 白名单在那一层）。
+      const res = await egressFetch(url, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),

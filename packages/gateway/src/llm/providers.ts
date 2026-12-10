@@ -7,7 +7,12 @@
  *
  * 所有出网请求必须经出网代理并通过 SNI 白名单校验（见 8.3）。
  */
-import { config, isEgressAllowed, createLogger } from '@eap/platform-core';
+import {
+  config,
+  createLogger,
+  egressRejectionReason,
+  isEgressTargetAllowed,
+} from '@eap/platform-core';
 import { readFileSync } from 'node:fs';
 import type { ChatMessage, ToolCall, ToolSpec } from '@eap/platform-core';
 import { egressFetch } from './egress.js';
@@ -205,12 +210,31 @@ export function strictEgressClassOf(providers: string[]): EgressClass {
   return providers.length > 0 && providers.every((p) => isLocalProvider(p)) ? 'local' : 'external';
 }
 
-function assertEgressAllowed(url: string, dynamicHost?: string): void {
+/**
+ * 出网白名单判定。
+ *
+ * ## ⚠ 自定义 Provider 那个分支原来**恒真**（门控契约 §3 第 7 条）
+ *
+ * ```ts
+ * const allowed = dynamicHost ? hostname === dynamicHost : isEgressAllowed(hostname);
+ * ```
+ *
+ * `dynamicHost` **就是从同一个 `baseUrl` 取出来的主机名** → 「hostname 等于它」
+ * **永远成立** → 应用层白名单**形同虚设**（任何主机名都能配成自定义 Provider）。
+ *
+ * ## 现在的规则
+ *
+ * | 目标 | 允许的主机 |
+ * |---|---|
+ * | 内置商业 Provider（无 `dynamicHost`） | **只认** `EGRESS_ALLOWED_HOSTS` |
+ * | 自定义 Provider（有 `dynamicHost`） | 白名单 **或** 内网 / 集群内的自建服务 |
+ */
+export function assertEgressAllowed(url: string, dynamicHost?: string): void {
   const { hostname } = new URL(url);
-  const allowed = dynamicHost ? hostname === dynamicHost : isEgressAllowed(hostname);
-  if (!allowed) {
+  const isCustom = dynamicHost !== undefined;
+  if (!isEgressTargetAllowed(hostname, isCustom)) {
     throw new ProviderError(
-      `出网白名单拒绝：${hostname}`,
+      egressRejectionReason(hostname, isCustom ? '自定义 Provider' : '模型 API', isCustom),
       403,
       false,
       'egress',

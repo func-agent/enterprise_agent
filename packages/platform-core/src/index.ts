@@ -5,6 +5,7 @@ export * from './keys.js';
 export * from './example-secrets.js';
 export * from './rotation.js';
 export * from './logger.js';
+export * from './egress-policy.js';
 export * from './ids.js';
 export * from './identity.js';
 export * from './store/metadata.js';
