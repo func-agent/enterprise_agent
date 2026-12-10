@@ -33,11 +33,11 @@
 | 中断与恢复（4 个演练，含 `kill -9`） | `storage-migration-interrupt.test.ts` | ✅ |
 | 旧库升级演练（用**现有 `init()`** 造出的库跑接管） | `storage-migration-legacy.test.ts`（两端） | ✅ |
 | **真实备份 + 恢复演练**（备份 → 灾难 → 恢复 → 迁移器行为正确） | `storage-migration-backup.test.ts` | ✅ |
-| 改数据的迁移**必须显式声明 `dataSafety`** | `plan.ts` 的 `definitionChangesData()` | ✅ |
-| 认引号的**语句切分器**（带触发器函数 / 带分号字符串的迁移能写了） | `driver.ts` 的 `splitSqlStatements()` | ✅ |
+| 改数据的迁移**必须显式声明 `dataSafety`**（守卫**不依赖切分器的语句边界**） | `plan.ts` 的 `definitionChangesData()` | ✅ |
+| 认引号的**语句切分器**（带触发器函数 / 带分号字符串的迁移能写了） | `driver.ts` 的 `splitSqlStatements()` + `sql-lex.ts`（**共用词法**） | ✅ |
 
-**可验证的规模**：**82 个测试文件 / 1256 用例全绿**（真实 PG / Redis，0 skipped）；
-迁移相关 **8 个测试文件 / 139 条用例**；**38 组反向验证**
+**可验证的规模**：**83 个测试文件 / 1260 用例全绿**（真实 PG / Redis，0 skipped）；
+迁移相关 **9 个测试文件 / 143 条用例**；**42 组反向验证**
 （每组都「注入缺陷 → 实测变红 → 改回转绿」才算完）。
 
 ## 4. **明确不做**的（以及为什么）—— 评审时不必反复问
@@ -84,16 +84,17 @@ WORKFLOW_TEST_POSTGRES_URL='postgres://<user>:<pass>@127.0.0.1:5432/eap_workflow
 WORKFLOW_TEST_REDIS_URL='redis://127.0.0.1:6379' \
 npx vitest run
 
-# ② 只看迁移器这 8 个文件（8 文件 / 139 用例）
+# ② 只看迁移器这 9 个文件（9 文件 / 143 用例）
 WORKFLOW_TEST_POSTGRES_URL='postgres://<user>:<pass>@127.0.0.1:5432/eap_workflow_test' \
 npx vitest run tests/storage-migration.test.ts tests/storage-migration-schema.test.ts \
   tests/storage-migration-concurrency.test.ts tests/storage-migration-interrupt.test.ts \
   tests/storage-migration-legacy.test.ts tests/storage-migration-backup.test.ts \
-  tests/migration-baseline.test.ts tests/sql-statement-splitting.test.ts
+  tests/migration-baseline.test.ts tests/sql-statement-splitting.test.ts \
+  tests/sql-splitting-pg-oracle.test.ts
 
 # ③ 门禁登记表与磁盘逐个核对（应为零遗漏）
-grep -o '^| `tests/[^`]*`' docs/guards.md | sort -u | wc -l   # 登记的 → 82
-ls tests/*.test.ts | wc -l                                  # 磁盘上的 → 82
+grep -o '^| `tests/[^`]*`' docs/guards.md | sort -u | wc -l   # 登记的 → 83
+ls tests/*.test.ts | wc -l                                  # 磁盘上的 → 83
 comm -13 \
   <(grep -o '^| `tests/[^`]*`' docs/guards.md | tr -d '|` ' | sort -u) \
   <(ls tests/*.test.ts | sort -u)                            # 未登记的 → 空
@@ -105,10 +106,10 @@ comm -13 \
 
 ## 8. 怎么找到「哪些地方曾经是错的」
 
-- **三轮独立复核**的记录：设计稿 §10.5（第一轮）、§10.8（第三轮）+ 路线图 B6「第九批」（第二轮）。
-  前两轮各找出 **5 个真缺陷**，第三轮 **7 条**（含 3 条代码缺陷）—— **全部已修并留痕**。
+- **四轮独立复核**的记录：设计稿 §10.5（第一轮）、§10.8（第三轮）、§10.9（第四轮）+ 路线图 B6「第九批」（第二轮）。
+  前两轮各找出 **5 个真缺陷**，第三轮 **7 条**、第四轮 **10 条**（含一条**静默的数据安全绕过**）—— **全部已修并留痕**。
 - 每一批都有 **9 字段交付记录**（需求来源 / 根因 / 改法 / **刻意不做** / 行为变化 / 验证 / **未执行** / 状态 / 日期），
-  在路线图 B6 节里。
+  在路线图 B6 节里（已 **15** 批）。
 - **自曝的问题**也写在里面：本批里我自己写错过三处（`requiresManualCare` 的口径、
   「`MERGE` 没认」的说法、advisory lock 的作用域），**都是被复核或实测纠正的**。
 
