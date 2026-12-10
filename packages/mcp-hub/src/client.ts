@@ -222,6 +222,20 @@ export class McpClientManager {
       requestInit: {
         headers: { 'x-mcp-server': serverId },
       },
+      // —— **重定向策略：显式声明「只跟随同源重定向」**（门控契约 §3 第 11 条）。
+      //
+      //    外部 MCP 的白名单（`assertExternalMcpTargetAllowed`）只查了**初始 URL**；
+      //    如果外部 MCP 回一个 **302** 把客户端引到**白名单之外**的主机，
+      //    那道白名单就形同虚设。
+      //
+      //    SDK 的默认值**已经是**「不跨源跟随」，但**依赖默认值 = 依赖上游实现细节**：
+      //    SDK 一改默认、或有人图省事传 `redirectPolicy: 'follow'`，
+      //    这道门控就会**静默失效**。
+      //
+      //    显式写出来 = 这条门控由**本仓**负责，不寄托在 SDK 的默认值上。
+      //    「同源」= protocol + host + port 三者全同 → 重定向目标必然**同一个主机**
+      //    → 仍在白名单内。
+      redirectPolicy: 'same-origin',
     });
     await client.connect(transport);
     const conn: Connection = { client, transport, connectedAt: Date.now() };
