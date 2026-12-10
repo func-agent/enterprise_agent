@@ -208,6 +208,12 @@ describe('场景 9（多副本并发启动）', () => {
     // —— 读状态必须在锁**内**。
     expect(calls.indexOf('listApplied')).toBeGreaterThan(calls.indexOf('lock:enter'));
     expect(calls.indexOf('listApplied')).toBeLessThan(calls.indexOf('lock:exit'));
+    // —— **`hasSchemaContent` 也是「决定用的读」** —— 它喂给
+    //    `planMigrations` 的 `databaseHasContent`，也决定走不走 adopt。
+    //    以前这条**只查了 `listApplied`** → 把 `hasSchemaContent` 挪到锁外
+    //    **测不出来**（第十六批实测：门槛不响）。
+    expect(calls.indexOf('hasSchemaContent')).toBeGreaterThan(calls.indexOf('lock:enter'));
+    expect(calls.indexOf('hasSchemaContent')).toBeLessThan(calls.indexOf('lock:exit'));
     // —— 应用也必须在锁**内**，且在读状态**之后**。
     expect(calls.indexOf('runBatch')).toBeGreaterThan(calls.indexOf('listApplied'));
     expect(calls.indexOf('runBatch')).toBeLessThan(calls.indexOf('lock:exit'));
