@@ -209,10 +209,10 @@ POST /v1/mcp/call
 | POST | `/v1/admin/tenants` | 新建/更新租户 | admin / platform-admin |
 | GET | `/v1/admin/users` | Keycloak 人员账号实时列表，排除服务账号 | **仅 platform-admin** |
 | POST | `/v1/admin/users` | 新建人员账号并返回一次性随机密码；校验角色、租户、部门和密级 | **仅 platform-admin** |
-| PUT | `/v1/admin/users/:id` | 修改邮箱、姓名和平台属性并尝试注销现有会话；禁止修改自己的角色或租户，也禁止降级最后一个启用中的平台管理员 | **仅 platform-admin** |
+| PUT | `/v1/admin/users/:id` | 修改邮箱、姓名和平台属性并尝试注销现有会话；**跨租户修改会同时撤销旧、新租户的令牌**（旧租户令牌立即失效，本副本立即生效，其它副本最长 `AUTH_EPOCH_CACHE_TTL`）；禁止修改自己的角色或租户，也禁止降级最后一个启用中的平台管理员 | **仅 platform-admin** |
 | PATCH | `/v1/admin/users/:id` | 启停账号 `{ "enabled": false }`；禁止停用自己或最后一个启用中的平台管理员（已停用的管理员不受此限） | **仅 platform-admin** |
 | POST | `/v1/admin/users/:id/reset-password` | 返回一次性随机密码并尝试注销现有会话，审计不记录密码 | **仅 platform-admin** |
-| DELETE | `/v1/admin/users/:id` | 删除人员账号；禁止删除自己或最后一个启用中的平台管理员（已停用的管理员不受此限） | **仅 platform-admin** |
+| DELETE | `/v1/admin/users/:id` | 删除人员账号；**删除前注销会话、删除后写撤权 epoch 与 `!deleted` 墓碑**（旧令牌失效；对账后续不重复撤权）；撤权存储写入失败时返回 502 `user_delete_revocation_incomplete`（**账号已删但撤权未完成**，不可当作完整成功）；禁止删除自己或最后一个启用中的平台管理员（已停用的管理员不受此限） | **仅 platform-admin** |
 | GET | `/v1/admin/budget` | 预算看板（平台 + 租户） | admin 看本租户；platform-admin 看全部 |
 | GET | `/v1/admin/audit?kind=&status=&user_id=&tool=&model=&trace_id=&tenant_id=&from=&to=&limit=&cursor=` | 审计事件（服务端过滤 + 游标翻页），响应 `{ data, nextCursor }` | admin 看本租户；platform-admin 看全部 |
 | GET | `/v1/admin/audit/export` | 按同一套过滤条件导出 CSV（带 UTF-8 BOM，Excel 直接打开不乱码；上限 20000 行） | 同上 |
@@ -538,6 +538,7 @@ data: { ...JSON... }
 | 错误码 | 状态码 | 含义 |
 |---|---|---|
 | `identity_attributes_unconfirmed` | 403 | 身份属性未确认；所有工作流、模板和运行变更均被拒绝，`detail.missingAttributes` 给出字段清单 |
+| `user_delete_revocation_incomplete` | 502 | 账号**已删除**，但旧令牌撤权（epoch + 墓碑）写入失败；需要人工检查撤权存储 |
 | `workflow_not_found` / `workflow_version_not_found` / `run_not_found` | 404 | 记录不存在或对当前调用者不可见；受限身份也不会继承管理员读取范围 |
 | `workflow_edit_forbidden` / `workflow_delete_forbidden` / `debug_forbidden` | 403 | 非属主改稿 / 删除 / 调试 |
 | `publish_requires_review` | 403 | 他人的草稿必须经审核发布 |

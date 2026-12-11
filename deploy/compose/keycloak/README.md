@@ -212,9 +212,10 @@ sudo -n python3 scripts/keycloak-admin.py delete-user enterprise zhangsan
 sudo -n python3 scripts/keycloak-admin.py sync-users enterprise
 #    也可只同步某一个：sync-users enterprise eap-demo
 
-# ⑧′ 升级自检：查「有 role 属性、但没分配 realm role」的存量用户
-#    （这类用户升级到「realm role 优先」后会被**静默降级**成 employee）
-#    有问题时退出码 = 1；修法是下面 ⑧ 的 sync-users
+# ⑧′ 角色映射自检：查只有 role 属性、尚未显式分配 realm role 的用户
+#    当前仍兼容 role 属性，不会直接降级；退出码 1 表示需要补正式角色映射。
+#    种子用户用下面的 sync-users；控制台新建或外部 IdP 用户请在平台保存角色，
+#    或用 set-attrs 重写相同 role，这两种路径都会同步并回读 realm role。
 sudo -n python3 scripts/keycloak-admin.py check-roles enterprise
 
 # ⑨ 给 Agent 平台「用户与权限」页面配置最小权限服务账号
@@ -234,9 +235,12 @@ sudo -n python3 scripts/keycloak-admin.py ensure-user-admin enterprise
 
 属性写的是**用户档案**，令牌里的 claim 是**签发时快照**：
 
-- 已签发的 access token 仍带旧 claim，**最长 30 分钟**才过期；
-- 让用户**刷新令牌或重新登录**后新值才生效；
-- 改口令同理：旧令牌在有效期内仍然可用。
+- 平台「用户与权限」中的编辑、禁用、改密和删除会写 epoch：本副本旧令牌立即失效，
+  其它副本最长等待 `AUTH_EPOCH_CACHE_TTL`；跨租户修改同时撤旧租户，删除写一次性墓碑。
+- 命令行和直接在 Keycloak 后台修改由对账处理，窗口为
+  `AUTH_EPOCH_RECONCILE_INTERVAL`，且当前只覆盖 `auth_epochs` 已有记录；没有基线时，
+  旧 access token 仍可能用到过期（默认 30 分钟）。
+- 用户刷新令牌或重新登录后才会取得新 claim；对账指纹包含排序后的 `dept_ids`。
 
 ### 三个必须知道的坑（都是实测踩出来的）
 

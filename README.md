@@ -140,6 +140,8 @@ npm run build
 
 平台管理员可在「用户与权限」页面新增、编辑、启停、重置密码和删除人员账号。角色以 Keycloak 平台 realm role 为准，控制台会同步兼容属性并回读；角色、租户、部门和密级均禁止普通用户自助修改。命令行管理及持久化方法见[账号管理说明](docs/access.md)。
 
+飞书、钉钉和企业微信尚未实际接入。单点 OIDC 试点、账号关联、属性映射、离职撤权和 RAGFlow 验收步骤见[外部 IdP 接入文档](docs/external-idp-integration.md)。
+
 ### Keycloak 管理账号
 
 `kc-admin` 属于 `master` realm，用于管理 realm、用户和客户端，入口为：

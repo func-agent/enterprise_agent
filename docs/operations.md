@@ -1032,17 +1032,21 @@ export MCP_ASSERTION_TTL_SECONDS=60
 
 #### 升级到「realm role 优先」后的自检
 
-平台角色以**实际 realm role** 为准，只有没有平台 realm role 时才回落到自定义 `role` 属性。
-⇒ 只在属性里给过角色、却**没分配 realm role** 的存量用户，升级后会被**静默降级**成
-employee（令牌里的角色变了 ⇒ 管理入口与审批权限一起消失）。
+平台角色以**实际 realm role** 为准，没有平台 realm role 时仍兼容自定义 `role` 属性。
+自检发现的是「正式角色映射缺失」，不是已经降级成 employee；补上映射可避免以后移除
+兼容回落时发生权限变化。
 
 ```bash
-# 有问题的用户 ⇒ 退出码 1（可直接当部署门禁用）
+# 有映射缺口的用户 ⇒ 退出码 1（可直接当部署门禁用）
 python3 scripts/keycloak-admin.py check-roles enterprise
 
-# 修法：把 realm 文件里的角色映射一并写回运行态
+# realm 文件内的种子用户：把文件中的角色映射写回运行态
 python3 scripts/keycloak-admin.py sync-users enterprise
 ```
+
+控制台新建或外部 IdP 用户不一定存在于 realm 文件中，不能只跑 `sync-users`。
+应在平台「用户与权限」中保存角色，或用 `set-attrs` 重写相同 `role`；这两种路径
+都会同步 realm role 并回读。
 
 #### 补属性的正确做法
 
@@ -1475,10 +1479,10 @@ Compose 启动时需要手动执行该命令，详见[永久管理员初始化](
 `KEYCLOAK_ADMIN` / `KEYCLOAK_ADMIN_PASSWORD`，即 master realm 的 `kc-admin`）：
 
 ```bash
-# 看现状：账号、启用状态、email、四个平台属性
+# 看现状：账号、启用状态、email、五个平台属性
 sudo -n python3 scripts/keycloak-admin.py users enterprise
 
-# 改属性（role / tenant_id / dept_id / sensitivity，名字和取值都有白名单校验）
+# 改属性（role / tenant_id / dept_id / dept_ids / sensitivity，名字和取值都有白名单校验）
 sudo -n python3 scripts/keycloak-admin.py set-attrs enterprise eap-demo \
     dept_id=dept-general role=manager
 
@@ -1507,7 +1511,7 @@ sudo -n python3 scripts/keycloak-admin.py sync-users enterprise
 | User Profile 把 `email` / `firstName` / `lastName` 设为**必填** | 任一为空 → 「Account is not fully set up」→ **账号登不上** |
 | 授权属性未声明或允许用户自助修改 | 执行 `ensure-user-admin` 应用 `user-profile.json`：五项属性仅 admin 可维护，其余未声明属性为 `ADMIN_EDIT` |
 | 自定义 `role` 与实际 realm role 不一致 | 实际权限以 realm role 为准；通过控制台或命令行改角色会同步两边并回读 |
-| claim 是**令牌签发时的快照**，access token 有效 30 分钟 | 改完属性要让用户**重新登录**才生效 |
+| claim 是**令牌签发时的快照** | 平台管理面改权 / 删除会写 epoch，本副本旧令牌立即失效，跨副本有缓存 TTL；命令行与后台直改走对账窗口且只覆盖已有 `auth_epochs` 记录。刷新或重新登录后取得新 claim |
 
 > User Profile 使用独立的 `deploy/compose/keycloak/user-profile.json`，不能塞进 realm 顶层；
 > Keycloak 26 实测顶层 `userProfile` 返回 HTTP 400。重建 realm 后执行

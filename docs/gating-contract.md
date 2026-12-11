@@ -92,7 +92,7 @@
 - 受限身份只能读 `deptId='all'` 且非涉密的资源，`internal` 全员文档仍可读；business mock 没有可验证的全员公开数据形态，因此业务读取直接返回空集；ChatBI 查询、指标和 SQL 均非全员公开资源，直接拒绝。
 - `requiresConfirmedIdentity` 三态随 `_meta` 传递：true 要求已确认身份，false 显式支持受限读取并进入资源过滤，未声明失败关闭；不按可配置的 serverId 判断。TypeScript 与 DB-GPT ChatBI 都在工具层再次复核，适配器漏传元数据也不会打开网关旁路。
 - **DB-GPT 适配器的身份来源取决于内部断言机制是否启用**：启用时只认验签后的断言，明文 `__ctx` 不作数；已配置但密钥文件无效或权限过宽失败关闭，生产缺配拒绝启动。未配置的本地环境才退回明文信任域。拒绝一律抛异常（`isError=true`）；防重放使用持久 SQLite，不能只验签不消费 `jti`。
-- **阶段 B 的授权属性边界**：`user-profile.json` 将 `role / tenant_id / dept_id / dept_ids / sensitivity` 设为仅 admin 可维护，其他未声明属性为 `ADMIN_EDIT`。平台 realm role 优先于自定义 `role`；控制台与命令行同步两者并回读。该配置通过 Admin REST 应用，不能作为 realm 顶层字段。真实外部 IdP 的映射、邮箱关联与撤权仍未验收。
+- **阶段 B 的授权属性与撤权边界**：`user-profile.json` 将 `role / tenant_id / dept_id / dept_ids / sensitivity` 设为仅 admin 可维护，其他未声明属性为 `ADMIN_EDIT`。平台 realm role 优先于自定义 `role`；控制台与命令行同步两者并回读。跨租户编辑同时撤旧、新租户，删除写一次性 `!deleted` 墓碑，`dept_ids` 去重排序后进入对账指纹；已有基线用户被直接删除时补撤一次。User Profile 通过 Admin REST 应用，不能作为 realm 顶层字段。真实外部 IdP 的映射、邮箱关联、自动建基线与生命周期仍未验收。
 - 工作流读取不信任未确认的管理员角色和部门范围；配置、模板、校验与运行变更统一要求已确认身份。前端同步隐藏对应操作，旧本地身份也会按实际字段恢复受限原因。
 - 签名断言只证明网关签发时的身份，不等于实时撤权通道；已建立的流不会因 epoch 变化自动断开。
 

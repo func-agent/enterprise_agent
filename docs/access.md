@@ -537,8 +537,11 @@ sudo -n python3 scripts/keycloak-admin.py sync-users enterprise
   `dept_id` / `sensitivity` 缺失、空白或非法会进入受限状态，多租户缺 `tenant_id`
   不再落入默认租户。受限身份不能使用商业模型、ChatBI 或工作流变更，
   知识库也只能读全员可见的非涉密文档。命令行工具对属性名和取值都做了白名单校验。
-- **改完不立即生效** —— claim 是令牌签发时的快照，access token 有效期 30 分钟；
-  用户刷新令牌或重新登录后新值才生效。
+- **claim 是令牌签发时的快照** —— 平台管理面编辑、禁用、改密和删除会写 epoch，
+  本副本立即拒绝旧令牌，其它副本最长等待 `AUTH_EPOCH_CACHE_TTL`；跨租户同时撤旧租户，
+  兼任部门也进入对账指纹。命令行或直接在 Keycloak 后台修改走对账窗口，且当前只覆盖
+  `auth_epochs` 已有记录；没有基线时仍可能用到旧 access token 过期（默认 30 分钟）。
+  刷新令牌或重新登录后才会取得新 claim。
 - **授权属性仅管理员可维护** —— `deploy/compose/keycloak/user-profile.json`
   把 `role` / `tenant_id` / `dept_id` / `dept_ids` / `sensitivity` 声明为仅 admin
   可查看和编辑，其余未声明属性使用 `ADMIN_EDIT`，普通用户不能通过 Account REST 自助改权。
@@ -560,6 +563,7 @@ sudo -n python3 scripts/keycloak-admin.py sync-users enterprise
 ## 八、相关文档
 
 - [docs/network-access.md](network-access.md) —— **网络暴露与端口收口**（VM/宿主机拓扑、端口转发、收口清单）
+- [外部 IdP 阶段 C 接入与验收](external-idp-integration.md) —— 飞书 / 钉钉 / 企业微信的待实施步骤、账号关联、属性映射、撤权与 RAGFlow 验收矩阵
 - `docs/api.md` —— 平台 API 契约
 - `docs/operations.md` —— 启停、验收、排障、上线检查清单
 - `docs/component-mapping.md` —— 方案 3.1 组件对齐表
