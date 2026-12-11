@@ -84,6 +84,16 @@ export async function buildMcpCallArguments(
 
   const caller = identity ?? identityFromCtx(out.__ctx);
   if (!caller) {
+    // 区分「**没有租户归属**」与「上下文字段缺失」——
+    // 前者是用户侧可自助的问题（去管理员那里补租户），
+    // 笼统说「缺少调用者身份」会让人以为是平台坏了。
+    const rawTenant = (out.__ctx as Record<string, unknown> | undefined)?.['tenant_id'];
+    if (rawTenant !== undefined && !normalizeIdentityClaim(rawTenant)) {
+      throw new Error(
+        `调用${isExternal ? '外部' : '内部'} MCP ${cfg.id} 的调用者没有租户归属，拒绝发送。` +
+          '请联系管理员补齐租户属性后重试。',
+      );
+    }
     throw new Error(`调用${isExternal ? '外部' : '内部'} MCP ${cfg.id} 缺少调用者身份，拒绝发送`);
   }
   if (secrets.length === 0) {
@@ -124,7 +134,7 @@ export type McpCallIdentity = McpAssertionIdentity;
 export function identityFromCtx(ctx: unknown): McpCallIdentity | undefined {
   if (!ctx || typeof ctx !== 'object') return undefined;
   const c = ctx as Record<string, unknown>;
-  const tenantId = normalizeIdentityClaim(c.tenant_id);
+  const tenantId = normalizeIdentityClaim(c.tenant_id) ?? '';
   const userId = normalizeIdentityClaim(c.user_id);
   const role = normalizeIdentityClaim(c.role);
   const rawDeptId = c.dept_id;
@@ -141,6 +151,9 @@ export function identityFromCtx(ctx: unknown): McpCallIdentity | undefined {
   const normalizedMissing = [...new Set(missingAttributes as string[])];
   const deptId = normalizeIdentityClaim(rawDeptId) ?? '';
   if (!deptId && !normalizedMissing.includes('dept_id')) return undefined;
+  // ⚠ 空租户与空部门同款：**必须**带 `tenant_id` 受限标记才认。
+  // 「没有租户归属」是受限状态（读不到任何租户数据、写入被拦），不是「上下文坏了」。
+  if (!tenantId && !normalizedMissing.includes('tenant_id')) return undefined;
   return {
     tenantId,
     userId,

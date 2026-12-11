@@ -592,6 +592,138 @@ describe('MCP 上下文与写入阻断', () => {
   });
 });
 
+// ── 空租户：不得落入默认租户 ────────────────────────────────
+
+describe('空租户上下文：读不到任何租户的数据（不落进默认租户）', () => {
+  /**
+   * 根因（复核时**实测**发现，不是读代码猜的）：
+   *
+   * 身份层（`auth-middleware` 的 `tenantFromClaims`）在多租户模式下
+   * 已经改成「缺 `tenant_id` ⇒ 租户留空 + 记受限」——
+   * 但 MCP 侧的 `ctxFrom()` 还留着 `?? 't-default'`：
+   * **这一行把身份层的收紧抵消了**。
+   *
+   * 实测：租户未确认的调用者 ⇒ `ctx.tenant_id = 't-default'` ⇒
+   * 检索按 `t-default` 查 ⇒ 读到默认租户的「全员可见、非涉密」文档
+   * —— 正是这批要堵的那类**跨租户读**。
+   *
+   * 下面的判据守两件事：
+   * ① 空租户**不得**变成默认租户（正：不得读到任何租户的数据；反：没有受限标记就拒）；
+   * ② 有租户时**照常**能读到本租户的可见文档（别把正常路径改坏）。
+   */
+  const emptyTenantCtx = {
+    tenant_id: '',
+    user_id: 'u-1',
+    role: 'employee',
+    dept_id: 'dept-east',
+    sensitivity: 'internal',
+    missing_attributes: ['tenant_id'],
+  };
+
+  async function withStore(fn: (store: any, tools: any[]) => Promise<void>) {
+    const { SqliteMetadataStore } = await import('@eap/platform-core');
+    const { createKnowledgeTools } = await import('../packages/mcp-hub/src/servers/knowledge.js');
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    try {
+      await fn(store, createKnowledgeTools(store));
+    } finally {
+      await store.close();
+    }
+  }
+
+  it('空租户不再兜底成默认租户', () => {
+    const ctx = ctxFrom({ __ctx: emptyTenantCtx });
+    expect(ctx.tenant_id).toBe('');
+    expect(ctx.tenant_id).not.toBe('t-default');
+  });
+
+  it('空租户检索不到任何租户的文档（含默认租户的「全员可见」文档）', async () => {
+    await withStore(async (store, tools) => {
+      await store.upsertKnowledgeDoc({
+        id: 'doc-default-all',
+        tenantId: 't-default',
+        title: '默认租户·全员可见',
+        content: '公开制度内容',
+        deptId: 'all',
+        sensitivity: 'internal',
+        ownerId: 'u-1',
+        updatedAt: '2026-12-11T00:00:00.000Z',
+        updatedBy: 'test',
+        createdAt: '2026-12-11T00:00:00.000Z',
+      });
+      const tool = tools.find((t) => t.name === 'knowledge.search')!;
+      const out = await tool.handler({ query: '制度', topK: 10, __ctx: emptyTenantCtx });
+      const hits = (out.structuredContent?.hits ?? []) as unknown[];
+      expect(hits.length).toBe(0);
+    });
+  });
+
+  it('有租户时照常能读到本租户的「全员可见」文档（别把正常路径改坏）', async () => {
+    await withStore(async (store, tools) => {
+      await store.upsertKnowledgeDoc({
+        id: 'doc-t1-all',
+        tenantId: 't-1',
+        title: '本租户·全员可见',
+        content: '公开制度内容',
+        deptId: 'all',
+        sensitivity: 'internal',
+        ownerId: 'u-1',
+        updatedAt: '2026-12-11T00:00:00.000Z',
+        updatedBy: 'test',
+        createdAt: '2026-12-11T00:00:00.000Z',
+      });
+      const tool = tools.find((t) => t.name === 'knowledge.search')!;
+      const out = await tool.handler({
+        query: '制度',
+        topK: 10,
+        __ctx: { ...emptyTenantCtx, tenant_id: 't-1', missing_attributes: [] },
+      });
+      const hits = (out.structuredContent?.hits ?? []) as Array<{ docId: string }>;
+      expect(hits.map((h) => h.docId)).toContain('doc-t1-all');
+    });
+  });
+
+  it('空租户写入被拒（不落进 tenant_id="" 这种不存在的租户）', async () => {
+    await withStore(async (store, tools) => {
+      const tool = tools.find((t) => t.name === 'knowledge.upsert_document')!;
+      const result = await tool.handler({
+        title: 't',
+        content: 'c',
+        deptId: 'dept-east',
+        __ctx: { ...emptyTenantCtx, missing_attributes: [] },
+      });
+      const text = (result.content as Array<{ text: string }>).map((c) => c.text).join('\n');
+      expect(text).toMatch(/没有租户归属/);
+      // 库里不能多出文档（任何租户下都没有）
+      expect((await store.listKnowledgeDocs('')).length).toBe(0);
+      expect((await store.listKnowledgeDocs('t-default')).length).toBe(0);
+    });
+  });
+
+  it('断言层：空租户必须带 tenant_id 受限标记才认（不带就拒）', () => {
+    const valid = {
+      tenant_id: 't-1',
+      sub: 'u-1',
+      role: 'employee',
+      dept_id: 'dept-east',
+      dept_ids: ['dept-east'],
+      sensitivity: 'internal',
+      missing_attributes: [] as string[],
+    };
+    // 不带受限标记 ⇒ 拒（那是伪造：声明空租户却不承认它未确认）
+    expect(() => identityFromAssertionPayload({ ...valid, tenant_id: '' })).toThrow(/空租户/);
+    // 带标记 ⇒ 认，并原样还原成「没有租户归属」的受限身份
+    const restored = identityFromAssertionPayload({
+      ...valid,
+      tenant_id: '',
+      missing_attributes: ['tenant_id'],
+    });
+    expect(restored.tenantId).toBe('');
+    expect(restored.missingAttributes).toContain('tenant_id');
+  });
+});
+
 // ── 空部门：写/删入口的根因修复 ──────────────────────────────
 
 describe('空部门上下文：写入与删除都被拒（不再落到「不存在的部门」）', () => {

@@ -374,12 +374,12 @@ function toAssertionError(err: unknown): McpAssertionError {
  * 兜底成宽松身份等于让一个残缺断言获得合法身份。
  */
 export function identityFromAssertionPayload(payload: Record<string, unknown>): McpAssertionIdentity {
-  const tenantId = normalizeIdentityClaim(payload.tenant_id);
+  const tenantId = normalizeIdentityClaim(payload.tenant_id) ?? '';
   const sub = normalizeIdentityClaim(payload.sub);
   const role = normalizeIdentityClaim(payload.role);
   const rawDeptId = payload.dept_id;
   const sensitivity = parseSensitivityLevel(payload.sensitivity);
-  if (!tenantId || !sub || !role || typeof rawDeptId !== 'string' || !sensitivity) {
+  if (!sub || !role || typeof rawDeptId !== 'string' || !sensitivity) {
     throw new McpAssertionError('claim_missing', 'MCP 断言缺少必要的身份 claim 或字段格式无效');
   }
   const rawDeptIds = payload.dept_ids;
@@ -397,6 +397,19 @@ export function identityFromAssertionPayload(payload: Record<string, unknown>): 
   const deptId = normalizeIdentityClaim(rawDeptId) ?? '';
   if (!deptId && !missingAttributes.includes('dept_id')) {
     throw new McpAssertionError('claim_missing', 'MCP 断言的空部门没有对应的受限标记');
+  }
+  // ⚠ Batch 2 / C6：**空租户**与空部门同款处理 ——
+  // 「没有租户归属」是一个**受限状态**，不是断言损坏。
+  //
+  // 原来这里把空租户一律当 `claim_missing` 拒掉 ⇒ 多租户模式下
+  // 「租户未确认」的用户调 MCP 会收到一句「断言缺少必要的 claim」，
+  // 真实原因（用户没归租户）被埋掉了。
+  //
+  // 现在：空租户**必须**带 `tenant_id` 受限标记才允许 ——
+  // 带标记 ⇒ 服务端原样还原成受限身份（检索读不到任何租户的数据，写入被拦）；
+  // 不带标记 ⇒ 仍然拒绝（那是伪造：声明空租户却不承认它未确认）。
+  if (!tenantId && !missingAttributes.includes('tenant_id')) {
+    throw new McpAssertionError('claim_missing', 'MCP 断言的空租户没有对应的受限标记');
   }
   return {
     tenantId,

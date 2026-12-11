@@ -76,8 +76,18 @@ export function ctxFrom(args: Record<string, any>): ToolCtx {
     missingAttributes.push('sensitivity');
   }
   const deptId = normalizeIdentityClaim(c.dept_id) ?? '';
+  // ⚠ Batch 2 / C6：**租户不兜底**。
+  //
+  // 原来这里是 `normalizeIdentityClaim(c.tenant_id) ?? 't-default'` ——
+  // 而身份层（`auth-middleware` 的 `tenantFromClaims`）在多租户模式下
+  // 已经改成「缺租户 ⇒ 留空 + 记受限」，**这一行把那个收紧抵消了**：
+  // 租户未确认的调用者照样落到 `t-default`，于是能读到默认租户的
+  // 「全员可见、非涉密」文档 —— 正好是这批要堵的那类跨租户读。
+  //
+  // 现在：租户为空就是**没有租户归属** ⇒ 检索按 `tenant_id=''` 查 ⇒ 空集。
+  const tenantId = normalizeIdentityClaim(c.tenant_id) ?? '';
   return {
-    tenant_id: normalizeIdentityClaim(c.tenant_id) ?? 't-default',
+    tenant_id: tenantId,
     user_id: normalizeIdentityClaim(c.user_id) ?? 'anonymous',
     role: normalizeIdentityClaim(c.role) ?? 'employee',
     dept_id: deptId,
@@ -357,6 +367,14 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         if ((ctx.missing_attributes?.length ?? 0) > 0) {
           return errorResult(
             `身份属性未确认（缺失或无效：${ctx.missing_attributes!.join('、')}），禁止写入知识库。请联系管理员补齐或修正属性后重试。`,
+          );
+        }
+        // ⚠ 无租户归属 ⇒ 不许写入。`ctxFrom` 不再把空租户兜底成默认租户，
+        // 所以这里必须显式拦住：否则文档会落进 `tenant_id=''` —— 一个不存在的租户，
+        // 写得进去、谁都读不回来（与「空部门写入」同一类洞）。
+        if (!ctx.tenant_id) {
+          return errorResult(
+            '当前身份没有租户归属，禁止写入知识库。请联系管理员补齐租户属性后重试。',
           );
         }
         if (!targetDept) {
