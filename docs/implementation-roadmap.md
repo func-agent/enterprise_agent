@@ -2398,8 +2398,10 @@ C6 又把后果放大了一层 —— C6 的「受限身份」判定**完全依�
 
 1. **内部保留明文 `__ctx`**（外部删掉）—— 服务端会用断言里的身份**覆盖**它；
    万一服务端没启用断言，它仍是个**能用的**明文身份，
-   而不是「被剥掉后 `ctxFrom()` 退化成硬编码默认值（t-default / dept-general /
-   internal / anonymous）→ 过滤看起来生效、实际按固定身份过滤」的那种**静默降级**。
+   而不是「被剥掉后 `ctxFrom()` 退化成硬编码默认值（**租户空 / 部门空 / 密级 public /
+   用户 anonymous**）→ 过滤看起来生效、实际按固定身份过滤」的那种**静默降级**。
+   ⚠ 兜底值以 `packages/mcp-hub/src/servers/knowledge.ts` 的 `ctxFrom()` **现状**为准
+   （租户**不再**兜底成 `t-default` —— 空租户就是没有租户归属，见第二十九批的复核修正）。
 2. **生产没配密钥 → 拒绝启动**（fail-closed），与 `assertEgressProxyConfigured` 同一口径：
    生产形态**漏配** = 入站身份校验**形同虚设** → 不可接受 → 拒绝启动，
    而不是「打个警告继续跑」。本地留空 = 保持明文现状，**不回归**本地 POC。
@@ -3176,6 +3178,7 @@ SQLite 与 PostgreSQL **同一套条件**；检索侧**先算 scope**，
 | Provider 名称欺骗 | `ProviderRegistry.egressOf()` 按实际注册地址分类；策略、护栏和路由过滤使用同一请求级快照。公网 `local` 对受限/涉密身份零调用，内网自定义 Provider 与正常用户的公网调用保留。`tests/identity-admission.test.ts`、`tests/provider-management.test.ts` |
 | 非法或空白属性 | `normalizeIdentityClaim()` / `parseSensitivityLevel()` 由前后端共用；OIDC、开发令牌、服务凭证、MCP 断言均运行时校验；中央判定还会复核实际部门、租户与密级。`tests/identity-admission.test.ts`、`tests/auth.test.ts`、`tests/oidc-identity.test.ts` |
 | 多租户归属缺失 | 多租户缺 `tenant_id` 时保持空租户并受限，不再落入默认租户；单租户保留配置默认值。`/v1/auth/config` 下发 `defaultTenantId` / `singleTenantMode`，前端不再硬编码 `t-default` |
+| 多租户归属缺失（**复核修正**） | 上面那条在**上下文层**没真正成立：MCP 的 `ctxFrom` 还兜着 `?? 't-default'` ⇒ 身份层刚收紧的「空租户」被这一行抵消，**探针实测**到租户未确认的调用者能读到默认租户的「全员可见」文档。三层补齐：① `ctxFrom` 不再兜底（空租户检索为空集）· ② 知识写侧补「无有效租户禁止写入」· ③ 断言层要求空租户**必须**带 `tenant_id` 受限标记才还原（否则按伪造拒绝，与空部门同款）。判据 `tests/identity-admission.test.ts` 的「空租户上下文」一节 |
 | 外部 MCP 出域 | 新增 `deny-unconfirmed-identity-tool-egress`，Registry 再加不可配置的硬门禁；即使策略被改成放行，受限身份仍零下游调用，正常身份正向通过 |
 | 管理、审批与界面 | 管理接口和审批决策拒绝受限身份；审批列表仅见本人；前端隐藏管理、模型选择、知识写入和审批操作，旧本地身份也按实际字段复核。`tests/admin-api.test.ts`、`tests/approval-permissions.test.ts` |
 | 文档漂移 | 删除 business mock 仍越权的旧说法；同步 `security.md`、`operations.md`、`api.md`、`access.md`、`gating-contract.md` 与门禁登记 |
@@ -3184,14 +3187,14 @@ SQLite 与 PostgreSQL **同一套条件**；检索侧**先算 scope**，
 
 | 字段 | 内容 |
 |---|---|
-| **需求来源** | 用户对 C6 阶段 A 审查结果要求「都修复一下」 |
-| **根因** | 修复前探针实测：公网 `local` 与非法 `confidential ` 都进入 Provider 适配器；受限外部 MCP 下游计数 1；受限平台管理员创建租户 HTTP 200；多租户缺 `tenant_id` 得到 `t-default` 且 `missingAttributes=[]`。根因分别是按名称授权、TypeScript 强制转换代替运行时校验、工具与管理路径没有统一执行身份边界 |
-| **改法** | 如上表；不改数据库结构，不改 V1 冻结快照，不把安全限制只放在可编辑策略或前端 |
-| **刻意不做** | 不接真实外部 IdP（仍属阶段 B）；不禁止正常用户使用公网 Provider；不改变单租户默认租户语义；不通过禁用全部 Provider 或所有用户写入来实现收口；不改普通人工复核节点的既有语义 |
-| **行为变化** | 非法/空白属性与多租户缺租户均显示明确受限原因；受限管理员不再看到无效管理操作；公网地址不能借 `local` 名称绕过；正常身份与真实内网自定义 Provider 保持可用 |
-| **验证** | 修复前五类探针均复现，修复后新增正反判据通过。`npm run build` 通过；`npm run typecheck` 通过（含 `tests/` 与 `scripts/`）；默认全量 **98 文件 = 96 passed + 2 skipped，1423 用例 = 1298 passed + 125 skipped**；真实 PostgreSQL 16 + Redis 7 全量 **98 文件 / 1423 用例全部通过，0 skipped**；临时数据库已清理 |
-| **未执行** | 未连真实外部 IdP / Keycloak 改权、第三方 MCP、真实公网 Provider 或浏览器端到端；Provider HTTP 与管理下游使用桩。未提交、未推送，因此没有本批当前工作区的远程 CI 结果。上述外部链路不能仅凭本地全量视为验收完成 |
-| **状态** | `done`（本批五类实现问题与文档漂移）· `open`（C6 阶段 B、真实外部链路与其它既有路线图项） |
+| **需求来源** | 用户对 C6 阶段 A 审查结果要求「都修复一下」；本批实现完成后**又经过一轮独立复核**（复核发现「多租户缺租户」只在身份层收口，上下文层仍在兜底默认租户） |
+| **根因** | 修复前探针实测：公网 `local` 与非法 `confidential ` 都进入 Provider 适配器；受限外部 MCP 下游计数 1；受限平台管理员创建租户 HTTP 200；多租户缺 `tenant_id` 得到 `t-default` 且 `missingAttributes=[]`。根因分别是按名称授权、TypeScript 强制转换代替运行时校验、工具与管理路径没有统一执行身份边界。**复核补一条**：身份层改成「空租户 + 受限」之后，MCP 侧 `ctxFrom` 的 `?? 't-default'` **把收紧抵消了** —— 探针实测到租户未确认的调用者能读到默认租户的「全员可见」文档（跨租户读）；根因是同一口径在**三层**（身份 / 上下文 / 断言）各写一份，只改了一层 |
+| **改法** | 如上表；不改数据库结构，不改 V1 冻结快照，不把安全限制只放在可编辑策略或前端。**复核修正三处**：① `packages/mcp-hub/src/servers/knowledge.ts` 的 `ctxFrom` 不再把空租户兜底成默认租户（空租户 ⇒ 检索按 `tenant_id=''` 查 ⇒ 空集）；② 知识写侧补「无有效租户禁止写入」（否则文档落进 `tenant_id=''` 这种不存在的租户，写得进去、谁都读不回来）；③ `packages/platform-core/src/mcp-assertion.ts` 的 `identityFromAssertionPayload` 与 `packages/mcp-hub/src/client.ts` 的 `identityFromCtx` 改为「空租户**必须**带 `tenant_id` 受限标记才认」（与空部门同款）—— 不带标记仍按伪造拒绝；客户端在调用方身份不可推导时给出「没有租户归属」而不是笼统的「缺少调用者身份」 |
+| **刻意不做** | 不接真实外部 IdP（仍属阶段 B）；不禁止正常用户使用公网 Provider；不改变单租户默认租户语义；不通过禁用全部 Provider 或所有用户写入来实现收口；不改普通人工复核节点的既有语义；**不**把「空租户」在断言层一律拒掉（那会让受限身份以「断言损坏」的姿态死掉，真实原因被埋掉） |
+| **行为变化** | 非法/空白属性与多租户缺租户均显示明确受限原因；受限管理员不再看到无效管理操作；公网地址不能借 `local` 名称绕过；正常身份与真实内网自定义 Provider 保持可用；**租户未确认的调用者现在读不到任何租户的数据**（含默认租户），写入与删除被明确拒绝；空租户的 MCP 调用提示改成「没有租户归属」 |
+| **验证** | 修复前五类探针均复现，修复后新增正反判据通过。`npm run build` 通过；`npm run typecheck` 通过（含 `tests/` 与 `scripts/`）；默认全量 **98 文件 = 96 passed + 2 skipped，1428 用例 = 1303 passed + 125 skipped**；真实 PostgreSQL 16 + Redis 7 全量 **98 文件 / 1428 用例全部通过，0 skipped**；临时数据库已清理。**复核修正的验证**：复现跨租户读的探针（`ctxFrom` + 知识检索）修复前读到默认租户 1 篇 ⇒ 修复后 **0 篇**；新增判据 **5 条**（`tests/identity-admission.test.ts`「空租户上下文」一节，含 1 条断言层用例）；**反向验证 3 组各红 1 条**：① 恢复 `ctxFrom` 的 `t-default` 兜底 → **3 条红**；② 断言层空租户一律拒 → **1 条红**；③ 去掉「无有效租户禁止写入」守卫 → **1 条红**；改回后全绿 |
+| **未执行** | 未连真实外部 IdP / Keycloak 改权、第三方 MCP、真实公网 Provider 或浏览器端到端；Provider HTTP 与管理下游使用桩。未提交、未推送，因此没有本批当前工作区的远程 CI 结果。上述外部链路不能仅凭本地全量视为验收完成。**复核修正同样未做**：真实 realm 下的「用户改自己的 `tenant_id` 属性」未实测（属阶段 B 的外部条件，已在 `docs/security.md` 记为已知边界） |
+| **状态** | `done`（本批五类实现问题 + 文档漂移 + 复核修正的一处跨租户读）· `open`（C6 阶段 B、真实外部链路与其它既有路线图项） |
 | **日期** | 2026-12-11 |
 
 ### ☑ C3 — 主密钥轮换（2026-12-08 实施完成）
