@@ -22,7 +22,6 @@ import {
   ProviderError,
   ProviderRegistry,
   egressClassOf,
-  isLocalProvider,
   strictEgressClassOf,
   type ProviderChatResult,
   type ProviderStreamDelta,
@@ -266,7 +265,12 @@ export class LlmRouter {
     // —— 2) 策略
     // 出网级别决定涉密主体是否放行（见 8.1）：虚拟模型只要含本地目标，
     // 涉密请求即可走本地路径；纯商业目标则被 deny-confidential-egress 拒绝。
-    const egress = egressClassOf(vm.targets.map((t) => t.provider));
+    const routedTargets = vm.targets.map((target) => ({
+      target,
+      egress: this.providers.egressOf(target.provider),
+    }));
+    const targetEgress = routedTargets.map((target) => target.egress);
+    const egress = egressClassOf(targetEgress);
     const decision = this.policy.evaluate({
       identity,
       service: 'llm',
@@ -336,7 +340,7 @@ export class LlmRouter {
     // —— 4) Guardrails
     const guardrailEgress = identity.sensitivity === 'confidential'
       ? egress
-      : strictEgressClassOf(vm.targets.map((t) => t.provider));
+      : strictEgressClassOf(targetEgress);
     const guardedMessages: ChatMessage[] = [];
     const allPiiHits: Record<string, number> = {};
     // —— ⚠ Batch 2 / C2 第二十批 · 门控契约 §3 第 8 条：
@@ -411,7 +415,9 @@ export class LlmRouter {
     //    还是**改走本地目标**」的开关 —— **保护本身不可关**。
     const localOnly = confidential || restricted || textConfidential;
     const targets = orderRouteTargets(
-      localOnly ? vm.targets.filter((t) => isLocalProvider(t.provider)) : vm.targets,
+      localOnly
+        ? routedTargets.filter((target) => target.egress === 'local').map((target) => target.target)
+        : vm.targets,
       this.random,
     );
     if (localOnly && targets.length === 0) {

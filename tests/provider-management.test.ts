@@ -176,6 +176,26 @@ describe('动态 Provider 注册表与账号池', () => {
     }
   });
 
+  it('出域级别按实际地址而不是 local/vllm 等名称判定，并随配置更新', async () => {
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const providers = new ProviderRegistry(undefined, store);
+    try {
+      await providers.saveDefinition({ ...definition('local'), baseUrl: 'https://api.example.com/v1' });
+      await providers.saveDefinition({ ...definition('vllm'), baseUrl: 'http://vllm:8000/v1' });
+      expect(providers.egressOf('local')).toBe('external');
+      expect(providers.egressOf('vllm')).toBe('local');
+      expect(providers.egressOf('minimax')).toBe('external');
+      expect(providers.egressOf('not-registered')).toBe('external');
+
+      await providers.saveDefinition({ ...definition('local'), baseUrl: 'http://127.0.0.1:8000/v1' });
+      expect(providers.egressOf('local')).toBe('local');
+    } finally {
+      providers.stop();
+      await store.close();
+    }
+  });
+
   it('环境变量备用账号显示正确来源，且没有默认 Key 时仍优先使用备用账号', async () => {
     process.env.MINIMAX_PUBLIC_API_KEY_2 = 'env-second-key';
     const store = new SqliteMetadataStore(':memory:');

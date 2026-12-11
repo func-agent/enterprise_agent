@@ -107,7 +107,7 @@ describe('模型配置校验与加权路由', () => {
       },
     };
     const router = new LlmRouter(
-      { get: () => adapter } as never,
+      { get: () => adapter, egressOf: () => 'external' } as never,
       { check: async () => ({ allowed: true, action: 'none' }), record: async () => undefined } as never,
       { evaluate: () => ({ allowed: true, matched: [] }) } as never,
       {
@@ -147,7 +147,7 @@ describe('模型配置校验与加权路由', () => {
       },
     };
     const router = new LlmRouter(
-      { get: () => adapter } as never,
+      { get: () => adapter, egressOf: () => 'external' } as never,
       { check: async () => ({ allowed: true, action: 'none' }), record: async () => undefined } as never,
       { evaluate: () => ({ allowed: true, matched: [] }) } as never,
       {
@@ -178,7 +178,7 @@ describe('模型配置校验与加权路由', () => {
     await store.upsertVirtualModel(current);
     let estimated = 0;
     const router = new LlmRouter(
-      { get: () => undefined } as never,
+      { get: () => undefined, egressOf: () => 'external' } as never,
       {
         check: async (_identity: Identity, _appId: string | undefined, _tokens: number, cost: number) => {
           estimated = cost;

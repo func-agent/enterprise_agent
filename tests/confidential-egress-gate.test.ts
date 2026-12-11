@@ -113,6 +113,7 @@ describe('涉密内容不出网：开关**关掉**也不能绕过（§3 第 8 �
     return new LlmRouter(
       {
         get: (name: string) => adapter(name),
+        egressOf: (name: string) => name === 'local' ? 'local' : 'external',
         getTei: () => ({
           name: 'tei',
           embed: async () => [[0.1]],

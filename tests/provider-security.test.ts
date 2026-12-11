@@ -16,9 +16,9 @@ describe('Provider 安全默认值', () => {
   });
 
   it('混合本地与外部目标按外部级别执行护栏', () => {
-    expect(strictEgressClassOf(['tei'])).toBe('local');
-    expect(strictEgressClassOf(['ollama', 'vllm'])).toBe('local');
-    expect(strictEgressClassOf(['ollama', 'openai'])).toBe('external');
+    expect(strictEgressClassOf(['local'])).toBe('local');
+    expect(strictEgressClassOf(['local', 'local'])).toBe('local');
+    expect(strictEgressClassOf(['local', 'external'])).toBe('external');
     expect(strictEgressClassOf([])).toBe('external');
   });
 });

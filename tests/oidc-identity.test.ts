@@ -90,4 +90,30 @@ describe('OIDC claim → 平台身份', () => {
     });
     expect(identity.dept_ids).toEqual(['d-1', 'd-2', 'd-3']);
   });
+
+  it('空白部门与非法密级在前端同样进入受限状态', () => {
+    const identity = identityFromClaims({
+      sub: 'u1', tenant_id: 't-1', dept_id: '   ', sensitivity: 'INTERNAL',
+    });
+    expect(identity.dept_id).toBe('');
+    expect(identity.missing_attributes).toEqual(['dept_id', 'sensitivity']);
+  });
+
+  it('多租户缺 tenant_id 时不显示默认租户', () => {
+    const identity = identityFromClaims(
+      { sub: 'u1', dept_id: 'd-1', sensitivity: 'internal' },
+      { singleTenantMode: false, defaultTenantId: 't-default' },
+    );
+    expect(identity.tenant_id).toBe('');
+    expect(identity.missing_attributes).toContain('tenant_id');
+  });
+
+  it('单租户模式使用服务端下发的默认租户而不是硬编码 t-default', () => {
+    const identity = identityFromClaims(
+      { sub: 'u1', dept_id: 'd-1', sensitivity: 'internal' },
+      { singleTenantMode: true, defaultTenantId: 't-custom' },
+    );
+    expect(identity.tenant_id).toBe('t-custom');
+    expect(identity.missing_attributes).toEqual([]);
+  });
 });

@@ -9,6 +9,9 @@ import {
   asyncHandler,
   config,
   createLogger,
+  identityIsRestricted,
+  identityMissingAttributes,
+  identityRestrictionMessage,
   type AuditEvent,
   uuid,
 } from '@eap/platform-core';
@@ -164,8 +167,27 @@ export function adminRoutes(ctx: AppContext): Router {
     return false;
   };
 
+  const assertConfirmedIdentity = (req: Request, res: Response): boolean => {
+    const identity = requireIdentity(req);
+    if (!identityIsRestricted(identity)) return true;
+    const message = identityRestrictionMessage(identity);
+    void auditAdmin(req, 'admin.identity_attributes_unconfirmed', {
+      operation: adminOperation(req),
+      missingAttributes: identityMissingAttributes(identity),
+    }, 'blocked').catch((err) => {
+      log.error('受限管理操作审计写入失败', { error: String(err) });
+    });
+    res.status(403).json({
+      error: 'identity_attributes_unconfirmed',
+      message,
+      missingAttributes: identityMissingAttributes(identity),
+    });
+    return false;
+  };
+
   const assertAdmin = (req: Request, res: Response): boolean => {
     const identity = requireIdentity(req);
+    if (!assertConfirmedIdentity(req, res)) return false;
     if (!ADMIN_ROLES.has(identity.role)) {
       res.status(403).json({ error: 'forbidden', message: '需要管理员角色' });
       return false;
@@ -175,6 +197,7 @@ export function adminRoutes(ctx: AppContext): Router {
 
   const assertPlatformAdmin = (req: Request, res: Response): boolean => {
     const identity = requireIdentity(req);
+    if (!assertConfirmedIdentity(req, res)) return false;
     if (identity.role !== 'platform-admin') {
       res.status(403).json({ error: 'forbidden', message: '用户与权限管理仅允许平台管理员操作' });
       return false;
@@ -876,7 +899,7 @@ export function adminRoutes(ctx: AppContext): Router {
       status: req.query.status as string | undefined,
       // 审批角色看本租户全部；普通用户只看自己发起的工单。
       // 对话页据此展示只读等待状态，审批操作仍由 decide 接口单独授权。
-      userId: APPROVER_ROLES.has(identity.role)
+      userId: !identityIsRestricted(identity) && APPROVER_ROLES.has(identity.role)
         ? (req.query.user_id as string | undefined)
         : identity.userId,
     });
@@ -885,6 +908,7 @@ export function adminRoutes(ctx: AppContext): Router {
 
   router.post('/v1/admin/approvals/:id/decide', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
+    if (!assertConfirmedIdentity(req, res)) return;
     const id = String(req.params.id);
     const decision = String(req.body?.decision ?? '');
     if (!['approved', 'rejected'].includes(decision)) {

@@ -57,8 +57,13 @@ function model(name: string): VirtualModel {
 }
 
 /** 造一个只记调用的假 Provider —— 它**不该**被调用（被白名单拒掉时）。 */
-function spyProvider(calls: string[]): { get: (name: string) => unknown; getTei: () => unknown } {
+function spyProvider(calls: string[]): {
+  get: (name: string) => unknown;
+  getTei: () => unknown;
+  egressOf: (name: string) => 'local' | 'external';
+} {
   return {
+    egressOf: (name) => name === 'tei' ? 'local' : 'external',
     get: () => ({
       name: 'minimax',
       protocol: 'openai',

@@ -68,6 +68,7 @@ const CODE_TEXT: Record<string, string> = {
   not_found: '请求的资源不存在',
   internal_error: '服务内部错误',
   bad_request: '请求参数不合法',
+  identity_attributes_unconfirmed: '身份属性缺失或无效，当前为受限只读状态',
   search_failed: '检索失败',
 };
 

@@ -89,7 +89,7 @@ function checkWriteScope(
 ): string | null {
   // —— 受限身份（属性未确认）→ 一律拒绝写入（C6 的口径）。
   if ((ctx.missing_attributes?.length ?? 0) > 0) {
-    return `身份属性未确认（缺少：${ctx.missing_attributes!.join('、')}），禁止写入业务系统。请联系管理员补齐身份属性后重试。`;
+    return `身份属性未确认（缺失或无效：${ctx.missing_attributes!.join('、')}），禁止写入业务系统。请联系管理员补齐或修正身份属性后重试。`;
   }
   const depts = ctxDepartments(ctx);
   if (!ctxIsAdmin(ctx) && depts.size === 0) {

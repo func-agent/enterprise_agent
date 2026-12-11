@@ -10,6 +10,8 @@ import {
   canViewKnowledgeDoc,
   knowledgeDocScope,
   createLogger,
+  normalizeIdentityClaim,
+  parseSensitivityLevel,
   CLEARANCE,
   SqliteMetadataStore,
   uuid,
@@ -64,19 +66,24 @@ export function ctxFrom(args: Record<string, any>): ToolCtx {
     log.warn('入参缺少 __ctx，按最小权限处理（不应发生：调用应经网关）');
   }
   const deptIds = Array.isArray(c.dept_ids)
-    ? c.dept_ids.filter((value): value is string => typeof value === 'string' && value.length > 0)
+    ? c.dept_ids.map(normalizeIdentityClaim).filter((value): value is string => !!value)
     : [];
   const missingAttributes = Array.isArray(c.missing_attributes)
     ? c.missing_attributes.filter((value): value is string => typeof value === 'string' && value.length > 0)
     : [];
+  const sensitivity = parseSensitivityLevel(c.sensitivity);
+  if (c.sensitivity !== undefined && !sensitivity && !missingAttributes.includes('sensitivity')) {
+    missingAttributes.push('sensitivity');
+  }
+  const deptId = normalizeIdentityClaim(c.dept_id) ?? '';
   return {
-    tenant_id: c.tenant_id ?? 't-default',
-    user_id: c.user_id ?? 'anonymous',
-    role: c.role ?? 'employee',
-    dept_id: c.dept_id ?? '',
+    tenant_id: normalizeIdentityClaim(c.tenant_id) ?? 't-default',
+    user_id: normalizeIdentityClaim(c.user_id) ?? 'anonymous',
+    role: normalizeIdentityClaim(c.role) ?? 'employee',
+    dept_id: deptId,
     // 主部门必须在范围内：只有 dept_ids 没有 dept_id 的畸形上下文按最小权限处理。
-    dept_ids: [...new Set([...(c.dept_id ? [c.dept_id] : []), ...deptIds])],
-    sensitivity: (c.sensitivity as SensitivityLevel) ?? 'public',
+    dept_ids: [...new Set([...(deptId ? [deptId] : []), ...deptIds])],
+    sensitivity: sensitivity ?? 'public',
     missing_attributes: missingAttributes,
   };
 }
@@ -349,7 +356,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         // 这里再加一道**显式**的目标部门校验，管理员那条路（跳过部门检查）也一并堵上。
         if ((ctx.missing_attributes?.length ?? 0) > 0) {
           return errorResult(
-            `身份属性未配置（缺少：${ctx.missing_attributes!.join('、')}），禁止写入知识库。请联系管理员补齐属性后重试。`,
+            `身份属性未确认（缺失或无效：${ctx.missing_attributes!.join('、')}），禁止写入知识库。请联系管理员补齐或修正属性后重试。`,
           );
         }
         if (!targetDept) {
@@ -425,7 +432,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         const id = String(args.id ?? '');
         if ((ctx.missing_attributes?.length ?? 0) > 0) {
           return errorResult(
-            `身份属性未配置（缺少：${ctx.missing_attributes!.join('、')}），禁止删除知识库文档。请联系管理员补齐属性后重试。`,
+            `身份属性未确认（缺失或无效：${ctx.missing_attributes!.join('、')}），禁止删除知识库文档。请联系管理员补齐或修正属性后重试。`,
           );
         }
         // 删除同样要受部门授权约束：非管理员只能删本部门的文档，

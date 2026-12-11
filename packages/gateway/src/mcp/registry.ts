@@ -19,7 +19,9 @@ import {
   createLogger,
   digest,
   identityDepartmentIds,
+  identityIsRestricted,
   identityMissingAttributes,
+  identityRestrictionMessage,
   randomId,
   renderEvidenceBlock,
   type EvidenceDocState,
@@ -194,15 +196,33 @@ export class McpRegistry {
       };
     }
 
+    const egress = this.egressOf(serverId);
+    if (egress === 'external' && identityIsRestricted(identity)) {
+      const reason = `${identityRestrictionMessage(identity)} 外部 MCP（含只读工具）也属于出域调用，已拒绝。`;
+      await this.audit.record({
+        workflow: params.workflow,
+        kind: 'tool',
+        identity,
+        traceId,
+        tool: toolName,
+        serverId,
+        status: 'blocked',
+        reason,
+        sessionId: params.sessionId,
+        appId: params.appId,
+        detail: { dataScope: spec.dataScope },
+      });
+      return { ok: false, content: reason, reason: 'identity_attributes_unconfirmed', traceId };
+    }
+
     // —— 3) 策略
-    // 出域级别按**真实目标**算：内部 MCP = local，外部 MCP = external（Batch 2 / C4）。
     const decision = this.policy.evaluate({
       identity,
       service: 'tool',
       operation: 'call',
       tool: toolName,
       server: serverId,
-      egress: this.egressOf(serverId),
+      egress,
     });
     if (!decision.allowed) {
       await this.audit.record({
@@ -228,7 +248,7 @@ export class McpRegistry {
       sensitivity: identity.sensitivity,
       // 出域级别按真实目标算（Batch 2 / C4）——
       // 硬编码 'local' 时「涉密禁止出网」这道门控对工具**永远不会触发**。
-      egress: this.egressOf(serverId),
+      egress,
     });
     if (g.blocked) {
       await this.audit.record({

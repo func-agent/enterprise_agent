@@ -116,4 +116,19 @@ describe('管理页面访问权限', () => {
       for (const tab of tabs) expect(canAccessTab(identity, tab)).toBe(true);
     }
   });
+
+  it('受限管理员不显示管理与审批操作，但保留工作空间入口', () => {
+    const identity: Identity = {
+      ...requester, role: 'platform-admin', dept_id: '', missing_attributes: ['dept_id'],
+    };
+    expect(canViewAdminPages(identity)).toBe(false);
+    expect(canManageUsers(identity)).toBe(false);
+    expect(canAccessTab(identity, 'users')).toBe(false);
+    expect(canAccessTab(identity, 'providers')).toBe(false);
+    expect(canAccessTab(identity, 'knowledge')).toBe(true);
+    expect(canDecideApproval(identity, pendingApproval)).toBe(false);
+    expect(canViewAdminPages({
+      ...identity, dept_id: 'd-1', sensitivity: 'INTERNAL', missing_attributes: [],
+    })).toBe(false);
+  });
 });

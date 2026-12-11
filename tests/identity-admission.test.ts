@@ -25,6 +25,7 @@ import { SignJWT } from 'jose';
 import type { AddressInfo } from 'node:net';
 import {
   config,
+  identityFromAssertionPayload,
   identityIsRestricted,
   identityMissingAttributes,
   identityRestrictionMessage,
@@ -35,7 +36,9 @@ import { AuthService } from '@eap/auth-middleware';
 import { PolicyEngine } from '../packages/gateway/src/policy/engine.js';
 // ⚠ `ProviderChatInput` 定义在**网关**的 provider 层，不在 platform-core ——
 // 从 platform-core 导入会直接编译不过（typecheck 覆盖 tests/）。
-import type { ProviderChatInput } from '../packages/gateway/src/llm/providers.js';
+import { ProviderRegistry, type ProviderChatInput } from '../packages/gateway/src/llm/providers.js';
+import { parseProviderDefinition } from '../packages/gateway/src/llm/provider-config.js';
+import { mutableConfig } from './helpers/mutable-config.js';
 import { isDocVisible } from '../packages/gateway/src/routes/knowledge.js';
 import { ctxFrom } from '../packages/mcp-hub/src/servers/knowledge.js';
 
@@ -91,6 +94,14 @@ describe('受限状态的判定口径', () => {
 
   it('属性缺失 → 受限', () => {
     const id = restrictedIdentity();
+    expect(identityIsRestricted(id)).toBe(true);
+    expect(identityMissingAttributes(id)).toEqual(['dept_id', 'sensitivity']);
+  });
+
+  it('即使调用方漏写受限标记，非法的实际字段也会被中央判定补出', () => {
+    const id = baseIdentity({
+      deptId: '   ', sensitivity: 'INTERNAL' as Identity['sensitivity'], missingAttributes: [],
+    });
     expect(identityIsRestricted(id)).toBe(true);
     expect(identityMissingAttributes(id)).toEqual(['dept_id', 'sensitivity']);
   });
@@ -164,6 +175,48 @@ describe('令牌 → 身份：缺失属性被记录而不是被猜出来', () =>
     const id = await identityFrom({ tenant_id: 't-1', role: 'employee' });
     expect(id.missingAttributes).toEqual(['dept_id', 'sensitivity']);
   });
+
+  it('空白部门与非法密级都按未确认处理', async () => {
+    const blankDept = await identityFrom({
+      tenant_id: 't-1', role: 'employee', dept_id: '   ', sensitivity: 'internal',
+    });
+    expect(blankDept.deptId).toBe('');
+    expect(blankDept.missingAttributes).toContain('dept_id');
+
+    const invalidSensitivity = await identityFrom({
+      tenant_id: 't-1', role: 'employee', dept_id: 'dept-east', sensitivity: 'INTERNAL',
+    });
+    expect(invalidSensitivity.sensitivity).toBe('internal');
+    expect(invalidSensitivity.missingAttributes).toContain('sensitivity');
+    expect(identityIsRestricted(invalidSensitivity)).toBe(true);
+  });
+
+  it('密级两端空白会被规范化，不能把 confidential 变成可出网的未知值', async () => {
+    const id = await identityFrom({
+      tenant_id: 't-1', role: 'employee', dept_id: 'dept-east', sensitivity: ' confidential ',
+    });
+    expect(id.sensitivity).toBe('confidential');
+    expect(id.missingAttributes).toEqual([]);
+    const decision = new PolicyEngine().evaluate({
+      identity: id, service: 'llm', operation: 'chat', model: 'smart-model', egress: 'external',
+    });
+    expect(decision.allowed).toBe(false);
+    expect(decision.matched).toContain('deny-confidential-egress');
+  });
+
+  it('多租户模式缺少 tenant_id 时保持空租户并受限，不落入默认租户', async () => {
+    const cfg = mutableConfig(config);
+    const original = cfg.auth.singleTenantMode;
+    cfg.auth.singleTenantMode = false;
+    try {
+      const id = await identityFrom({ role: 'employee', dept_id: 'dept-east', sensitivity: 'internal' });
+      expect(id.tenantId).toBe('');
+      expect(id.missingAttributes).toContain('tenant_id');
+      expect(identityIsRestricted(id)).toBe(true);
+    } finally {
+      cfg.auth.singleTenantMode = original;
+    }
+  });
 });
 
 // ── 出网：受限身份不得走商业模型 ────────────────────────────
@@ -216,6 +269,19 @@ describe('出网门控：受限身份不得走商业模型', () => {
     });
     expect(decision.allowed).toBe(true);
   });
+
+  it('受限身份 + 外部只读 MCP → 同样拒绝', () => {
+    const decision = policy.evaluate({
+      identity: restrictedIdentity(),
+      service: 'tool',
+      operation: 'call',
+      tool: 'partner.search',
+      server: 'partner',
+      egress: 'external',
+    });
+    expect(decision.allowed).toBe(false);
+    expect(decision.matched).toContain('deny-unconfirmed-identity-tool-egress');
+  });
 });
 
 // ── 路由层：第二道防线 ──────────────────────────────────────
@@ -242,9 +308,7 @@ describe('路由层：受限身份不会被路由到商业目标', () => {
     await store.upsertVirtualModel({
       name: 'vm-mixed',
       description: '混合目标',
-      // 一个本地目标 + 一个商业目标
-      // provider 名必须是 `local` / `tei` / `vllm` / `ollama` 之一才算「本地推理」
-      // （见 `packages/gateway/src/llm/providers.ts` 的 LOCAL_PROVIDERS）。
+      // 一个本地目标 + 一个商业目标；测试注册表在下面的 egressOf 中显式分类。
       // ⚠ `role` 必须给：`orderRouteTargets` 按 primary / fallback 过滤，
       // 少了 role 的目标会被**全部滤掉** —— 那样这个用例会**空跑假绿**。
       targets: [
@@ -270,7 +334,10 @@ describe('路由层：受限身份不会被路由到商业目标', () => {
       },
     };
     const router = new LlmRouter(
-      { get: () => adapter } as never,
+      {
+        get: () => adapter,
+        egressOf: (name: string) => name === 'local' ? 'local' : 'external',
+      } as never,
       { check: async () => ({ allowed: true, action: 'none' }), record: async () => undefined } as never,
       // ⚠ **策略无条件放行** —— 模拟运维把 deny 策略关掉的情形。
       // 注意混合目标的 `egressClassOf` 本来就判成 'local'（有一个本地目标即可），
@@ -297,6 +364,138 @@ describe('路由层：受限身份不会被路由到商业目标', () => {
     } finally {
       await store.close();
     }
+  });
+});
+
+// ── Provider 实际地址与外部工具边界 ─────────────────────────
+
+describe('Provider 出域级别由实际配置决定', () => {
+  it('公网地址即使命名为 local 也不能承接受限或涉密流量，内网 Provider 仍可用', async () => {
+    const { SqliteMetadataStore } = await import('@eap/platform-core');
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const providers = new ProviderRegistry(undefined, store);
+    const calls: string[] = [];
+    try {
+      await store.upsertTenant({
+        id: 't-1', name: 'T1', models: [], tools: [], knowledgeBases: [],
+        monthlyBudgetUsd: 0, monthlyTokenBudget: 0, enabled: true,
+      });
+      for (const definition of [
+        { name: 'local', baseUrl: 'https://api.example.com/v1' },
+        { name: 'vllm', baseUrl: 'http://vllm:8000/v1' },
+      ]) {
+        const parsed = parseProviderDefinition({
+          ...definition, protocol: 'openai', authMode: 'bearer', accounts: ['default'], enabled: true,
+        });
+        await providers.saveDefinition({
+          ...parsed,
+          createdAt: '2026-12-11T00:00:00.000Z',
+          updatedAt: '2026-12-11T00:00:00.000Z',
+          updatedBy: 'test',
+        });
+      }
+      expect(providers.egressOf('local')).toBe('external');
+      expect(providers.egressOf('vllm')).toBe('local');
+
+      for (const [provider, model] of [['local', 'remote-model'], ['vllm', 'private-model']] as const) {
+        const adapter = providers.get(provider)!;
+        adapter.chat = async (input: ProviderChatInput) => {
+          calls.push(`${provider}:${input.model}`);
+          return { content: 'ok', toolCalls: [], promptTokens: 1, completionTokens: 1 };
+        };
+        await store.upsertVirtualModel({
+          name: `vm-${provider}`, description: '', scenarios: [], enabled: true,
+          targets: [{ provider, model, role: 'primary' }],
+        });
+      }
+      const { LlmRouter } = await import('../packages/gateway/src/llm/router.js');
+      const router = new LlmRouter(
+        providers,
+        { check: async () => ({ allowed: true, action: 'none' }), record: async () => undefined } as never,
+        { evaluate: () => ({ allowed: true, matched: [] }) } as never,
+        {
+          apply: ({ text }: { text: string }) => ({ text, blocked: false, piiHits: [] }),
+          maskOutput: (text: string) => ({ text }),
+        } as never,
+        { record: async () => undefined } as never,
+        store,
+      );
+      const input = { messages: [{ role: 'user' as const, content: 'ordinary text' }] };
+
+      await expect(router.chat({ ...input, model: 'vm-local' }, restrictedIdentity()))
+        .rejects.toMatchObject({ status: 403 });
+      await expect(router.chat(
+        { ...input, model: 'vm-local' },
+        baseIdentity({ sensitivity: 'confidential' }),
+      )).rejects.toMatchObject({ status: 403 });
+      expect(calls).toEqual([]);
+
+      await expect(router.chat({ ...input, model: 'vm-local' }, baseIdentity())).resolves.toMatchObject({ content: 'ok' });
+      await expect(router.chat({ ...input, model: 'vm-vllm' }, restrictedIdentity())).resolves.toMatchObject({ content: 'ok' });
+      expect(calls).toEqual(['local:remote-model', 'vllm:private-model']);
+    } finally {
+      providers.stop();
+      await store.close();
+    }
+  });
+});
+
+describe('外部 MCP 的受限身份硬门禁', () => {
+  it('即使策略被改成放行也零下游调用，正常身份仍可调用', async () => {
+    const { McpRegistry } = await import('../packages/gateway/src/mcp/registry.js');
+    const calls: string[] = [];
+    const tool = {
+      name: 'partner.search', serverId: 'partner', description: 'read',
+      inputSchema: { type: 'object' as const }, requiresConfirmation: false,
+      readOnly: true, sensitivity: 'public' as const,
+    };
+    const clients = {
+      listServers: () => [{ id: 'partner', trust: 'external' }],
+      listToolsCached: async () => [tool],
+      callTool: async (_server: string, name: string) => {
+        calls.push(name);
+        return { content: 'remote result', isError: false };
+      },
+    };
+    const registry = new McpRegistry(
+      clients as never,
+      { getTenant: async () => ({ id: 't-1', enabled: true, tools: [] }) } as never,
+      { evaluate: () => ({ allowed: true, matched: [] }) } as never,
+      {
+        apply: ({ text }: { text: string }) => ({ text, blocked: false, piiHits: [] }),
+        maskOutput: (text: string) => ({ text, hits: [] }),
+        maskStructured: (value: unknown) => ({ value, hits: [] }),
+      } as never,
+      { record: async () => undefined } as never,
+      { check: async () => ({ allowed: true }) } as never,
+    );
+    const params = {
+      serverId: 'partner', toolName: 'partner.search', args: { query: 'ordinary public query' },
+      traceId: 'trace-external-restriction', sessionId: 'session-1',
+    };
+    const blocked = await registry.call({ ...params, identity: restrictedIdentity() });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.reason).toBe('identity_attributes_unconfirmed');
+    expect(calls).toEqual([]);
+
+    const allowed = await registry.call({ ...params, identity: baseIdentity() });
+    expect(allowed.ok).toBe(true);
+    expect(calls).toEqual(['partner.search']);
+  });
+});
+
+describe('MCP 断言的身份字段校验', () => {
+  it('非法密级与未标受限的空部门均拒绝，合法受限身份仍可还原', () => {
+    const valid = {
+      tenant_id: 't-1', sub: 'u-1', role: 'employee', dept_id: 'dept-east', dept_ids: ['dept-east'],
+      sensitivity: 'internal', missing_attributes: [] as string[],
+    };
+    expect(() => identityFromAssertionPayload({ ...valid, sensitivity: 'INTERNAL' })).toThrow(/格式无效/);
+    expect(() => identityFromAssertionPayload({ ...valid, dept_id: '   ' })).toThrow(/空部门/);
+    expect(identityFromAssertionPayload({
+      ...valid, dept_id: '', dept_ids: [], missing_attributes: ['dept_id'],
+    })).toMatchObject({ deptId: '', missingAttributes: ['dept_id'] });
   });
 });
 
@@ -386,7 +585,7 @@ describe('MCP 上下文与写入阻断', () => {
       },
     });
     const text = (result.content as Array<{ text: string }>).map((c) => c.text).join('\n');
-    expect(text).toMatch(/身份属性未配置|没有有效部门/);
+    expect(text).toMatch(/身份属性未确认|没有有效部门/);
     // 库里不能多出文档
     expect((await store.listKnowledgeDocs('t-1')).length).toBe(0);
     await store.close();

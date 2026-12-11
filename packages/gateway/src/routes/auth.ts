@@ -13,6 +13,7 @@ import {
   config,
   createLogger,
   devTokenFor,
+  identityFromClaims,
 } from '@eap/platform-core';
 
 const log = createLogger('gateway:route:auth');
@@ -100,6 +101,8 @@ export function authRoutes(): Router {
       /** 回调路径由控制台自行拼接 origin */
       redirectPath: '/auth/callback',
       devMode: config.auth.devMode,
+      defaultTenantId: config.auth.defaultTenantId,
+      singleTenantMode: config.auth.singleTenantMode,
     });
   }));
 
@@ -120,12 +123,22 @@ export function authRoutes(): Router {
         deptId,
         sensitivity: sensitivity as 'public' | 'internal' | 'confidential',
       });
-      log.info('签发开发令牌', { role, tenantId, deptId });
+      const identity = identityFromClaims(`dev-${role}`, {
+        tenant_id: tenantId, role, dept_id: deptId, sensitivity, scopes: [],
+      });
+      log.info('签发开发令牌', { role: identity.role, tenantId: identity.tenantId, deptId: identity.deptId });
       res.json({
         access_token: token,
         token_type: 'Bearer',
         expires_in: 3600,
-        identity: { tenant_id: tenantId, user_id: `dev-${role}`, role, dept_id: deptId, sensitivity },
+        identity: {
+          tenant_id: identity.tenantId,
+          user_id: identity.userId,
+          role: identity.role,
+          dept_id: identity.deptId,
+          sensitivity: identity.sensitivity,
+          missing_attributes: identity.missingAttributes ?? [],
+        },
       });
     } catch (err: any) {
       res.status(500).json({ error: err?.message ?? '签发失败' });

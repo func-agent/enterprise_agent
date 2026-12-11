@@ -9,6 +9,8 @@ import {
   createLogger,
   MCP_ASSERTION_PARAM,
   assertExternalMcpTargetAllowed,
+  normalizeIdentityClaim,
+  parseSensitivityLevel,
   signMcpAssertion,
   type Cache,
   type JsonSchema,
@@ -122,34 +124,31 @@ export type McpCallIdentity = McpAssertionIdentity;
 export function identityFromCtx(ctx: unknown): McpCallIdentity | undefined {
   if (!ctx || typeof ctx !== 'object') return undefined;
   const c = ctx as Record<string, unknown>;
-  const tenantId = c.tenant_id;
-  const userId = c.user_id;
-  const role = c.role;
-  const deptId = c.dept_id;
-  const sensitivity = c.sensitivity;
-  if (
-    typeof tenantId !== 'string' ||
-    typeof userId !== 'string' ||
-    typeof role !== 'string' ||
-    typeof deptId !== 'string' ||
-    typeof sensitivity !== 'string'
-  ) {
-    return undefined;
-  }
+  const tenantId = normalizeIdentityClaim(c.tenant_id);
+  const userId = normalizeIdentityClaim(c.user_id);
+  const role = normalizeIdentityClaim(c.role);
+  const rawDeptId = c.dept_id;
+  const sensitivity = parseSensitivityLevel(c.sensitivity);
+  if (!userId || !role || typeof rawDeptId !== 'string' || !sensitivity) return undefined;
   const raw = c.dept_ids;
-  const deptIds = Array.isArray(raw) ? raw.filter((v): v is string => typeof v === 'string' && v.length > 0) : [];
+  const deptIds = Array.isArray(raw)
+    ? raw.map(normalizeIdentityClaim).filter((value): value is string => !!value)
+    : [];
   const rawMissing = c.missing_attributes;
   if (rawMissing !== undefined && !Array.isArray(rawMissing)) return undefined;
   const missingAttributes = (rawMissing ?? []) as unknown[];
   if (missingAttributes.some((value) => typeof value !== 'string' || value.length === 0)) return undefined;
+  const normalizedMissing = [...new Set(missingAttributes as string[])];
+  const deptId = normalizeIdentityClaim(rawDeptId) ?? '';
+  if (!deptId && !normalizedMissing.includes('dept_id')) return undefined;
   return {
     tenantId,
     userId,
     role,
     deptId,
     deptIds: [...new Set([...(deptId ? [deptId] : []), ...deptIds])],
-    sensitivity: sensitivity as McpCallIdentity['sensitivity'],
-    missingAttributes: [...new Set(missingAttributes as string[])],
+    sensitivity,
+    missingAttributes: normalizedMissing,
   };
 }
 

@@ -17,7 +17,7 @@ import { readFileSync } from 'node:fs';
 import type { ChatMessage, ToolCall, ToolSpec } from '@eap/platform-core';
 import { egressFetch } from './egress.js';
 import type { CredentialService } from './credentials.js';
-import { providerEnvPrefix, publicProviderUrl } from './provider-config.js';
+import { isPrivateProviderHost, providerEnvPrefix, publicProviderUrl } from './provider-config.js';
 import type { MetadataStore, ProviderConnectionView, ProviderDefinition } from '@eap/platform-core';
 
 const log = createLogger('gateway:provider');
@@ -193,21 +193,14 @@ export interface ProviderStreamDelta {
  */
 export type EgressClass = 'local' | 'external';
 
-/** 本地推理 provider 名单 —— 不经过出网代理，数据不出域 */
-const LOCAL_PROVIDERS = new Set(['tei', 'local', 'vllm', 'ollama']);
-
-/** 判断某个 provider 是否属于本地推理 */
-export function isLocalProvider(name: string): boolean {
-  return LOCAL_PROVIDERS.has(name.toLowerCase());
+/** 任一目标为本地时，策略允许选择本地路径；最终过滤仍按每个目标的真实级别执行。 */
+export function egressClassOf(targets: EgressClass[]): EgressClass {
+  return targets.includes('local') ? 'local' : 'external';
 }
 
-/** 由目标列表推导本次请求的出网级别 */
-export function egressClassOf(providers: string[]): EgressClass {
-  return providers.some((p) => isLocalProvider(p)) ? 'local' : 'external';
-}
-
-export function strictEgressClassOf(providers: string[]): EgressClass {
-  return providers.length > 0 && providers.every((p) => isLocalProvider(p)) ? 'local' : 'external';
+/** 护栏必须按最宽的一侧处理；目标为空时也按外部处理。 */
+export function strictEgressClassOf(targets: EgressClass[]): EgressClass {
+  return targets.length > 0 && targets.every((target) => target === 'local') ? 'local' : 'external';
 }
 
 /**
@@ -1084,6 +1077,23 @@ export class ProviderRegistry {
 
   get(name: string): ProviderAdapter | undefined {
     return this.adapters.get(name);
+  }
+
+  /**
+   * 出域级别由实际注册配置决定，而不是由 Provider 名称声明。
+   * 未注册、地址非法或公网自定义 Provider 一律按外部处理。
+   */
+  egressOf(name: string): EgressClass {
+    const custom = this.customDefinitions.get(name);
+    if (custom) {
+      try {
+        return isPrivateProviderHost(new URL(custom.baseUrl).hostname) ? 'local' : 'external';
+      } catch {
+        return 'external';
+      }
+    }
+    if (name.toLowerCase() === 'tei' && this.teiAdapter) return 'local';
+    return 'external';
   }
 
   /** TEI 嵌入适配器 —— 仅在配置了 TEI_BASE_URL 时存在 */

@@ -353,10 +353,10 @@ export function AppSidebar({
               <p className="border-border bg-muted/40 mt-3 rounded-md border-t px-2 pt-3 text-xs">
                 <span className="text-destructive font-medium">受限状态</span>
                 <span className="text-muted-foreground mt-1 block">
-                  身份属性未配置（缺少：
+                  身份属性未确认（缺失或无效：
                   {identity.missing_attributes.join('、')}）。
-                  当前禁止知识写入与商业模型外发，只能读取全员可见的非涉密资源。
-                  请联系管理员补齐属性后重新登录。
+                  当前禁止业务写入、管理操作与出域调用，只能读取全员可见的非涉密资源。
+                  请联系管理员补齐或修正属性后重新登录。
                 </span>
               </p>
             ) : null}

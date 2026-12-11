@@ -257,6 +257,7 @@ const TOOL_NOT_EXECUTED_REASONS = new Set([
   'guardrail_blocked',
   'budget_exceeded',
   'confirmation_required',
+  'identity_attributes_unconfirmed',
   'approval_replayed',
 ]);
 

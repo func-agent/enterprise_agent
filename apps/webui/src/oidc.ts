@@ -15,7 +15,12 @@ import type { Identity } from './types';
 // 角色取值与优先级序取自 @eap/platform-core（PLATFORM_ROLES，权限从高到低）。
 // 原来这里手写了一份 Set 和一份优先级数组 —— 后端新增角色后前端既不认，
 // 也不会在 claim 带多个角色时按新顺序挑。
-import { PLATFORM_ROLES, type PlatformRole } from '@eap/platform-core/types';
+import {
+  PLATFORM_ROLES,
+  normalizeIdentityClaim,
+  parseSensitivityLevel,
+  type PlatformRole,
+} from '@eap/platform-core/types';
 import { sha256 } from './sha256';
 
 /** 网关下发的 OIDC 授权配置（GET /v1/auth/config） */
@@ -29,6 +34,8 @@ export interface OidcConfig {
   issuer: string;
   redirectPath: string;
   devMode: boolean;
+  defaultTenantId: string;
+  singleTenantMode: boolean;
 }
 
 /** Keycloak token 端点响应 */
@@ -112,7 +119,7 @@ export function decodeJwtPayload(token: string): Record<string, unknown> {
 
 /** 取非空字符串；Keycloak 属性映射器在属性缺失时会下发空串 */
 function nonEmpty(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined;
+  return normalizeIdentityClaim(value);
 }
 
 /**
@@ -120,9 +127,15 @@ function nonEmpty(value: unknown): string | undefined {
  * 口径与 packages/auth-middleware/src/index.ts 的 toIdentity 保持一致：
  * role 优先取 `role` claim，其次 realm_access.roles 命中平台角色，最后降级 employee。
  */
-export function identityFromClaims(claims: Record<string, unknown>): Identity {
+export function identityFromClaims(
+  claims: Record<string, unknown>,
+  auth: Pick<OidcConfig, 'defaultTenantId' | 'singleTenantMode'> = {
+    defaultTenantId: 't-default',
+    singleTenantMode: true,
+  },
+): Identity {
   const realmAccess = (claims.realm_access ?? {}) as { roles?: string[] };
-  const realmRoles = realmAccess.roles ?? [];
+  const realmRoles = Array.isArray(realmAccess.roles) ? realmAccess.roles : [];
 
   let role = nonEmpty(claims.role);
   if (!role || !PLATFORM_ROLES.includes(role as PlatformRole)) {
@@ -132,34 +145,30 @@ export function identityFromClaims(claims: Record<string, unknown>): Identity {
 
   const userId =
     nonEmpty(claims.sub) ?? nonEmpty(claims.preferred_username) ?? nonEmpty(claims.oid) ?? 'unknown';
-
-  // ⚠ Batch 2 / C6：部门**不再兜底** `dept-general`。
-  //
-  // 服务端（`packages/auth-middleware/src/index.ts` 的 `toIdentity`）已经不兜底了 ——
-  // 未映射的外部用户部门为空并进入**受限状态**。
-  // 前端如果还兜底 `dept-general`，界面显示的部门就是**假的**，
-  // 而「控制台看到的」与「服务端判定的」不一致 —— 这类分叉最难查。
-  //
-  // `dept_ids` 也要把空串剔掉：空部门不是「一个叫空串的部门」。
+  const tenantRole = realmRoles.find((item) => item.startsWith('tenant:'));
+  const tenantId = nonEmpty(claims.tenant_id) ?? (auth.singleTenantMode
+    ? nonEmpty(auth.defaultTenantId) ?? ''
+    : nonEmpty(tenantRole?.slice('tenant:'.length)) ?? '');
   const deptId = nonEmpty(claims.dept_id) ?? '';
   const deptIds = [claims.dept_ids, claims.department_ids]
     .flatMap((value) => Array.isArray(value) ? value : [])
-    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0);
+    .map(normalizeIdentityClaim)
+    .filter((value): value is string => !!value);
+  const sensitivity = parseSensitivityLevel(claims.sensitivity);
 
-  // 未确认的属性 —— 与服务端同口径（缺 dept_id / sensitivity 即受限）。
   const missingAttributes: string[] = [];
   if (!deptId) missingAttributes.push('dept_id');
-  if (!nonEmpty(claims.sensitivity)) missingAttributes.push('sensitivity');
+  if (!sensitivity) missingAttributes.push('sensitivity');
+  if (!tenantId) missingAttributes.push('tenant_id');
 
   return {
-    tenant_id: nonEmpty(claims.tenant_id) ?? 't-default',
+    tenant_id: tenantId,
     user_id: userId,
     role,
     dept_id: deptId,
     dept_ids: [...new Set([...(deptId ? [deptId] : []), ...deptIds])],
-    sensitivity: nonEmpty(claims.sensitivity) ?? 'internal',
+    sensitivity: sensitivity ?? 'internal',
     missing_attributes: missingAttributes,
-    // 展示用登录名 —— user_id 保持稳定主体标识，审计口径与网关一致
     username: nonEmpty(claims.preferred_username) ?? userId,
   };
 }
@@ -301,7 +310,7 @@ export async function finishOidcLogin(config: OidcConfig): Promise<OidcLoginResu
   const claims = decodeJwtPayload(payload.access_token);
   return {
     token: payload.access_token,
-    identity: identityFromClaims(claims),
+    identity: identityFromClaims(claims, config),
     expiresIn: Number(payload.expires_in ?? 1800),
     refreshToken: payload.refresh_token,
     idToken: payload.id_token,
@@ -330,7 +339,7 @@ export async function refreshOidcToken(config: OidcConfig, refreshToken: string)
     const claims = decodeJwtPayload(payload.access_token);
     return {
       token: payload.access_token,
-      identity: identityFromClaims(claims),
+      identity: identityFromClaims(claims, config),
       expiresIn: Number(payload.expires_in ?? 1800),
       refreshToken: payload.refresh_token ?? refreshToken,
       idToken: payload.id_token,

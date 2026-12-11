@@ -26,6 +26,7 @@ const TOOL_FAILURE_STATUS: Record<string, number> = {
   guardrail_blocked: 400,
   budget_exceeded: 429,
   confirmation_required: 403,
+  identity_attributes_unconfirmed: 403,
   approval_replayed: 409,
   mcp_error: 502,
 };

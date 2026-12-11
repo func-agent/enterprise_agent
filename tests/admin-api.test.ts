@@ -13,6 +13,14 @@ const identities: Record<string, Identity> = {
   manager2: { tenantId: 't-1', userId: 'u-manager-2', role: 'manager', deptId: 'd', sensitivity: 'internal', scopes: [], claims: {} },
   employee: { tenantId: 't-1', userId: 'u-employee', role: 'employee', deptId: 'd', sensitivity: 'internal', scopes: [], claims: {} },
   other: { tenantId: 't-2', userId: 'u-other', role: 'manager', deptId: 'd', sensitivity: 'internal', scopes: [], claims: {} },
+  restrictedAdmin: {
+    tenantId: 't-1', userId: 'u-restricted-admin', role: 'platform-admin', deptId: '', sensitivity: 'internal',
+    scopes: [], claims: {}, missingAttributes: ['dept_id'],
+  },
+  restrictedManager: {
+    tenantId: 't-1', userId: 'u-restricted-manager', role: 'manager', deptId: 'd', sensitivity: 'internal',
+    scopes: [], claims: {}, missingAttributes: ['sensitivity'],
+  },
 };
 
 describe('管理接口授权与审批状态迁移', () => {
@@ -184,6 +192,29 @@ describe('管理接口授权与审批状态迁移', () => {
     ]);
     expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
     expect(mcpCalls).toBe(1);
+  });
+
+  it('受限管理员不能管理或审批，审批列表也只显示本人记录', async () => {
+    await createApproval('restricted-decision');
+    const tenantWrite = await call('/v1/admin/tenants', 'restrictedAdmin', {
+      method: 'POST', body: JSON.stringify({ id: 't-restricted', name: '不应写入' }),
+    });
+    expect(tenantWrite.status).toBe(403);
+    expect((await tenantWrite.json()).error).toBe('identity_attributes_unconfirmed');
+    expect(await store.getTenant('t-restricted')).toBeUndefined();
+    expect((await call('/v1/admin/users', 'restrictedAdmin')).status).toBe(403);
+
+    const decision = await call('/v1/admin/approvals/restricted-decision/decide', 'restrictedManager', {
+      method: 'POST', body: JSON.stringify({ decision: 'approved' }),
+    });
+    expect(decision.status).toBe(403);
+    expect((await store.getApproval('restricted-decision'))?.status).toBe('pending');
+    expect(mcpCalls).toBe(0);
+
+    const list = await call('/v1/admin/approvals', 'restrictedManager');
+    expect(list.status).toBe(200);
+    expect((await list.json()).data).toEqual([]);
+    expect(audits.some((event) => event.reason === 'admin.identity_attributes_unconfirmed' && event.status === 'blocked')).toBe(true);
   });
 });
 

@@ -48,8 +48,8 @@ export interface Identity {
    * 非空 = 该用户处于**受限状态**：禁止写入、禁止商业模型外发，
    * 只能读全员可见的非涉密资源。
    *
-   * 前端与服务端**同口径**（都在 `identityFromClaims` 里从 claim 推导）——
-   * 两边算法不一样就会出现「界面显示能写、后端拒绝」这类分叉。
+   * 缺失、空白或非法都会进入受限状态；多租户缺 `tenant_id` 也会受限。
+   * 前端与服务端共用字段校验函数，租户默认值来自 `/v1/auth/config`。
    */
   missing_attributes?: string[];
   /**
@@ -123,6 +123,8 @@ export interface AuthConfig {
   issuer: string;
   redirectPath: string;
   devMode: boolean;
+  defaultTenantId: string;
+  singleTenantMode: boolean;
 }
 
 /** 会话摘要 */

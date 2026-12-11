@@ -4,7 +4,7 @@
 import { describe, expect, it, afterEach } from 'vitest';
 import { SignJWT } from 'jose';
 import { AuthService } from '../packages/auth-middleware/src/index.js';
-import { config, identityFromClaims, signDevToken } from '@eap/platform-core';
+import { config, identityFromClaims, identityIsRestricted, signDevToken } from '@eap/platform-core';
 import { mutableConfig } from './helpers/mutable-config.js';
 
 /** 可变视图：运行时仍是同一个 config 对象，只放开类型层的 readonly。 */
@@ -177,6 +177,14 @@ describe('服务间静态凭证', () => {
     const identity = svc.verifyServiceToken('tok-xyz');
     expect(identity?.role).toBe('employee');
     expect(identity?.tenantId).toBe(config.auth.defaultTenantId);
+  });
+
+  it('显式配置非法密级时服务身份进入受限状态，不按 internal 放行', () => {
+    cfg.auth.serviceTokens = ['tok-invalid:employee:t-x:dept-y:INTERNAL'];
+    const identity = new AuthService().verifyServiceToken('tok-invalid');
+    expect(identity?.sensitivity).toBe('internal');
+    expect(identity?.missingAttributes).toEqual(['sensitivity']);
+    expect(identityIsRestricted(identity!)).toBe(true);
   });
 
   it('未带规格时使用默认身份', () => {

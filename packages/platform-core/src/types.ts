@@ -17,8 +17,8 @@ export interface Identity {
   /**
    * **未确认的身份属性**（Batch 2 / C6）。
    *
-   * 外部 IdP 映射缺失时，平台**不替用户猜**—— 缺哪个就记哪个
-   * （例如 `['dept_id', 'sensitivity']`）。
+   * 外部 IdP 映射缺失、空白或非法时，平台**不替用户猜**——记录未确认字段
+   * （例如 `['dept_id', 'sensitivity']`）。多租户缺 `tenant_id` 同样受限。
    *
    * 非空 = 该用户处于**受限状态**：
    * - 禁止知识写入；
@@ -43,6 +43,20 @@ export interface Identity {
  */
 export const SENSITIVITY_LEVELS = ['public', 'internal', 'confidential'] as const;
 export type SensitivityLevel = (typeof SENSITIVITY_LEVELS)[number];
+
+/** 归一化外部身份字段；空白字符串不代表一个有效值。 */
+export function normalizeIdentityClaim(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  return value.trim() || undefined;
+}
+
+/** 只接受平台支持的密级，不能把未知字符串强制转换成密级类型。 */
+export function parseSensitivityLevel(value: unknown): SensitivityLevel | undefined {
+  const normalized = normalizeIdentityClaim(value);
+  return (SENSITIVITY_LEVELS as readonly string[]).includes(normalized ?? '')
+    ? normalized as SensitivityLevel
+    : undefined;
+}
 
 /**
  * 平台内置角色 —— 与 Keycloak realm 角色一一对应。

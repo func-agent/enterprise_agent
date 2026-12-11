@@ -52,7 +52,11 @@ import { randomUUID } from 'node:crypto';
 import { readPermittedFile, validateMasterKey } from './keys.js';
 import { config } from './config.js';
 import type { MetadataStore } from './store/metadata.js';
-import type { SensitivityLevel } from './types.js';
+import {
+  normalizeIdentityClaim,
+  parseSensitivityLevel,
+  type SensitivityLevel,
+} from './types.js';
 
 // ── 约定常量 ────────────────────────────────────────────────
 
@@ -370,23 +374,17 @@ function toAssertionError(err: unknown): McpAssertionError {
  * 兜底成宽松身份等于让一个残缺断言获得合法身份。
  */
 export function identityFromAssertionPayload(payload: Record<string, unknown>): McpAssertionIdentity {
-  const tenantId = payload.tenant_id;
-  const sub = payload.sub;
-  const role = payload.role;
-  const deptId = payload.dept_id;
-  const sensitivity = payload.sensitivity;
-  if (
-    typeof tenantId !== 'string' ||
-    typeof sub !== 'string' ||
-    typeof role !== 'string' ||
-    typeof deptId !== 'string' ||
-    typeof sensitivity !== 'string'
-  ) {
-    throw new McpAssertionError('claim_missing', 'MCP 断言缺少必要的身份 claim');
+  const tenantId = normalizeIdentityClaim(payload.tenant_id);
+  const sub = normalizeIdentityClaim(payload.sub);
+  const role = normalizeIdentityClaim(payload.role);
+  const rawDeptId = payload.dept_id;
+  const sensitivity = parseSensitivityLevel(payload.sensitivity);
+  if (!tenantId || !sub || !role || typeof rawDeptId !== 'string' || !sensitivity) {
+    throw new McpAssertionError('claim_missing', 'MCP 断言缺少必要的身份 claim 或字段格式无效');
   }
   const rawDeptIds = payload.dept_ids;
   const deptIds = Array.isArray(rawDeptIds)
-    ? rawDeptIds.filter((v): v is string => typeof v === 'string' && v.length > 0)
+    ? rawDeptIds.map(normalizeIdentityClaim).filter((value): value is string => !!value)
     : [];
   const rawMissingAttributes = payload.missing_attributes;
   if (
@@ -395,15 +393,19 @@ export function identityFromAssertionPayload(payload: Record<string, unknown>): 
   ) {
     throw new McpAssertionError('claim_missing', 'MCP 断言缺少有效的 missing_attributes claim');
   }
+  const missingAttributes = [...new Set(rawMissingAttributes as string[])];
+  const deptId = normalizeIdentityClaim(rawDeptId) ?? '';
+  if (!deptId && !missingAttributes.includes('dept_id')) {
+    throw new McpAssertionError('claim_missing', 'MCP 断言的空部门没有对应的受限标记');
+  }
   return {
     tenantId,
     userId: sub,
     role,
     deptId,
-    // 主部门必须在范围内：只有 dept_ids 没有 dept_id 的畸形断言按最小权限处理。
     deptIds: [...new Set([...(deptId ? [deptId] : []), ...deptIds])],
-    sensitivity: sensitivity as SensitivityLevel,
-    missingAttributes: [...new Set(rawMissingAttributes as string[])],
+    sensitivity,
+    missingAttributes,
   };
 }
 

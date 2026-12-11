@@ -11,6 +11,8 @@ import {
   createLogger,
   evaluateEpoch,
   identityFromClaims,
+  normalizeIdentityClaim,
+  parseSensitivityLevel,
   PLATFORM_ROLES,
   type AuthEpochSource,
   type AuthEpochState,
@@ -61,12 +63,12 @@ function tenantFromClaims(claims: JWTPayload): string {
   if (config.auth.singleTenantMode) return config.auth.defaultTenantId;
   const realmAccess = claims['realm_access'] as { roles?: string[] } | undefined;
   const tenantRole = (realmAccess?.roles ?? []).find((r) => r.startsWith('tenant:'));
-  return tenantRole ? tenantRole.slice('tenant:'.length) : config.auth.defaultTenantId;
+  return nonEmpty(tenantRole?.slice('tenant:'.length)) ?? '';
 }
 
-/** 空串 / 非字符串一律视为缺失（Keycloak 属性映射器在无属性时会下发空串） */
+/** 空白 / 非字符串一律视为缺失（Keycloak 属性映射器在无属性时会下发空串） */
 function nonEmpty(v: unknown): string | undefined {
-  return typeof v === 'string' && v.length > 0 ? v : undefined;
+  return normalizeIdentityClaim(v);
 }
 
 /**
@@ -93,6 +95,7 @@ export interface ServiceTokenSpec {
   tenantId: string;
   deptId: string;
   sensitivity: SensitivityLevel;
+  missingAttributes?: string[];
 }
 
 /** 拆解服务凭证条目；token 里不含冒号，故以第一个冒号为分隔点 */
@@ -101,17 +104,18 @@ function splitServiceToken(entry: string): [string, ServiceTokenSpec] {
   const token = (idx >= 0 ? entry.slice(0, idx) : entry).trim();
   const rest = idx >= 0 ? entry.slice(idx + 1).split(':') : [];
   const role = rest[0] && PLATFORM_ROLE_SET.has(rest[0]) ? rest[0] : 'employee';
+  const rawSensitivity = rest[3]?.trim();
+  const sensitivity = parseSensitivityLevel(rawSensitivity);
   return [
     token,
     {
       role,
       tenantId: rest[1]?.trim() || config.auth.defaultTenantId,
-      // 服务间静态凭证是**平台自己配的可信主体**（不是外部 IdP 映射进来的用户），
-      // 部门 / 密级本来就是可选段 —— 这里保留既有兜底，不套用 C6 的「受限状态」。
-      // C6 的受限判定只针对**令牌里的用户身份**（`toIdentity()`）——
-      // 静态凭证的授权凭据就是那枚 token 本身，不存在「映射没生效」的问题。
+      // 服务间静态凭证是平台配置的可信主体，可选段保留既有默认值；
+      // 但显式写出非法密级时必须进入受限状态，不能静默按 internal 出网。
       deptId: rest[2]?.trim() || 'dept-general',
-      sensitivity: (rest[3]?.trim() as SensitivityLevel) || 'internal',
+      sensitivity: sensitivity ?? 'internal',
+      missingAttributes: rawSensitivity && !sensitivity ? ['sensitivity'] : [],
     },
   ];
 }
@@ -132,6 +136,7 @@ function serviceIdentity(token: string, spec: ServiceTokenSpec): Identity {
     sensitivity: spec.sensitivity,
     scopes: ['service-account'],
     claims: { service_account: true, role: spec.role, tenant_id: spec.tenantId },
+    missingAttributes: spec.missingAttributes ?? [],
   };
 }
 
@@ -307,28 +312,16 @@ export class AuthService {
   private toIdentity(claims: JWTPayload): Identity {
     const sub = subjectFromClaims(claims);
     const tenantId = tenantFromClaims(claims);
-    // Keycloak 的 user-attribute 映射器在用户没有该属性时会下发空串 ——
-    // 空串必须按「缺失」处理，否则会得到空部门 / 空密级的畸形身份。
-    //
-    // ⚠ Batch 2 / C6：**缺失就记成缺失，不再静默兜底**。
-    // 原来的兜底是 `dept-general` / `internal`，两个后果：
-    // - 部门兜底：未映射的外部用户全落进 `dept-general`，而它同时是**写入兜底部门**，
-    //   会持续积累文档；读侧也会让所有人都能看到那一整个部门的文档。
-    // - 密级兜底：未映射用户被当成 `internal`，于是**不会**触发 `confidential`
-    //   专属的外发限制 —— 未知身份反而拿到了商业模型路由。
-    //
-    // 现在缺哪个就记哪个（`missingAttributes`），该用户进入**受限状态**：
-    // 禁写入 + 禁一切商业模型外发 + 只读全员可见的非涉密资源。
-    // 判定口径统一走 `identityIsRestricted()`。
+    // 缺失、空白或非法值都进入受限状态，不再静默兜底成可出网身份。
     const rawDeptId = nonEmpty(claims['dept_id']);
-    const rawSensitivity = nonEmpty(claims['sensitivity']);
+    const rawSensitivity = parseSensitivityLevel(claims['sensitivity']);
     const missingAttributes: string[] = [];
     if (!rawDeptId) missingAttributes.push('dept_id');
     if (!rawSensitivity) missingAttributes.push('sensitivity');
-    // 兜底值只用于**展示与比较**（`sensitivity` 的类型是数据密级三档，不加第四档）——
-    // 受限状态由 missingAttributes 承载，所以这个兜底**不会**变成外发许可。
+    // 多租户模式没有租户归属时不落入默认租户；空租户也读不到任何租户数据。
+    if (!tenantId && !config.auth.singleTenantMode) missingAttributes.push('tenant_id');
     const deptId = rawDeptId ?? '';
-    const sensitivity = (rawSensitivity ?? 'internal') as SensitivityLevel;
+    const sensitivity: SensitivityLevel = rawSensitivity ?? 'internal';
     const role = roleFromClaims(claims);
     // scopes 既支持标准 OAuth scope 字符串，也支持平台自定义的 scopes 数组
     const scopeList: string[] = [];

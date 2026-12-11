@@ -40,6 +40,7 @@ import {
   DialogTitle,
 } from '../components/ui/dialog';
 import { useToast } from '../components/Toast';
+import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 
 const SENSITIVITY_OPTIONS = [
   { key: '', label: '全部密级' },
@@ -147,7 +148,8 @@ export function KnowledgePage({
   onUnauthorized: () => void;
 }) {
   const toast = useToast();
-  const canWrite = identity.role === 'platform-admin' || identity.role === 'admin';
+  const canWrite = canViewAdminPages(identity);
+  const restricted = isIdentityRestricted(identity);
 
   const [docs, setDocs] = useState<KnowledgeSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -358,7 +360,9 @@ export function KnowledgePage({
 
       {!canWrite ? (
         <div className="mb-5 rounded-lg border border-warning-border bg-warning-surface px-4 py-2.5 text-sm text-warning">
-          当前角色为只读。写入与删除仅限管理员，且需经审批后生效。
+          {restricted
+            ? '身份属性未确认，当前为受限只读状态。请联系管理员补齐或修正属性后重新登录。'
+            : '当前角色为只读。写入与删除仅限管理员，且需经审批后生效。'}
         </div>
       ) : null}
 

@@ -4,7 +4,13 @@
  */
 import { SignJWT } from 'jose';
 import { config } from '../config.js';
-import type { Identity, SensitivityLevel } from '../types.js';
+import {
+  PLATFORM_ROLES,
+  normalizeIdentityClaim,
+  parseSensitivityLevel,
+  type Identity,
+  type SensitivityLevel,
+} from '../types.js';
 
 export interface DevTokenClaims {
   sub: string;
@@ -54,24 +60,32 @@ export async function devTokenFor(
   });
 }
 
-/**
- * 从 claims 构造平台身份。
- *
- * ⚠ Batch 2 / C6：部门**不再兜底** `dept-general`。
- *
- * 这里的 claims 来自 `auth-middleware` 的 `toIdentity()`，已经**归一化过**
- * （缺失的属性被记进 `missingAttributes`，部门留空）。
- * 保留兜底会让将来某个新调用点又把 `dept-general` 兜回来 ——
- * 那正是 C6 要修的 P0-2（未映射用户全落进那一个部门，持续积累文档）。
- */
+/** 从 claims 构造平台身份；独立调用时也执行同一套缺失与格式校验。 */
 export function identityFromClaims(
   sub: string,
   claims: Record<string, unknown>,
 ): Identity {
-  const tenantId = (claims.tenant_id as string) ?? config.auth.defaultTenantId;
-  const role = (claims.role as string) ?? 'employee';
-  const deptId = (claims.dept_id as string) ?? '';
-  const sensitivity = ((claims.sensitivity as SensitivityLevel) ?? 'internal') as SensitivityLevel;
-  const scopes = Array.isArray(claims.scopes) ? (claims.scopes as string[]) : [];
-  return { tenantId, userId: sub, role, deptId, sensitivity, scopes, claims };
+  const realmAccess = claims.realm_access as { roles?: string[] } | undefined;
+  const realmRoles = Array.isArray(realmAccess?.roles) ? realmAccess.roles : [];
+  const tenantRole = realmRoles.find((role) => role.startsWith('tenant:'));
+  const claimedTenant = normalizeIdentityClaim(claims.tenant_id);
+  const tenantId = claimedTenant ?? (config.auth.singleTenantMode
+    ? config.auth.defaultTenantId
+    : normalizeIdentityClaim(tenantRole?.slice('tenant:'.length)) ?? '');
+
+  const claimedRole = normalizeIdentityClaim(claims.role);
+  const role = claimedRole && (PLATFORM_ROLES as readonly string[]).includes(claimedRole)
+    ? claimedRole
+    : PLATFORM_ROLES.find((candidate) => realmRoles.includes(candidate)) ?? 'employee';
+  const deptId = normalizeIdentityClaim(claims.dept_id) ?? '';
+  const parsedSensitivity = parseSensitivityLevel(claims.sensitivity);
+  const sensitivity: SensitivityLevel = parsedSensitivity ?? 'internal';
+  const scopes = Array.isArray(claims.scopes)
+    ? claims.scopes.filter((scope): scope is string => typeof scope === 'string')
+    : [];
+  const missingAttributes: string[] = [];
+  if (!deptId) missingAttributes.push('dept_id');
+  if (!parsedSensitivity) missingAttributes.push('sensitivity');
+  if (!tenantId) missingAttributes.push('tenant_id');
+  return { tenantId, userId: sub, role, deptId, sensitivity, scopes, claims, missingAttributes };
 }

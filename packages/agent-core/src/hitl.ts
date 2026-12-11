@@ -40,8 +40,8 @@ export function restrictedWriteReason(identity: Identity, tool: string): string 
   if (!identityIsRestricted(identity)) return null;
   const missing = identityMissingAttributes(identity);
   return (
-    `身份属性未确认（缺少：${missing.join('、')}），禁止发起写操作 ${tool}。` +
-    '请联系管理员补齐身份属性后重试。'
+    `身份属性未确认（缺失或无效：${missing.join('、')}），禁止发起写操作 ${tool}。` +
+    '请联系管理员补齐或修正身份属性后重试。'
   );
 }
 

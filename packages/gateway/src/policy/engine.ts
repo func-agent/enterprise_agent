@@ -107,6 +107,14 @@ export const DEFAULT_POLICIES: Policy[] = [
     enabled: true,
   },
   {
+    id: 'deny-unconfirmed-identity-tool-egress',
+    effect: 'deny',
+    description: '身份属性未确认的用户禁止调用外部 MCP（含只读工具）',
+    action: { service: 'tool' },
+    condition: "principal.attributesConfirmed == false && request.egress == 'external'",
+    enabled: true,
+  },
+  {
     id: 'deny-write-tools-without-approval',
     effect: 'deny',
     description: '写类工具必须走 HITL 人工确认，不得自动执行',
