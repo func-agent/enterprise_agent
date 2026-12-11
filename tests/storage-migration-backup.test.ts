@@ -454,6 +454,27 @@ async function resetDatabase(database: string): Promise<void> {
   }
 }
 
+/**
+ * 只**删**不建（收尾用）。
+ *
+ * ⚠ 收尾曾经用 `resetDatabase()` —— 那是「删掉再**重建**」，
+ * 于是每次跑完全量都留下两个**空库**（`eap_migration_backup_source_test` /
+ * `eap_migration_backup_restore_test`）在 PG 里躺着，看起来像遗留垃圾。
+ * 演练用的库跑完就该**消失**，不留空壳。
+ */
+async function dropDatabase(database: string): Promise<void> {
+  const admin = new Client({ connectionString: withDatabase(POSTGRES_URL!, 'postgres') });
+  await admin.connect();
+  try {
+    await admin.query('SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1', [
+      database,
+    ]);
+    await admin.query('DROP DATABASE IF EXISTS ' + database);
+  } finally {
+    await admin.end();
+  }
+}
+
 // ———————————————————————————————————————————————————————————————————————————
 // SQLite 端
 // ———————————————————————————————————————————————————————————————————————————
@@ -766,8 +787,11 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     //    先把权限放开再删（删目录里的文件靠的是**目录**的写权限，
     //    但万一目录本身被容器改过属主/权限，就会删不掉 → 测试收尾报错）。
     removeDirForce(dir);
-    await resetDatabase(PG_SOURCE_DB);
-    await resetDatabase(PG_RESTORE_DB);
+    // —— 收尾**只删不建**：演练库跑完就该消失。
+    //    原来这里用 `resetDatabase()`（删掉再**重建**）⇒ 每次跑完全量都留下
+    //    两个空库在 PG 里躺着，看起来像遗留垃圾。
+    await dropDatabase(PG_SOURCE_DB);
+    await dropDatabase(PG_RESTORE_DB);
   }, HOOK_TIMEOUT_MS);
 
   const skip = postgresAvailable ? it : it.skip;
