@@ -533,9 +533,10 @@ sudo -n python3 scripts/keycloak-admin.py sync-users enterprise
 
 ### 关键约束
 
-- **属性名写错不报错** —— `role` / `tenant_id` / `dept_id` / `sensitivity`
-  拼错只是让令牌缺 claim 并被降级取默认值（role 缺失 → 退化成 employee）。
-  命令行工具对属性名和取值都做了白名单校验。
+- **属性名写错不报错** —— `role` 缺失或非法时按既有兼容规则降为 `employee`；
+  `dept_id` / `sensitivity` 缺失、空白或非法会进入受限状态，多租户缺 `tenant_id`
+  不再落入默认租户。受限身份不能使用商业模型、ChatBI 或工作流变更，
+  知识库也只能读全员可见的非涉密文档。命令行工具对属性名和取值都做了白名单校验。
 - **改完不立即生效** —— claim 是令牌签发时的快照，access token 有效期 30 分钟；
   用户刷新令牌或重新登录后新值才生效。
 - **`unmanagedAttributePolicy` 必须为 `ENABLED`** —— Keycloak 24+ 默认丢弃

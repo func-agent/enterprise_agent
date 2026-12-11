@@ -197,7 +197,7 @@ POST /v1/mcp/call
 }
 ```
 
-拒绝场景 `ok=false`，`reason` 取值：`tool_not_allowed` / `policy_denied` / `guardrail_blocked` / `budget_exceeded` / `confirmation_required` / `approval_replayed` / `mcp_error`。
+拒绝场景 `ok=false`，`reason` 取值：`tool_not_allowed` / `policy_denied` / `guardrail_blocked` / `budget_exceeded` / `confirmation_required` / `identity_attributes_unconfirmed` / `approval_replayed` / `mcp_error`。身份属性未确认时返回 HTTP 403；外部 MCP 与 ChatBI 都不会收到调用，ChatBI 工具自身也会复核，避免服务账号模型回调或 SQL 执行绕过。
 
 `requiresConfirmation=true` 的写工具不能只靠直接调用此接口执行。请求必须携带与身份、租户、工具、会话、trace 和参数完全匹配的 `approval_id`；正常流程由 Agent 自动传递。审批在执行前被原子消费为 `executed`，不能重放。
 
@@ -537,7 +537,8 @@ data: { ...JSON... }
 
 | 错误码 | 状态码 | 含义 |
 |---|---|---|
-| `workflow_not_found` / `workflow_version_not_found` / `run_not_found` | 404 | 记录不存在或对当前调用者不可见 |
+| `identity_attributes_unconfirmed` | 403 | 身份属性未确认；所有工作流、模板和运行变更均被拒绝，`detail.missingAttributes` 给出字段清单 |
+| `workflow_not_found` / `workflow_version_not_found` / `run_not_found` | 404 | 记录不存在或对当前调用者不可见；受限身份也不会继承管理员读取范围 |
 | `workflow_edit_forbidden` / `workflow_delete_forbidden` / `debug_forbidden` | 403 | 非属主改稿 / 删除 / 调试 |
 | `publish_requires_review` | 403 | 他人的草稿必须经审核发布 |
 | `resource_forbidden` / `resource_check_required` | 403 | 定义使用了当前身份不可用的资源 |
