@@ -539,10 +539,13 @@ sudo -n python3 scripts/keycloak-admin.py sync-users enterprise
   知识库也只能读全员可见的非涉密文档。命令行工具对属性名和取值都做了白名单校验。
 - **改完不立即生效** —— claim 是令牌签发时的快照，access token 有效期 30 分钟；
   用户刷新令牌或重新登录后新值才生效。
-- **`unmanagedAttributePolicy` 必须为 `ENABLED`** —— Keycloak 24+ 默认丢弃
-  未申报属性，不打开的话属性**静默丢失**；工具在写入前自动打开（运行时自愈）。
-  该策略没写进 realm 文件（Keycloak 26 建 realm 带 `components` 段会 500），
-  **重建 realm 后跑一次任意用户命令即可恢复**。
+- **授权属性仅管理员可维护** —— `deploy/compose/keycloak/user-profile.json`
+  把 `role` / `tenant_id` / `dept_id` / `dept_ids` / `sensitivity` 声明为仅 admin
+  可查看和编辑，其余未声明属性使用 `ADMIN_EDIT`，普通用户不能通过 Account REST 自助改权。
+  该配置不能写进 realm 顶层（Keycloak 26 实测 HTTP 400）；重建 realm 后执行
+  `python3 scripts/keycloak-admin.py ensure-user-admin enterprise` 应用。
+- **角色以 realm role 为准** —— 自定义 `role` 属性只保留兼容映射，不能覆盖已分配的
+  平台 realm role。控制台和命令行改角色会同时写两边并回读校验。
 - **用户 PUT 是全量替换** —— 漏传 `email` / `firstName` / `lastName` 会被清空，
   而 User Profile 把这三项设为必填，缺了账号直接登不上。
   命令行工具因此强制构造完整表示；管理控制台里手工改也要注意同样的坑。

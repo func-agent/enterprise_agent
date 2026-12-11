@@ -76,12 +76,14 @@
 | 21 | 内部 ChatBI 绕过受限读取，并以服务账号回调模型 | `requiresConfirmedIdentity` 使用三态：true=要求已确认身份；false=显式支持受限读取并进入资源过滤；未声明=失败关闭。TypeScript 与 DB-GPT 的查询、指标、SQL 都声明 true 且在工具层复核，模型与数据库调用为零；不按可配置的 serverId 判断 | `tests/identity-admission.test.ts` |
 | 22 | 受限管理员在工作流仍继承管理员权限，配置与运行变更未收口 | actor 不再采信未确认的角色/部门；工作流、模板、运行四组路由的变更统一返回 403，前端隐藏无效操作 | `tests/workflow-api.test.ts`、`tests/oidc-identity.test.ts` |
 | 23 | 能力位改成可选声明后，DB-GPT 适配器漏传导致重型 ChatBI 放行 | 三态缺省失败关闭；Python 适配器三个工具补齐 `_meta` 和 Context 身份复核。**标准测试覆盖处理器级**（元数据、受限零调用、拒绝抛异常、验签路径）；**真实容器 MCP HTTP 为人工实测**（元数据、schema、受限零调用、正常正向路径）—— 见第三十一批交付记录 | `tests/identity-admission.test.ts` |
+| 24 | 无效密钥回落明文、缺有效期断言与生产防重放未接线 | 已配置但密钥无效/权限过宽一律失败关闭；强制 `iss/aud/iat/exp/jti`；内部 MCP 生产装配接入元数据存储防重放，DB-GPT 使用 SQLite 原子占用并跨重启保留 | `tests/identity-admission.test.ts`、`tests/mcp-external-identity.test.ts`、`tests/mcp-internal-identity.test.ts` |
+| 25 | 外部 IdP 用户可借自助属性或自定义 role 提权 | 五项授权属性仅 admin 可维护，其他未声明属性为 `ADMIN_EDIT`；realm role 优先，控制台与命令行同步角色映射并回读；真实 Keycloak 临时 realm 验证自助改权无效 | `tests/keycloak-sync.test.ts`、`tests/auth.test.ts`、`tests/oidc-identity.test.ts`、`tests/user-admin.test.ts` |
 
 ## 4. 当前已知边界
 
 ### 4.1 身份与 MCP
 
-- 内部和外部 MCP 的断言都携带 `missing_attributes`。该 claim 缺失或形态非法时按 `claim_missing` 拒绝；密级必须是 `public/internal/confidential`，空部门必须有对应受限标记。
+- 内部和外部 MCP 的断言都携带 `missing_attributes`。该 claim 缺失或形态非法时按 `claim_missing` 拒绝；密级必须是 `public/internal/confidential`，空部门必须有对应受限标记。`iss / aud / iat / exp / jti` 均为强制契约，缺有效期或一次性 ID 不能放行；生产内部 MCP 与 DB-GPT 均执行原子防重放。
 - 缺失、空白或非法字段统一进入受限状态。单租户可使用服务端配置的默认租户；多租户缺 `tenant_id` 时保持空租户，不获得默认租户的数据。
   「保持空租户」在**三层**都要成立才算数：① 身份层（`tenantFromClaims` 留空 + 记受限）· ② 上下文层（`ctxFrom` **不再**兜底成默认租户，空租户检索为空集）· ③ 断言层（空租户**必须**带 `tenant_id` 受限标记才被还原，否则按伪造拒绝）。
   ⚠ 任何一层单独兜底成默认租户，另外两层的收紧都会被抵消 —— 这是复核时**实测**出来的洞（见路线图第二十九批的复核记录）。
@@ -89,7 +91,8 @@
 - 内部 MCP 共用一把密钥和一个 audience，属于同一信任域；拿到密钥的内部容器仍可冒充其他内部服务，部署侧必须保护密钥文件和网络边界。
 - 受限身份只能读 `deptId='all'` 且非涉密的资源，`internal` 全员文档仍可读；business mock 没有可验证的全员公开数据形态，因此业务读取直接返回空集；ChatBI 查询、指标和 SQL 均非全员公开资源，直接拒绝。
 - `requiresConfirmedIdentity` 三态随 `_meta` 传递：true 要求已确认身份，false 显式支持受限读取并进入资源过滤，未声明失败关闭；不按可配置的 serverId 判断。TypeScript 与 DB-GPT ChatBI 都在工具层再次复核，适配器漏传元数据也不会打开网关旁路。
-- **DB-GPT 适配器的身份来源取决于内部断言机制是否启用**：启用（`MCP_INTERNAL_ASSERTION_KEYS_FILE`）时**只认验签后的断言**，明文 `__ctx` 不作数；**未启用时退回明文信任域**（与 mcp-hub 的内部 Server 同形态），此时身份只依赖**网络隔离**（适配器端口仅发布到 `127.0.0.1`）。拒绝一律**抛异常**（`isError=true`），否则网关审计会把「受限身份被拒绝」记成 `status: 'ok'`。
+- **DB-GPT 适配器的身份来源取决于内部断言机制是否启用**：启用时只认验签后的断言，明文 `__ctx` 不作数；已配置但密钥文件无效或权限过宽失败关闭，生产缺配拒绝启动。未配置的本地环境才退回明文信任域。拒绝一律抛异常（`isError=true`）；防重放使用持久 SQLite，不能只验签不消费 `jti`。
+- **阶段 B 的授权属性边界**：`user-profile.json` 将 `role / tenant_id / dept_id / dept_ids / sensitivity` 设为仅 admin 可维护，其他未声明属性为 `ADMIN_EDIT`。平台 realm role 优先于自定义 `role`；控制台与命令行同步两者并回读。该配置通过 Admin REST 应用，不能作为 realm 顶层字段。真实外部 IdP 的映射、邮箱关联与撤权仍未验收。
 - 工作流读取不信任未确认的管理员角色和部门范围；配置、模板、校验与运行变更统一要求已确认身份。前端同步隐藏对应操作，旧本地身份也会按实际字段恢复受限原因。
 - 签名断言只证明网关签发时的身份，不等于实时撤权通道；已建立的流不会因 epoch 变化自动断开。
 

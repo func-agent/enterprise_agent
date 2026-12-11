@@ -891,6 +891,38 @@ npx tsx scripts/rotate-master-key.ts --to-file /etc/eap/credential-master.key \
 | 控制台写入 503 | 主密钥不可用 → 看就绪报告里的**原因类别**（不泄露密钥本身） |
 | 轮换报告里有 `undecryptable` | 那一行用的钥匙既不是旧钥也不是新钥 —— **保留原样**，从备份恢复后人工处理 |
 
+### 内部 MCP 与 DB-GPT 的身份断言
+
+生产环境通过 `EAP_ENVIRONMENT=production` 强制启用内部断言；网关、MCP Hub 和
+DB-GPT 缺少有效密钥都会拒绝启动。本地不配置时保留明文信任域，仅限隔离开发环境。
+
+```bash
+# 1. 在宿主机生成权限受限的密钥文件；密钥值不进入仓库或命令行历史
+install -d -m 700 /etc/eap
+umask 077
+jq -n --arg k "$(openssl rand -base64 48)" \
+  '{ "eap-internal-mcp": $k }' > /etc/eap/mcp-internal-keys.json
+chmod 600 /etc/eap/mcp-internal-keys.json
+
+# 2. 在部署 env 中设置宿主文件路径（不是容器内路径）
+# MCP_INTERNAL_ASSERTION_KEYS_FILE=/etc/eap/mcp-internal-keys.json
+# EAP_ENVIRONMENT=production
+
+# 3. Compose 启动或重建相关服务
+./scripts/start-heavy.sh start agentgateway agent-core mcp-hub db-gpt
+```
+
+Compose 把同一个宿主文件只读挂载到四个服务的
+`/run/eap/mcp-internal-keys.json`；`create_host_path=false`，路径不存在时直接报错，
+不会创建同名目录。宿主进程模式则由各进程直接读取该变量指向的文件，修改后运行
+`./scripts/start-all.sh` 重新加载。
+
+断言必须具备正确的 `iss / aud / iat / exp / jti` 且未过期。内部 TypeScript MCP 使用
+平台元数据存储原子占用 `jti`；DB-GPT 使用持久卷中的 SQLite
+`/app/data/mcp_assertion_jti.db`。同一断言第二次调用会被拒绝，防重放状态不可用也失败关闭。
+轮换密钥时保持文件格式与 0600 权限，四方必须一起更新；多副本需要共享同一份密钥与防重放状态。
+DB-GPT 的 SQLite 防重放按**单副本**交付，扩多副本前必须改用共享原子存储，不能各自使用本地数据库。
+
 ### 外部 MCP 的可验证身份与出网治理（Batch 2 / C4）
 
 **默认关**：`MCP_EXTERNAL_SERVERS` 为空时，平台行为与 C4 之前**完全一致**（零影响）。
@@ -998,16 +1030,16 @@ export MCP_ASSERTION_TTL_SECONDS=60
 #### 补属性的正确做法
 
 **在控制台「用户与权限」里改**（`packages/gateway/src/identity/user-admin.ts`）：
-平台会写 Keycloak 的用户属性，并**回读校验**。
-若报 `Keycloak 未保存属性 dept_id，请检查 unmanagedAttributePolicy 是否为 ENABLED`，
-说明目标 realm 不允许写入该属性 —— 这是 **realm 配置问题**，不是平台 bug。
+平台会写 Keycloak 的用户属性与平台 realm role，并**回读校验**。
+若报授权属性写入不一致，执行 `python3 scripts/keycloak-admin.py ensure-user-admin enterprise`
+应用 `deploy/compose/keycloak/user-profile.json`。该配置将五项授权属性锁定为仅管理员
+可查看和编辑，其余未声明属性为 `ADMIN_EDIT`；不要再改成全员可写的 `ENABLED`。
 受限管理员不能进入「用户与权限」，需由另一位属性正常的 `platform-admin` 操作。
 
-> ⚠ realm 里**没有 `userProfile` 段** → `unmanagedAttributePolicy` 未设 →
-> IdP Mapper 写入 `role` / `tenant_id` / `dept_id` / `sensitivity` 会**静默失败**。
-> 接入外部 IdP 前必须先在目标环境实测：
-> 用一个测试 IdP 登录，检查 `eap-context` scope 的四个 claim
-> **真的出现在 access token 里**。只看 realm JSON 保存成功是不够的。
+角色权限以实际 realm role 为准，自定义 `role` 属性只作兼容映射；普通用户在
+Account Console / Account REST 提交这些属性不能提权。接入外部 IdP 后仍须用真实测试账号
+检查 `eap-context` 的 `tenant_id` / `dept_id` / `dept_ids` / `sensitivity` 是否确实出现在
+access token 里，并验证邮箱关联、刷新、登出和离职撤权。
 
 #### 补完之后
 
@@ -1029,7 +1061,7 @@ export MCP_ASSERTION_TTL_SECONDS=60
 | 写入报「当前身份没有有效部门，禁止写入知识库」 | 身份没有有效部门（空串按无部门处理）→ 先补 `dept_id` |
 | 删除报「无权删除部门 … 的文档」 | 身份不在该文档的部门范围内；**空部门里的文档也不许被空部门身份删掉** |
 | 控制台显示的部门与后端判定不一致 | 前端 `identityFromClaims` 与后端 `toIdentity` 的兜底口径曾不一致 —— **C6 已统一**，若仍出现说明前端没重新构建 |
-| Keycloak 里属性写不进去 | realm 的 `unmanagedAttributePolicy` 未设（realm 无 `userProfile` 段）→ 改 realm 配置 |
+| Keycloak 里属性写不进去 | 执行 `python3 scripts/keycloak-admin.py ensure-user-admin enterprise`，应用 `user-profile.json`；不要改回 `ENABLED` |
 
 ### 多副本部署必须用共享缓存（`CACHE_KIND=redis`）
 
@@ -1450,17 +1482,20 @@ sudo -n python3 scripts/keycloak-admin.py delete-user enterprise zhangsan
 sudo -n python3 scripts/keycloak-admin.py sync-users enterprise
 ```
 
-**四个必须记住的约束**（都来自实测）：
+**五个必须记住的约束**（都来自实测）：
 
 | 约束 | 后果 |
 |---|---|
 | 用户 `PUT` 是**全量替换** | 漏传 `email` / `firstName` / `lastName` 会被清空 |
 | User Profile 把 `email` / `firstName` / `lastName` 设为**必填** | 任一为空 → 「Account is not fully set up」→ **账号登不上** |
-| `unmanagedAttributePolicy` 默认 `DISABLED` | 平台属性被**静默丢弃**，命令不报错但令牌里没 claim（工具会自动置 `ENABLED`） |
+| 授权属性未声明或允许用户自助修改 | 执行 `ensure-user-admin` 应用 `user-profile.json`：五项属性仅 admin 可维护，其余未声明属性为 `ADMIN_EDIT` |
+| 自定义 `role` 与实际 realm role 不一致 | 实际权限以 realm role 为准；通过控制台或命令行改角色会同步两边并回读 |
 | claim 是**令牌签发时的快照**，access token 有效 30 分钟 | 改完属性要让用户**重新登录**才生效 |
 
-> `unmanagedAttributePolicy` 没有写进 `realm-eap.json`（Keycloak 26 的 REST 建 realm 路径
-> 带 `components` 段会 500），改成**运行时自愈**：重建 realm 后跑一次任意用户命令即恢复。
+> User Profile 使用独立的 `deploy/compose/keycloak/user-profile.json`，不能塞进 realm 顶层；
+> Keycloak 26 实测顶层 `userProfile` 返回 HTTP 400。重建 realm 后执行
+> `python3 scripts/keycloak-admin.py ensure-user-admin enterprise`，脚本通过 Admin REST
+> 幂等应用 admin-only 权限与 `ADMIN_EDIT`，并配置用户管理服务账号。
 >
 > 完整说明见
 > [deploy/compose/keycloak/README.md](../deploy/compose/keycloak/README.md#平台业务账号的管理enterprise-realm-的-4-个账号)，
@@ -1886,9 +1921,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -X DELETE "$KC/admin/realms/enterprise"
 > 启动前 `scripts/start-heavy.sh` 会校验占位符：变量没设、或者有值但**没传进
 > keycloak 容器**，都会直接拒绝启动。
 >
-> 重新导入后有两处要自己补（实测确认）：realm 文件里固化不了
-> `unmanagedAttributePolicy`（建 realm 带 `components` 段会 500），导入后回到未启用，
-> 此时管理 API 写平台属性会被静默丢弃 —— 跑一次任意用户命令即自动恢复；
+> 重新导入后有两处要自己补（实测确认）：独立的 User Profile 配置不会随 realm 导入，
+> 顶层 `userProfile` 会被 Keycloak 26 拒绝（HTTP 400），必须执行
+> `python3 scripts/keycloak-admin.py ensure-user-admin enterprise` 应用 `user-profile.json`；
 > 客户端 `attributes` 按版本可能被丢弃，至少执行下面两条恢复控制台 PKCE 与 RAGFlow SSO 属性：
 > ```bash
 > python3 scripts/keycloak-admin.py apply-client enterprise eap-webui

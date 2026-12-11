@@ -3275,6 +3275,31 @@ SQLite 与 PostgreSQL **同一套条件**；检索侧**先算 scope**，
 | **状态** | `done`（拒绝语义、身份来源、判据与文档口径四处收口）· `open`（C6 阶段 B、真实外部链路验收、内部断言在重型栈的启用） |
 | **日期** | 2026-12-11 |
 
+#### 第三十三批：阶段 A 断言闭环与阶段 B 授权边界（2026-12-11）
+
+| 缺口 | 修复与直接判据 |
+|---|---|
+| 无效密钥回落明文 | DB-GPT 区分未配置与配置无效；缺 audience、空密钥、短密钥、错误类型、非法 JSON、权限过宽均失败关闭，生产缺配拒绝启动 |
+| 断言声明与防重放不完整 | TypeScript 强制 `iat/exp`；Python 强制 `iss/aud/iat/exp/jti` 与生效时间；内部 MCP 实际装配接入元数据存储防重放，DB-GPT 用持久 SQLite 原子占用 `jti` |
+| Compose 密钥只传路径未挂载 | 网关、Agent、MCP Hub、DB-GPT 共用只读挂载 `/run/eap/mcp-internal-keys.json`，禁止自动创建宿主目录，注入环境标识与 DB-GPT 防重放库路径 |
+| 用户可自助修改授权属性 | 独立 `user-profile.json` 将 `role/tenant_id/dept_id/dept_ids/sensitivity` 锁定为 admin-only，其他未声明属性为 `ADMIN_EDIT`；部署脚本幂等应用，不再开启 `ENABLED` |
+| 自定义 role 可覆盖 realm role | 前后端与开发令牌共用角色判定：平台 realm role 优先；控制台和命令行同步属性与角色映射并回读，列表按角色分页汇总而非 N+1 查询；服务账号增加只读 `view-realm` 以读取角色目录和成员，不能修改 realm 设置 |
+| 多部门 token 映射缺失 | `eap-context` 增加多值 `dept_ids` mapper，User Profile 同步声明 admin-only 多值属性 |
+
+**第三十三批交付记录**：
+
+| 字段 | 内容 |
+|---|---|
+| **需求来源** | 用户要求修正阶段 A 复核问题并补齐阶段 B 授权边界 |
+| **根因** | Python 手写验签只查签名、audience 与可选 exp；无效密钥被当成未配置；内部 MCP 生产装配没有传 replayGuard；User Profile 若直接设为 ENABLED 会开放自助改权，且 role 属性优先于实际 realm role |
+| **改法** | 如上表；不新增第三方依赖，Python 使用标准库与 SQLite；User Profile 通过 Admin REST 应用，realm 只保留受支持的 `dept_ids` mapper |
+| **刻意不做** | 不接真实外部 IdP；不内置或自动生成生产密钥；不启用本地明文信任域以外的兼容降级；不把 `userProfile` 塞回 realm 顶层（Keycloak 26 实测 HTTP 400）；不扩展外部 IdP 的邮箱关联和 HR 同步实现 |
+| **行为变化** | 无效密钥与无期限断言不再放行；同一断言不能重复调用；普通用户不能自助修改角色、租户、部门和密级；角色属性与 realm role 冲突时以 realm role 为准；控制台角色变更同步实际授权 |
+| **验证** | 聚焦回归 **8 文件 / 208 用例 = 198 passed + 10 skipped**（跳过真实 PG）；真实 PostgreSQL 16 + Redis 7 全量 **98 文件 / 1443 用例全部通过，0 skipped**，`npm run build`、`npm run typecheck` 通过；真实 Keycloak 26 临时 realm：普通用户 Account REST 改权 HTTP 400，五项属性与 realm role 均不变，临时 realm 已删除；真实 enterprise 管理 API：管理员登录、创建 manager、列表读取、改 employee、实际映射核对与删除全部通过；现有 4 账号同步且保留口令；真实 FastMCP：3 工具元数据正确、首次签名调用成功、重放/错 issuer/缺 exp/纯明文均拒绝、重启后重放仍拒绝；Compose 合并配置与四服务只读挂载检查通过 |
+| **未执行** | 真实外部 IdP 登录、邮箱冲突、刷新、登出、离职撤权及 RAGFlow 外部身份链路；真实商业 Provider；浏览器端到端；本轮未提交、未推送、未跑远程 CI |
+| **状态** | `done`（阶段 A 三项与阶段 B 平台授权边界）· `open`（真实外部 IdP 接入与外部生命周期验收） |
+| **日期** | 2026-12-11 |
+
 ### ☑ C3 — 主密钥轮换（2026-12-08 实施完成）
 
 **目标**：换 `EAP_CREDENTIAL_MASTER_KEY` 不再等于「所有控制台凭证报废」。
@@ -3655,19 +3680,17 @@ workflow-store 44 + redis-concurrency 11 + evidence 7 + master-key-rotation 7 +
 
 ---
 
-### ◐ C6 — 外部 IdP 接入（企微 / 钉钉 / 飞书）—— **阶段 A 已实施，阶段 B 阻塞于外部条件**
+### ◐ C6 — 外部 IdP 接入（企微 / 钉钉 / 飞书）—— **阶段 A 已实施，阶段 B 平台授权边界已实施；真实外部接入待验收**
 
 **目标**：复用 Keycloak Identity Broker，但不把缺失属性静默变成内部权限或商业模型出网许可。
 
 **必须先修正旧方案的方向**：
-1. `unmanagedAttributePolicy`、`dept_ids` mapper 与四个 claim 要用测试账号验证实际 token，
-   不能只看 realm JSON 保存成功。
+1. 授权属性已声明为 admin-only，其他未声明属性为 `ADMIN_EDIT`，`dept_ids` mapper 已补；
+   仍须用真实外部测试账号验证实际 token，不能只看配置保存成功。
 2. **不把未映射用户默认设为 `confidential`**：本平台没有本地推理算力，这只会让用户不可用，
    并不能提供安全对话。未确认密级 / 路由的用户应进入受限状态，禁止商业模型外发并给出明确提示。
-3. 部门当前已经兜底 `dept-general`，目标不是再改成同一个值，而是无有效部门时只访问明确
-   `all` 的资源、禁止部门写入；需要代码时就修改身份契约，不再宣称应用侧绝对零改动。
-   `dept_ids` mapper 之外，普通员工的知识库控制台列表仍只读主部门，需统一使用 `identityDepartmentIds()`
-   并验证页面、检索与写入范围，不能只补 token 配置。
+3. 无有效部门时只访问明确 `all` 的资源、禁止部门写入；控制台、检索与 MCP 已统一使用
+   `identityDepartmentIds()`。外部 IdP 接入后仍须验证兼任部门的页面、检索与写入范围。
 4. First Broker Login 禁止无强验证自动关联高权限既有账号；生产回调与浏览器入口启用 HTTPS。
 5. 先选一个标准 OIDC Provider 做试点，验证登录、刷新、登出、RAGFlow、撤权与审计，再扩其他平台。
    飞书等平台的验签、JWKS 与 scope 以当前官方文档和目标环境实测为准，不能直接照抄第三方配置。
@@ -3787,21 +3810,26 @@ workflow-store 44 + redis-concurrency 11 + evidence 7 + master-key-rotation 7 +
 > （`tsc -p tests/tsconfig.json --noEmit`）。本轮已修。
 > **教训**：交付前的标准动作里，typecheck 没过就是没过，不能只看 `build` 过。
 
-#### 阶段 B —— 真实外部 IdP 接入（**阻塞于外部条件**）
+#### 阶段 B —— 平台授权边界已实施；真实外部 IdP 接入待验收
 
-这一阶段**不是代码问题**，需要目标环境具备：
+**本轮已完成的平台侧边界**：
 
-- Keycloak realm 的 `unmanagedAttributePolicy`（**当前 realm 没有 `userProfile` 段**，
-  全仓唯一提到它的地方是 `packages/gateway/src/identity/user-admin.ts` 的报错文案）；
-- 一个**真实的**外部 IdP 测试账号（飞书 / 钉钉 / 企业微信）——
-  用来验证 `eap-context` scope 的四个 claim **真的出现在 access token 里**
-  （只看 realm JSON 保存成功是不够的）；
-- 部门 / 密级的**数据源选型**（通讯录 API / HR 系统 / 平台侧人工维护）——
-  这决定是「自定义 IdP 扩展」「外部同步服务」还是「平台侧维护」；
-- `AUTH_DEV_MODE=false` 与生产 HTTPS 回调。
+- `deploy/compose/keycloak/user-profile.json` 将 `role / tenant_id / dept_id / dept_ids / sensitivity`
+  锁定为仅 admin 可查看和编辑，其他未声明属性为 `ADMIN_EDIT`；`ensure-user-admin` 幂等应用。
+  真实 Keycloak 26 临时 realm 已验证普通用户 Account REST 自助改权失败且最终授权不变。
+- 平台 realm role 优先于自定义 `role` 属性；控制台和命令行同步两者并回读。
+  现有 enterprise 4 个业务账号已核对并同步，未改写已有口令。
+- `eap-context` 已补多值 `dept_ids` mapper；内部 MCP 与 DB-GPT 的签名、有效期和防重放闭环也已补齐。
+- User Profile 配置不能作为 realm 顶层字段导入（Keycloak 26 实测 HTTP 400），必须由独立文件经 Admin REST 应用。
 
-**在这些条件具备之前，本轮只交付阶段 A** —— 即便如此，阶段 A 已经把
-「属性没配 → 静默兜底 → 拿到商业模型路由」这条链**从根上断掉了**。
+**仍需目标环境具备**：
+
+- 一个**真实的**外部 IdP 测试账号（飞书 / 钉钉 / 企业微信），验证 access token 中的实际 claims、
+  First Broker Login 邮箱冲突、刷新、登出、RAGFlow 与离职撤权；
+- 部门 / 密级的**数据源选型**（通讯录 API / HR 系统 / 平台侧人工维护）；
+- `AUTH_DEV_MODE=false`、生产 HTTPS 回调，以及生产内部断言密钥的实际启用。
+
+因此当前完成的是**平台授权边界**，不是宣称真实外部 IdP 已接入。
 
 ---
 
@@ -4034,7 +4062,7 @@ Batch 2（架构与跨系统）
 | C2 门控契约文档 | ✅ **已实施** | `docs/gating-contract.md`（5 路径 × 8 门控 = 40 格，无空格子）+ `tests/gating-contract.test.ts`（机检守卫）。3 组反向验证实测变红。**CI 复验**：run `48081362447`（head_sha `bfb928a`）**全部步骤 success**。**盘点出 11 条缺口**（`docs/gating-contract.md` §3 的**当前**清单）—— 早期 11 条与后续 5 条跨层复核问题均已收口；当前保留的是外部验收边界，不再把这些已修问题列成开放缺口；⚠ 期间**两条的定性被实测推翻**（原归「缺测试」，实为「缺代码」）（含控制台写入绕过二次校验、检索后端与 OTLP 导出不过出网守卫、内部 MCP 明文 `__ctx` 可被同网络伪造）。⚠ 这里的数**随实现变化** —— 以 `docs/gating-contract.md` §3 为准。 |
 | C5 撤权 epoch | ✅ **已实施** | 权威源=平台库；判定用标准 `iat` 与 `revoked_at` 比对（**不改 Keycloak realm**）；两条撤权路径（平台侧改权立即 / 直接改 Keycloak 走对账）；窗口写进 `docs/security.md`。4 组反向验证实测变红。**CI 复验**：run `48075419389`（head_sha `877c1a3`）**全部步骤 success**。**遗留**：真实 Keycloak 与多副本传播未实测；已建立的 SSE 流不掐断 |
 | C1 知识检索证据链（最小版） | ✅ **已实施** | 判 ID 不判语义：服务端在检索成功时签发 `evidence:<id>`，模型只能引用；输出层按 ID 回服务端**重新校验**并下钻真实片段。可见性口径从 mcp-hub **下沉**到 platform-core（检索侧与引用侧同源）。评测集 **17 条样本 / 9 类别**：误报 **0** · 漏报 **0** · 原因不符 **0**。7 组反向验证实测变红。**CI 复验**：run `48093532917`（head_sha `9efc03c`）**全部步骤 success**。**默认开**（`EVIDENCE_ENABLED=true`，2026-12-10 用户拍板；评测集误报 0 / 漏报 0）。**遗留**：未做真实模型端到端；只覆盖 `knowledge.search` 一条链；工作流节点输出层未接引用校验（门控契约缺口第 9 条） |
-| C6 外部 IdP 接入 | ◐ **阶段 A 已实施 / 阶段 B 阻塞** | **阶段 A（平台侧身份准入收口）已完成**：令牌 → 身份**不再静默兜底** `dept-general` / `internal`；缺属性记进 `missingAttributes` → 该身份进入**受限状态**（只读 `deptId='all'` 且非涉密、**禁写入**、**禁一切商业模型外发**），提示说清缺哪个属性。**三道防线**：新增默认策略 `deny-unconfirmed-identity-egress`（独立于 `deny-confidential-egress` —— 那条只认 `confidential`，而未映射用户兜底是 `internal`，恰好不触发）+ 路由层只保留本地 Provider（混合目标的 `egressClassOf` 判成 `local`，策略层根本不触发，路由层才是真防线）+ 数据层可见性按「无有效部门只放行 `all`」。**顺带修掉五处既有分叉**：控制台列表只比主部门（与检索侧不一致）、前端另有**一份** `dept-general` 兜底、MCP 侧**空部门写入曾经是被放行的**、空部门**删除**也没人管、**Agent / 工作流路径能为受限身份生成写审批单**。**10 组反向验证实测变红**（其中 4 组先暴露判据缺陷：路由层用例因目标缺 `role` 被 `orderRouteTargets` 全部滤掉而**空跑假绿**；控制台写入路径**原本根本没有测试**；「无有效部门禁写」那道守卫**是死的**（`depts.size === 0` 永远不可达）；「受限身份不得发起写操作」**只覆盖了控制台与 MCP 两条写入口**）。**验证**：**72 文件 / 1088 用例全绿**（默认 1008 passed + 80 skipped；带真实 PG/Redis 1088 passed / 0 skipped）。**CI 复验**：run `48218145131`（head_sha `bed1da0`）**全部步骤 success**。**阶段 B 阻塞于外部条件**：realm 的 `unmanagedAttributePolicy`（当前 realm 无 `userProfile` 段）、真实 IdP 测试账号（验证四个 claim 真的在 token 里）、部门 / 密级的数据源选型 |
+| C6 外部 IdP 接入 | ◐ **阶段 A / 阶段 B 平台授权边界已实施** | **阶段 A（平台侧身份准入收口）已完成**：令牌 → 身份**不再静默兜底** `dept-general` / `internal`；缺属性记进 `missingAttributes` → 该身份进入**受限状态**（只读 `deptId='all'` 且非涉密、**禁写入**、**禁一切商业模型外发**），提示说清缺哪个属性。**三道防线**：新增默认策略 `deny-unconfirmed-identity-egress`（独立于 `deny-confidential-egress` —— 那条只认 `confidential`，而未映射用户兜底是 `internal`，恰好不触发）+ 路由层只保留本地 Provider（混合目标的 `egressClassOf` 判成 `local`，策略层根本不触发，路由层才是真防线）+ 数据层可见性按「无有效部门只放行 `all`」。**顺带修掉五处既有分叉**：控制台列表只比主部门（与检索侧不一致）、前端另有**一份** `dept-general` 兜底、MCP 侧**空部门写入曾经是被放行的**、空部门**删除**也没人管、**Agent / 工作流路径能为受限身份生成写审批单**。**10 组反向验证实测变红**（其中 4 组先暴露判据缺陷：路由层用例因目标缺 `role` 被 `orderRouteTargets` 全部滤掉而**空跑假绿**；控制台写入路径**原本根本没有测试**；「无有效部门禁写」那道守卫**是死的**（`depts.size === 0` 永远不可达）；「受限身份不得发起写操作」**只覆盖了控制台与 MCP 两条写入口**）。**验证**：**72 文件 / 1088 用例全绿**（默认 1008 passed + 80 skipped；带真实 PG/Redis 1088 passed / 0 skipped）。**CI 复验**：run `48218145131`（head_sha `bed1da0`）**全部步骤 success**。**阶段 B 平台授权边界已完成**：五项授权属性 admin-only、其他未声明属性 `ADMIN_EDIT`、realm role 优先且控制台同步映射、补 `dept_ids`；真实 Keycloak 临时 realm 验证自助改权无效。**仍待外部条件**：真实 IdP 测试账号与实际 claims、邮箱关联、部门/密级数据源、生产 HTTPS 与撤权验收。详见第三十三批 |
 | C4 外部 MCP 可验证身份与出网治理 | ✅ **已实施（最小版）** | 外部 MCP 走 **HS256 签名断言**（audience 受限 / 短时效 60s / jti 一次性），**收不到明文 `__ctx`**（客户端删 + 服务端覆盖两道）；断言密钥**只从文件读**（0600，每个外部 MCP 一把独立密钥）；目标必须 **https + 主机白名单**（装配层与连接层各查一次，白名单为空 = 拒绝一切）；**egress 按真实目标实算**（外部 = external），新增 `deny-confidential-tool-egress`（原来工具调用的 egress 被硬编码成 `'local'`，涉密出网门控对工具**永远不会命中**）。**默认关**（`MCP_EXTERNAL_SERVERS` 为空 → 行为与 C4 之前完全一致）。**7 组反向验证实测变红**（其中 2 组先暴露了判据恒绿，加固后才变红）。**验证**：**71 文件 / 1057 用例全绿**（默认 977 passed + 80 skipped）。**CI 复验**：run `48194975581`（head_sha `0709b2e`）**全部步骤 success**。**遗留**：第三方 MCP 不强制使用本仓校验器；ES256 未实现；真实第三方服务与 TLS 网络未实测。内部 MCP 已启用签名断言并补齐受限属性传递，重定向到未授权主机已有判据 |
 | C3 主密钥轮换 | ✅ **已实施** | 密钥环（当前 + 历史）+ 密文加 kid（`v1:<iv>:<tag>:<ct>` → `v2:<kid>:<iv>:<tag>:<ct>`）；kid = SHA-256 前 16 位（确定性 / 不可逆 / 非密钥本身）。校验**只判断不修改**（不许 trim —— trim 会让派生密钥变化、存量密文全报废）。三态判定：**旧钥能解→换新锁 · 新钥能解→幂等跳过 · 两边都解不开→不猜不写、逐行报告**；重加密前先验明文有效性。轮换命令**只接受文件路径**（`--to` / `--from` / `--new-key` / `--old-key` 直接拒绝）。**8 组反向验证实测变红**（其中第 4 组先暴露了判据本身恒绿，加固后重跑才变红 —— 见 C3 节）。**顺带修掉既有缺陷**：网关 28 条管理路由 + 13 条其它路由没包 `asyncHandler`（Express 4 会让异步失败**永久挂起**，实测 20 秒超时而非 500），已全部补包并加形态守卫。**验证**：**70 文件 / 1004 用例全绿**（默认 928 passed + 76 skipped；真实 PG 16 + Redis 7 下 **1004/1004**）。**CI 复验**：run `48109440027`（head_sha `05e5289`）**全部步骤 success**；回填提交自身 run `48110298820`（head_sha `427aa7c`）同样全部步骤 success（该 run 为 **15 步** = 当时 `ci.yml` 的 **9 个工作流步骤** + **6** 个框架动作）。**遗留**：未在真实生产库跑过一次完整轮换；未实测多副本滚动与备份恢复；Secret 管理器取钥未实现 |
 
@@ -4156,18 +4184,18 @@ cd /opt/agent && bash scripts/start-all.sh stop
 - **C3 的密钥轮换**已实现并测到 1004/1004，但**未在真实生产库跑过一次完整轮换**、
   **未实测多副本滚动期间的 v1/v2 双读**、**未实测备份恢复**（备份里用旧密钥加密的快照能否解开）、
   **未实测 Secret 管理器取钥**（该形态本轮未实现）。
-- **C6 阶段 B（真实外部 IdP 接入）未实施** —— 阻塞于**外部条件**：
-  realm 的 `unmanagedAttributePolicy`（当前 realm **没有 `userProfile` 段**）、
-  一个**真实的**外部 IdP 测试账号（用来验证 `eap-context` 的四个 claim
-  **真的出现在 access token 里** —— 只看 realm JSON 保存成功是不够的）、
-  部门 / 密级的数据源选型、`AUTH_DEV_MODE=false` 与生产 HTTPS 回调。
-  阶段 A 已经把「属性没配 → 静默兜底 → 拿到商业模型路由」这条链**从根上断掉**。
+- **C6 阶段 B 的平台授权边界已实施，真实外部 IdP 接入仍未完成**：
+  五项授权属性已锁定为 admin-only，其他未声明属性为 `ADMIN_EDIT`；realm role 优先且控制台同步实际映射；
+  真实 Keycloak 临时 realm 已验证自助改权无效。仍需真实外部 IdP 测试账号验证 access token claims、
+  邮箱关联、刷新、登出与离职撤权，并确定部门/密级数据源、关闭开发登录和启用生产 HTTPS。
+  阶段 A 已断掉「属性没配 → 静默兜底 → 拿到商业模型路由」这条链。
 - **C6 阶段 A 的跨层身份边界已收口**：内部与外部 MCP 的签名断言都携带 `missing_attributes`，
   缺该 claim 的旧断言直接拒绝；业务读取、知识检索、管理员删除与审批都执行受限边界。
   **仍未实测**真实外部 IdP 的属性映射、直接改 Keycloak 后的对账传播窗口，以及多副本同时撤权的竞态。
 - **C6 阶段 A 的第二十九批复核已完成**：属性格式、多租户归属、Provider 名称欺骗、外部只读 MCP、管理/审批与前端权限均已补直接判据；精确验证与未执行范围见第二十九批交付记录。
 - **C6 阶段 A 的第三十批跨模块复核已收口**：ChatBI 不再以内部工具或服务账号绕过受限边界；工作流不采信未确认的管理员角色与部门，配置、模板和运行变更统一拒绝；旧本地身份也能看到实际受限原因。判据与未执行范围见第三十批交付记录。
 - **C6 阶段 A 的第三十一批复核已收口**：能力声明改为 true/false/未声明三态，未声明失败关闭；DB-GPT Python 与 TypeScript ChatBI 均具备元数据和工具层身份门禁；第三十批验证计数已按实际测试修正。判据与未执行范围见第三十一批交付记录。
+- **C6 第三十三批已收口阶段 A 断言闭环与阶段 B 平台授权边界**：无效密钥失败关闭、强制有效期、生产防重放、四服务密钥挂载、admin-only 授权属性、realm role 优先及 `dept_ids` 映射均已实现；真实 Keycloak 临时 realm 验证通过，外部 IdP 生命周期仍未验收。
 - **C4 的外部 MCP 身份契约**已有本仓参考实现与重定向判据，内部 MCP 也已启用签名断言；
   但仍**未连真实的第三方 MCP 服务**（存在共模错误），**未实测真实 TLS 证书校验链**、
   **未实测多副本滚动**期间的外部密钥一致性。内部共用密钥的信任域边界仍需部署隔离。
