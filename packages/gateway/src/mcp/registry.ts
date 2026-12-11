@@ -197,8 +197,13 @@ export class McpRegistry {
     }
 
     const egress = this.egressOf(serverId);
-    if (egress === 'external' && identityIsRestricted(identity)) {
-      const reason = `${identityRestrictionMessage(identity)} 外部 MCP（含只读工具）也属于出域调用，已拒绝。`;
+    const restricted = identityIsRestricted(identity);
+    // ChatBI 的查询与指标都不是全员公开资源，且查询会经服务账号回调模型；
+    // 不能像知识检索一样只靠资源内过滤，因此在执行工具前整体拒绝。
+    if (restricted && (egress === 'external' || serverId === 'chatbi')) {
+      const reason = `${identityRestrictionMessage(identity)} ${egress === 'external'
+        ? '外部 MCP（含只读工具）也属于出域调用，已拒绝。'
+        : 'ChatBI 没有全员公开资源语义，已拒绝。'}`;
       await this.audit.record({
         workflow: params.workflow,
         kind: 'tool',

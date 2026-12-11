@@ -8,7 +8,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Inbox, LayoutTemplate, Plus, RefreshCw, Trash2, Workflow as WorkflowIcon } from 'lucide-react';
 import { ApiError, errorMessage, listManagedUsers } from '../api';
 import type { Identity } from '../types';
-import { canManageUsers, canViewAdminPages } from '../permissions';
+import { canManageUsers, canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { formatDateTime } from '../format';
 import { identityDepartmentIds } from '../workflow/departments';
 import { Badge, CursorPagination, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel, Segmented } from '../components/ui';
@@ -135,10 +135,11 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
   /** 用户目录仅平台管理员可查；其他管理员直接展示版本作者 ID。 */
   const [userNames, setUserNames] = useState<Map<string, string>>(new Map());
   const isAdmin = canViewAdminPages(identity);
+  const restricted = isIdentityRestricted(identity);
   const canResolveUserNames = canManageUsers(identity);
   const canManage = useCallback(
-    (workflow: WorkflowSummary) => isAdmin || workflow.ownerId === identity.user_id,
-    [isAdmin, identity.user_id],
+    (workflow: WorkflowSummary) => !restricted && (isAdmin || workflow.ownerId === identity.user_id),
+    [isAdmin, identity.user_id, restricted],
   );
   const loadUserNames = useCallback(async (signal?: AbortSignal): Promise<void> => {
     if (!canResolveUserNames) return;
@@ -347,10 +348,12 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
               <LayoutTemplate className="size-4" aria-hidden="true" />
               模板市场
             </button>
-            <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
-              <Plus className="size-4" aria-hidden="true" />
-              新建工作流
-            </button>
+            {!restricted ? (
+              <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
+                <Plus className="size-4" aria-hidden="true" />
+                新建工作流
+              </button>
+            ) : null}
           </>
         }
       />
@@ -498,7 +501,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
           ) : workflows.length === 0 ? (
             <EmptyState
               text={mineOnly ? '还没有你创建的工作流' : '还没有工作流'}
-              hint="点击右上角「新建工作流」开始编排。流程以画布方式编辑，保存为草稿后可送审发布。"
+              hint={restricted ? '身份属性未确认时不能新建工作流，请联系管理员补齐属性。' : '点击右上角「新建工作流」开始编排。流程以画布方式编辑，保存为草稿后可送审发布。'}
             />
           ) : (
             <ul className="divide-border divide-y">
@@ -651,7 +654,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
       </div>
 
       <CreateWorkflowDialog
-        open={creating}
+        open={creating && !restricted}
         onClose={() => setCreating(false)}
         onUnauthorized={onUnauthorized}
         identity={identity}

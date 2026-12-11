@@ -11,7 +11,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Download, LayoutTemplate, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { ApiError, errorMessage } from '../api';
 import type { Identity } from '../types';
-import { canManageWorkflowTemplate, canViewAdminPages } from '../permissions';
+import { canManageWorkflowTemplate, canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { formatDateTime } from '../format';
 import { cn } from '../lib/utils';
 import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel } from '../components/ui';
@@ -91,6 +91,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
   const [draftTarget, setDraftTarget] = useState<WorkflowTemplateSummary | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
   const isAdmin = canViewAdminPages(identity);
+  const restricted = isIdentityRestricted(identity);
 
   const load = useCallback(async (signal?: AbortSignal): Promise<void> => {
     setLoading(true);
@@ -286,11 +287,13 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
-                      disabled={!template.latestPublishedVersion}
+                      disabled={restricted || !template.latestPublishedVersion}
                       title={
-                        template.latestPublishedVersion
-                          ? '安装为草稿'
-                          : '模板尚未发布，暂不能安装'
+                        restricted
+                          ? '身份属性未确认，不能安装模板'
+                          : template.latestPublishedVersion
+                            ? '安装为草稿'
+                            : '模板尚未发布，暂不能安装'
                       }
                       onClick={() => setInstallTarget(template)}
                     >
@@ -316,7 +319,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
         </Panel>
       </div>
 
-      {installTarget ? (
+      {installTarget && !restricted ? (
         <InstallTemplateDialog
           template={installTarget}
           identity={identity}

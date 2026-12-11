@@ -2,6 +2,7 @@ import {
   createLogger,
   formatWorkflowCursor,
   identityDepartmentIds,
+  identityIsRestricted,
   type Identity,
   type MetadataStore,
   type WorkflowActor,
@@ -55,11 +56,12 @@ export interface WorkflowServiceOptions {
 }
 
 export function workflowActor(identity: Identity): WorkflowActor {
+  const restricted = identityIsRestricted(identity);
   return {
     userId: identity.userId,
-    // 部门口径与网关下发的用户上下文同源（见 platform-core/identity.ts）。
-    departmentIds: identityDepartmentIds(identity),
-    isAdmin: identity.role === 'admin' || identity.role === 'platform-admin',
+    // 属性未确认时不信任角色与部门声明，只保留本人及租户级资源的只读范围。
+    departmentIds: restricted ? [] : identityDepartmentIds(identity),
+    isAdmin: !restricted && (identity.role === 'admin' || identity.role === 'platform-admin'),
   };
 }
 

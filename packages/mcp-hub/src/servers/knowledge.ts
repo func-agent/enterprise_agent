@@ -10,6 +10,8 @@ import {
   canViewKnowledgeDoc,
   knowledgeDocScope,
   createLogger,
+  identityMissingAttributes,
+  identityRestrictionMessage,
   normalizeIdentityClaim,
   parseSensitivityLevel,
   CLEARANCE,
@@ -115,6 +117,19 @@ export function ctxDepartments(ctx: ToolCtx): Set<string> {
   return new Set(ids.filter((deptId) => deptId.length > 0));
 }
 
+/** 工具上下文也要复核实际字段，不能只相信调用方填写的受限标记。 */
+export function ctxRestrictionReason(ctx: ToolCtx): string | null {
+  const missingAttributes = identityMissingAttributes({
+    tenantId: ctx.tenant_id,
+    deptId: ctx.dept_id,
+    sensitivity: ctx.sensitivity,
+    missingAttributes: ctx.missing_attributes,
+  });
+  return missingAttributes.length
+    ? identityRestrictionMessage({ missingAttributes })
+    : null;
+}
+
 /**
  * 上下文是否具备跨部门管理权限。
  *
@@ -181,7 +196,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
 
         // —— 召回前过滤（tenant / 部门 / 密级）
         const clearance = CLEARANCE[ctx.sensitivity];
-        const restricted = (ctx.missing_attributes?.length ?? 0) > 0;
+        const restricted = ctxRestrictionReason(ctx) !== null;
         const ownDepts = restricted ? new Set(['all']) : ctxDepartments(ctx);
         const scopeDepts = new Set(
           String(args.deptScope ?? '')
@@ -310,7 +325,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
       async handler(args) {
         const ctx = ctxFrom(args);
         const clearance = CLEARANCE[ctx.sensitivity];
-        const restricted = (ctx.missing_attributes?.length ?? 0) > 0;
+        const restricted = ctxRestrictionReason(ctx) !== null;
         const depts = ctxDepartments(ctx);
         // 列表同样要按密级过滤：只按部门过滤会让低密级用户
         // 看到本部门「绝密」文档的标题与存在性（见 8.1 数据分级）。

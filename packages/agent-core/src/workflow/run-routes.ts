@@ -13,6 +13,7 @@ import type { WorkflowEventBroker } from './events.js';
 import {
   WorkflowHttpError,
   listOptions,
+  workflowMutationGuard,
   recordWorkflowAudit,
   requireObject,
 } from './http.js';
@@ -38,6 +39,7 @@ async function getRun(store: MetadataStore, identity: Identity, id: string): Pro
 export function runRoutes(options: RunRouteOptions): Router {
   const { store, service, events } = options;
   const router = Router();
+  router.use(workflowMutationGuard);
 
   router.get('/', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);

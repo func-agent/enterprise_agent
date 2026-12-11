@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { identityFromClaims } from '../apps/webui/src/oidc';
+import { identityMissingAttributes, isIdentityRestricted } from '../apps/webui/src/permissions';
 
 describe('OIDC claim → 平台身份', () => {
   it('优先取 sub 作为 user_id（稳定主体标识）', () => {
@@ -115,5 +116,16 @@ describe('OIDC claim → 平台身份', () => {
     );
     expect(identity.tenant_id).toBe('t-custom');
     expect(identity.missing_attributes).toEqual([]);
+  });
+
+  it('旧本地身份缺少受限标记时，仍从实际字段恢复完整提示', () => {
+    const stored = {
+      tenant_id: '', dept_id: '  ', sensitivity: 'INTERNAL', missing_attributes: [],
+    };
+    expect(identityMissingAttributes(stored)).toEqual(['tenant_id', 'dept_id', 'sensitivity']);
+    expect(isIdentityRestricted(stored)).toBe(true);
+    expect(identityMissingAttributes({
+      tenant_id: 't-1', dept_id: 'd-1', sensitivity: 'internal', missing_attributes: [],
+    })).toEqual([]);
   });
 });

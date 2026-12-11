@@ -20,7 +20,7 @@
  * 每条限制都做成**正反成对**：既断言「该放行时放行」，也断言「该拒绝时拒绝」。
  * 「正常用户不受影响」这条尤其重要 —— 否则很容易把修复做成大范围停服。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
 import type { AddressInfo } from 'node:net';
 import {
@@ -41,6 +41,13 @@ import { parseProviderDefinition } from '../packages/gateway/src/llm/provider-co
 import { mutableConfig } from './helpers/mutable-config.js';
 import { isDocVisible } from '../packages/gateway/src/routes/knowledge.js';
 import { ctxFrom } from '../packages/mcp-hub/src/servers/knowledge.js';
+
+const chatbiCalls = vi.hoisted(() => ({
+  callGateway: vi.fn(),
+  runReadOnlySql: vi.fn(),
+}));
+vi.mock('../packages/mcp-hub/src/gateway-client.js', () => ({ callGateway: chatbiCalls.callGateway }));
+vi.mock('../packages/mcp-hub/src/sandbox.js', () => ({ runReadOnlySql: chatbiCalls.runReadOnlySql }));
 
 // ── 夹具 ────────────────────────────────────────────────────
 
@@ -1153,4 +1160,92 @@ describe('受限身份的 MCP 知识读写与管理员边界', () => {
       await store.close();
     }
   });
+});
+
+
+describe('ChatBI 的受限身份边界', () => {
+  const restrictedCtx = {
+    tenant_id: 't-1', user_id: 'u-1', role: 'employee', dept_id: '',
+    dept_ids: [], sensitivity: 'internal', missing_attributes: ['dept_id'],
+  };
+  const confirmedCtx = {
+    ...restrictedCtx, dept_id: 'dept-east', dept_ids: ['dept-east'], missing_attributes: [],
+  };
+
+  it('查询、指标与 SQL 都在工具层拒绝，模型和数据库调用次数为零', async () => {
+    vi.clearAllMocks();
+    const { createChatbiTools } = await import('../packages/mcp-hub/src/servers/chatbi.js');
+    const tools = createChatbiTools('unused-restricted.db');
+    const calls = [
+      ['chatbi.query', { question: '销售额是多少', __ctx: restrictedCtx }],
+      ['chatbi.list_metrics', { __ctx: restrictedCtx }],
+      ['chatbi.run_sql', { sql: 'SELECT 1', __ctx: restrictedCtx }],
+    ] as const;
+    for (const [name, args] of calls) {
+      const result = await tools.find((tool) => tool.name === name)!.handler(args);
+      expect(result.isError).toBe(true);
+      expect(result.content.map((item) => item.text).join('\n')).toContain('身份属性未确认');
+    }
+    expect(chatbiCalls.callGateway).not.toHaveBeenCalled();
+    expect(chatbiCalls.runReadOnlySql).not.toHaveBeenCalled();
+  });
+
+  it('正常身份的模型、指标与只读 SQL 路径保持可用', async () => {
+    vi.clearAllMocks();
+    chatbiCalls.callGateway.mockResolvedValue({
+      content: 'SELECT 1 AS value', toolCalls: [], promptTokens: 0, completionTokens: 0, model: 'smart-model',
+    });
+    chatbiCalls.runReadOnlySql.mockResolvedValue({ ok: true, columns: ['value'], rows: [{ value: 1 }] });
+    const { createChatbiTools } = await import('../packages/mcp-hub/src/servers/chatbi.js');
+    const tools = createChatbiTools('unused-confirmed.db');
+    for (const [name, args] of [
+      ['chatbi.query', { question: '销售额是多少', __ctx: confirmedCtx }],
+      ['chatbi.list_metrics', { __ctx: confirmedCtx }],
+      ['chatbi.run_sql', { sql: 'SELECT 1 AS value', __ctx: confirmedCtx }],
+    ] as const) {
+      expect((await tools.find((tool) => tool.name === name)!.handler(args)).isError).not.toBe(true);
+    }
+    expect(chatbiCalls.callGateway).toHaveBeenCalledTimes(1);
+    expect(chatbiCalls.runReadOnlySql).toHaveBeenCalledTimes(2);
+  });
+
+  it('网关在进入 ChatBI 前拒绝受限身份，策略被改成放行也零下游调用', async () => {
+    const { McpRegistry } = await import('../packages/gateway/src/mcp/registry.js');
+    const calls: string[] = [];
+    const tool = {
+      name: 'chatbi.run_sql', serverId: 'chatbi', description: 'read',
+      inputSchema: { type: 'object' as const }, requiresConfirmation: false,
+      readOnly: true, sensitivity: 'internal' as const,
+    };
+    const registry = new McpRegistry(
+      {
+        listServers: () => [{ id: 'chatbi', trust: 'internal' }],
+        listToolsCached: async () => [tool],
+        callTool: async (_server: string, name: string) => {
+          calls.push(name);
+          return { content: 'result', isError: false };
+        },
+      } as never,
+      { getTenant: async () => ({ id: 't-1', enabled: true, tools: [] }) } as never,
+      { evaluate: () => ({ allowed: true, matched: [] }) } as never,
+      {
+        apply: ({ text }: { text: string }) => ({ text, blocked: false, piiHits: [] }),
+        maskOutput: (text: string) => ({ text, hits: [] }),
+        maskStructured: (value: unknown) => ({ value, hits: [] }),
+      } as never,
+      { record: async () => undefined } as never,
+      { check: async () => ({ allowed: true }) } as never,
+    );
+    const params = {
+      serverId: 'chatbi', toolName: 'chatbi.run_sql', args: { sql: 'SELECT 1' },
+      traceId: 'trace-chatbi-restriction', sessionId: 'session-1',
+    };
+    expect(await registry.call({ ...params, identity: restrictedIdentity() })).toMatchObject({
+      ok: false, reason: 'identity_attributes_unconfirmed',
+    });
+    expect(calls).toEqual([]);
+    expect((await registry.call({ ...params, identity: baseIdentity() })).ok).toBe(true);
+    expect(calls).toEqual(['chatbi.run_sql']);
+  });
+
 });

@@ -9,7 +9,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Ban, Check, PlayCircle, RefreshCw } from 'lucide-react';
 import { ApiError, decideApproval, errorMessage } from '../api';
 import type { Identity } from '../types';
-import { canApproveRequests } from '../permissions';
+import { canApproveRequests, isIdentityRestricted } from '../permissions';
 import { Badge, DetailGrid, DetailItem, EmptyState, ErrorNotice, JsonBlock, Loading, NavToggle, Panel } from '../components/ui';
 import { TraceChainDialog } from '../components/ApprovalCard';
 import { formatDateTime, prettyJson } from '../format';
@@ -121,6 +121,7 @@ export function WorkflowRunPage({
   const [traceId, setTraceId] = useState<string | null>(null);
 
   const canApprove = canApproveRequests(identity);
+  const restricted = isIdentityRestricted(identity);
 
   /* ---------------- 初始加载 ---------------- */
   useEffect(() => {
@@ -510,7 +511,7 @@ export function WorkflowRunPage({
             服务端 resume 只允许**原发起人**发起（审批人是别人，恢复是发起人的事），
             所以非发起人不显示按钮，而不是让他点了撞 403。
           */}
-          {run.status === 'waiting_approval' ? (
+          {!restricted && run.status === 'waiting_approval' ? (
             isInitiator ? (
               <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => void doResume()}>
                 <PlayCircle className="size-3.5" aria-hidden="true" />
@@ -520,7 +521,7 @@ export function WorkflowRunPage({
               <span className="text-muted-foreground text-xs">等待运行发起人恢复</span>
             )
           ) : null}
-          {run.status === 'interrupted' ? (
+          {!restricted && run.status === 'interrupted' ? (
             /*
               中断是终态、不重开：恢复的做法是「重新执行」—— 以原发起人身份
               新建一条运行。服务端只认原发起人，所以别人只看到提示文案，
@@ -559,7 +560,7 @@ export function WorkflowRunPage({
               <span className="text-muted-foreground text-xs">运行已中断，等待运行发起人重新执行</span>
             )
           ) : null}
-          {!TERMINAL.has(run.status) ? (
+          {!restricted && !TERMINAL.has(run.status) ? (
             <button type="button" className="btn btn-danger btn-sm" disabled={busy !== null} onClick={() => void doCancel()}>
               <Ban className="size-3.5" aria-hidden="true" />
               取消运行

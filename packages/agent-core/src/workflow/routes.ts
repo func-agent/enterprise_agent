@@ -21,6 +21,7 @@ import { defaultWorkflowDefinition, definitionThroughNode, workflowChecksum } fr
 import {
   WorkflowHttpError,
   assertDefinitionSize,
+  workflowMutationGuard,
   assertStructuralValidation,
   assertUsableValidation,
   idempotencyKey,
@@ -114,6 +115,7 @@ async function validateWithResources(
 export function workflowRoutes(options: WorkflowRouteOptions): Router {
   const { store, service } = options;
   const router = Router();
+  router.use(workflowMutationGuard);
 
   router.get('/', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
@@ -424,6 +426,7 @@ export function workflowRoutes(options: WorkflowRouteOptions): Router {
 export function workflowRunRoutes(options: WorkflowRouteOptions): Router {
   const { store, service } = options;
   const router = Router();
+  router.use(workflowMutationGuard);
 
   const start = async (
     req: Request,

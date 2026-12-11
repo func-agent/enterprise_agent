@@ -10,6 +10,7 @@ import {
   runRoutes,
   workflowRoutes,
   workflowRunRoutes,
+  workflowTemplateRoutes,
   type WorkflowGatewayPort,
 } from '../packages/agent-core/src/index.js';
 import {
@@ -31,6 +32,10 @@ const users: Record<string, Identity> = {
   admin: { tenantId: 't-1', userId: 'u-admin', role: 'admin', deptId: 'd-1', sensitivity: 'internal', scopes: [], claims: {} },
   // 第二个管理员：并发审核用 —— 同一版本只能被一个人审成功。
   admin2: { tenantId: 't-1', userId: 'u-admin-2', role: 'admin', deptId: 'd-1', sensitivity: 'internal', scopes: [], claims: {} },
+  restrictedAdmin: {
+    tenantId: 't-1', userId: 'u-restricted-admin', role: 'admin', deptId: '', sensitivity: 'internal',
+    scopes: [], claims: { dept_ids: ['d-1'] }, missingAttributes: ['dept_id'],
+  },
 };
 
 function llmDefinition(withTool = false): WorkflowDefinition {
@@ -115,6 +120,7 @@ describe('B 阶段工作流 REST / SSE', () => {
     app.use('/api/workflows', workflowRoutes({ store, service }));
     app.use('/api/workflows', workflowRunRoutes({ store, service }));
     app.use('/api/workflow-runs', runRoutes({ store, service, events }));
+    app.use('/api/workflow-templates', workflowTemplateRoutes({ store, service }));
     mcpCall = vi.fn();
     app.use(adminRoutes({ store, audit: { record: vi.fn() }, mcp: { call: mcpCall } } as any));
     app.use(agentErrorHandler);
@@ -866,4 +872,51 @@ describe('B 阶段工作流 REST / SSE', () => {
     events.close();
     expect(events.subscriberCount('t-1', run.id)).toBe(0);
   });
+
+  it('C6：受限管理员不继承他人私有数据、审核权限或任何变更入口', async () => {
+    const id = await create('owner');
+    const now = new Date().toISOString();
+    const run: WorkflowRunRecord = {
+      id: 'run-other', tenantId: 't-1', workflowId: id, workflowVersion: 1, initiatorId: 'u-owner',
+      identitySnapshot: {}, input: {}, mode: 'debug', status: 'queued', definitionSnapshot: llmDefinition(),
+      definitionChecksum: 'other-checksum', traceId: 'trace-other', lockVersion: 0, createdAt: now, updatedAt: now,
+    };
+    expect(await store.insertWorkflowRun(run)).toBe(true);
+    await store.upsertWorkflow({
+      id: 'tenant-visible', tenantId: 't-1', ownerId: 'u-other', deptId: 'd-1', name: '租户只读对照',
+      visibility: 'tenant', currentDraftVersion: 1, createdAt: now, updatedAt: now,
+    });
+
+    expect((await (await api('/api/workflows', 'GET', 'restrictedAdmin')).json()).data)
+      .toMatchObject([{ id: 'tenant-visible' }]);
+    expect((await api('/api/workflows/tenant-visible', 'GET', 'restrictedAdmin')).status).toBe(200);
+    expect((await api(`/api/workflows/${id}`, 'GET', 'restrictedAdmin')).status).toBe(404);
+    expect((await api(`/api/workflow-runs/${run.id}`, 'GET', 'restrictedAdmin')).status).toBe(404);
+    expect((await api('/api/workflows/review-queue', 'GET', 'restrictedAdmin')).status).toBe(403);
+
+    const mutations: Array<[string, string, unknown?]> = [
+      ['/api/workflows', 'POST', { name: '不应创建' }],
+      [`/api/workflows/${id}/draft`, 'PUT', { definition: llmDefinition() }],
+      [`/api/workflows/${id}/validate`, 'POST', { definition: llmDefinition() }],
+      [`/api/workflows/${id}/submit-review`, 'POST', {}],
+      [`/api/workflows/${id}/review`, 'POST', { decision: 'approved' }],
+      [`/api/workflows/${id}/publish`, 'POST', {}],
+      [`/api/workflows/${id}`, 'DELETE'],
+      [`/api/workflows/${id}/debug-runs`, 'POST', { input: { question: '不应运行' } }],
+      [`/api/workflow-runs/${run.id}/cancel`, 'POST', {}],
+      [`/api/workflow-runs/${run.id}/resume`, 'POST', {}],
+      [`/api/workflow-runs/${run.id}/recover`, 'POST', { confirmExternalState: true }],
+      ['/api/workflow-templates', 'POST', { name: '不应创建', scope: 'tenant', workflowId: id, version: 1 }],
+      ['/api/workflow-templates/template-1/install', 'POST', { bindings: [] }],
+    ];
+    for (const [path, method, body] of mutations) {
+      const response = await api(path, method, 'restrictedAdmin', body);
+      expect(response.status, `${method} ${path}`).toBe(403);
+      expect((await response.json() as any).error).toBe('identity_attributes_unconfirmed');
+    }
+    expect(await store.listWorkflows({ tenantId: 't-1' })).toHaveLength(2);
+    expect(await store.listWorkflowRuns({ tenantId: 't-1' })).toHaveLength(1);
+    expect(await store.listWorkflowTemplates('t-1', { limit: 200 })).toHaveLength(0);
+  });
+
 });

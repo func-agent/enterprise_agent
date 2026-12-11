@@ -21,7 +21,7 @@ import type { Identity, SessionSummary } from '../types';
 import { formatDateTime, roleLabel, sensitivityLabel } from '../format';
 import { cn } from '../lib/utils';
 import { ThemeToggle } from './ThemeToggle';
-import { canManageUsers, canViewAdminPages } from '../permissions';
+import { canManageUsers, canViewAdminPages, identityMissingAttributes } from '../permissions';
 import {
   Sidebar,
   SidebarContent,
@@ -98,6 +98,7 @@ export function AppSidebar({
   /** 身份浮层的开关 —— 点「退出登录」要主动收起 */
   const [accountOpen, setAccountOpen] = useState(false);
   const username = identity.username ?? identity.user_id;
+  const missingAttributes = identityMissingAttributes(identity);
   const currentIsStored = sessions.some((session) => session.id === activeSessionId);
   const recentSessions = currentIsStored
     ? sessions
@@ -339,7 +340,7 @@ export function AppSidebar({
               <dt className="text-muted-foreground">角色</dt>
               <dd>{roleLabel(identity.role)}</dd>
               <dt className="text-muted-foreground">租户</dt>
-              <dd className="break-all font-mono">{identity.tenant_id}</dd>
+              <dd className="break-all font-mono">{identity.tenant_id || '未配置'}</dd>
               <dt className="text-muted-foreground">部门</dt>
               {/* 受限身份没有有效部门 —— 显示「未配置」而不是空串或假的 dept-general。 */}
               <dd className="break-all font-mono">{identity.dept_id || '未配置'}</dd>
@@ -349,12 +350,12 @@ export function AppSidebar({
             {/* 受限状态必须**可见**（Batch 2 / C6）——
                 否则用户只看到「知识库写不了」「模型不可用」这类结果，
                 不知道真因是自己有属性没配。 */}
-            {identity.missing_attributes && identity.missing_attributes.length > 0 ? (
+            {missingAttributes.length > 0 ? (
               <p className="border-border bg-muted/40 mt-3 rounded-md border-t px-2 pt-3 text-xs">
                 <span className="text-destructive font-medium">受限状态</span>
                 <span className="text-muted-foreground mt-1 block">
                   身份属性未确认（缺失或无效：
-                  {identity.missing_attributes.join('、')}）。
+                  {missingAttributes.join('、')}）。
                   当前禁止业务写入、管理操作与出域调用，只能读取全员可见的非涉密资源。
                   请联系管理员补齐或修正属性后重新登录。
                 </span>

@@ -26,6 +26,7 @@ import { workflowChecksum } from './definition.js';
 import {
   WorkflowHttpError,
   assertStructuralValidation,
+  workflowMutationGuard,
   listOptions,
   positiveInteger,
   recordWorkflowAudit,
@@ -228,6 +229,7 @@ async function resolveTemplateSource(
 export function workflowTemplateRoutes(options: WorkflowTemplateRouteOptions): Router {
   const { store, service } = options;
   const router = Router();
+  router.use(workflowMutationGuard);
 
   /** 模板目录 —— 平台模板 + 调用者本租户模板。 */
   router.get('/', asyncHandler(async (req: Request, res: Response) => {

@@ -1,4 +1,13 @@
-import { parseWorkflowCursor, uuid, type Identity, type MetadataStore } from '@eap/platform-core';
+import type { NextFunction, Request, Response } from 'express';
+import {
+  identityIsRestricted,
+  identityMissingAttributes,
+  identityRestrictionMessage,
+  parseWorkflowCursor,
+  uuid,
+  type Identity,
+  type MetadataStore,
+} from '@eap/platform-core';
 import { STRUCTURE_LIMITS, type ValidationResult } from '@eap/workflow-core';
 
 export class WorkflowHttpError extends Error {
@@ -97,6 +106,25 @@ export function assertUsableValidation(result: ValidationResult): void {
   if (skipped.length) {
     throw new WorkflowHttpError(403, 'resource_check_required', `以下资源尚未按当前身份校验：${skipped.join(', ')}`);
   }
+}
+
+/** 工作流的配置、模板和运行变更都要求已确认身份；读取仍按资源可见性处理。 */
+export function workflowMutationGuard(req: Request, _res: Response, next: NextFunction): void {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
+    next();
+    return;
+  }
+  const identity = req.identity;
+  if (!identity) throw new WorkflowHttpError(401, 'unauthorized', '未认证请求');
+  if (identityIsRestricted(identity)) {
+    throw new WorkflowHttpError(
+      403,
+      'identity_attributes_unconfirmed',
+      identityRestrictionMessage(identity),
+      { missingAttributes: identityMissingAttributes(identity) },
+    );
+  }
+  next();
 }
 
 export async function recordWorkflowAudit(

@@ -18,7 +18,7 @@ import {
 import { ArrowLeft, CheckCircle2, Play, Rocket, Save, Send, ShieldCheck, XCircle } from 'lucide-react';
 import { ApiError, errorMessage } from '../api';
 import type { Identity } from '../types';
-import { canViewAdminPages } from '../permissions';
+import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { Badge, ErrorNotice, Loading, NavToggle } from '../components/ui';
 import { Input } from '../components/ui/input';
 import { useToast } from '../components/Toast';
@@ -186,6 +186,7 @@ export function WorkflowEditorPage({
   const [validation, setValidation] = useState<DefinitionValidation | null>(null);
 
   const isAdmin = canViewAdminPages(identity);
+  const restricted = isIdentityRestricted(identity);
   /** 是否是这张工作流的属主 —— 调试运行只有属主能发起。 */
   const isOwner = summary?.ownerId === identity.user_id;
   /** 草稿在审核中：服务端锁定草稿，此时任何改动都存不进去。 */
@@ -195,9 +196,10 @@ export function WorkflowEditorPage({
    *
    * - 草稿不可见（非属主且非管理员）→ 只能看已发布版本；
    * - 草稿在审核中 → 锁定；
+   * - 受限身份只读；
    * - 其余要求属主或管理员（与服务端 PUT /draft 的口径一致）。
    */
-  const canEdit = Boolean(draftVersion) && !draftLocked && (isOwner || isAdmin);
+  const canEdit = !restricted && Boolean(draftVersion) && !draftLocked && (isOwner || isAdmin);
   const editingDisabled = !canEdit || busy !== null;
   /** 当前展示的是已发布版本（草稿看不见）——整页只读。 */
   const viewingPublished = !draftVersion && Boolean(publishedVersion);
@@ -211,11 +213,11 @@ export function WorkflowEditorPage({
     draftVersion?.status === 'in_review' &&
     draftVersion.createdBy !== identity.user_id &&
     draftVersion.lastModifiedBy !== identity.user_id;
-  /** 调试运行：只有属主能调试，且版本必须是 draft / rejected。 */
+  /** 调试运行：只有已确认身份的属主能调试，且版本必须是 draft / rejected。 */
   const canDebug =
-    isOwner && (draftVersion?.status === 'draft' || draftVersion?.status === 'rejected');
-  /** 正式运行：需要存在已发布版本。 */
-  const canRunPublished = Boolean(publishedVersion);
+    !restricted && isOwner && (draftVersion?.status === 'draft' || draftVersion?.status === 'rejected');
+  /** 正式运行：需要已确认身份与已发布版本。 */
+  const canRunPublished = !restricted && Boolean(publishedVersion);
 
   /**
    * 最新定义的引用 —— 自动校验要用**当前**定义，
@@ -893,10 +895,12 @@ export function WorkflowEditorPage({
         {dirty ? <Badge tone="warning">有未保存的改动</Badge> : null}
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => void runValidate()}>
-            <CheckCircle2 className="size-3.5" aria-hidden="true" />
-            {busy === 'validate' ? '校验中…' : '校验'}
-          </button>
+          {!restricted ? (
+            <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => void runValidate()}>
+              <CheckCircle2 className="size-3.5" aria-hidden="true" />
+              {busy === 'validate' ? '校验中…' : '校验'}
+            </button>
+          ) : null}
           {canEdit ? (
             <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => void save()}>
               <Save className="size-3.5" aria-hidden="true" />
@@ -969,7 +973,11 @@ export function WorkflowEditorPage({
           草稿正在审核中，服务端已锁定该版本，暂不能修改。
         </p>
       ) : null}
-      {!canEdit && !viewingPublished && !draftLocked ? (
+      {restricted ? (
+        <p className="text-muted-foreground px-3 pt-2 text-xs">
+          当前身份属性未确认，工作流仅供查看，不能校验、修改或运行。
+        </p>
+      ) : !canEdit && !viewingPublished && !draftLocked ? (
         <p className="text-muted-foreground px-3 pt-2 text-xs">
           当前身份对该工作流只读：只有草稿属主与管理员可以修改并调试它。
         </p>

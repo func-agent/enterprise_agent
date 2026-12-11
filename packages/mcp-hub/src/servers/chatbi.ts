@@ -14,7 +14,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { errorResult, textResult, type McpToolDef } from '../server-base.js';
 import { callGateway } from '../gateway-client.js';
 import { runReadOnlySql } from '../sandbox.js';
-import { ctxFrom } from './knowledge.js';
+import { ctxFrom, ctxRestrictionReason } from './knowledge.js';
 import METRIC_DICTIONARY_DATA from './metrics.json' with { type: 'json' };
 
 /**
@@ -133,6 +133,8 @@ export function createChatbiTools(dbPath: string): McpToolDef[] {
       meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'sales.*' },
       async handler(args) {
         const ctx = ctxFrom(args);
+        const restrictionReason = ctxRestrictionReason(ctx);
+        if (restrictionReason) return errorResult(restrictionReason);
         const question = String(args.question ?? '').trim();
         const caliber = String(args.caliber ?? '下单口径');
         if (!question) return errorResult('问题不能为空');
@@ -185,7 +187,9 @@ export function createChatbiTools(dbPath: string): McpToolDef[] {
       description: '列出可用指标及其口径定义（同名指标多口径问题的统一出口）。',
       inputSchema: {},
       meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'metadata' },
-      async handler() {
+      async handler(args) {
+        const restrictionReason = ctxRestrictionReason(ctxFrom(args));
+        if (restrictionReason) return errorResult(restrictionReason);
         const text = METRIC_DICTIONARY.map(
           (m) => `${m.metric}（${m.caliber}）：${m.definition}｜表 ${m.table}.${m.field}`,
         ).join('\n');
@@ -201,6 +205,8 @@ export function createChatbiTools(dbPath: string): McpToolDef[] {
       },
       meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'sales.*' },
       async handler(args) {
+        const restrictionReason = ctxRestrictionReason(ctxFrom(args));
+        if (restrictionReason) return errorResult(restrictionReason);
         const exec = await runReadOnlySql(dbPath, String(args.sql ?? ''), 5000);
         if (!exec.ok) return errorResult(exec.error ?? 'SQL 执行失败');
         return textResult(

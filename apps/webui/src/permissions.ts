@@ -14,13 +14,20 @@ import {
 } from '@eap/platform-core/types';
 import type { Approval, Identity } from './types';
 
+export function identityMissingAttributes(
+  identity: Pick<Identity, 'missing_attributes'> & Partial<Pick<Identity, 'tenant_id' | 'dept_id' | 'sensitivity'>>,
+): string[] {
+  const missing = new Set(identity.missing_attributes ?? []);
+  if (identity.tenant_id !== undefined && !normalizeIdentityClaim(identity.tenant_id)) missing.add('tenant_id');
+  if (identity.dept_id !== undefined && !normalizeIdentityClaim(identity.dept_id)) missing.add('dept_id');
+  if (identity.sensitivity !== undefined && !parseSensitivityLevel(identity.sensitivity)) missing.add('sensitivity');
+  return [...missing];
+}
+
 export function isIdentityRestricted(
   identity: Pick<Identity, 'missing_attributes'> & Partial<Pick<Identity, 'tenant_id' | 'dept_id' | 'sensitivity'>>,
 ): boolean {
-  return (identity.missing_attributes?.length ?? 0) > 0
-    || (identity.tenant_id !== undefined && !normalizeIdentityClaim(identity.tenant_id))
-    || (identity.dept_id !== undefined && !normalizeIdentityClaim(identity.dept_id))
-    || (identity.sensitivity !== undefined && !parseSensitivityLevel(identity.sensitivity));
+  return identityMissingAttributes(identity).length > 0;
 }
 
 export function canViewAdminPages(identity: Identity): boolean {

@@ -26,7 +26,7 @@
  */
 import { z } from 'zod';
 import { errorResult, textResult, type McpToolDef } from '../server-base.js';
-import { ctxDepartments, ctxFrom, ctxIsAdmin, type ToolCtx } from './knowledge.js';
+import { ctxDepartments, ctxFrom, ctxIsAdmin, ctxRestrictionReason, type ToolCtx } from './knowledge.js';
 
 /** 模拟业务数据（生产由 ERP/OA REST API → OpenAPI → MCP 转化封装，见 5.1 ③） */
 const MOCK_TASKS = [
@@ -56,7 +56,7 @@ function visibleByScope<T extends { dept?: string; applicant?: string }>(
   ctx: ToolCtx,
 ): T[] {
   // 业务数据没有可验证的「全员公开」形态，受限身份读取直接 fail-closed。
-  if ((ctx.missing_attributes?.length ?? 0) > 0) return [];
+  if (ctxRestrictionReason(ctx)) return [];
   if (ctx.role === 'admin' || ctx.role === 'platform-admin') return rows;
   // 多部门用户的可见范围是部门并集，与知识库、工作流白名单同口径。
   const depts = new Set(ctx.dept_ids?.length ? ctx.dept_ids : [ctx.dept_id]);
