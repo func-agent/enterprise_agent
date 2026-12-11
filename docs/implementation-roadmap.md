@@ -3295,8 +3295,8 @@ SQLite 与 PostgreSQL **同一套条件**；检索侧**先算 scope**，
 | **改法** | 如上表；不新增第三方依赖，Python 使用标准库与 SQLite；User Profile 通过 Admin REST 应用，realm 只保留受支持的 `dept_ids` mapper |
 | **刻意不做** | 不接真实外部 IdP；不内置或自动生成生产密钥；不启用本地明文信任域以外的兼容降级；不把 `userProfile` 塞回 realm 顶层（Keycloak 26 实测 HTTP 400）；不扩展外部 IdP 的邮箱关联和 HR 同步实现 |
 | **行为变化** | 无效密钥与无期限断言不再放行；同一断言不能重复调用；普通用户不能自助修改角色、租户、部门和密级；角色属性与 realm role 冲突时以 realm role 为准；控制台角色变更同步实际授权 |
-| **验证** | 聚焦回归 **8 文件 / 208 用例 = 198 passed + 10 skipped**（跳过真实 PG）；真实 PostgreSQL 16 + Redis 7 全量 **98 文件 / 1443 用例全部通过，0 skipped**，`npm run build`、`npm run typecheck` 通过；真实 Keycloak 26 临时 realm：普通用户 Account REST 改权 HTTP 400，五项属性与 realm role 均不变，临时 realm 已删除；真实 enterprise 管理 API：管理员登录、创建 manager、列表读取、改 employee、实际映射核对与删除全部通过；现有 4 账号同步且保留口令；真实 FastMCP：3 工具元数据正确、首次签名调用成功、重放/错 issuer/缺 exp/纯明文均拒绝、重启后重放仍拒绝；Compose 合并配置与四服务只读挂载检查通过 |
-| **未执行** | 真实外部 IdP 登录、邮箱冲突、刷新、登出、离职撤权及 RAGFlow 外部身份链路；真实商业 Provider；浏览器端到端；本轮未提交、未推送、未跑远程 CI |
+| **验证** | 聚焦回归 **8 文件 / 208 用例 = 198 passed + 10 skipped**（跳过真实 PG）；真实 PostgreSQL 16 + Redis 7 全量 **98 文件 / 1443 用例全部通过，0 skipped**（本批口径），`npm run build`、`npm run typecheck` 通过；真实 Keycloak 26 临时 realm：普通用户 Account REST 改权 HTTP 400，五项属性与 realm role 均不变，临时 realm 已删除；真实 enterprise 管理 API：管理员登录、创建 manager、列表读取、改 employee、实际映射核对与删除全部通过；现有 4 账号同步且保留口令；真实 FastMCP：3 工具元数据正确、首次签名调用成功、重放/错 issuer/缺 exp/纯明文均拒绝、重启后重放仍拒绝；Compose 合并配置与四服务只读挂载检查通过 |
+| **未执行** | 真实外部 IdP 登录、邮箱冲突、刷新、登出、离职撤权及 RAGFlow 外部身份链路；真实商业 Provider；浏览器端到端；**CI 复验** run `48791880535`（head_sha `f361e63`）**1 个 job / 16 步全 success**；本批已提交并推送（`8ad5490` 代码与判据 · `b93daa2` 文档） |
 | **状态** | `done`（阶段 A 三项与阶段 B 平台授权边界）· `open`（真实外部 IdP 接入与外部生命周期验收） |
 | **日期** | 2026-12-11 |
 
@@ -3323,7 +3323,7 @@ SQLite 与 PostgreSQL **同一套条件**；检索侧**先算 scope**，
 | **改法** | ① 新增共用常量 `MCP_ASSERTION_CLOCK_SKEW_SECONDS = 60`，TS 侧补「未来生效」拒绝（`not_yet_valid`），Python 适配器改用同值；② 新增 `check-roles` 命令（有问题 ⇒ 退出码 1）+ 运维文档与 README 的升级须知；③ `realmRoleMap()` 加 30 秒 TTL 缓存；④ `PLATFORM_ATTRS` 补 `dept_ids` + 多值解析 |
 | **刻意不做** | **不**在 TS 侧用 `nbf` 代替 `iat`（签发侧不设 `nbf`，改了会与签发格式脱节）；**不**把时钟容差设成 0（会误杀同机时钟漂移与容器间几秒差）；**不**让角色目录缓存参与写路径（写后回读必须是真的）；**不**改 `sync-users` 的既有语义（它是「以文件为准覆盖运行态」，补 realm role 本来就在它的职责里） |
 | **行为变化** | ① 「尚未生效」的断言现在两侧**一致拒绝**（TS 侧新行为，Python 侧容差从 0 放宽到 60 秒 —— 原来容差内也会被拒，属**误杀修正**）；② 升级前可跑 `check-roles` 自检存量用户，退出码非 0 即阻断；③ 用户列表的角色扫描从「每次都扫」变成「30 秒一次」；④ 命令行可以设置多部门 `dept_ids` |
-| **验证** | 聚焦回归 **4 文件 / 128 用例 = 124 passed + 4 skipped**；真实 PostgreSQL 16 + Redis 7 全量 **98 文件 / 1447 用例全部通过，0 skipped**；`npm run build`、`npm run typecheck` 通过；**反向验证 4 组各红 1 条**：① 去掉 TS 侧「未来生效」拒绝 → **1 条红**；② 时钟容差归零 → **1 条红**（容差内那条判据）；③ 让角色目录缓存不生效 → **1 条红**；④ `check-roles` 永远返回 0 → **1 条红**；改回后全绿。**真实 Keycloak 26 实测**：干净态「✓ 4 个带 role 属性的用户都已分配平台 realm role」、退出码 **0**；临时建一个带 `role` 属性但无 realm role 的用户 ⇒ 报出该用户、退出码 **1**，临时用户已删除、列表回到 4 个账号；请求次数**常数级**（计数代理实测：4 用户 6 次、10 用户仍 6 次） |
+| **验证** | 聚焦回归 **4 文件 / 128 用例 = 124 passed + 4 skipped**；真实 PostgreSQL 16 + Redis 7 全量 **98 文件 / 1447 用例全部通过，0 skipped**；`npm run build`、`npm run typecheck` 通过；**CI 复验** run `48791880535`（head_sha `f361e63`）**1 个 job / 16 步全 success**；**反向验证 4 组各红 1 条**：① 去掉 TS 侧「未来生效」拒绝 → **1 条红**；② 时钟容差归零 → **1 条红**（容差内那条判据）；③ 让角色目录缓存不生效 → **1 条红**；④ `check-roles` 永远返回 0 → **1 条红**；改回后全绿。**真实 Keycloak 26 实测**：干净态「✓ 4 个带 role 属性的用户都已分配平台 realm role」、退出码 **0**；临时建一个带 `role` 属性但无 realm role 的用户 ⇒ 报出该用户、退出码 **1**，临时用户已删除、列表回到 4 个账号；请求次数**常数级**（计数代理实测：4 用户 6 次、10 用户仍 6 次） |
 | **未执行** | 未在容器里启用内部断言密钥（部署侧一步，见第三十二批记录）；未做真实外部 IdP 生命周期验收；**未**在真实存量 realm 上跑过 `check-roles`（本地 realm 的 4 个演示账号都有 realm role，实测无问题；脚本只在本机跑过）；未跑浏览器端到端；**未**验证时钟容差 60 秒在真实跨机部署下够不够（按同机 NTP 漂移与容器间几秒差估的） |
 | **状态** | `done`（断言口径、升级兜底、列表缓存、多部门属性四处收口）· `open`（内部断言在重型栈的启用、C6 阶段 B 外部条件） |
 | **日期** | 2026-12-11 |
