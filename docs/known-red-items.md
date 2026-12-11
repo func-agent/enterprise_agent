@@ -219,7 +219,7 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 - 不同 ref 使用不同的 `ci-${{ github.ref }}` 分组；这是结构保证，未向 `main` 额外推送做隔离实测。
 - `workflow_dispatch` 配置已保留；首轮验证使用真实推送，没有为了测试制造空提交。
 
-复验命令：`gh run list --workflow=ci --branch feat/workflow-v1 --limit 5`。
+复验命令：`gh run list --workflow=ci --branch roadMap --limit 5`（分支已于 2026-12-11 改名为 `roadMap`）。
 
 ---
 
@@ -573,7 +573,7 @@ tests/chatbi-seed.test.ts:9
 
 ```bash
 # 推送后确认 CI 变绿
-gh run list --workflow=ci --branch feat/workflow-v1 --limit 3
+gh run list --workflow=ci --branch roadMap --limit 3
 gh run watch
 ```
 
@@ -865,7 +865,7 @@ R-09 是「守卫断言了 gitignore 的 `AGENTS.local.md`」。
 
 ```bash
 # 真干净 checkout（复现 CI 的环境）
-rm -rf /tmp/clean && git clone --depth 1 --branch feat/workflow-v1 file:///opt/agent /tmp/clean
+rm -rf /tmp/clean && git clone --depth 1 --branch roadMap file:///opt/agent /tmp/clean
 cd /tmp/clean && ln -s /opt/agent/node_modules node_modules
 WORKFLOW_TEST_POSTGRES_URL='postgres://eap:eap-local-password@127.0.0.1:5432/eap_workflow_test' \
 WORKFLOW_TEST_REDIS_URL='redis://127.0.0.1:6379' npx vitest run
