@@ -973,8 +973,8 @@ export MCP_ASSERTION_TTL_SECONDS=60
 ### 外部 IdP 接入：受限身份怎么排查（Batch 2 / C6）
 
 外部 IdP（企业微信 / 钉钉 / 飞书）的**属性映射可能没生效**。
-平台不再静默兜底 —— 缺属性的用户会进入**受限状态**，
-症状是「知识库写不了」「模型不可用」「知识库列表里只有全员可见的文档」。
+平台不再静默兜底 —— 属性缺失、空白或非法的用户会进入**受限状态**，
+症状是「知识库写不了」「商业模型与外部 MCP 不可用」「管理入口隐藏」「知识库列表里只有全员可见的文档」。
 
 #### 先确认是不是受限状态
 
@@ -989,9 +989,9 @@ export MCP_ASSERTION_TTL_SECONDS=60
 
 并在下方显示：
 
-> **受限状态** —— 身份属性未配置（缺少：dept_id、sensitivity）。
-> 当前禁止知识写入与商业模型外发，只能读取全员可见的非涉密资源。
-> 请联系管理员补齐属性后重新登录。
+> **受限状态** —— 身份属性未确认（缺失或无效：dept_id、sensitivity）。
+> 当前禁止业务写入、管理操作与出域调用，只能读取全员可见的非涉密资源。
+> 请联系管理员补齐或修正属性后重新登录。
 
 也可以直接看服务端日志/审计里 `missing_attributes` 字段。
 
@@ -1001,6 +1001,7 @@ export MCP_ASSERTION_TTL_SECONDS=60
 平台会写 Keycloak 的用户属性，并**回读校验**。
 若报 `Keycloak 未保存属性 dept_id，请检查 unmanagedAttributePolicy 是否为 ENABLED`，
 说明目标 realm 不允许写入该属性 —— 这是 **realm 配置问题**，不是平台 bug。
+受限管理员不能进入「用户与权限」，需由另一位属性正常的 `platform-admin` 操作。
 
 > ⚠ realm 里**没有 `userProfile` 段** → `unmanagedAttributePolicy` 未设 →
 > IdP Mapper 写入 `role` / `tenant_id` / `dept_id` / `sensitivity` 会**静默失败**。
@@ -1019,8 +1020,10 @@ export MCP_ASSERTION_TTL_SECONDS=60
 |---|---|
 | 用户看不到自己部门的文档，但能看到 `deptId='all'` 的 | 该用户处于**受限状态**（无有效部门）→ 按上面补 `dept_id` |
 | 用户写知识库报 403 `identity_attributes_unconfirmed` | 受限状态的写入拦截 → 补齐属性后重新登录 |
-| 用户调模型报「身份属性未配置…」 | 受限状态的出网拦截 → 补齐属性 |
-| 用户**已有部门**却仍被拒 | 检查令牌里 `dept_id` 是否为空串（Keycloak 无属性时下发空串，空串按缺失处理） |
+| 用户调模型报「身份属性未确认…」或调外部 MCP 返回 403 | 受限身份的出域拦截 → 补齐或修正属性；本地目标不受此限 |
+| 管理页消失、审批或管理接口返回 403 `identity_attributes_unconfirmed` | 受限身份不能执行管理/审批操作 → 由另一位正常管理员修属性 |
+| 多租户下租户显示为空且含 `tenant_id` 缺失 | 没有把用户落入默认租户 → 补 `tenant_id` 或 `tenant:<id>` realm 角色；单租户模式仍可用配置的默认租户 |
+| 用户**已有部门**却仍被拒 | 检查 `dept_id` 是否为空串/空白，`sensitivity` 是否严格为 `public` / `internal` / `confidential`（允许两端空白，会自动去除） |
 | **Agent / 工作流**请求写工具时报「身份属性未确认…禁止发起写操作」 | 受限状态的写操作拦截 —— 门禁落在**生成审批单之前**，所以**不会留下待审批单**（控制台审批列表里也看不到）→ 补齐属性后重新登录 |
 | 写入报「缺少归属部门（deptId），拒绝写入」 | 目标部门为空 —— 写入必须落到一个**真实部门**。查调用方传的 `deptId` 与令牌里的 `dept_id` |
 | 写入报「当前身份没有有效部门，禁止写入知识库」 | 身份没有有效部门（空串按无部门处理）→ 先补 `dept_id` |
@@ -1203,15 +1206,13 @@ openssl rand -base64 48
 
 ### 9.4.2 数据出网分级配置
 
-网关把推理目标分为 `local`（内网本地推理，数据不出域）与 `external`（商业 API 出网）两级：
+网关把推理目标分为 `local`（内网本地推理，数据不出域）与 `external`（外部目标）两级：
 
-- `TEI` 等本地 provider → `local`
-- `minimax` / `openai` / `deepseek` / `qwen` / `zhipu` → `external`
-- 涉密主体（`sensitivity=confidential`）只允许 `local`；商业目标在**策略层**被拒、在**护栏层**被拦、Failover 时被跳过
-- 未声明时按 `external` 保守处理
-
-新增本地 provider 时记得同步 `packages/gateway/src/llm/providers.ts` 的 `LOCAL_PROVIDERS` 集合，
-否则涉密流量会被误判为出网而全部拒绝。
+- 内置 `TEI` → `local`；内置商业 Provider → `external`。
+- 自定义 Provider 按注册的实际地址分类：环回、私有网段和单标签内网服务名为 `local`，公网地址为 `external`。
+- 名称为 `local` / `vllm` / `ollama` 不会自动获得本地权限；未注册或地址非法也按 `external`。
+- 涉密与受限主体只允许 `local`；外部目标在策略层被拒，并在路由层再次过滤，Failover 不会绕过。
+- 出域级别在一次请求开始时快照，后台刷新 Provider 不改变本次请求的策略与目标选择。
 
 ---
 

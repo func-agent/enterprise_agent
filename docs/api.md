@@ -28,13 +28,16 @@ GET /v1/auth/config
   "endSessionUrl": "http://127.0.0.1:8082/realms/enterprise/protocol/openid-connect/logout",
   "issuer": "http://127.0.0.1:8082/realms/enterprise",
   "redirectPath": "/auth/callback",
-  "devMode": false
+  "devMode": false,
+  "defaultTenantId": "t-default",
+  "singleTenantMode": true
 }
 ```
 
 `mode` 为 `oidc` 时，控制台用「授权码 + PKCE S256」跳转 `authorizationUrl`，
 回调地址为 `${页面 origin}${redirectPath}`，令牌交换在浏览器侧完成。
 `KEYCLOAK_PUBLIC_URL` 决定 `authorizationUrl` / `tokenUrl` 的主机部分 —— 必须是**浏览器可达**的地址。
+`defaultTenantId` 与 `singleTenantMode` 用于前端和服务端采用同一租户映射：单租户可使用默认租户；多租户缺少 `tenant_id` 时保持空租户并进入受限状态。
 
 ### 1.1 开发态登录
 
@@ -50,7 +53,7 @@ Content-Type: application/json
   "access_token": "eyJ...",
   "token_type": "Bearer",
   "expires_in": 3600,
-  "identity": { "tenant_id": "t-default", "user_id": "dev-admin", "role": "admin", "dept_id": "dept-general", "sensitivity": "internal" }
+  "identity": { "tenant_id": "t-default", "user_id": "dev-admin", "role": "admin", "dept_id": "dept-general", "sensitivity": "internal", "missing_attributes": [] }
 }
 ```
 

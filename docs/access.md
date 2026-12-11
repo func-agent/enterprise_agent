@@ -168,7 +168,7 @@ curl -s http://127.0.0.1:8080/v1/chat/completions \
 | 端点 | 说明 |
 |------|------|
 | `GET /healthz` | 健康检查，附 `authMode`（`dev` / `oidc`）、issuer、缓存降级状态与存储后端 |
-| `GET /v1/auth/config` | 鉴权模式 + OIDC 授权参数（clientId / authorizationUrl / tokenUrl / scope / redirectPath） |
+| `GET /v1/auth/config` | 鉴权模式 + OIDC 授权参数 + 租户口径（clientId / authorizationUrl / tokenUrl / scope / redirectPath / defaultTenantId / singleTenantMode） |
 
 `/v1/auth/config` 是控制台登录的唯一配置来源，前端不自行猜测鉴权模式。
 

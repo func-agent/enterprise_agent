@@ -53,14 +53,14 @@
 | 执行路径 | 路由意图 | 工具权限 | HITL | 数据密级 | 部门可见性 | 出站策略 | 证据真实性 | 中断恢复 |
 |---|---|---|---|---|---|---|---|---|
 | 工作流节点执行 | 必须 · 网关租户模型白名单 · `tests/tenant-model-allowlist.test.ts` | 必须 · Agent 节点 `allowedTools` 与网关工具白名单 · `tests/workflow-nodes.test.ts`、`tests/data-protection.test.ts` | 必须 · 审批绑定运行、身份、参数和撤权 epoch · `tests/data-protection.test.ts`、`tests/approval-epoch.test.ts` | 必须 · 身份与文本涉密判定共同限制目标 · `tests/confidential-egress-gate.test.ts` | 必须 · 运行资源范围与工具部门范围重算 · `tests/workflow-hardening.test.ts`、`tests/business-dept-scope.test.ts` | 必须 · 出网代理、目标白名单及内部 MCP 签名断言 · `tests/egress-proxy.test.ts`、`tests/mcp-internal-identity.test.ts` | 必须 · Agent 与工作流 LLM 节点按 `evidence:<ID>` 复核，默认开（2026-12-10 用户拍板），复核结果要送达客户端 · `tests/evidence.test.ts`、`tests/workflow-evidence.test.ts`、`tests/agent-stream-verification-block.test.ts` | 必须 · 不完整步骤禁止副作用，不确定副作用禁止自动重放 · `tests/workflow-recovery.test.ts`、`tests/workflow-hardening.test.ts` |
-| 工具调用读 | 不适用 · 调用方显式指定只读工具，不做意图路由 | 必须 · 租户工具白名单与策略 · `tests/data-protection.test.ts` | 不适用 · 只读工具不要求人工确认 | 必须 · 受限身份只能读全员可见的非涉密资源 · `tests/identity-admission.test.ts`、`tests/evidence.test.ts` | 必须 · 知识与 business 按部门并集过滤，未归属记录失败关闭 · `tests/business-dept-scope.test.ts`、`tests/knowledge.test.ts` | 必须 · 外部 MCP 限制目标与同源重定向，内部 MCP 验证签名 · `tests/mcp-redirect-policy.test.ts`、`tests/mcp-internal-identity.test.ts` | 必须 · 知识检索可签发证据，其它只读工具不自动签发 · `tests/evidence-gateway.test.ts` | 不适用 · 同步只读调用没有运行恢复语义 |
+| 工具调用读 | 不适用 · 调用方显式指定只读工具，不做意图路由 | 必须 · 租户工具白名单与策略 · `tests/data-protection.test.ts` | 不适用 · 只读工具不要求人工确认 | 必须 · 受限身份只能读全员可见的非涉密资源 · `tests/identity-admission.test.ts`、`tests/evidence.test.ts` | 必须 · 知识与 business 按部门并集过滤，未归属记录失败关闭 · `tests/business-dept-scope.test.ts`、`tests/knowledge.test.ts` | 必须 · 外部 MCP 限制目标与同源重定向，内部 MCP 验证签名；受限身份对外部只读工具也由 Registry 硬拒绝 · `tests/mcp-redirect-policy.test.ts`、`tests/mcp-internal-identity.test.ts`、`tests/identity-admission.test.ts` | 必须 · 知识检索可签发证据，其它只读工具不自动签发 · `tests/evidence-gateway.test.ts` | 不适用 · 同步只读调用没有运行恢复语义 |
 | 工具调用写 | 不适用 · 写工具由调用方显式指定，不做意图路由 | 必须 · 工具白名单与写工具审批绑定 · `tests/data-protection.test.ts` | 必须 · 审批消费不可重放，撤权后旧审批拒绝执行 · `tests/data-protection.test.ts`、`tests/approval-epoch.test.ts` | 必须 · 受限身份禁止写入，非管理员不能抬高密级 · `tests/identity-admission.test.ts`、`tests/approval-write-scope.test.ts` | 必须 · 非管理员只能写本部门，审批不扩大申请范围 · `tests/business-dept-scope.test.ts`、`tests/approval-write-scope.test.ts` | 必须 · 外部 MCP 目标、断言与重定向受限 · `tests/mcp-external-identity.test.ts`、`tests/mcp-redirect-policy.test.ts` | 弱 · 写结果只有审批、trace 和审计，不自动签发事实证据 · `tests/data-protection.test.ts` | 会话可选 · 审批消费防重放；下游幂等键尚未实现 · `tests/data-protection.test.ts`、`tests/workflow-recovery.test.ts` |
 | 知识检索 | 不适用 · 检索后端由部署配置决定，不按意图分流 | 必须 · 租户工具白名单 · `tests/knowledge.test.ts` | 不适用 · 检索是只读操作 | 必须 · 召回前按密级过滤，受限身份仅全员非涉密 · `tests/knowledge.test.ts`、`tests/identity-admission.test.ts` | 必须 · 本地与 Infinity 都按部门范围过滤，返回后复核受限边界 · `tests/knowledge.test.ts`、`tests/identity-admission.test.ts` | 必须 · 检索后端请求发出前过统一目标守卫 · `tests/egress-target-guard.test.ts` | 必须 · 服务端签发、按 ID 复核、片段下钻；默认开（2026-12-10 用户拍板） · `tests/evidence.test.ts`、`tests/evidence-eval.test.ts` | 不适用 · 检索无中断恢复语义 |
-| 出站调用 | 不适用 · 目标由模型路由或部署配置决定，不在出口层重新判意图 | 必须 · 租户模型白名单在 Provider 调用前执行 · `tests/tenant-model-allowlist.test.ts` | 不适用 · 出站响应本身不是人工审批节点 | 必须 · 策略、护栏与不可关闭的路由兜底共同防止涉密外发 · `tests/confidential-egress-gate.test.ts`、`tests/guardrails.test.ts` | 不适用 · 出网目标不按部门分流；受限身份由身份准入门控处理 · `tests/identity-admission.test.ts` | 必须 · 外部目标走代理，内网 OTLP 直连，自定义 Provider 与检索目标统一判定 · `tests/egress-proxy.test.ts`、`tests/egress-target-guard.test.ts` | 不适用 · 出站响应不是自动可引用事实，首版不覆盖无工具支撑的 `public_web` | 不适用 · 单次出站请求没有运行恢复语义 |
+| 出站调用 | 不适用 · 目标由模型路由或部署配置决定，不在出口层重新判意图 | 必须 · 租户模型白名单在 Provider 调用前执行 · `tests/tenant-model-allowlist.test.ts` | 不适用 · 出站响应本身不是人工审批节点 | 必须 · 策略、护栏与不可关闭的路由兜底共同防止涉密外发 · `tests/confidential-egress-gate.test.ts`、`tests/guardrails.test.ts` | 不适用 · 出网目标不按部门分流；受限身份由身份准入门控处理 · `tests/identity-admission.test.ts` | 必须 · 外部目标走代理，内网 OTLP 直连；Provider 按实际注册地址而非名称分类 · `tests/egress-proxy.test.ts`、`tests/egress-target-guard.test.ts`、`tests/identity-admission.test.ts` | 不适用 · 出站响应不是自动可引用事实，首版不覆盖无工具支撑的 `public_web` | 不适用 · 单次出站请求没有运行恢复语义 |
 
 ## 3. 复核与收口记录
 
-早期 11 条缺口已分别由第一至二十批处理。后续跨层复核又发现以下问题，本批一并收口：
+早期 11 条缺口已分别由第一至二十批处理。后续复核记录如下；每条只保留当前处理与直接判据：
 
 | # | 复核发现 | 当前处理 | 直接判据 |
 |---|---|---|---|
@@ -69,12 +69,18 @@
 | 14 | 审批执行只使用申请时权限快照，撤权后仍可写入 | 创建审批记录撤权 epoch，执行前统一比对；变化或权威源不可用均拒绝且零上游调用 | `tests/approval-epoch.test.ts`、`tests/approval-write-scope.test.ts` |
 | 15 | 内网 OTLP 被送进只允许商业域名的 Envoy | 内网 Langfuse 直连，外部白名单目标仍走代理 | `tests/egress-target-guard.test.ts` |
 | 16 | 矩阵缺路径名、内容错位，旧缺口与已收口描述并存 | 恢复五条路径，重写矩阵和边界；守卫增加固定路径集合断言 | `tests/gating-contract.test.ts`、`tests/markdown-tables.test.ts` |
+| 17 | 自定义 Provider 以 `local` 等名称把公网地址伪装成本地目标 | 按注册表实际地址分类；策略与路由共用请求级快照；公网 `local` 对受限/涉密身份零调用，内网自定义目标正常 | `tests/identity-admission.test.ts`、`tests/provider-management.test.ts` |
+| 18 | 空白部门、非法密级及多租户缺 `tenant_id` 被当成正常身份 | 全入口运行时校验；中央判定复核实际字段；多租户缺租户保持空值并受限，单租户保留显式默认配置 | `tests/identity-admission.test.ts`、`tests/auth.test.ts`、`tests/oidc-identity.test.ts` |
+| 19 | 受限身份仍可调用外部只读 MCP | 新增工具出网策略，并在 Registry 加不可配置的调用前硬门禁；策略放行时仍零下游调用 | `tests/identity-admission.test.ts` |
+| 20 | 管理/审批操作与前端按钮未执行受限边界 | 管理接口和审批决策拒绝受限身份，审批列表仅见本人；前端隐藏管理、模型选择、知识写入与审批操作 | `tests/admin-api.test.ts`、`tests/approval-permissions.test.ts` |
 
 ## 4. 当前已知边界
 
 ### 4.1 身份与 MCP
 
-- 内部和外部 MCP 的断言都携带 `missing_attributes`。该 claim 缺失或形态非法时按 `claim_missing` 拒绝，避免滚动升级期间旧断言静默放大权限。
+- 内部和外部 MCP 的断言都携带 `missing_attributes`。该 claim 缺失或形态非法时按 `claim_missing` 拒绝；密级必须是 `public/internal/confidential`，空部门必须有对应受限标记。
+- 缺失、空白或非法字段统一进入受限状态。单租户可使用服务端配置的默认租户；多租户缺 `tenant_id` 时保持空租户，不获得默认租户的数据。
+- 受限身份不能调用外部 MCP（含只读），不能执行管理或审批操作；查看本人审批记录不属于审批授权。
 - 内部 MCP 共用一把密钥和一个 audience，属于同一信任域；拿到密钥的内部容器仍可冒充其他内部服务，部署侧必须保护密钥文件和网络边界。
 - 受限身份只能读 `deptId='all'` 且非涉密的资源，`internal` 全员文档仍可读；business mock 没有可验证的全员公开数据形态，因此业务读取直接返回空集。
 - 签名断言只证明网关签发时的身份，不等于实时撤权通道；已建立的流不会因 epoch 变化自动断开。
@@ -92,6 +98,7 @@
 - 检索后端由 `mcp-hub` 直连时只有应用层目标判定，不经过网关 Envoy；公网目标必须在显式白名单中。
 - OTLP 的内网地址直连，外部白名单地址继续经代理。不能把“所有流量都进 Envoy”误写成内网服务也必须绕代理。
 - 涉密文本由路由层不可关闭地限制为本地目标；护栏开关只改变直接拦截还是改走本地的反应方式。
+- Provider 出域级别以注册表实际地址为准，名称不参与授权；公网地址始终为外部，未注册或非法地址失败关闭。真实 DNS 与 TLS 行为仍需外部环境验收。
 
 ## 5. 测试映射
 
@@ -100,6 +107,8 @@
 | MCP 身份断言、受限属性完整往返、旧 claim 缺失拒绝 | `tests/mcp-external-identity.test.ts`、`tests/mcp-internal-identity.test.ts` |
 | 部门读写范围、受限业务读取、受限管理员审批 | `tests/business-dept-scope.test.ts` |
 | 知识可见性、本地与 Infinity 受限检索、受限管理员删除 | `tests/identity-admission.test.ts`、`tests/evidence.test.ts` |
+| 身份字段格式、多租户准入、Provider 名称欺骗与外部 MCP 硬门禁 | `tests/identity-admission.test.ts`、`tests/auth.test.ts`、`tests/oidc-identity.test.ts` |
+| 受限管理与审批权限、前端操作隐藏 | `tests/admin-api.test.ts`、`tests/approval-permissions.test.ts` |
 | 审批身份范围、撤权 epoch、故障关闭与旧审批兼容 | `tests/approval-write-scope.test.ts`、`tests/approval-epoch.test.ts` |
 | 出网目标、OTLP 内外网分流、自定义 Provider | `tests/egress-target-guard.test.ts`、`tests/egress-proxy.test.ts` |
 | 涉密文本不可通过开关出网 | `tests/confidential-egress-gate.test.ts` |

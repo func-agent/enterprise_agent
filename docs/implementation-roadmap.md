@@ -3167,6 +3167,33 @@ SQLite 与 PostgreSQL **同一套条件**；检索侧**先算 scope**，
 | **状态** | `done`（台账 **C1#8 新增并收口**）· `open`（台账剩余 **1** 条待办（**C4#3 非对称签名 ES256**）+ C6 阶段 B · B5 / B6 评审 · 脱敏旧库副本 · C7 / C8） |
 | **日期** | 2026-12-11 |
 
+#### 第二十九批：C6 阶段 A 的准入边界复核（2026-12-11）
+
+阶段 A 原实现解决了「属性缺失后静默兜底」，复核又确认五类实现缺口：Provider 名称可伪装本地目标、非法属性未受限、外部只读 MCP 可出域、多租户缺 `tenant_id` 落入默认租户、管理/审批与前端按钮未执行受限边界；另有一处 business 文档仍描述已修复缺陷。
+
+| 缺口 | 修复与直接判据 |
+|---|---|
+| Provider 名称欺骗 | `ProviderRegistry.egressOf()` 按实际注册地址分类；策略、护栏和路由过滤使用同一请求级快照。公网 `local` 对受限/涉密身份零调用，内网自定义 Provider 与正常用户的公网调用保留。`tests/identity-admission.test.ts`、`tests/provider-management.test.ts` |
+| 非法或空白属性 | `normalizeIdentityClaim()` / `parseSensitivityLevel()` 由前后端共用；OIDC、开发令牌、服务凭证、MCP 断言均运行时校验；中央判定还会复核实际部门、租户与密级。`tests/identity-admission.test.ts`、`tests/auth.test.ts`、`tests/oidc-identity.test.ts` |
+| 多租户归属缺失 | 多租户缺 `tenant_id` 时保持空租户并受限，不再落入默认租户；单租户保留配置默认值。`/v1/auth/config` 下发 `defaultTenantId` / `singleTenantMode`，前端不再硬编码 `t-default` |
+| 外部 MCP 出域 | 新增 `deny-unconfirmed-identity-tool-egress`，Registry 再加不可配置的硬门禁；即使策略被改成放行，受限身份仍零下游调用，正常身份正向通过 |
+| 管理、审批与界面 | 管理接口和审批决策拒绝受限身份；审批列表仅见本人；前端隐藏管理、模型选择、知识写入和审批操作，旧本地身份也按实际字段复核。`tests/admin-api.test.ts`、`tests/approval-permissions.test.ts` |
+| 文档漂移 | 删除 business mock 仍越权的旧说法；同步 `security.md`、`operations.md`、`api.md`、`access.md`、`gating-contract.md` 与门禁登记 |
+
+**第二十九批交付记录**：
+
+| 字段 | 内容 |
+|---|---|
+| **需求来源** | 用户对 C6 阶段 A 审查结果要求「都修复一下」 |
+| **根因** | 修复前探针实测：公网 `local` 与非法 `confidential ` 都进入 Provider 适配器；受限外部 MCP 下游计数 1；受限平台管理员创建租户 HTTP 200；多租户缺 `tenant_id` 得到 `t-default` 且 `missingAttributes=[]`。根因分别是按名称授权、TypeScript 强制转换代替运行时校验、工具与管理路径没有统一执行身份边界 |
+| **改法** | 如上表；不改数据库结构，不改 V1 冻结快照，不把安全限制只放在可编辑策略或前端 |
+| **刻意不做** | 不接真实外部 IdP（仍属阶段 B）；不禁止正常用户使用公网 Provider；不改变单租户默认租户语义；不通过禁用全部 Provider 或所有用户写入来实现收口；不改普通人工复核节点的既有语义 |
+| **行为变化** | 非法/空白属性与多租户缺租户均显示明确受限原因；受限管理员不再看到无效管理操作；公网地址不能借 `local` 名称绕过；正常身份与真实内网自定义 Provider 保持可用 |
+| **验证** | 修复前五类探针均复现，修复后新增正反判据通过。`npm run build` 通过；`npm run typecheck` 通过（含 `tests/` 与 `scripts/`）；默认全量 **98 文件 = 96 passed + 2 skipped，1423 用例 = 1298 passed + 125 skipped**；真实 PostgreSQL 16 + Redis 7 全量 **98 文件 / 1423 用例全部通过，0 skipped**；临时数据库已清理 |
+| **未执行** | 未连真实外部 IdP / Keycloak 改权、第三方 MCP、真实公网 Provider 或浏览器端到端；Provider HTTP 与管理下游使用桩。未提交、未推送，因此没有本批当前工作区的远程 CI 结果。上述外部链路不能仅凭本地全量视为验收完成 |
+| **状态** | `done`（本批五类实现问题与文档漂移）· `open`（C6 阶段 B、真实外部链路与其它既有路线图项） |
+| **日期** | 2026-12-11 |
+
 ### ☑ C3 — 主密钥轮换（2026-12-08 实施完成）
 
 **目标**：换 `EAP_CREDENTIAL_MASTER_KEY` 不再等于「所有控制台凭证报废」。
@@ -4057,6 +4084,7 @@ cd /opt/agent && bash scripts/start-all.sh stop
 - **C6 阶段 A 的跨层身份边界已收口**：内部与外部 MCP 的签名断言都携带 `missing_attributes`，
   缺该 claim 的旧断言直接拒绝；业务读取、知识检索、管理员删除与审批都执行受限边界。
   **仍未实测**真实外部 IdP 的属性映射、直接改 Keycloak 后的对账传播窗口，以及多副本同时撤权的竞态。
+- **C6 阶段 A 的第二十九批复核已完成**：属性格式、多租户归属、Provider 名称欺骗、外部只读 MCP、管理/审批与前端权限均已补直接判据；精确验证与未执行范围见第二十九批交付记录。
 - **C4 的外部 MCP 身份契约**已有本仓参考实现与重定向判据，内部 MCP 也已启用签名断言；
   但仍**未连真实的第三方 MCP 服务**（存在共模错误），**未实测真实 TLS 证书校验链**、
   **未实测多副本滚动**期间的外部密钥一致性。内部共用密钥的信任域边界仍需部署隔离。
