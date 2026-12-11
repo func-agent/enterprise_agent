@@ -33,7 +33,7 @@ Keycloak realm 管理工具 —— 宿主侧直连 Admin REST API。
   keycloak-admin.py create-user <realm> <username> [--email E] [--password P] [--attr k=v ...]
   keycloak-admin.py enable-user|disable-user|delete-user <realm> <username>
   keycloak-admin.py sync-users <realm> [username] [realm.json]
-  keycloak-admin.py check-roles <realm>        # 升级自检：查「有 role 属性但没 realm role」的存量用户
+  keycloak-admin.py check-roles <realm>        # 升级自检：查只有 role 属性、尚未显式分配 realm role 的用户
                                                # 把 realm 文件里的用户定义应用到运行中的 realm
 """
 from __future__ import annotations
@@ -260,22 +260,17 @@ def list_users_paged(token: str, realm: str, page_size: int = 200):
 
 
 def check_roles(token: str, realm: str) -> int:
-    """**升级自检**：找出「有 role 属性、但没有平台 realm role」的存量用户。
+    """**升级自检**：找出只有 ``role`` 属性、尚未分配平台 realm role 的用户。
 
-    为什么要有这条 ——
-    平台口径已改成「**以 realm role 为准**」：令牌里没有平台 realm role 时，
-    才会回落到自定义的 ``role`` 属性。
-    ⇒ 只在 ``role`` 属性里给过角色、却**没分配 realm role** 的存量用户，
-    升级后会**静默降级**成 employee（令牌角色变了 ⇒ 管理入口与审批权限一起消失）。
+    平台以 realm role 为正式授权；没有平台角色时仍兼容自定义 ``role`` 属性，
+    所以被列出的用户**不会因此直接降级成 employee**。自检用于发现映射缺口，
+    避免将来移除兼容回落或维护角色时产生意外变化。
 
-    口径说明：判定依据是**显式授予**的平台 realm role（与
-    ``/roles/{role}/users`` 返回的一致）；本 realm 的默认角色没有复合任何平台角色，
-    所以「显式授予」与令牌里展开后的角色**一致**，不会误报。
+    修法：realm 文件内的种子用户可执行 ``sync-users``；控制台新建或外部 IdP
+    用户应在平台「用户与权限」中保存角色，或用 ``set-attrs`` 重写相同 role，
+    两种路径都会同步 realm role 并回读。不能对不在文件里的用户只跑 sync-users。
 
-    修法：``python3 scripts/keycloak-admin.py sync-users <realm>``
-    （它会把 realm 文件里的角色映射一并写回运行态）。
-
-    退出码：有问题的用户 ⇒ 1（当作部署门禁用）；没有 ⇒ 0。
+    退出码：有映射缺口的用户 ⇒ 1；全部已显式分配 ⇒ 0。
     """
     problems: list[tuple[str, str]] = []
     checked = 0
@@ -326,8 +321,9 @@ def check_roles(token: str, realm: str) -> int:
     for username, claimed in problems:
         print(f"    · {username}（role 属性={claimed}）")
     print(
-        "    升级到「realm role 优先」后，这些用户会被**静默降级**成 employee。\n"
-        f"    修法：python3 scripts/keycloak-admin.py sync-users {realm}"
+        "    这些用户当前仍按自定义 role 属性兼容运行，但尚未建立正式 realm role 映射。\n"
+        f"    种子用户：python3 scripts/keycloak-admin.py sync-users {realm}\n"
+        "    其它/外部用户：在平台「用户与权限」保存角色，或用 set-attrs 重写相同 role。"
     )
     return 1
 
