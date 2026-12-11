@@ -1368,15 +1368,33 @@ describe('ChatBI 的受限身份边界', () => {
 });
 
 
+// ⚠ 没有 python3 的机器上**跳过**，不要判红 ——
+// 但也不能「提前 return 当作通过」（那是 R-05 的假绿：计为 passed、断言数为 0）。
+// 所以用**可见的 skipped**。
+const { execFile: execFileRaw } = await import('node:child_process');
+const { promisify: promisifyRaw } = await import('node:util');
+const execFileAsync = promisifyRaw(execFileRaw);
+let pythonAvailable = true;
+try {
+  await execFileAsync('python3', ['-c', 'pass']);
+} catch {
+  pythonAvailable = false;
+}
+const itPython = pythonAvailable ? it : it.skip;
+
 describe('DB-GPT Python ChatBI 适配器的受限身份契约', () => {
-  it('三个工具声明能力位，受限调用零模型/SQL，正常调用保持可用', async () => {
-    const { execFile } = await import('node:child_process');
-    const { promisify } = await import('node:util');
-    const script = String.raw`
+
+  const script = String.raw`
 import asyncio
+import base64
+import hashlib
+import hmac
 import json
+import os
 import runpy
 import sys
+import tempfile
+import time
 import types
 
 registry = {}
@@ -1392,12 +1410,17 @@ class FastMCP:
         pass
 class Context:
     pass
+class ToolError(Exception):
+    pass
 fastmcp = types.ModuleType('mcp.server.fastmcp')
 fastmcp.FastMCP = FastMCP
 fastmcp.Context = Context
+exceptions = types.ModuleType('mcp.server.fastmcp.exceptions')
+exceptions.ToolError = ToolError
 sys.modules['mcp'] = types.ModuleType('mcp')
 sys.modules['mcp.server'] = types.ModuleType('mcp.server')
 sys.modules['mcp.server.fastmcp'] = fastmcp
+sys.modules['mcp.server.fastmcp.exceptions'] = exceptions
 runpy.run_path(sys.argv[1], run_name='adapter_contract_test')
 
 calls = []
@@ -1418,17 +1441,45 @@ for fn, _ in registry.values():
         load_metrics=lambda: [],
     )
 
+SECRET = 'internal-assertion-secret'
+AUDIENCE = 'eap-internal-mcp'
+
+def b64u(raw):
+    return base64.urlsafe_b64encode(raw).rstrip(b'=').decode('ascii')
+
+def sign(payload, secret=SECRET):
+    header = b64u(json.dumps({'alg': 'HS256', 'typ': 'JWT'}, separators=(',', ':')).encode())
+    body = b64u(json.dumps(payload, separators=(',', ':')).encode())
+    signing_input = f'{header}.{body}'.encode('ascii')
+    sig = hmac.new(secret.encode(), signing_input, hashlib.sha256).digest()
+    return f'{header}.{body}.{b64u(sig)}'
+
+def assertion_payload(**over):
+    now = int(time.time())
+    payload = {
+        'tenant_id': 't-1', 'role': 'employee', 'dept_id': 'dept-east',
+        'dept_ids': ['dept-east'], 'sensitivity': 'internal',
+        'missing_attributes': [], 'sub': 'u-1', 'aud': AUDIENCE,
+        'iat': now, 'exp': now + 60,
+    }
+    payload.update(over)
+    return payload
+
 class Request:
-    def __init__(self, identity):
+    def __init__(self, identity, assertion=None):
         self.identity = identity
+        self.assertion = assertion
     async def body(self):
-        return json.dumps({'params': {'arguments': {'__ctx': self.identity}}}).encode()
+        args = {'__ctx': self.identity}
+        if self.assertion is not None:
+            args['__assertion'] = self.assertion
+        return json.dumps({'params': {'arguments': args}}).encode()
 class RequestContext:
-    def __init__(self, identity):
-        self.request = Request(identity)
+    def __init__(self, identity, assertion=None):
+        self.request = Request(identity, assertion)
 class ToolContext:
-    def __init__(self, identity):
-        self.request_context = RequestContext(identity)
+    def __init__(self, identity, assertion=None):
+        self.request_context = RequestContext(identity, assertion)
 
 restricted = {
     'tenant_id': 't-1', 'user_id': 'u-1', 'role': 'employee',
@@ -1436,38 +1487,86 @@ restricted = {
 }
 confirmed = {**restricted, 'dept_id': 'dept-east', 'missing_attributes': []}
 
-async def invoke(name, identity):
+async def invoke(name, identity, assertion=None):
     fn, _ = registry[name]
     kwargs = {}
     if name == 'chatbi.query':
         kwargs['question'] = 'sales'
     elif name == 'chatbi.run_sql':
         kwargs['sql'] = 'SELECT 1 AS value'
-    return await fn(**kwargs, ctx=ToolContext(identity))
+    return await fn(**kwargs, ctx=ToolContext(identity, assertion))
+
+async def expect_refused(name, identity, assertion=None, needle='身份属性未确认'):
+    try:
+        result = await invoke(name, identity, assertion)
+    except ToolError as exc:
+        assert needle in str(exc), (name, str(exc))
+        return str(exc)
+    raise AssertionError((name, '应当抛 ToolError，实际返回', result))
 
 async def main():
     assert set(registry) == {'chatbi.query', 'chatbi.list_metrics', 'chatbi.run_sql'}
     for name, (_, meta) in registry.items():
         assert meta.get('requiresConfirmedIdentity') is True, (name, meta)
         assert meta.get('readOnly') is True, (name, meta)
-        result = await invoke(name, restricted)
-        assert result.get('ok') is False and '身份属性未确认' in result.get('error', ''), (name, result)
+
+    # —— ① 明文信任域（未启用内部断言）：受限身份必须被**拒绝**，
+    #    而且拒绝要**抛 ToolError** —— 返回 {"ok": False} 的话，
+    #    MCP 协议层看到的是「成功」（isError=false），网关审计会记成 status: 'ok'。
+    for name in registry:
+        await expect_refused(name, restricted)
     assert calls == [], calls
-    invalid = {**confirmed, 'sensitivity': 'INTERNAL'}
-    result = await invoke('chatbi.run_sql', invalid)
-    assert result.get('ok') is False and 'sensitivity' in result.get('error', ''), result
+    await expect_refused('chatbi.run_sql', {**confirmed, 'sensitivity': 'INTERNAL'}, needle='sensitivity')
     assert calls == [], calls
     for name in registry:
         result = await invoke(name, confirmed)
         assert result.get('ok') is True, (name, result)
     assert calls.count('llm') == 1 and calls.count('sql') == 2, calls
-    print(json.dumps({'tools': len(registry), 'restrictedDownstreamCalls': 0, 'confirmedCalls': calls}))
+
+    # —— ② 启用内部断言：身份只认**验签后**的断言，明文 __ctx 一律不作数。
+    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as fh:
+        json.dump({AUDIENCE: SECRET}, fh)
+        keys_path = fh.name
+    os.environ['MCP_INTERNAL_ASSERTION_KEYS_FILE'] = keys_path
+    calls.clear()
+
+    good = sign(assertion_payload())
+    # 明文说自己是受限的，断言说自己是正常的 ⇒ **以断言为准**（明文不作数）。
+    result = await invoke('chatbi.list_metrics', restricted, good)
+    assert result.get('ok') is True, result
+    # 断言说是受限的，明文说自己是正常的 ⇒ **以断言为准**（仍然受限）。
+    await expect_refused(
+        'chatbi.list_metrics', confirmed,
+        sign(assertion_payload(missing_attributes=['dept_id'], dept_id='')),
+    )
+    # 断言缺失 / 验签失败 / audience 不对 / 过期 ⇒ 全部失败关闭。
+    await expect_refused('chatbi.list_metrics', confirmed, None, needle='缺少身份断言')
+    await expect_refused('chatbi.list_metrics', confirmed, good[:-3] + 'aaa', needle='身份断言校验失败')
+    await expect_refused('chatbi.list_metrics', confirmed, sign(assertion_payload(aud='wrong-audience')), needle='身份断言校验失败')
+    await expect_refused('chatbi.list_metrics', confirmed, sign(assertion_payload(exp=int(time.time()) - 10)), needle='身份断言校验失败')
+    assert calls == [], calls
+
+    # —— ③ 密钥文件坏掉 ⇒ 失败关闭（不是静默回落明文）。
+    with open(keys_path, 'w', encoding='utf-8') as fh:
+        fh.write('{ not json')
+    await expect_refused('chatbi.list_metrics', confirmed, good, needle='内部断言密钥不可用')
+    os.environ.pop('MCP_INTERNAL_ASSERTION_KEYS_FILE', None)
+
+    print(json.dumps({
+        'tools': len(registry),
+        'restrictedDownstreamCalls': 0,
+        'assertionPathChecked': True,
+        'confirmedCalls': ['llm', 'sql'],
+    }))
 
 asyncio.run(main())
 `;
-    const { stdout } = await promisify(execFile)('python3', [
+  itPython('三个工具声明能力位；受限调用零模型/SQL且拒绝体现为异常；启用内部断言后只认验签身份', async () => {
+    const { stdout } = await execFileAsync('python3', [
       '-c', script, 'deploy/compose/dbgpt/mcp_adapter.py',
     ]);
-    expect(JSON.parse(stdout)).toMatchObject({ tools: 3, restrictedDownstreamCalls: 0 });
+    expect(JSON.parse(stdout)).toMatchObject({
+      tools: 3, restrictedDownstreamCalls: 0, assertionPathChecked: true,
+    });
   });
 });
