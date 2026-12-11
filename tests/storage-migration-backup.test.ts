@@ -782,16 +782,34 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
   }, HOOK_TIMEOUT_MS);
 
   afterAll(async () => {
-    if (!postgresAvailable) return;
-    // —— docker 里跑出来的产物**属主是 root** → 宿主用户删它可能 EACCES。
-    //    先把权限放开再删（删目录里的文件靠的是**目录**的写权限，
-    //    但万一目录本身被容器改过属主/权限，就会删不掉 → 测试收尾报错）。
-    removeDirForce(dir);
     // —— 收尾**只删不建**：演练库跑完就该消失。
     //    原来这里用 `resetDatabase()`（删掉再**重建**）⇒ 每次跑完全量都留下
     //    两个空库在 PG 里躺着，看起来像遗留垃圾。
-    await dropDatabase(PG_SOURCE_DB);
-    await dropDatabase(PG_RESTORE_DB);
+    //
+    // ⚠ 清理**不再挂在 `postgresAvailable` 上** ——
+    //    那个判定只是「环境变量设了没」，**不是**「PG 真的连得上」。
+    //    上一次跑崩了留下的残库，在没设环境变量的那次跑里会一直躺着 ⇒
+    //    清理要**自己**去试，而不是跟着「要不要跑 PG 用例」的开关走。
+    //
+    //    清理失败（连不上 / 库被占用）**只记 warn，不把文件判红** ——
+    //    清理是 housekeeping、不是被测对象；
+    //    把一个已经跑完的文件因为删不掉残库再判一次红，是在惩罚无关的失败。
+    //    但也**不静默**：残库叫什么、为什么没删掉，都写清楚。
+    // —— docker 里跑出来的产物**属主是 root** → 宿主用户删它可能 EACCES。
+    //    `removeDirForce` 先把权限放开再删（删目录里的文件靠的是**目录**的写权限，
+    //    但万一目录本身被容器改过属主/权限，就会删不掉 → 收尾报错）。
+    if (dir) removeDirForce(dir);
+    if (!POSTGRES_URL) return;
+    for (const database of [PG_SOURCE_DB, PG_RESTORE_DB]) {
+      try {
+        await dropDatabase(database);
+      } catch (err) {
+        console.warn(
+          `[storage-migration-backup] 未能删除演练库 ${database}：${String(err)}` +
+            '（残库会留在 PG 里，下次跑带 WORKFLOW_TEST_POSTGRES_URL 时会被清掉）',
+        );
+      }
+    }
   }, HOOK_TIMEOUT_MS);
 
   const skip = postgresAvailable ? it : it.skip;
