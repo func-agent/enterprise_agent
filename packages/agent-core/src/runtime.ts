@@ -198,6 +198,36 @@ export class AgentRuntime {
     }
   }
 
+  /**
+   * 把「流结束后才追加的那一段」**补发**给客户端。
+   *
+   * ## 为什么必须补发
+   *
+   * 【来源核验】块是**流式增量发完之后**才算出来的（要读库复核记录与文档状态），
+   * 算完只写库 + 作为返回值 —— 客户端手里只有模型的原始正文，
+   * 于是**界面永远看不到那一块**（浏览器端到端实测过这个坑）。
+   *
+   * `agui.ts` 那边 `runStream()` 一返回就 `TEXT_MESSAGE_END` 收口消息，
+   * 所以补发必须发生在**收口之前**（即本方法内部）。
+   *
+   * ## 只补「追加的那一段」
+   *
+   * 补发整段会导致正文重复；内容对不上（`final` 不是 `base` 的前缀）时
+   * **宁可不发** —— 也不往客户端塞一段对不上的文字。
+   */
+  private emitFinalSuffix(
+    emit: AgentEventEmitter | undefined,
+    base: string,
+    final: string,
+  ): void {
+    if (!emit) return;
+    if (final === base) return;
+    if (!final.startsWith(base)) return;
+    const suffix = final.slice(base.length);
+    if (!suffix) return;
+    emit({ type: 'text_delta', delta: suffix });
+  }
+
   private async execute(opts: RunOptions, emit?: AgentEventEmitter): Promise<AgentResult> {
     const traceId = uuid().replace(/-/g, '');
     const maxIterations = opts.maxIterations ?? this.opts.maxIterations;
@@ -313,7 +343,10 @@ export class AgentRuntime {
 
         // —— 无工具调用 → 最终答案
         if (!resp.toolCalls.length) {
-          const content = await this.verifyCitations(resp.content, opts);
+          const raw = resp.content;
+          const content = await this.verifyCitations(raw, opts);
+          // 核验块是流结束后才算出来的 → **必须补发**，否则界面看不到【来源核验】。
+          this.emitFinalSuffix(emit, raw, content);
           const result: AgentResult = {
             content,
             iterations: iteration,
@@ -443,6 +476,8 @@ export class AgentRuntime {
             .map((t, i) => `${i + 1}. ${t.name}：${(t.output ?? '').slice(0, 300)}`)
             .join('\n');
       const finalContent = await this.verifyCitations(rawFinalContent, opts);
+      // 同上：达到最大轮次时算出来的核验块也要补发（否则最后一段正文缺核验块）。
+      this.emitFinalSuffix(emit, rawFinalContent, finalContent);
 
       await this.store.appendMessage({
         id: uuid(),
