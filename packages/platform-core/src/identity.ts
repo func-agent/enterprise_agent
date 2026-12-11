@@ -6,8 +6,8 @@
  * 这类互相打架的误拒 —— 口径必须同源（见 3.2 部门可见范围、5.2 透传用户上下文）。
  */
 import {
+  missingIdentityAttributes,
   normalizeIdentityClaim,
-  parseSensitivityLevel,
   type Identity,
 } from './types.js';
 
@@ -37,15 +37,15 @@ export function identityIsAdmin(identity: Pick<Identity, 'role'>): boolean {
  *
  * 外部 IdP 映射缺失或非法时，平台**不替用户猜**——
  * 记录未确认字段，不静默兜底成 `dept-general` / `internal`。
+ *
+ * ⚠ **判定逻辑在 `types.ts` 的 `missingIdentityAttributes()`**（前后端共用的唯一实现）——
+ * 这里只做**入参形状**的适配。后端与控制台必须用同一份判定，
+ * 否则前端会显示「不受限」而服务端判「受限」，用户点进去只吃一个 403。
  */
 export function identityMissingAttributes(
   identity: Pick<Identity, 'missingAttributes'> & Partial<Pick<Identity, 'tenantId' | 'deptId' | 'sensitivity'>>,
 ): string[] {
-  const missing = new Set(identity.missingAttributes ?? []);
-  if (identity.tenantId !== undefined && !normalizeIdentityClaim(identity.tenantId)) missing.add('tenant_id');
-  if (identity.deptId !== undefined && !normalizeIdentityClaim(identity.deptId)) missing.add('dept_id');
-  if (identity.sensitivity !== undefined && !parseSensitivityLevel(identity.sensitivity)) missing.add('sensitivity');
-  return [...missing];
+  return missingIdentityAttributes(identity);
 }
 
 /**

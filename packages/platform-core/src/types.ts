@@ -59,6 +59,38 @@ export function parseSensitivityLevel(value: unknown): SensitivityLevel | undefi
 }
 
 /**
+ * 身份**未确认的属性**列表（Batch 2 / C6）—— **前后端共用的唯一实现**。
+ *
+ * ## 为什么放在 `types.ts` 而不是 `identity.ts`
+ *
+ * 控制台（webui）只 alias 了 `@eap/platform-core/types`
+ * （见 `apps/webui/tsconfig.json` 与 `apps/webui/vite.config.ts`），
+ * 所以判定逻辑放这里，前端就不必**再抄一份**。
+ *
+ * 抄一份的代价不是今天有 bug，而是**漂移**：后端加第 4 个受检字段时，
+ * 前端那份副本不会跟着改 ⇒ 界面显示「不受限」而服务端判「受限」⇒
+ * 用户点进去吃 403，且没有任何提示指向真因 —— 正是这批要治理的
+ * 「前端与服务端分叉」。
+ *
+ * ## 入参形状
+ *
+ * 用**驼峰**（与后端 `Identity` 同源）。前端把自己的 snake_case 身份
+ * 映射成这个形状再调 —— 映射是「字段名」差异，判定逻辑仍然单源。
+ */
+export function missingIdentityAttributes(identity: {
+  missingAttributes?: readonly string[];
+  tenantId?: string;
+  deptId?: string;
+  sensitivity?: string;
+}): string[] {
+  const missing = new Set(identity.missingAttributes ?? []);
+  if (identity.tenantId !== undefined && !normalizeIdentityClaim(identity.tenantId)) missing.add('tenant_id');
+  if (identity.deptId !== undefined && !normalizeIdentityClaim(identity.deptId)) missing.add('dept_id');
+  if (identity.sensitivity !== undefined && !parseSensitivityLevel(identity.sensitivity)) missing.add('sensitivity');
+  return [...missing];
+}
+
+/**
  * 平台内置角色 —— 与 Keycloak realm 角色一一对应。
  *
  * 顺序即权限**从高到低**：claim 里带多个角色时按这个顺序取第一个命中的。
@@ -233,6 +265,18 @@ export interface ToolSpec {
   sensitivity: SensitivityLevel;
   /** 数据范围说明，审计用（见 8.4） */
   dataScope?: string;
+  /**
+   * 该工具**没有「全员公开资源」语义** —— 受限身份（属性未确认）一律不得调用。
+   *
+   * ⚠ 为什么要有这个位：网关原先按 **serverId** 硬编码（`serverId === 'chatbi'`），
+   * 而 serverId 来自可配的 `MCP_SERVERS` ⇒ 改个 id 这层就失效，
+   * 同一个事实被写在两个地方。
+   * 现在由**拥有该工具的 MCP Server 自己声明**，事实与它的所有者住在一起。
+   *
+   * 真正的闸仍在**工具层**（工具自查受限状态）—— 这一位只是网关侧的提前拒绝，
+   * 少一次下游调用、少一条噪声日志。
+   */
+  requiresConfirmedIdentity?: boolean;
 }
 
 /** MCP 工具目录（按租户下发，MCP Federation，见 4.3） */

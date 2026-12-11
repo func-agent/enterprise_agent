@@ -3,6 +3,7 @@ import {
   formatWorkflowCursor,
   identityDepartmentIds,
   identityIsRestricted,
+  identityMissingAttributes,
   type Identity,
   type MetadataStore,
   type WorkflowActor,
@@ -71,6 +72,10 @@ export function workflowIdentitySnapshot(identity: Identity): Record<string, unk
     deptId: identity.deptId,
     sensitivity: identity.sensitivity,
     scopes: identity.scopes,
+    // 受限状态也进快照 —— 事后审计要能看出「这条运行发起时属性未确认」。
+    // 少了这一项，快照里的 role/deptId 看起来与正常身份一样，
+    // 事后翻记录会误判成「当时是个正常管理员」。
+    missingAttributes: identityMissingAttributes(identity),
   };
 }
 

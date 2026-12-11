@@ -130,7 +130,7 @@ export function createChatbiTools(dbPath: string): McpToolDef[] {
         question: z.string().describe('自然语言问题，如「上月华东区销售额环比多少」'),
         caliber: z.enum(['下单口径', '开票口径', '回款口径']).optional().describe('口径，默认下单口径'),
       },
-      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'sales.*' },
+      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'sales.*', requiresConfirmedIdentity: true },
       async handler(args) {
         const ctx = ctxFrom(args);
         const restrictionReason = ctxRestrictionReason(ctx);
@@ -186,7 +186,7 @@ export function createChatbiTools(dbPath: string): McpToolDef[] {
       title: '指标口径字典',
       description: '列出可用指标及其口径定义（同名指标多口径问题的统一出口）。',
       inputSchema: {},
-      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'metadata' },
+      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'metadata', requiresConfirmedIdentity: true },
       async handler(args) {
         const restrictionReason = ctxRestrictionReason(ctxFrom(args));
         if (restrictionReason) return errorResult(restrictionReason);
@@ -203,7 +203,7 @@ export function createChatbiTools(dbPath: string): McpToolDef[] {
       inputSchema: {
         sql: z.string().describe('单条 SELECT 语句'),
       },
-      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'sales.*' },
+      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'sales.*', requiresConfirmedIdentity: true },
       async handler(args) {
         const restrictionReason = ctxRestrictionReason(ctxFrom(args));
         if (restrictionReason) return errorResult(restrictionReason);

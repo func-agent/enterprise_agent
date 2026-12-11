@@ -9,19 +9,27 @@
 import {
   ADMIN_ROLES,
   APPROVER_ROLES,
-  normalizeIdentityClaim,
-  parseSensitivityLevel,
+  missingIdentityAttributes as missingIdentityAttributesOf,
 } from '@eap/platform-core/types';
 import type { Approval, Identity } from './types';
 
+/**
+ * 身份**未确认的属性**列表 —— 判定逻辑在 `@eap/platform-core/types`
+ * 的 `missingIdentityAttributes()`（**前后端共用的唯一实现**）。
+ *
+ * 这里只做**字段名**的映射：前端的 `Identity` 用 snake_case，
+ * 共用实现用驼峰。判定逻辑**不复制** —— 复制一份的代价不是今天有 bug，
+ * 而是后端加受检字段时前端悄悄漂移 ⇒ 界面显示「不受限」而服务端判「受限」。
+ */
 export function identityMissingAttributes(
   identity: Pick<Identity, 'missing_attributes'> & Partial<Pick<Identity, 'tenant_id' | 'dept_id' | 'sensitivity'>>,
 ): string[] {
-  const missing = new Set(identity.missing_attributes ?? []);
-  if (identity.tenant_id !== undefined && !normalizeIdentityClaim(identity.tenant_id)) missing.add('tenant_id');
-  if (identity.dept_id !== undefined && !normalizeIdentityClaim(identity.dept_id)) missing.add('dept_id');
-  if (identity.sensitivity !== undefined && !parseSensitivityLevel(identity.sensitivity)) missing.add('sensitivity');
-  return [...missing];
+  return missingIdentityAttributesOf({
+    missingAttributes: identity.missing_attributes,
+    tenantId: identity.tenant_id,
+    deptId: identity.dept_id,
+    sensitivity: identity.sensitivity,
+  });
 }
 
 export function isIdentityRestricted(

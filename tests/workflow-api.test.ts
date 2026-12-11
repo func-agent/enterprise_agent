@@ -11,6 +11,7 @@ import {
   workflowRoutes,
   workflowRunRoutes,
   workflowTemplateRoutes,
+  workflowIdentitySnapshot,
   type WorkflowGatewayPort,
 } from '../packages/agent-core/src/index.js';
 import {
@@ -919,4 +920,15 @@ describe('B 阶段工作流 REST / SSE', () => {
     expect(await store.listWorkflowTemplates('t-1', { limit: 200 })).toHaveLength(0);
   });
 
+  it('C6：身份快照记录受限状态（事后审计要能看出当时属性未确认）', () => {
+    // 少了这一项，快照里的 role/deptId 看起来与正常身份一样 ——
+    // 事后翻记录会误判成「当时是个正常管理员」。
+    expect(workflowIdentitySnapshot(users.restrictedAdmin).missingAttributes).toEqual(['dept_id']);
+    expect(workflowIdentitySnapshot(users.admin).missingAttributes).toEqual([]);
+    // ⚠ 受限身份即使声称自己是管理员，快照里也不该把「受限」抹掉。
+    const snapshot = workflowIdentitySnapshot(users.restrictedAdmin);
+    expect(snapshot.role).toBe('admin');
+    expect(snapshot.deptId).toBe('');
+    expect(snapshot.missingAttributes).toContain('dept_id');
+  });
 });

@@ -115,14 +115,25 @@ export function workflowMutationGuard(req: Request, _res: Response, next: NextFu
     return;
   }
   const identity = req.identity;
-  if (!identity) throw new WorkflowHttpError(401, 'unauthorized', '未认证请求');
+  // ⚠ 用 `next(err)` 而不是 `throw`：
+  // Express 4 **只接得住同步异常** —— 将来谁把这个中间件改成 `async`
+  // （或中间加了 `await`），`throw` 就变成 rejected promise，
+  // Express **不接管** ⇒ 请求一路挂到客户端超时（而不是 403）。
+  // `next(err)` 这条路与同步/异步都无关。
+  if (!identity) {
+    next(new WorkflowHttpError(401, 'unauthorized', '未认证请求'));
+    return;
+  }
   if (identityIsRestricted(identity)) {
-    throw new WorkflowHttpError(
-      403,
-      'identity_attributes_unconfirmed',
-      identityRestrictionMessage(identity),
-      { missingAttributes: identityMissingAttributes(identity) },
+    next(
+      new WorkflowHttpError(
+        403,
+        'identity_attributes_unconfirmed',
+        identityRestrictionMessage(identity),
+        { missingAttributes: identityMissingAttributes(identity) },
+      ),
     );
+    return;
   }
   next();
 }

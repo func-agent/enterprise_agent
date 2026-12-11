@@ -198,12 +198,17 @@ export class McpRegistry {
 
     const egress = this.egressOf(serverId);
     const restricted = identityIsRestricted(identity);
-    // ChatBI 的查询与指标都不是全员公开资源，且查询会经服务账号回调模型；
-    // 不能像知识检索一样只靠资源内过滤，因此在执行工具前整体拒绝。
-    if (restricted && (egress === 'external' || serverId === 'chatbi')) {
+    // 「没有全员公开资源语义」的工具（由**工具所属的 MCP Server 自己声明**）
+    // 不能像知识检索那样只靠资源内过滤 ⇒ 受限身份在执行前整体拒绝。
+    //
+    // ⚠ 这里**不按 serverId 硬编码** —— serverId 来自可配的 `MCP_SERVERS`，
+    // 同一个事实写在两处迟早漂移。真正的闸在**工具层**（工具自查受限状态），
+    // 这一层只是提前拒绝：少一次下游调用、少一条噪声日志。
+    const noPublicScope = spec.requiresConfirmedIdentity === true;
+    if (restricted && (egress === 'external' || noPublicScope)) {
       const reason = `${identityRestrictionMessage(identity)} ${egress === 'external'
         ? '外部 MCP（含只读工具）也属于出域调用，已拒绝。'
-        : 'ChatBI 没有全员公开资源语义，已拒绝。'}`;
+        : '该工具没有全员公开资源语义，已拒绝。'}`;
       await this.audit.record({
         workflow: params.workflow,
         kind: 'tool',

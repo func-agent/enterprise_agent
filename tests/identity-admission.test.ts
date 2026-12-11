@@ -1209,6 +1209,68 @@ describe('ChatBI 的受限身份边界', () => {
     expect(chatbiCalls.runReadOnlySql).toHaveBeenCalledTimes(2);
   });
 
+  it('三个 ChatBI 工具都声明了「需要已确认身份」的能力位', async () => {
+    const { createChatbiTools } = await import('../packages/mcp-hub/src/servers/chatbi.js');
+    const tools = createChatbiTools('unused-capability.db');
+    expect(tools.length).toBeGreaterThan(0);
+    for (const tool of tools) {
+      expect(tool.meta?.requiresConfirmedIdentity, tool.name).toBe(true);
+    }
+  });
+
+  it('能力位经 `_meta` 通道原样到达网关的 ToolSpec（通道断了要能看见）', async () => {
+    // ⚠ 这条守的是**通道**：工具 meta → MCP `_meta` → 网关 ToolSpec。
+    //    通道断了不会报错，只会让网关那道提前拒绝**静默失效** ——
+    //    而真正的闸在工具层，于是表现为「少了一次下游调用拦截」，
+    //    没有异常、没有日志，很容易被当成「本来就这样」。
+    const { startMcpHttpServer } = await import('../packages/mcp-hub/src/server-base.js');
+    const { McpClientManager } = await import('../packages/mcp-hub/src/client.js');
+    const { createChatbiTools } = await import('../packages/mcp-hub/src/servers/chatbi.js');
+
+    const handle = await startMcpHttpServer({
+      name: 'capability-test',
+      version: '1.0.0',
+      port: 0,
+      host: '127.0.0.1',
+      tools: [
+        {
+          name: 'restricted.scope',
+          description: '声明了「没有全员公开语义」的工具',
+          meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', requiresConfirmedIdentity: true },
+          handler: () => ({ content: [{ type: 'text', text: 'ok' }] }),
+        },
+        {
+          name: 'public.scope',
+          description: '没声明该能力位的工具',
+          meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'public' },
+          handler: () => ({ content: [{ type: 'text', text: 'ok' }] }),
+        },
+      ],
+    });
+    try {
+      const port = (handle.address() as { port: number }).port;
+      const manager = new McpClientManager([
+        { id: 'capability', url: `http://127.0.0.1:${port}/mcp`, trust: 'internal' },
+      ]);
+      const specs = await manager.listTools('capability');
+      const byName = new Map(specs.map((s) => [s.name, s]));
+      expect(byName.get('restricted.scope')?.requiresConfirmedIdentity).toBe(true);
+      expect(byName.get('public.scope')?.requiresConfirmedIdentity).toBe(false);
+
+      // —— 真实的 ChatBI 工具经同一条通道也要带上能力位。
+      const chatbiSpecs = createChatbiTools('unused-capability.db').map((tool) => ({
+        name: tool.name,
+        requiresConfirmedIdentity: tool.meta?.requiresConfirmedIdentity === true,
+      }));
+      expect(chatbiSpecs.length).toBeGreaterThan(0);
+      for (const spec of chatbiSpecs) {
+        expect(spec.requiresConfirmedIdentity, spec.name).toBe(true);
+      }
+    } finally {
+      await new Promise<void>((r) => handle.close(() => r()));
+    }
+  });
+
   it('网关在进入 ChatBI 前拒绝受限身份，策略被改成放行也零下游调用', async () => {
     const { McpRegistry } = await import('../packages/gateway/src/mcp/registry.js');
     const calls: string[] = [];
@@ -1216,6 +1278,8 @@ describe('ChatBI 的受限身份边界', () => {
       name: 'chatbi.run_sql', serverId: 'chatbi', description: 'read',
       inputSchema: { type: 'object' as const }, requiresConfirmation: false,
       readOnly: true, sensitivity: 'internal' as const,
+      // ⚠ 触发条件是**能力位**，不是 serverId —— 换 id 也要拦。
+      requiresConfirmedIdentity: true,
     };
     const registry = new McpRegistry(
       {
@@ -1248,4 +1312,46 @@ describe('ChatBI 的受限身份边界', () => {
     expect(calls).toEqual(['chatbi.run_sql']);
   });
 
+  it('反向对照：**光有 serverId 不足以拦** —— 拦的依据是工具自己声明的能力位', async () => {
+    // 触发条件曾经是硬编码的 `serverId === 'chatbi'`。
+    // 而 serverId 来自**可配**的 `MCP_SERVERS` ⇒ 改个 id 那道闸就失效，
+    // 同一个事实被写在两个地方。现在改成「工具自己声明能力位」。
+    //
+    // 这条用例守的就是「id 不再是触发条件」：
+    // 同样叫 chatbi、但**没声明**能力位的工具 ⇒ 网关**不拦**（拦它的是工具层）。
+    const { McpRegistry } = await import('../packages/gateway/src/mcp/registry.js');
+    const calls: string[] = [];
+    const tool = {
+      name: 'chatbi.run_sql', serverId: 'chatbi', description: 'read',
+      inputSchema: { type: 'object' as const }, requiresConfirmation: false,
+      readOnly: true, sensitivity: 'internal' as const,
+      // ⚠ 刻意**不**声明 requiresConfirmedIdentity
+    };
+    const registry = new McpRegistry(
+      {
+        listServers: () => [{ id: 'chatbi', trust: 'internal' }],
+        listToolsCached: async () => [tool],
+        callTool: async (_server: string, name: string) => {
+          calls.push(name);
+          return { content: 'result', isError: false };
+        },
+      } as never,
+      { getTenant: async () => ({ id: 't-1', enabled: true, tools: [] }) } as never,
+      { evaluate: () => ({ allowed: true, matched: [] }) } as never,
+      {
+        apply: ({ text }: { text: string }) => ({ text, blocked: false, piiHits: [] }),
+        maskOutput: (text: string) => ({ text, hits: [] }),
+        maskStructured: (value: unknown) => ({ value, hits: [] }),
+      } as never,
+      { record: async () => undefined } as never,
+      { check: async () => ({ allowed: true }) } as never,
+    );
+    const outcome = await registry.call({
+      serverId: 'chatbi', toolName: 'chatbi.run_sql', args: { sql: 'SELECT 1' },
+      traceId: 'trace-chatbi-capability', sessionId: 'session-1', identity: restrictedIdentity(),
+    });
+    // 网关这一层**不拦**（能力位没声明）；真正的闸在工具层（chatbi 工具自查受限状态）。
+    expect(outcome.ok).toBe(true);
+    expect(calls).toEqual(['chatbi.run_sql']);
+  });
 });
