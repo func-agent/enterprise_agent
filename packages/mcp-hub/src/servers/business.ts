@@ -113,7 +113,7 @@ export function createBusinessTools(): McpToolDef[] {
       inputSchema: {
         status: z.enum(['pending', 'approved', 'all']).optional().describe('状态过滤，默认 pending'),
       },
-      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'dept' },
+      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'dept', requiresConfirmedIdentity: false },
       async handler(args) {
         const ctx = ctxFrom(args);
         const status = String(args.status ?? 'pending');
@@ -134,7 +134,7 @@ export function createBusinessTools(): McpToolDef[] {
       inputSchema: {
         keyword: z.string().describe('合同编号或名称关键字'),
       },
-      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'confidential', dataScope: 'dept' },
+      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'confidential', dataScope: 'dept', requiresConfirmedIdentity: false },
       async handler(args) {
         const ctx = ctxFrom(args);
         const kw = String(args.keyword ?? '').trim().toLowerCase();
@@ -166,7 +166,7 @@ export function createBusinessTools(): McpToolDef[] {
         category: z.string().optional().describe('费用类别'),
         deptId: z.string().optional().describe('归属部门（不填 = 自己的主部门；填了必须在自己的部门范围内）'),
       },
-      meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write' },
+      meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write', requiresConfirmedIdentity: true },
       async handler(args) {
         const ctx = ctxFrom(args);
         // —— 归属部门：没指定就用**调用者自己的主部门**（不指定 = 不越权）。
@@ -193,7 +193,7 @@ export function createBusinessTools(): McpToolDef[] {
         action: z.enum(['approve', 'reject']).describe('审批动作'),
         comment: z.string().optional().describe('审批意见'),
       },
-      meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write' },
+      meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write', requiresConfirmedIdentity: true },
       async handler(args) {
         const ctx = ctxFrom(args);
         const taskId = String(args.taskId ?? '');

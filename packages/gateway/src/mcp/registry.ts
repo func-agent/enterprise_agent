@@ -198,13 +198,12 @@ export class McpRegistry {
 
     const egress = this.egressOf(serverId);
     const restricted = identityIsRestricted(identity);
-    // 「没有全员公开资源语义」的工具（由**工具所属的 MCP Server 自己声明**）
-    // 不能像知识检索那样只靠资源内过滤 ⇒ 受限身份在执行前整体拒绝。
-    //
-    // ⚠ 这里**不按 serverId 硬编码** —— serverId 来自可配的 `MCP_SERVERS`，
-    // 同一个事实写在两处迟早漂移。真正的闸在**工具层**（工具自查受限状态），
-    // 这一层只是提前拒绝：少一次下游调用、少一条噪声日志。
-    const noPublicScope = spec.requiresConfirmedIdentity === true;
+    // 受限身份只允许进入显式声明支持受限读取的工具，再由资源层过滤。
+    // true 与未声明都在执行前拒绝，避免适配器漏传能力位时静默打开旁路。
+    // 不按 serverId 判断：同一个工具可能使用可配置的注册 ID。
+    // 只有显式声明支持受限读取的工具才可进入资源层过滤；未声明同样失败关闭，
+    // 避免适配器漏传元数据时把权限旁路当成兼容行为。
+    const noPublicScope = spec.requiresConfirmedIdentity !== false;
     if (restricted && (egress === 'external' || noPublicScope)) {
       const reason = `${identityRestrictionMessage(identity)} ${egress === 'external'
         ? '外部 MCP（含只读工具）也属于出域调用，已拒绝。'

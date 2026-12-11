@@ -188,7 +188,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         topK: z.number().optional().describe('返回条数，默认 5（控制 Token 成本）'),
         deptScope: z.string().optional().describe('额外部门范围，逗号分隔'),
       },
-      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'tenant+dept+sensitivity' },
+      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'tenant+dept+sensitivity', requiresConfirmedIdentity: false },
       async handler(args) {
         const ctx = ctxFrom(args);
         const query = String(args.query ?? '');
@@ -321,7 +321,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
       title: '文档列表',
       description: '列出当前用户权限范围内的知识库文档。',
       inputSchema: {},
-      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'tenant+dept' },
+      meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'tenant+dept', requiresConfirmedIdentity: false },
       async handler(args) {
         const ctx = ctxFrom(args);
         const clearance = CLEARANCE[ctx.sensitivity];
@@ -357,7 +357,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         deptId: z.string().describe('归属部门'),
         sensitivity: z.enum(['public', 'internal', 'confidential']).describe('密级'),
       },
-      meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write' },
+      meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write', requiresConfirmedIdentity: true },
       async handler(args) {
         const ctx = ctxFrom(args);
         const id = String(args.id ?? `doc-${uuid()}`);
@@ -459,7 +459,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
       title: '删除文档',
       description: '从知识库删除文档（破坏性操作，需人工确认）。',
       inputSchema: { id: z.string().describe('文档 ID') },
-      meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write' },
+      meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write', requiresConfirmedIdentity: true },
       async handler(args) {
         const ctx = ctxFrom(args);
         const id = String(args.id ?? '');

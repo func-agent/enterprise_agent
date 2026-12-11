@@ -26,6 +26,7 @@ DB-GPT 的 MCP 方向是**客户端**（``connector`` / ``ConnectorManager``，�
   * ``chatbi.query``        自然语言查数 → Text2SQL → 只读执行 → 表格 + 图表规格
   * ``chatbi.list_metrics`` 指标口径字典
   * ``chatbi.run_sql``      执行一条只读 SQL（写操作一律拒绝）
+  * 三个工具均要求已确认身份；网关注入 ``__ctx``，适配器在工具层再次校验。
 
 ## 调用链
 
@@ -41,6 +42,7 @@ DB-GPT 的 MCP 方向是**客户端**（``connector`` / ``ConnectorManager``，�
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -299,7 +301,7 @@ def schema_text() -> str:
 
 # ─────────────────────────── MCP Server ───────────────────────────
 
-from mcp.server.fastmcp import FastMCP  # noqa: E402
+from mcp.server.fastmcp import Context, FastMCP  # noqa: E402
 
 mcp = FastMCP(
     "dbgpt-chatbi",
@@ -322,6 +324,52 @@ mcp = FastMCP(
     stateless_http=True,
 )
 
+CHATBI_TOOL_META = {
+    "requiresConfirmation": False,
+    "readOnly": True,
+    "sensitivity": "internal",
+    "requiresConfirmedIdentity": True,
+}
+
+
+async def identity_restriction_error(ctx: Context) -> str | None:
+    """在工具层复核受限状态；Context 不会进入工具 inputSchema。"""
+    try:
+        request = ctx.request_context.request
+        body = await request.body()
+        envelope = json.loads(body or b"{}")
+        arguments = envelope.get("params", {}).get("arguments", {})
+        identity = arguments.get("__ctx")
+    except Exception:  # noqa: BLE001 —— 无法读取身份时失败关闭
+        return "无法读取调用者身份上下文，禁止执行 ChatBI。"
+    if not isinstance(identity, dict):
+        return "缺少调用者身份上下文，禁止执行 ChatBI。"
+
+    raw_missing = identity.get("missing_attributes", [])
+    if not isinstance(raw_missing, list) or any(
+        not isinstance(item, str) or not item.strip() for item in raw_missing
+    ):
+        return "调用者身份的 missing_attributes 无效，禁止执行 ChatBI。"
+    missing = {item.strip() for item in raw_missing}
+    for claim in ("tenant_id", "dept_id"):
+        value = identity.get(claim)
+        if not isinstance(value, str) or not value.strip():
+            missing.add(claim)
+    sensitivity = identity.get("sensitivity")
+    if not isinstance(sensitivity, str) or sensitivity.strip() not in {
+        "public",
+        "internal",
+        "confidential",
+    }:
+        missing.add("sensitivity")
+    if missing:
+        return (
+            f"身份属性未确认（缺失或无效：{'、'.join(sorted(missing))}），"
+            "当前处于受限状态，禁止执行 ChatBI。请联系管理员补齐或修正属性后重新登录。"
+        )
+    return None
+
+
 TEXT2SQL_SYSTEM = (
     "你是一个只读 SQL 生成器。根据给定的数据库 schema 与指标口径字典，"
     "把用户问题翻译成 **一条** PostgreSQL 风格的 SELECT 语句。\n"
@@ -341,8 +389,14 @@ TEXT2SQL_SYSTEM = (
         "自然语言查数。生成只读 SQL → DB-GPT 数据源只读执行 → 返回表格与图表规格。"
         "口径：默认下单口径销售额。"
     ),
+    meta={**CHATBI_TOOL_META, "dataScope": "sales.*"},
 )
-def chatbi_query(question: str, caliber: str = "下单口径") -> dict[str, Any]:
+async def chatbi_query(
+    question: str, ctx: Context, caliber: str = "下单口径"
+) -> dict[str, Any]:
+    restriction = await identity_restriction_error(ctx)
+    if restriction:
+        return {"ok": False, "error": restriction}
     question = (question or "").strip()
     if not question:
         return {"ok": False, "error": "问题不能为空"}
@@ -355,7 +409,7 @@ def chatbi_query(question: str, caliber: str = "下单口径") -> dict[str, Any]
     )
     user_prompt = "\n\n".join(
         [
-            f"数据库 schema：\n{schema_text()}",
+            f"数据库 schema：\n{await asyncio.to_thread(schema_text)}",
             f"指标口径字典：\n{dict_lines}",
             f"本次查询口径偏好：{caliber}",
             f"用户问题：{question}",
@@ -363,7 +417,7 @@ def chatbi_query(question: str, caliber: str = "下单口径") -> dict[str, Any]
     )
 
     try:
-        raw = call_dbgpt_llm(TEXT2SQL_SYSTEM, user_prompt)
+        raw = await asyncio.to_thread(call_dbgpt_llm, TEXT2SQL_SYSTEM, user_prompt)
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"Text2SQL 调用失败：{exc}"}
 
@@ -371,7 +425,7 @@ def chatbi_query(question: str, caliber: str = "下单口径") -> dict[str, Any]
     if not sql:
         return {"ok": False, "error": f"模型未返回可执行 SQL：{(raw or '')[:200]}"}
 
-    ok, columns, rows, err = run_query(sql)
+    ok, columns, rows, err = await asyncio.to_thread(run_query, sql)
     if not ok:
         return {"ok": False, "error": f"SQL 执行被拒绝或失败：{err}", "sql": sql}
 
@@ -405,8 +459,12 @@ def chatbi_query(question: str, caliber: str = "下单口径") -> dict[str, Any]
 @mcp.tool(
     name="chatbi.list_metrics",
     description="列出可用指标及其口径定义（同名指标多口径问题的统一出口）。",
+    meta={**CHATBI_TOOL_META, "dataScope": "metadata"},
 )
-def chatbi_list_metrics() -> dict[str, Any]:
+async def chatbi_list_metrics(ctx: Context) -> dict[str, Any]:
+    restriction = await identity_restriction_error(ctx)
+    if restriction:
+        return {"ok": False, "error": restriction}
     metrics = load_metrics()
     text = "\n".join(
         f"{m['metric']}（{m['caliber']}）：{m['definition']}｜表 {m['table']}.{m['field']}"
@@ -418,9 +476,13 @@ def chatbi_list_metrics() -> dict[str, Any]:
 @mcp.tool(
     name="chatbi.run_sql",
     description="直接执行一条只读 SQL（禁止写操作）。仅用于调试与自助分析。",
+    meta={**CHATBI_TOOL_META, "dataScope": "sales.*"},
 )
-def chatbi_run_sql(sql: str) -> dict[str, Any]:
-    ok, columns, rows, err = run_query(sql or "")
+async def chatbi_run_sql(sql: str, ctx: Context) -> dict[str, Any]:
+    restriction = await identity_restriction_error(ctx)
+    if restriction:
+        return {"ok": False, "error": restriction}
+    ok, columns, rows, err = await asyncio.to_thread(run_query, sql or "")
     if not ok:
         return {"ok": False, "error": err}
     text = (

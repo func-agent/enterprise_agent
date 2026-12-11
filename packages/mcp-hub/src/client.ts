@@ -342,7 +342,9 @@ export class McpClientManager {
         readOnly: meta.readOnly === true,
         sensitivity: (meta.sensitivity ?? 'internal') as ToolSpec['sensitivity'],
         dataScope: meta.dataScope as string | undefined,
-        requiresConfirmedIdentity: meta.requiresConfirmedIdentity === true,
+        requiresConfirmedIdentity: typeof meta.requiresConfirmedIdentity === 'boolean'
+          ? meta.requiresConfirmedIdentity
+          : undefined,
       };
     });
     return tools;

@@ -1209,20 +1209,25 @@ describe('ChatBI 的受限身份边界', () => {
     expect(chatbiCalls.runReadOnlySql).toHaveBeenCalledTimes(2);
   });
 
-  it('三个 ChatBI 工具都声明了「需要已确认身份」的能力位', async () => {
+  it('内部工具显式声明受限准入：读工具允许过滤，写工具与 ChatBI 要求已确认身份', async () => {
     const { createChatbiTools } = await import('../packages/mcp-hub/src/servers/chatbi.js');
-    const tools = createChatbiTools('unused-capability.db');
-    expect(tools.length).toBeGreaterThan(0);
-    for (const tool of tools) {
+    const { createKnowledgeTools } = await import('../packages/mcp-hub/src/servers/knowledge.js');
+    const { createBusinessTools } = await import('../packages/mcp-hub/src/servers/business.js');
+    const chatbi = createChatbiTools('unused-capability.db');
+    expect(chatbi.length).toBeGreaterThan(0);
+    for (const tool of chatbi) {
       expect(tool.meta?.requiresConfirmedIdentity, tool.name).toBe(true);
+    }
+    const knowledge = createKnowledgeTools({} as never);
+    const business = createBusinessTools();
+    for (const tool of [...knowledge, ...business]) {
+      expect(tool.meta?.requiresConfirmedIdentity, tool.name).toBe(tool.meta?.readOnly === true ? false : true);
     }
   });
 
   it('能力位经 `_meta` 通道原样到达网关的 ToolSpec（通道断了要能看见）', async () => {
-    // ⚠ 这条守的是**通道**：工具 meta → MCP `_meta` → 网关 ToolSpec。
-    //    通道断了不会报错，只会让网关那道提前拒绝**静默失效** ——
-    //    而真正的闸在工具层，于是表现为「少了一次下游调用拦截」，
-    //    没有异常、没有日志，很容易被当成「本来就这样」。
+    // 通道必须保留 true / false / undefined 三态：true 拒绝、false 显式允许受限读取、
+    // undefined 表示适配器未声明，网关同样失败关闭。
     const { startMcpHttpServer } = await import('../packages/mcp-hub/src/server-base.js');
     const { McpClientManager } = await import('../packages/mcp-hub/src/client.js');
     const { createChatbiTools } = await import('../packages/mcp-hub/src/servers/chatbi.js');
@@ -1241,8 +1246,14 @@ describe('ChatBI 的受限身份边界', () => {
         },
         {
           name: 'public.scope',
-          description: '没声明该能力位的工具',
-          meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'public' },
+          description: '显式支持受限读取的工具',
+          meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'public', requiresConfirmedIdentity: false },
+          handler: () => ({ content: [{ type: 'text', text: 'ok' }] }),
+        },
+        {
+          name: 'legacy.scope',
+          description: '未声明受限准入的工具',
+          meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal' },
           handler: () => ({ content: [{ type: 'text', text: 'ok' }] }),
         },
       ],
@@ -1256,6 +1267,7 @@ describe('ChatBI 的受限身份边界', () => {
       const byName = new Map(specs.map((s) => [s.name, s]));
       expect(byName.get('restricted.scope')?.requiresConfirmedIdentity).toBe(true);
       expect(byName.get('public.scope')?.requiresConfirmedIdentity).toBe(false);
+      expect(byName.get('legacy.scope')?.requiresConfirmedIdentity).toBeUndefined();
 
       // —— 真实的 ChatBI 工具经同一条通道也要带上能力位。
       const chatbiSpecs = createChatbiTools('unused-capability.db').map((tool) => ({
@@ -1312,20 +1324,14 @@ describe('ChatBI 的受限身份边界', () => {
     expect(calls).toEqual(['chatbi.run_sql']);
   });
 
-  it('反向对照：**光有 serverId 不足以拦** —— 拦的依据是工具自己声明的能力位', async () => {
-    // 触发条件曾经是硬编码的 `serverId === 'chatbi'`。
-    // 而 serverId 来自**可配**的 `MCP_SERVERS` ⇒ 改个 id 那道闸就失效，
-    // 同一个事实被写在两个地方。现在改成「工具自己声明能力位」。
-    //
-    // 这条用例守的就是「id 不再是触发条件」：
-    // 同样叫 chatbi、但**没声明**能力位的工具 ⇒ 网关**不拦**（拦它的是工具层）。
+  it('未声明能力位的内部工具默认拒绝；只有显式支持受限读取才可调用', async () => {
     const { McpRegistry } = await import('../packages/gateway/src/mcp/registry.js');
     const calls: string[] = [];
     const tool = {
       name: 'chatbi.run_sql', serverId: 'chatbi', description: 'read',
       inputSchema: { type: 'object' as const }, requiresConfirmation: false,
       readOnly: true, sensitivity: 'internal' as const,
-      // ⚠ 刻意**不**声明 requiresConfirmedIdentity
+      requiresConfirmedIdentity: undefined as boolean | undefined,
     };
     const registry = new McpRegistry(
       {
@@ -1346,12 +1352,122 @@ describe('ChatBI 的受限身份边界', () => {
       { record: async () => undefined } as never,
       { check: async () => ({ allowed: true }) } as never,
     );
-    const outcome = await registry.call({
+    const params = {
       serverId: 'chatbi', toolName: 'chatbi.run_sql', args: { sql: 'SELECT 1' },
       traceId: 'trace-chatbi-capability', sessionId: 'session-1', identity: restrictedIdentity(),
+    };
+    expect(await registry.call(params)).toMatchObject({
+      ok: false, reason: 'identity_attributes_unconfirmed',
     });
-    // 网关这一层**不拦**（能力位没声明）；真正的闸在工具层（chatbi 工具自查受限状态）。
-    expect(outcome.ok).toBe(true);
+    expect(calls).toEqual([]);
+
+    tool.requiresConfirmedIdentity = false;
+    expect((await registry.call(params)).ok).toBe(true);
     expect(calls).toEqual(['chatbi.run_sql']);
+  });
+});
+
+
+describe('DB-GPT Python ChatBI 适配器的受限身份契约', () => {
+  it('三个工具声明能力位，受限调用零模型/SQL，正常调用保持可用', async () => {
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const script = String.raw`
+import asyncio
+import json
+import runpy
+import sys
+import types
+
+registry = {}
+class FastMCP:
+    def __init__(self, *args, **kwargs):
+        pass
+    def tool(self, *args, **kwargs):
+        def decorate(fn):
+            registry[kwargs['name']] = (fn, kwargs.get('meta') or {})
+            return fn
+        return decorate
+    def run(self, **kwargs):
+        pass
+class Context:
+    pass
+fastmcp = types.ModuleType('mcp.server.fastmcp')
+fastmcp.FastMCP = FastMCP
+fastmcp.Context = Context
+sys.modules['mcp'] = types.ModuleType('mcp')
+sys.modules['mcp.server'] = types.ModuleType('mcp.server')
+sys.modules['mcp.server.fastmcp'] = fastmcp
+runpy.run_path(sys.argv[1], run_name='adapter_contract_test')
+
+calls = []
+def schema_text():
+    calls.append('schema')
+    return 'table orders (value integer)'
+def call_dbgpt_llm(*args):
+    calls.append('llm')
+    return 'SELECT 1 AS value'
+def run_query(sql):
+    calls.append('sql')
+    return True, ['value'], [{'value': 1}], ''
+for fn, _ in registry.values():
+    fn.__globals__.update(
+        schema_text=schema_text,
+        call_dbgpt_llm=call_dbgpt_llm,
+        run_query=run_query,
+        load_metrics=lambda: [],
+    )
+
+class Request:
+    def __init__(self, identity):
+        self.identity = identity
+    async def body(self):
+        return json.dumps({'params': {'arguments': {'__ctx': self.identity}}}).encode()
+class RequestContext:
+    def __init__(self, identity):
+        self.request = Request(identity)
+class ToolContext:
+    def __init__(self, identity):
+        self.request_context = RequestContext(identity)
+
+restricted = {
+    'tenant_id': 't-1', 'user_id': 'u-1', 'role': 'employee',
+    'dept_id': '', 'sensitivity': 'internal', 'missing_attributes': ['dept_id'],
+}
+confirmed = {**restricted, 'dept_id': 'dept-east', 'missing_attributes': []}
+
+async def invoke(name, identity):
+    fn, _ = registry[name]
+    kwargs = {}
+    if name == 'chatbi.query':
+        kwargs['question'] = 'sales'
+    elif name == 'chatbi.run_sql':
+        kwargs['sql'] = 'SELECT 1 AS value'
+    return await fn(**kwargs, ctx=ToolContext(identity))
+
+async def main():
+    assert set(registry) == {'chatbi.query', 'chatbi.list_metrics', 'chatbi.run_sql'}
+    for name, (_, meta) in registry.items():
+        assert meta.get('requiresConfirmedIdentity') is True, (name, meta)
+        assert meta.get('readOnly') is True, (name, meta)
+        result = await invoke(name, restricted)
+        assert result.get('ok') is False and '身份属性未确认' in result.get('error', ''), (name, result)
+    assert calls == [], calls
+    invalid = {**confirmed, 'sensitivity': 'INTERNAL'}
+    result = await invoke('chatbi.run_sql', invalid)
+    assert result.get('ok') is False and 'sensitivity' in result.get('error', ''), result
+    assert calls == [], calls
+    for name in registry:
+        result = await invoke(name, confirmed)
+        assert result.get('ok') is True, (name, result)
+    assert calls.count('llm') == 1 and calls.count('sql') == 2, calls
+    print(json.dumps({'tools': len(registry), 'restrictedDownstreamCalls': 0, 'confirmedCalls': calls}))
+
+asyncio.run(main())
+`;
+    const { stdout } = await promisify(execFile)('python3', [
+      '-c', script, 'deploy/compose/dbgpt/mcp_adapter.py',
+    ]);
+    expect(JSON.parse(stdout)).toMatchObject({ tools: 3, restrictedDownstreamCalls: 0 });
   });
 });

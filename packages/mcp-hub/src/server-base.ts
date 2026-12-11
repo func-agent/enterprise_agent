@@ -31,7 +31,7 @@ export interface McpToolDef {
     readOnly?: boolean;
     sensitivity?: 'confidential' | 'internal' | 'public';
     dataScope?: string;
-    /** 该工具没有「全员公开资源」语义 —— 受限身份不得调用（见 ToolSpec 同名字段）。 */
+    /** true=必须已确认；false=显式支持受限读取；缺省=未声明，受限调用失败关闭。 */
     requiresConfirmedIdentity?: boolean;
   };
   handler: (args: Record<string, any>) => Promise<McpToolResult> | McpToolResult;
