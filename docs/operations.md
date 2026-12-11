@@ -917,7 +917,10 @@ Compose 把同一个宿主文件只读挂载到四个服务的
 不会创建同名目录。宿主进程模式则由各进程直接读取该变量指向的文件，修改后运行
 `./scripts/start-all.sh` 重新加载。
 
-断言必须具备正确的 `iss / aud / iat / exp / jti` 且未过期。内部 TypeScript MCP 使用
+断言必须具备正确的 `iss / aud / iat / exp / jti` 且未过期；`iat` 明显晚于当前时间
+（超过 **60 秒**时钟容差）也按「尚未生效」拒绝 —— 该容差是**两侧共用**的常量
+（TS: `MCP_ASSERTION_CLOCK_SKEW_SECONDS`、DB-GPT 适配器同值），
+两边各写各的就会出现「同一枚断言一边能过、另一边过不了」。内部 TypeScript MCP 使用
 平台元数据存储原子占用 `jti`；DB-GPT 使用持久卷中的 SQLite
 `/app/data/mcp_assertion_jti.db`。同一断言第二次调用会被拒绝，防重放状态不可用也失败关闭。
 轮换密钥时保持文件格式与 0600 权限，四方必须一起更新；多副本需要共享同一份密钥与防重放状态。
@@ -1026,6 +1029,20 @@ export MCP_ASSERTION_TTL_SECONDS=60
 > 请联系管理员补齐或修正属性后重新登录。
 
 也可以直接看服务端日志/审计里 `missing_attributes` 字段。
+
+#### 升级到「realm role 优先」后的自检
+
+平台角色以**实际 realm role** 为准，只有没有平台 realm role 时才回落到自定义 `role` 属性。
+⇒ 只在属性里给过角色、却**没分配 realm role** 的存量用户，升级后会被**静默降级**成
+employee（令牌里的角色变了 ⇒ 管理入口与审批权限一起消失）。
+
+```bash
+# 有问题的用户 ⇒ 退出码 1（可直接当部署门禁用）
+python3 scripts/keycloak-admin.py check-roles enterprise
+
+# 修法：把 realm 文件里的角色映射一并写回运行态
+python3 scripts/keycloak-admin.py sync-users enterprise
+```
 
 #### 补属性的正确做法
 

@@ -212,6 +212,11 @@ sudo -n python3 scripts/keycloak-admin.py delete-user enterprise zhangsan
 sudo -n python3 scripts/keycloak-admin.py sync-users enterprise
 #    也可只同步某一个：sync-users enterprise eap-demo
 
+# ⑧′ 升级自检：查「有 role 属性、但没分配 realm role」的存量用户
+#    （这类用户升级到「realm role 优先」后会被**静默降级**成 employee）
+#    有问题时退出码 = 1；修法是下面 ⑧ 的 sync-users
+sudo -n python3 scripts/keycloak-admin.py check-roles enterprise
+
 # ⑨ 给 Agent 平台「用户与权限」页面配置最小权限服务账号
 #    eap-gateway 获得 realm-management 的 view-users / manage-users / view-realm；
 #    view-realm 只读角色目录和角色成员，不能修改 realm 设置；
@@ -254,7 +259,9 @@ sudo -n python3 scripts/keycloak-admin.py ensure-user-admin enterprise
 
 - 进 `Users` 列表 → 点用户 → **Attributes** 标签 → 增删属性 →
   每行 Value 填**单个值**（不要填逗号分隔的多值）；
-- 属性名必须**严格**是 `role` / `tenant_id` / `dept_id` / `sensitivity`；
+- 属性名必须**严格**是 `role` / `tenant_id` / `dept_id` / `dept_ids` / `sensitivity`；
+  `dept_ids` 是**多值**属性（兼任部门），命令行写 `dept_ids=dept-east,dept-west`
+  或重复给键 `dept_ids=dept-east dept_ids=dept-west`；
 - `role` 取值只能是 `employee` / `manager` / `admin` / `platform-admin`；实际权限以
   平台 realm role 为准，只改 Attributes 不会覆盖已有 realm role。优先用控制台或命令行，
   两者会同步属性和角色映射并回读；
