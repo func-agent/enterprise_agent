@@ -304,4 +304,39 @@ describe('Keycloak 用户服务', () => {
     expect(users.at(-1)?.username).toBe('user-204');
     expect(offsets).toEqual([0, 200]);
   });
+
+  it('用户列表的角色目录映射有短 TTL 缓存（连续两次列表不重复扫 realm）', async () => {
+    // 角色映射是「每个平台角色一次分页扫描」—— 租户上千用户时每次刷新都要几十次请求，
+    // 而角色目录只在**改角色**时变 ⇒ 缓存 30 秒足够。
+    const all = Array.from({ length: 3 }, (_, index) => ({
+      id: `user-${index}`,
+      username: `user-${String(index).padStart(3, '0')}`,
+      enabled: true,
+      attributes: { role: ['employee'] },
+    }));
+    let roleScans = 0;
+    const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input);
+      if (url.includes('/protocol/openid-connect/token')) return Response.json({ access_token: 'token', expires_in: 300 });
+      const parsed = new URL(url);
+      if (parsed.pathname.includes('/roles/') && parsed.pathname.endsWith('/users')) {
+        roleScans += 1;
+        return Response.json([]);
+      }
+      if (parsed.pathname.endsWith('/users')) return Response.json(all);
+      throw new Error(`未处理的请求 ${url}`);
+    };
+    const service = new KeycloakUserService({
+      baseUrl: 'http://keycloak', realm: 'enterprise',
+      clientId: 'eap-gateway', clientSecret: 'secret', fetchImpl: fetchImpl as typeof fetch,
+    });
+    const first = await service.list();
+    const scansAfterFirst = roleScans;
+    const second = await service.list();
+    expect(first).toHaveLength(3);
+    expect(second).toHaveLength(3);
+    // 第一次：每个平台角色扫一次（4 个角色）；第二次：命中缓存 ⇒ 不再扫。
+    expect(scansAfterFirst).toBeGreaterThan(0);
+    expect(roleScans).toBe(scansAfterFirst);
+  });
 });

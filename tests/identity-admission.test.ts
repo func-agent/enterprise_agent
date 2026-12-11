@@ -1552,9 +1552,17 @@ async def main():
             assertion_payload(iss='untrusted'),
             assertion_payload(exp=int(time.time()) - 10),
             assertion_payload(exp='not-a-number'),
-            assertion_payload(iat=int(time.time()) + 60),
-            assertion_payload(nbf=int(time.time()) + 60),
+            # ⚠ 「未来生效」的阈值**不是 0** —— 两侧共用 60 秒时钟容差
+            #    （TS: MCP_ASSERTION_CLOCK_SKEW_SECONDS；Python 同值），
+            #    所以这里要用**明显**在未来的 iat，别用 now+60（那在容差内）。
+            assertion_payload(iat=int(time.time()) + 3600),
+            assertion_payload(nbf=int(time.time()) + 3600),
         ]
+        # —— 时钟容差内（iat 在当前时间之后 30 秒）⇒ **仍然接受**，
+        #    与 TS 侧同一容差常量（两侧不能各写各的，否则同一枚断言两边结果不同）。
+        within_skew = sign(assertion_payload(iat=int(time.time()) + 30))
+        result = await invoke('chatbi.list_metrics', confirmed, within_skew)
+        assert result.get('ok') is True, result
         for missing_claim in ('exp', 'iat', 'jti'):
             payload = assertion_payload()
             payload.pop(missing_claim)

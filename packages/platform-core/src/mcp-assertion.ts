@@ -69,6 +69,16 @@ export const MCP_ASSERTION_DEFAULT_TTL_SECONDS = 60;
 /** 断言算法 —— **只允许 HS256**，不接受算法协商（防止 alg=none / RS256 混淆）。 */
 export const MCP_ASSERTION_ALG = 'HS256';
 
+/**
+ * 允许的**时钟偏移**（秒）—— 校验 `iat` / `exp` 时给的容差。
+ *
+ * ⚠ **签发侧、校验侧、DB-GPT Python 侧必须用同一个值** ——
+ * 各写各的就会出现「同一枚断言一边能过、另一边过不了」这种最难查的分叉
+ * （第三十三批复核实测：Python 侧拒「未来生效」，TS 侧当时**不拒**）。
+ *
+ * 60 秒足够覆盖同一台机器上的 NTP 漂移与容器间几秒的时钟差。
+ */
+export const MCP_ASSERTION_CLOCK_SKEW_SECONDS = 60;
 
 /** 工具参数里携带断言的键名。 */
 export const MCP_ASSERTION_PARAM = '__assertion';
@@ -337,6 +347,13 @@ export async function verifyMcpAssertion(
     throw new McpAssertionError('claim_missing', 'MCP 断言缺少有效的 iat / exp claim');
   }
 
+  // —— 「未来生效」也要拒：`iat` 明显晚于当前时间 ⇒ 这条断言还不该被接受。
+  //    允许的时钟偏移与签发侧、DB-GPT Python 侧**同一个常量**
+  //    （`MCP_ASSERTION_CLOCK_SKEW_SECONDS`）—— 各写各的就会出现两侧口径分叉。
+  const nowSeconds = Math.floor(now / 1000);
+  if (issuedAt > nowSeconds + MCP_ASSERTION_CLOCK_SKEW_SECONDS) {
+    throw new McpAssertionError('not_yet_valid', 'MCP 断言尚未生效（iat 在未来）');
+  }
 
   // ── jti 一次性语义 ──
   const jti = typeof payload.jti === 'string' ? payload.jti : '';

@@ -218,4 +218,72 @@ print(json.dumps({'authoritative': True, 'preservedBuiltin': True, 'idempotent':
     });
   });
 
+  it('升级自检 check-roles：列出「有 role 属性但没有平台 realm role」的存量用户', () => {
+    // 升级到「realm role 优先」后，这类用户会被**静默降级**成 employee
+    // （令牌里的角色变了 ⇒ 管理入口与审批权限一起消失）。
+    const script = `
+import importlib.util
+import json
+spec = importlib.util.spec_from_file_location('keycloak_admin', 'scripts/keycloak-admin.py')
+kc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(kc)
+users = [
+    {'id': 'u-1', 'username': 'attr-only', 'attributes': {'role': ['manager']}},
+    {'id': 'u-2', 'username': 'attr-and-realm', 'attributes': {'role': ['employee']}},
+    {'id': 'u-3', 'username': 'no-role-attr', 'attributes': {}},
+    {'id': 'u-4', 'username': 'service-account-x', 'attributes': {'role': ['employee']}},
+]
+# 每个平台角色下的成员（= 角色目录分页扫描的结果）
+role_members = {'employee': ['u-2'], 'manager': [], 'admin': [], 'platform-admin': []}
+def request(method, path, token, body=None, query=None):
+    assert method == 'GET', (method, path)
+    # 角色目录：GET /roles/{role}/users（**必须先判** —— 它也以 /users 结尾）
+    for role in ('platform-admin', 'admin', 'manager', 'employee'):
+        if f'/roles/{role}/users' in path:
+            ids = role_members.get(role, [])
+            first = int((query or {}).get('first', 0))
+            max_ = int((query or {}).get('max', 200))
+            items = [{'id': uid, 'username': uid} for uid in ids[first:first + max_]]
+            return 200, items, {}
+    if path.endswith('/users'):
+        return 200, list(users), {}
+    raise AssertionError((method, path))
+kc._request = request
+# 有问题 ⇒ 退出码 1（当部署门禁用）
+assert kc.check_roles('token', 'enterprise') == 1
+# 全部都分配了 realm role ⇒ 退出码 0
+role_members['manager'] = ['u-1']
+assert kc.check_roles('token', 'enterprise') == 0
+print(json.dumps({'flagged': 1, 'clean': 0}))
+`;
+    const result = spawnSync('python3', ['-c', script], { cwd: process.cwd(), encoding: 'utf8' });
+    expect(result.stderr, result.stdout).toBe('');
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '{}')).toEqual({
+      flagged: 1, clean: 0,
+    });
+  });
+
+  it('多值属性 dept_ids 可用逗号分隔或重复给键（realm 已上线该 claim 映射）', () => {
+    const script = `
+import importlib.util
+import json
+spec = importlib.util.spec_from_file_location('keycloak_admin', 'scripts/keycloak-admin.py')
+kc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(kc)
+assert kc.parse_attrs(['dept_ids=dept-east,dept-west']) == {'dept_ids': ['dept-east', 'dept-west']}
+assert kc.parse_attrs(['dept_ids=a', 'dept_ids=b']) == {'dept_ids': ['a', 'b']}
+assert kc.parse_attrs(['dept_id=dept-east']) == {'dept_id': ['dept-east']}
+try:
+    kc.parse_attrs(['dept_id=a', 'dept_id=b'])
+    raise AssertionError('单值属性重复给键必须报错')
+except Exception as exc:
+    assert '单值属性' in str(exc), str(exc)
+print(json.dumps({'multi': True}))
+`;
+    const result = spawnSync('python3', ['-c', script], { cwd: process.cwd(), encoding: 'utf8' });
+    expect(result.stderr, result.stdout).toBe('');
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '{}')).toEqual({ multi: true });
+  });
 });

@@ -3,6 +3,11 @@ import { authorizationFingerprint, config, PLATFORM_ROLES } from '@eap/platform-
 
 const ROLES = new Set<string>(PLATFORM_ROLES);
 const SENSITIVITIES = new Set(['public', 'internal', 'confidential']);
+/**
+ * 角色目录缓存的 TTL（毫秒）——
+ * 角色映射只在**改角色**时变，而列表要按角色分页扫一遍 realm。
+ */
+const REALM_ROLE_CACHE_TTL_MS = 30_000;
 const USERNAME_PATTERN = /^[a-z][a-z0-9._-]{1,62}$/;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -121,6 +126,8 @@ export class KeycloakUserService {
   private readonly fetchImpl: typeof fetch;
   private cachedToken: { value: string; expiresAt: number } | null = null;
   private tokenInflight: Promise<string> | null = null;
+  /** 角色目录缓存（见 `realmRoleMap()`）。 */
+  private roleMapCache: { at: number; roles: Map<string, string> } | null = null;
 
   constructor(private readonly options: UserAdminOptions = {}) {
     this.baseUrl = (options.baseUrl ?? config.auth.baseUrl).replace(/\/+$/, '');
@@ -248,7 +255,19 @@ export class KeycloakUserService {
     return this.toManaged(user, this.platformRole(roles));
   }
 
+  /**
+   * 用户 → 平台 realm role 的映射（`/roles/{role}/users` 分页拉取）。
+   *
+   * ⚠ **带短 TTL 缓存**：角色目录变化很慢（只有改角色才会变），
+   * 而这段是「每个角色一次分页扫描」—— 租户上千用户时每次刷新都要几十次请求。
+   * 缓存 30 秒：改完角色后**最多 30 秒**才在列表里看到（写操作走的是
+   * `syncRealmRole` 的**回读**，不受缓存影响 ⇒ 改完立刻返回的是真值）。
+   */
   private async realmRoleMap(): Promise<Map<string, string>> {
+    const now = Date.now();
+    if (this.roleMapCache && now - this.roleMapCache.at < REALM_ROLE_CACHE_TTL_MS) {
+      return this.roleMapCache.roles;
+    }
     const result = new Map<string, string>();
     const pageSize = 200;
     for (const role of PLATFORM_ROLES) {
@@ -263,6 +282,7 @@ export class KeycloakUserService {
         if (users.length < pageSize) break;
       }
     }
+    this.roleMapCache = { at: now, roles: result };
     return result;
   }
 

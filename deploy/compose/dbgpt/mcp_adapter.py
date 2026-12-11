@@ -352,6 +352,11 @@ CHATBI_TOOL_META = {
 # **只认验签后的身份**，明文 ``__ctx`` 一律不作数；
 # 没配 ⇒ 维持明文信任域（内部 MCP 整体就是这个形态），但**记一次警告**。
 INTERNAL_ASSERTION_AUDIENCE = "eap-internal-mcp"
+# 允许的**时钟偏移**（秒）—— 必须与 TypeScript 侧
+# ``packages/platform-core/src/mcp-assertion.ts`` 的
+# ``MCP_ASSERTION_CLOCK_SKEW_SECONDS`` **同一个值**。
+# 各写各的就会出现「同一枚断言一边能过、另一边过不了」的分叉。
+MCP_ASSERTION_CLOCK_SKEW_SECONDS = 60
 
 _PLAINTEXT_TRUST_WARNED = False
 _ASSERTION_REPLAY_LOCK = threading.Lock()
@@ -448,7 +453,7 @@ def _verify_internal_assertion(token: str, secrets: list[str]) -> dict | None:
         for value in timestamps
     ):
         return None
-    if expires <= now or issued > now or issued > expires:
+    if expires <= now or issued > now + MCP_ASSERTION_CLOCK_SKEW_SECONDS or issued > expires:
         return None
     if not_before is not None and not_before > now:
         return None

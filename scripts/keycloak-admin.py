@@ -33,6 +33,7 @@ Keycloak realm 管理工具 —— 宿主侧直连 Admin REST API。
   keycloak-admin.py create-user <realm> <username> [--email E] [--password P] [--attr k=v ...]
   keycloak-admin.py enable-user|disable-user|delete-user <realm> <username>
   keycloak-admin.py sync-users <realm> [username] [realm.json]
+  keycloak-admin.py check-roles <realm>        # 升级自检：查「有 role 属性但没 realm role」的存量用户
                                                # 把 realm 文件里的用户定义应用到运行中的 realm
 """
 from __future__ import annotations
@@ -209,7 +210,10 @@ def assign_scope(token: str, realm: str, client_uuid: str, scope_uuid: str, defa
 # 平台上下文属性：与 realm-eap.json 里 eap-context scope 的 protocol mapper
 # 一一对应。属性写错名字不会报错，只会让令牌里缺这个 claim，
 # 网关侧就会降级取默认值（如 role 缺失 → employee），所以这里强校验。
-PLATFORM_ATTRS = ("role", "tenant_id", "dept_id", "sensitivity")
+PLATFORM_ATTRS = ("role", "tenant_id", "dept_id", "dept_ids", "sensitivity")
+# —— 多值属性：值用逗号分隔（`dept_ids=dept-east,dept-west`），
+#    也可重复给同一个键（`dept_ids=a dept_ids=b`）⇒ 累加成多值。
+MULTI_VALUE_ATTRS = ("dept_ids",)
 VALID_ROLES = ("employee", "manager", "admin", "platform-admin")
 VALID_SENSITIVITY = ("public", "internal", "confidential")
 
@@ -234,6 +238,98 @@ def user_by_username(token: str, realm: str, username: str) -> dict | None:
         return found[0]
     return None
 
+
+
+def list_users_paged(token: str, realm: str, page_size: int = 200):
+    """按页取用户列表（列表接口才带 attributes）。"""
+    first = 0
+    while True:
+        _, page, _ = _request(
+            "GET",
+            f"/admin/realms/{realm}/users",
+            token,
+            query={"first": first, "max": page_size},
+        )
+        if not isinstance(page, list) or not page:
+            return
+        for user in page:
+            yield user
+        if len(page) < page_size:
+            return
+        first += page_size
+
+
+def check_roles(token: str, realm: str) -> int:
+    """**升级自检**：找出「有 role 属性、但没有平台 realm role」的存量用户。
+
+    为什么要有这条 ——
+    平台口径已改成「**以 realm role 为准**」：令牌里没有平台 realm role 时，
+    才会回落到自定义的 ``role`` 属性。
+    ⇒ 只在 ``role`` 属性里给过角色、却**没分配 realm role** 的存量用户，
+    升级后会**静默降级**成 employee（令牌角色变了 ⇒ 管理入口与审批权限一起消失）。
+
+    口径说明：判定依据是**显式授予**的平台 realm role（与
+    ``/roles/{role}/users`` 返回的一致）；本 realm 的默认角色没有复合任何平台角色，
+    所以「显式授予」与令牌里展开后的角色**一致**，不会误报。
+
+    修法：``python3 scripts/keycloak-admin.py sync-users <realm>``
+    （它会把 realm 文件里的角色映射一并写回运行态）。
+
+    退出码：有问题的用户 ⇒ 1（当作部署门禁用）；没有 ⇒ 0。
+    """
+    problems: list[tuple[str, str]] = []
+    checked = 0
+    # —— 先按**角色**分页扫一遍（每个平台角色一次），拿到「已有平台 realm role」的用户集合；
+    #    再与「有 role 属性」的用户取差集。
+    #    ⚠ 别逐用户查 role-mappings（N+1 次请求）—— 角色目录只有几个，
+    #    按角色扫是**常数级**的请求数。
+    users_with_platform_role: set[str] = set()
+    for role in VALID_ROLES:
+        first = 0
+        page_size = 200
+        while True:
+            _, page, _ = _request(
+                "GET",
+                f"/admin/realms/{realm}/roles/{role}/users",
+                token,
+                query={"first": first, "max": page_size},
+            )
+            if not isinstance(page, list) or not page:
+                break
+            for item in page:
+                if isinstance(item, dict) and item.get("id"):
+                    users_with_platform_role.add(str(item["id"]))
+            if len(page) < page_size:
+                break
+            first += page_size
+    for user in list_users_paged(token, realm):
+        username = str(user.get("username") or "")
+        uid = str(user.get("id") or "")
+        if not username or not uid:
+            continue
+        if username.startswith("service-account-"):
+            continue
+        attrs = user.get("attributes") or {}
+        claimed = attrs.get("role") or []
+        claimed = claimed[0] if isinstance(claimed, list) and claimed else claimed
+        if not claimed:
+            continue
+        checked += 1
+        if uid not in users_with_platform_role:
+            problems.append((username, str(claimed)))
+    if not problems:
+        print(f"  ✓ {realm}：{checked} 个带 role 属性的用户都已分配平台 realm role")
+        return 0
+    print(
+        f"  ✗ {realm}：{len(problems)} 个用户有 role 属性但**没有显式授予的平台 realm role**"
+    )
+    for username, claimed in problems:
+        print(f"    · {username}（role 属性={claimed}）")
+    print(
+        "    升级到「realm role 优先」后，这些用户会被**静默降级**成 employee。\n"
+        f"    修法：python3 scripts/keycloak-admin.py sync-users {realm}"
+    )
+    return 1
 
 
 def realm_file_users(realm_file: str) -> dict:
@@ -520,7 +616,16 @@ def parse_attrs(pairs: list[str]) -> dict:
             raise KcError(f"role 只支持 {', '.join(VALID_ROLES)}，收到 {value}")
         if key == "sensitivity" and value not in VALID_SENSITIVITY:
             raise KcError(f"sensitivity 只支持 {', '.join(VALID_SENSITIVITY)}，收到 {value}")
-        attrs[key] = [value]
+        if key in MULTI_VALUE_ATTRS:
+            # 多值属性：逗号分隔 **或** 重复给同一个键 ⇒ 累加。
+            values = [part.strip() for part in value.split(",") if part.strip()]
+            if not values:
+                raise KcError(f"{key} 不接受空值")
+            attrs.setdefault(key, []).extend(values)
+        else:
+            if key in attrs:
+                raise KcError(f"{key} 是单值属性，不能重复给")
+            attrs[key] = [value]
     return attrs
 
 
@@ -934,6 +1039,10 @@ def main(argv: list[str]) -> int:
         assign_scope(token, realm, uuid, scopes[scope_name], default)
         print(f"{client_id} + {scope_name} ({'default' if default else 'optional'})")
         return 0
+
+    if cmd == "check-roles":
+        realm = argv[1] if len(argv) > 1 else REALM
+        return check_roles(token, realm)
 
     if cmd == "users":
         realm = argv[1] if len(argv) > 1 else REALM

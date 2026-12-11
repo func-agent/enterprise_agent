@@ -208,6 +208,34 @@ describe('MCP 身份断言：签发与校验', () => {
     }
   });
 
+  it('iat 在未来的断言 → not_yet_valid（尚未生效不接受；两侧口径必须一致）', async () => {
+    // ⚠ Python 侧（DB-GPT 适配器）**早就有**这条拒绝，TS 侧当时**没有** ⇒
+    //    同一枚断言一边能过、另一边过不了 —— 第三十三批复核发现的分叉。
+    //    两侧现在共用 `MCP_ASSERTION_CLOCK_SKEW_SECONDS`（60 秒容差）。
+    const { SignJWT } = await import('jose');
+    const now = Math.floor(Date.now() / 1000);
+    const claims = {
+      tenant_id: IDENTITY.tenantId, role: IDENTITY.role, dept_id: IDENTITY.deptId,
+      dept_ids: IDENTITY.deptIds, sensitivity: IDENTITY.sensitivity, missing_attributes: [],
+    };
+    const future = await new SignJWT(claims)
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' }).setSubject(IDENTITY.userId)
+      .setIssuer('eap-gateway').setAudience(AUDIENCE).setJti('future-iat')
+      .setIssuedAt(now + 3600).setExpirationTime(now + 7200)
+      .sign(new TextEncoder().encode(SECRET));
+    await expect(verifyMcpAssertion(future, { audience: AUDIENCE, secret: SECRET }))
+      .rejects.toMatchObject({ problem: 'not_yet_valid' });
+
+    // —— 容差内（iat 在当前时间之后 30 秒）⇒ 仍然接受（不误杀同机时钟漂移）
+    const withinSkew = await new SignJWT(claims)
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' }).setSubject(IDENTITY.userId)
+      .setIssuer('eap-gateway').setAudience(AUDIENCE).setJti('within-skew')
+      .setIssuedAt(now + 30).setExpirationTime(now + 7200)
+      .sign(new TextEncoder().encode(SECRET));
+    const ok = await verifyMcpAssertion(withinSkew, { audience: AUDIENCE, secret: SECRET });
+    expect(ok.tenantId).toBe(IDENTITY.tenantId);
+  });
+
   it('缺身份 claim 的断言 → claim_missing（不做宽松兜底）', async () => {
     const { SignJWT } = await import('jose');
     const token = await new SignJWT({ role: 'employee' })
