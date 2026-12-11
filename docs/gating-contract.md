@@ -75,7 +75,7 @@
 | 20 | 管理/审批操作与前端按钮未执行受限边界 | 管理接口和审批决策拒绝受限身份，审批列表仅见本人；前端隐藏管理、模型选择、知识写入与审批操作 | `tests/admin-api.test.ts`、`tests/approval-permissions.test.ts` |
 | 21 | 内部 ChatBI 绕过受限读取，并以服务账号回调模型 | `requiresConfirmedIdentity` 使用三态：true=要求已确认身份；false=显式支持受限读取并进入资源过滤；未声明=失败关闭。TypeScript 与 DB-GPT 的查询、指标、SQL 都声明 true 且在工具层复核，模型与数据库调用为零；不按可配置的 serverId 判断 | `tests/identity-admission.test.ts` |
 | 22 | 受限管理员在工作流仍继承管理员权限，配置与运行变更未收口 | actor 不再采信未确认的角色/部门；工作流、模板、运行四组路由的变更统一返回 403，前端隐藏无效操作 | `tests/workflow-api.test.ts`、`tests/oidc-identity.test.ts` |
-| 23 | 能力位改成可选声明后，DB-GPT 适配器漏传导致重型 ChatBI 放行 | 三态缺省失败关闭；Python 适配器三个工具补齐 `_meta` 和 Context 身份复核；标准测试执行 Python 处理器，真实容器 MCP HTTP 验证元数据、schema、受限零调用和正常正向路径 | `tests/identity-admission.test.ts` |
+| 23 | 能力位改成可选声明后，DB-GPT 适配器漏传导致重型 ChatBI 放行 | 三态缺省失败关闭；Python 适配器三个工具补齐 `_meta` 和 Context 身份复核。**标准测试覆盖处理器级**（元数据、受限零调用、拒绝抛异常、验签路径）；**真实容器 MCP HTTP 为人工实测**（元数据、schema、受限零调用、正常正向路径）—— 见第三十一批交付记录 | `tests/identity-admission.test.ts` |
 
 ## 4. 当前已知边界
 
@@ -89,6 +89,7 @@
 - 内部 MCP 共用一把密钥和一个 audience，属于同一信任域；拿到密钥的内部容器仍可冒充其他内部服务，部署侧必须保护密钥文件和网络边界。
 - 受限身份只能读 `deptId='all'` 且非涉密的资源，`internal` 全员文档仍可读；business mock 没有可验证的全员公开数据形态，因此业务读取直接返回空集；ChatBI 查询、指标和 SQL 均非全员公开资源，直接拒绝。
 - `requiresConfirmedIdentity` 三态随 `_meta` 传递：true 要求已确认身份，false 显式支持受限读取并进入资源过滤，未声明失败关闭；不按可配置的 serverId 判断。TypeScript 与 DB-GPT ChatBI 都在工具层再次复核，适配器漏传元数据也不会打开网关旁路。
+- **DB-GPT 适配器的身份来源取决于内部断言机制是否启用**：启用（`MCP_INTERNAL_ASSERTION_KEYS_FILE`）时**只认验签后的断言**，明文 `__ctx` 不作数；**未启用时退回明文信任域**（与 mcp-hub 的内部 Server 同形态），此时身份只依赖**网络隔离**（适配器端口仅发布到 `127.0.0.1`）。拒绝一律**抛异常**（`isError=true`），否则网关审计会把「受限身份被拒绝」记成 `status: 'ok'`。
 - 工作流读取不信任未确认的管理员角色和部门范围；配置、模板、校验与运行变更统一要求已确认身份。前端同步隐藏对应操作，旧本地身份也会按实际字段恢复受限原因。
 - 签名断言只证明网关签发时的身份，不等于实时撤权通道；已建立的流不会因 epoch 变化自动断开。
 
