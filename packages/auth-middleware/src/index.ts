@@ -13,6 +13,7 @@ import {
   identityFromClaims,
   normalizeIdentityClaim,
   parseSensitivityLevel,
+  platformRoleFromClaims,
   PLATFORM_ROLES,
   type AuthEpochSource,
   type AuthEpochState,
@@ -43,18 +44,9 @@ declare global {
 export { PLATFORM_ROLES };
 const PLATFORM_ROLE_SET = new Set<string>(PLATFORM_ROLES);
 
-/** Keycloak realm 角色映射 —— 优先取高权限角色 */
+/** 已分配的 realm role 优先，自定义 role 只作无平台角色身份的兼容回落。 */
 function roleFromClaims(claims: JWTPayload): string {
-  const direct = claims['role'];
-  if (typeof direct === 'string' && PLATFORM_ROLE_SET.has(direct)) return direct;
-  const realmAccess = claims['realm_access'] as { roles?: string[] } | undefined;
-  const realmRoles = realmAccess?.roles ?? [];
-  for (const r of PLATFORM_ROLES) {
-    if (realmRoles.includes(r)) return r;
-  }
-  // 未命中平台角色时一律降级为 employee —— 不能把 offline_access 之类的
-  // Keycloak 内置角色当成业务角色下发（否则会越过角色校验）
-  return 'employee';
+  return platformRoleFromClaims(claims);
 }
 
 function tenantFromClaims(claims: JWTPayload): string {

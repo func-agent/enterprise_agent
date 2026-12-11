@@ -115,10 +115,18 @@ describe('Keycloak realm 角色映射', () => {
     expect(identity.scopes).not.toContain('uma_authorization');
   });
 
-  it('合法的 role 声明直接生效', async () => {
+  it('自定义 role 属性不能覆盖已分配的 realm role', async () => {
+    const identity = await verifyWith({
+      role: 'platform-admin',
+      realm_access: { roles: ['employee'] },
+    });
+    expect(identity.role).toBe('employee');
+  });
+
+  it('没有平台 realm role 的本地/服务身份保留 role claim 兼容', async () => {
     const identity = await verifyWith({
       role: 'manager',
-      realm_access: { roles: ['employee'] },
+      realm_access: { roles: ['offline_access'] },
     });
     expect(identity.role).toBe('manager');
   });

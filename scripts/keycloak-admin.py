@@ -54,6 +54,7 @@ REALM = os.environ.get("KC_REALM", "enterprise")
 # 仓库根目录（脚本位于 <repo>/scripts/）
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_REALM_FILE = os.path.join(REPO_ROOT, "deploy", "compose", "keycloak", "realm-eap.json")
+DEFAULT_PROFILE_FILE = os.path.join(REPO_ROOT, "deploy", "compose", "keycloak", "user-profile.json")
 DEFAULT_ENV_FILE = os.path.join(REPO_ROOT, "deploy", "compose", ".env")
 
 # 内置 client scope 全集（Keycloak 26 BuiltInClientScope 枚举）
@@ -234,6 +235,7 @@ def user_by_username(token: str, realm: str, username: str) -> dict | None:
     return None
 
 
+
 def realm_file_users(realm_file: str) -> dict:
     """读 realm 文件里的用户定义（用户名 → 定义）。"""
     with open(realm_file, encoding="utf-8") as fh:
@@ -370,27 +372,41 @@ def user_body_from_live(
     return body
 
 
-def ensure_profile_policy(token: str, realm: str) -> bool:
-    """确保 realm 的 User Profile 允许「未申报属性」，否则平台属性写不进去。
+def ensure_profile_policy(token: str, realm: str, profile_file: str = DEFAULT_PROFILE_FILE) -> bool:
+    """把授权属性声明为仅管理员可读写，其余未声明属性也禁止用户自改。"""
+    with open(profile_file, encoding="utf-8") as fh:
+        profile_spec = json.load(fh)
+    managed = {
+        item.get("name"): item
+        for item in profile_spec.get("attributes", [])
+        if isinstance(item, dict) and item.get("name")
+    }
+    missing = [key for key in PLATFORM_ATTRS if key not in managed]
+    if missing:
+        raise KcError(f"{profile_file} 缺少授权属性：{', '.join(missing)}")
+    for key in PLATFORM_ATTRS:
+        permissions = managed[key].get("permissions") or {}
+        if permissions.get("view") != ["admin"] or permissions.get("edit") != ["admin"]:
+            raise KcError(f"userProfile.{key} 必须仅允许 admin 查看和编辑")
 
-    Keycloak 24+ 的声明式 User Profile 默认 `unmanagedAttributePolicy=DISABLED`，
-    未申报的属性在**任何写入**时都会被静默丢弃（不报错、看不出失败）。
-    平台的 role / tenant_id / dept_id / sensitivity 正属于未申报属性
-    （User Profile 只声明了 username / email / firstName / lastName），
-    所以必须打开 ENABLED，否则「改完属性看着没生效」。
-
-    为什么不在 realm 文件里写死：Keycloak 26 的 REST 建 realm 路径带
-    `components` 段会直接 500（实测三种写法都试过），不可靠。
-    这里改成运行时自愈 —— 重建 realm 后跑一次命令就自动恢复。
-    """
     _, profile, _ = _request("GET", f"/admin/realms/{realm}/users/profile", token)
     if not isinstance(profile, dict):
+        raise KcError("Keycloak 未返回有效的 User Profile 配置")
+    managed_names = set(managed)
+    attributes = [
+        item for item in profile.get("attributes", [])
+        if not isinstance(item, dict) or item.get("name") not in managed_names
+    ]
+    attributes.extend(managed.values())
+    updated = {
+        **profile,
+        "attributes": attributes,
+        "unmanagedAttributePolicy": "ADMIN_EDIT",
+    }
+    if updated == profile:
         return False
-    if profile.get("unmanagedAttributePolicy") == "ENABLED":
-        return False
-    profile["unmanagedAttributePolicy"] = "ENABLED"
-    _request("PUT", f"/admin/realms/{realm}/users/profile", token, profile)
-    print("  · 已把 realm 的 unmanagedAttributePolicy 打开为 ENABLED（否则平台属性会被丢弃）")
+    _request("PUT", f"/admin/realms/{realm}/users/profile", token, updated)
+    print("  · 授权属性已锁定为仅管理员可读写；未声明属性为 ADMIN_EDIT")
     return True
 
 
@@ -403,7 +419,7 @@ def ensure_user_admin_access(token: str, realm: str) -> None:
     )
     realm_management_uuid = client_by_id(token, realm, "realm-management")
     wanted = []
-    for name in ("view-users", "manage-users"):
+    for name in ("view-users", "manage-users", "view-realm"):
         _, role, _ = _request(
             "GET", f"/admin/realms/{realm}/clients/{realm_management_uuid}/roles/{name}", token
         )
@@ -422,7 +438,29 @@ def ensure_user_admin_access(token: str, realm: str) -> None:
             token,
             missing,
         )
-    print("网关用户管理服务账号已就绪：eap-gateway / view-users + manage-users")
+    print("网关用户管理服务账号已就绪：eap-gateway / view-users + manage-users + view-realm（只读角色目录）")
+
+
+def sync_platform_realm_role(token: str, realm: str, uid: str, role_name: str) -> None:
+    """角色授权以 realm role 为准，自定义 role 属性只保留兼容映射。"""
+    if role_name not in VALID_ROLES:
+        raise KcError(f"不支持的平台角色：{role_name}")
+    path = f"/admin/realms/{realm}/users/{uid}/role-mappings/realm"
+    _, assigned, _ = _request("GET", path, token)
+    assigned = [item for item in assigned if isinstance(item, dict)]
+    platform = [item for item in assigned if item.get("name") in VALID_ROLES]
+    if not any(item.get("name") == role_name for item in platform):
+        _, role, _ = _request(
+            "GET", f"/admin/realms/{realm}/roles/{urllib.parse.quote(role_name)}", token
+        )
+        _request("POST", path, token, [role])
+    removals = [item for item in platform if item.get("name") != role_name]
+    if removals:
+        _request("DELETE", path, token, removals)
+    _, verified, _ = _request("GET", path, token)
+    actual = [item.get("name") for item in verified if item.get("name") in VALID_ROLES]
+    if actual != [role_name]:
+        raise KcError(f"用户角色回读不一致：期望 {role_name}，实际 {actual}")
 
 
 def put_user(token: str, realm: str, uid: str, body: dict) -> None:
@@ -448,8 +486,7 @@ def put_user(token: str, realm: str, uid: str, body: dict) -> None:
             if got.get(key) != list(value):
                 raise KcError(
                     f"写入后属性 {key} 不一致（期望 {value}，实际 {got.get(key)}）"
-                    "——多半是 realm 的 unmanagedAttributePolicy 不是 ENABLED，"
-                    "未申报属性会被 Keycloak 直接丢弃。"
+                    "——请检查 userProfile 授权属性及 ADMIN_EDIT 配置是否已应用。"
                 )
         # 反向校验只针对平台属性：Keycloak 自己的托管属性不在工具管辖范围内，
         # 一并要求消失会误报。
@@ -459,6 +496,9 @@ def put_user(token: str, realm: str, uid: str, body: dict) -> None:
                     f"写入后属性 {key} 仍存在（本次要求删除）——删除没有生效，"
                     "请检查写入 body 是否带了旧属性。"
                 )
+        roles = (body.get("attributes") or {}).get("role") or []
+        if roles:
+            sync_platform_realm_role(token, realm, uid, roles[0])
 
 
 def parse_attrs(pairs: list[str]) -> dict:
@@ -504,6 +544,13 @@ def create_user(token: str, realm: str, username: str, body: dict) -> str:
         if not found:
             raise KcError(f"用户创建后回查失败: {username}")
         uid = found["id"]
+    roles = (body.get("attributes") or {}).get("role") or []
+    if roles:
+        try:
+            sync_platform_realm_role(token, realm, uid, roles[0])
+        except Exception:
+            _request("DELETE", f"/admin/realms/{realm}/users/{uid}", token)
+            raise
     return uid
 
 

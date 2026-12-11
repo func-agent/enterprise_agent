@@ -30,7 +30,7 @@ spec = importlib.util.spec_from_file_location('keycloak_admin', 'scripts/keycloa
 kc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kc)
 kc.get_token = lambda: 'mock-token'
-kc.ensure_profile_policy = lambda token, realm: True
+kc.ensure_profile_policy = lambda token, realm, realm_file=None: True
 state = {'has_password': True}
 kc.user_has_password = lambda token, realm, uid: state['has_password']
 created = {}
@@ -103,7 +103,7 @@ spec = importlib.util.spec_from_file_location('keycloak_admin', 'scripts/keycloa
 kc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(kc)
 kc.get_token = lambda: 'mock-token'
-kc.ensure_profile_policy = lambda token, realm: True
+kc.ensure_profile_policy = lambda token, realm, realm_file=None: True
 kc.user_has_password = lambda token, realm, uid: True
 created = {}
 kc.user_by_username = lambda token, realm, username: None
@@ -133,4 +133,89 @@ print(json.dumps({'resolved': value, 'explicitOverride': True}))
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+
+describe('Keycloak 授权属性与角色边界', () => {
+  it('部署脚本锁定授权属性且保留既有用户档案配置，重复执行幂等', () => {
+    const script = `
+import copy
+import importlib.util
+import json
+spec = importlib.util.spec_from_file_location('keycloak_admin', 'scripts/keycloak-admin.py')
+kc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(kc)
+profile = {
+    'attributes': [{'name': 'email', 'permissions': {'view': ['user', 'admin'], 'edit': ['user', 'admin']}}],
+    'groups': [{'name': 'profile'}],
+    'unmanagedAttributePolicy': 'ENABLED',
+}
+def request(method, path, token, body=None, query=None):
+    if method == 'GET':
+        return 200, copy.deepcopy(profile), {}
+    assert method == 'PUT' and path.endswith('/users/profile')
+    profile.clear()
+    profile.update(copy.deepcopy(body))
+    return 204, '', {}
+kc._request = request
+assert kc.ensure_profile_policy('token', 'enterprise') is True
+assert profile['unmanagedAttributePolicy'] == 'ADMIN_EDIT'
+assert profile['groups'] == [{'name': 'profile'}]
+attributes = {item['name']: item for item in profile['attributes']}
+assert 'email' in attributes
+for name in ('role', 'tenant_id', 'dept_id', 'dept_ids', 'sensitivity'):
+    assert attributes[name]['permissions'] == {'view': ['admin'], 'edit': ['admin']}
+assert kc.ensure_profile_policy('token', 'enterprise') is False
+print(json.dumps({'managed': True, 'preserved': True, 'idempotent': True}))
+`;
+    const result = spawnSync('python3', ['-c', script], { cwd: process.cwd(), encoding: 'utf8' });
+    expect(result.stderr, result.stdout).toBe('');
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '{}')).toEqual({
+      managed: true, preserved: true, idempotent: true,
+    });
+  });
+
+  it('角色同步写入 realm role、移除旧平台角色且保留 Keycloak 内置角色', () => {
+    const script = `
+import importlib.util
+import json
+spec = importlib.util.spec_from_file_location('keycloak_admin', 'scripts/keycloak-admin.py')
+kc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(kc)
+assigned = [
+    {'id': 'employee-id', 'name': 'employee'},
+    {'id': 'offline-id', 'name': 'offline_access'},
+]
+writes = []
+def request(method, path, token, body=None, query=None):
+    if path.endswith('/role-mappings/realm'):
+        if method == 'GET':
+            return 200, list(assigned), {}
+        if method == 'POST':
+            assigned.extend(body)
+        if method == 'DELETE':
+            removed = {item['id'] for item in body}
+            assigned[:] = [item for item in assigned if item['id'] not in removed]
+        writes.append(method)
+        return 204, '', {}
+    if method == 'GET' and path.endswith('/roles/manager'):
+        return 200, {'id': 'manager-id', 'name': 'manager'}, {}
+    raise AssertionError((method, path))
+kc._request = request
+kc.sync_platform_realm_role('token', 'enterprise', 'user-1', 'manager')
+assert {item['name'] for item in assigned} == {'manager', 'offline_access'}
+assert writes == ['POST', 'DELETE']
+kc.sync_platform_realm_role('token', 'enterprise', 'user-1', 'manager')
+assert writes == ['POST', 'DELETE']
+print(json.dumps({'authoritative': True, 'preservedBuiltin': True, 'idempotent': True}))
+`;
+    const result = spawnSync('python3', ['-c', script], { cwd: process.cwd(), encoding: 'utf8' });
+    expect(result.stderr, result.stdout).toBe('');
+    expect(result.status).toBe(0);
+    expect(JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '{}')).toEqual({
+      authoritative: true, preservedBuiltin: true, idempotent: true,
+    });
+  });
+
 });

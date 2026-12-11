@@ -211,6 +211,7 @@ describe('Keycloak 用户服务', () => {
   it('创建和修改时回读属性，并保留其它属性及注销会话', async () => {
     const calls: { url: string; method: string; body?: unknown }[] = [];
     let logoutCount = 0;
+    let realmRoles = [{ id: 'role-employee', name: 'employee' }];
     const raw = {
       id: 'user-1', username: 'zhangsan', email: 'old@example.com', firstName: '三', lastName: '张', enabled: true,
       attributes: { custom: ['keep'], role: ['employee'], tenant_id: ['t-1'], dept_id: ['dept-general'], sensitivity: ['internal'] },
@@ -218,10 +219,23 @@ describe('Keycloak 用户服务', () => {
     const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
       const method = init?.method ?? 'GET';
-      const body = init?.body && String(init.body).startsWith('{') ? JSON.parse(String(init.body)) : undefined;
+      const rawBody = init?.body ? String(init.body) : '';
+      const body = rawBody.startsWith('{') || rawBody.startsWith('[') ? JSON.parse(rawBody) : undefined;
       calls.push({ url, method, body });
       if (url.includes('/protocol/openid-connect/token')) return Response.json({ access_token: 'token', expires_in: 300 });
       if (url.includes('/users/user-1/logout')) { logoutCount++; return new Response(null, { status: 204 }); }
+      if (url.endsWith('/users/user-1/role-mappings/realm')) {
+        if (method === 'GET') return Response.json(realmRoles);
+        if (method === 'POST') realmRoles.push(...body);
+        if (method === 'DELETE') {
+          const removed = new Set(body.map((role: { id: string }) => role.id));
+          realmRoles = realmRoles.filter((role) => !removed.has(role.id));
+        }
+        return new Response(null, { status: 204 });
+      }
+      const roleMembers = url.match(/\/roles\/([^/]+)\/users\?/);
+      if (roleMembers) return Response.json(realmRoles.some((role) => role.name === roleMembers[1]) ? [raw] : []);
+      if (url.endsWith('/roles/manager')) return Response.json({ id: 'role-manager', name: 'manager' });
       if (url.includes('/users?username=zhangsan')) return Response.json([raw]);
       if (url.endsWith('/users/user-1') && method === 'PUT') { Object.assign(raw, body); return new Response(null, { status: 204 }); }
       if (url.endsWith('/users/user-1')) return Response.json(raw);
@@ -237,7 +251,10 @@ describe('Keycloak 用户服务', () => {
     expect(raw.attributes.custom).toEqual(['keep']);
     expect(raw.attributes.dept_id).toEqual(['dept-finance']);
     expect(logoutCount).toBe(1);
+    expect(realmRoles).toEqual([{ id: 'role-manager', name: 'manager' }]);
+    raw.attributes.role = ['platform-admin'];
     expect((await service.list()).map((user) => user.username)).toEqual(['zhangsan']);
+    expect((await service.get('user-1')).role).toBe('manager');
     expect(calls.some((call) => call.url.includes('/protocol/openid-connect/token'))).toBe(true);
   });
 
@@ -271,6 +288,7 @@ describe('Keycloak 用户服务', () => {
       const url = String(input);
       if (url.includes('/protocol/openid-connect/token')) return Response.json({ access_token: 'token', expires_in: 300 });
       const parsed = new URL(url);
+      if (parsed.pathname.includes('/roles/') && parsed.pathname.endsWith('/users')) return Response.json([]);
       if (parsed.pathname.endsWith('/users')) {
         const first = Number(parsed.searchParams.get('first'));
         const max = Number(parsed.searchParams.get('max'));

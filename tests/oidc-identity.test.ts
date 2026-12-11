@@ -37,9 +37,11 @@ describe('OIDC claim → 平台身份', () => {
     expect(identityFromClaims({}).user_id).toBe('unknown');
   });
 
-  it('role claim 直接生效', () => {
-    const identity = identityFromClaims({ sub: 'u1', role: 'manager' });
-    expect(identity.role).toBe('manager');
+  it('自定义 role 属性不能覆盖已分配的 realm role', () => {
+    const identity = identityFromClaims({
+      sub: 'u1', role: 'platform-admin', realm_access: { roles: ['employee'] },
+    });
+    expect(identity.role).toBe('employee');
   });
 
   it('role claim 非法时按 realm_access.roles 命中平台角色', () => {

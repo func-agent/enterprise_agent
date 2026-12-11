@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
-import { authorizationFingerprint, config } from '@eap/platform-core';
+import { authorizationFingerprint, config, PLATFORM_ROLES } from '@eap/platform-core';
 
-const ROLES = new Set(['employee', 'manager', 'admin', 'platform-admin']);
+const ROLES = new Set<string>(PLATFORM_ROLES);
 const SENSITIVITIES = new Set(['public', 'internal', 'confidential']);
 const USERNAME_PATTERN = /^[a-z][a-z0-9._-]{1,62}$/;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
@@ -49,6 +49,11 @@ interface KeycloakUserRepresentation {
   serviceAccountClientId?: string;
   attributes?: Record<string, unknown>;
   [key: string]: unknown;
+}
+
+interface KeycloakRoleRepresentation {
+  id?: string;
+  name?: string;
 }
 
 export class KeycloakUserError extends Error {
@@ -210,7 +215,7 @@ export class KeycloakUserService {
     return payload as T;
   }
 
-  private toManaged(user: KeycloakUserRepresentation): ManagedUser {
+  private toManaged(user: KeycloakUserRepresentation, realmRole?: string): ManagedUser {
     return {
       id: String(user.id ?? ''),
       username: String(user.username ?? ''),
@@ -218,12 +223,82 @@ export class KeycloakUserService {
       firstName: String(user.firstName ?? ''),
       lastName: String(user.lastName ?? ''),
       enabled: user.enabled !== false,
-      role: attribute(user, 'role') || 'employee',
+      role: realmRole && ROLES.has(realmRole) ? realmRole : 'employee',
       tenantId: attribute(user, 'tenant_id') || config.auth.defaultTenantId,
       deptId: attribute(user, 'dept_id') || 'dept-general',
       sensitivity: attribute(user, 'sensitivity') || 'internal',
       serviceAccount: Boolean(user.serviceAccountClientId) || String(user.username ?? '').startsWith('service-account-'),
     };
+  }
+
+  private platformRole(roles: KeycloakRoleRepresentation[]): string {
+    const names = new Set(roles.map((role) => role.name));
+    return PLATFORM_ROLES.find((role) => names.has(role)) ?? 'employee';
+  }
+
+  private async assignedRealmRoles(id: string): Promise<KeycloakRoleRepresentation[]> {
+    return this.request<KeycloakRoleRepresentation[]>(
+      'GET', `/users/${encodeURIComponent(id)}/role-mappings/realm`,
+    );
+  }
+
+  private async withRealmRole(user: KeycloakUserRepresentation): Promise<ManagedUser> {
+    if (!user.id) throw new KeycloakUserError(502, 'role_mapping_failed', 'Keycloak 用户缺少 id，无法读取角色');
+    const roles = await this.assignedRealmRoles(user.id);
+    return this.toManaged(user, this.platformRole(roles));
+  }
+
+  private async realmRoleMap(): Promise<Map<string, string>> {
+    const result = new Map<string, string>();
+    const pageSize = 200;
+    for (const role of PLATFORM_ROLES) {
+      for (let first = 0; ; first += pageSize) {
+        const users = await this.request<KeycloakUserRepresentation[]>(
+          'GET', `/roles/${encodeURIComponent(role)}/users?first=${first}&max=${pageSize}`,
+        );
+        for (const user of users) {
+          const id = String(user.id ?? '');
+          if (id && !result.has(id)) result.set(id, role);
+        }
+        if (users.length < pageSize) break;
+      }
+    }
+    return result;
+  }
+
+  private async syncRealmRole(id: string, desired: string): Promise<void> {
+    const path = `/users/${encodeURIComponent(id)}/role-mappings/realm`;
+    const assigned = await this.assignedRealmRoles(id);
+    const platform = assigned.filter((role) => role.name && ROLES.has(role.name));
+    if (!platform.some((role) => role.name === desired)) {
+      const target = await this.request<KeycloakRoleRepresentation>(
+        'GET', `/roles/${encodeURIComponent(desired)}`,
+      );
+      if (!target.id || target.name !== desired) {
+        throw new KeycloakUserError(502, 'role_mapping_failed', `Keycloak 角色 ${desired} 不存在或缺少 id`);
+      }
+      await this.request<void>('POST', path, [target]);
+    }
+    const removals = platform.filter((role) => role.name !== desired && role.id);
+    if (removals.length > 0) await this.request<void>('DELETE', path, removals);
+    const verified = (await this.assignedRealmRoles(id)).filter((role) => role.name && ROLES.has(role.name));
+    if (verified.length !== 1 || verified[0]?.name !== desired) {
+      throw new KeycloakUserError(502, 'role_mapping_failed', `Keycloak 角色回读不一致，期望 ${desired}`);
+    }
+  }
+
+  private async revokePartialChange(id: string, cause: unknown): Promise<never> {
+    try {
+      const partial = await this.get(id);
+      await this.logout(id);
+      await this.options.onAuthorizationChanged?.(partial);
+    } catch {
+      throw new KeycloakUserError(
+        502, 'authorization_change_incomplete',
+        '用户授权可能只完成部分写入，且撤权失败；请立即检查该用户并暂时停用',
+      );
+    }
+    throw cause;
   }
 
   private assertHuman(user: KeycloakUserRepresentation): void {
@@ -248,7 +323,7 @@ export class KeycloakUserService {
     };
     for (const [key, value] of Object.entries(expected)) {
       if (attribute(user, key) !== value) {
-        throw new KeycloakUserError(502, 'attribute_write_mismatch', `Keycloak 未保存属性 ${key}，请检查 unmanagedAttributePolicy 是否为 ENABLED`);
+        throw new KeycloakUserError(502, 'attribute_write_mismatch', `Keycloak 未保存授权属性 ${key}，请应用 realm 的 userProfile 与 ADMIN_EDIT 配置`);
       }
     }
   }
@@ -269,8 +344,9 @@ export class KeycloakUserService {
       }
       if (page.length < pageSize || added === 0) break;
     }
-    return users.map((user) => this.toManaged(user))
-      .filter((user) => !user.serviceAccount)
+    const people = users.filter((user) => !this.toManaged(user).serviceAccount);
+    const roles = await this.realmRoleMap();
+    return people.map((user) => this.toManaged(user, roles.get(String(user.id ?? ''))))
       .sort((a, b) => a.username.localeCompare(b.username));
   }
 
@@ -279,7 +355,7 @@ export class KeycloakUserService {
     if (!current.username) throw new KeycloakUserError(404, 'user_not_found', '用户不存在');
     const full = await this.byUsername(current.username);
     this.assertHuman(full);
-    return this.toManaged(full);
+    return this.withRealmRole(full);
   }
 
   async create(input: ManagedUserInput): Promise<ManagedUserMutation> {
@@ -304,11 +380,17 @@ export class KeycloakUserService {
     const created = await this.byUsername(input.username);
     try {
       this.verifyAttributes(created, input);
+      if (!created.id) throw new KeycloakUserError(502, 'role_mapping_failed', '新建用户缺少 id，无法分配角色');
+      await this.syncRealmRole(created.id, input.role);
+      const managed = await this.withRealmRole(created);
+      if (managed.role !== input.role) {
+        throw new KeycloakUserError(502, 'role_mapping_failed', 'Keycloak 角色回读与请求不一致');
+      }
+      return { user: managed, password };
     } catch (err) {
       if (created.id) await this.request('DELETE', `/users/${encodeURIComponent(created.id)}`).catch(() => undefined);
       throw err;
     }
-    return { user: this.toManaged(created), password };
   }
 
   private async logout(id: string): Promise<boolean> {
@@ -340,13 +422,21 @@ export class KeycloakUserService {
       },
     };
     await this.request('PUT', `/users/${encodeURIComponent(id)}`, body);
-    const updated = await this.byUsername(profile.username);
-    this.verifyAttributes(updated, profile);
-    const sessionRevoked = await this.logout(id);
-    const managed = this.toManaged(updated);
-    // 角色 / 租户 / 部门 / 密级变了 → 旧令牌必须失效（见 revokeUserAuthorization）。
-    await this.options.onAuthorizationChanged?.(managed);
-    return { user: managed, sessionRevoked };
+    try {
+      await this.syncRealmRole(id, input.role);
+      const updated = await this.byUsername(profile.username);
+      this.verifyAttributes(updated, profile);
+      const managed = await this.withRealmRole(updated);
+      if (managed.role !== input.role) {
+        throw new KeycloakUserError(502, 'role_mapping_failed', 'Keycloak 角色回读与请求不一致');
+      }
+      const sessionRevoked = await this.logout(id);
+      // 角色 / 租户 / 部门 / 密级变了 → 旧令牌必须失效（见 revokeUserAuthorization）。
+      await this.options.onAuthorizationChanged?.(managed);
+      return { user: managed, sessionRevoked };
+    } catch (err) {
+      return this.revokePartialChange(id, err);
+    }
   }
 
   async setEnabled(id: string, enabled: boolean): Promise<ManagedUserMutation> {
@@ -354,17 +444,23 @@ export class KeycloakUserService {
     const current = await this.byUsername(String(summary.username ?? ''));
     this.assertHuman(current);
     await this.request('PUT', `/users/${encodeURIComponent(id)}`, { ...current, enabled });
-    const updated = await this.byUsername(String(current.username ?? ''));
-    const sessionRevoked = enabled ? false : await this.logout(id);
-    const managed = this.toManaged(updated);
-    // 停用 / 启用都撤权：被停用时签发的令牌不该继续可用。
-    await this.options.onAuthorizationChanged?.(managed);
-    return { user: managed, sessionRevoked };
+    try {
+      const updated = await this.byUsername(String(current.username ?? ''));
+      const sessionRevoked = enabled ? false : await this.logout(id);
+      const managed = await this.withRealmRole(updated);
+      // 停用 / 启用都撤权：被停用时签发的令牌不该继续可用。
+      await this.options.onAuthorizationChanged?.(managed);
+      return { user: managed, sessionRevoked };
+    } catch (err) {
+      return this.revokePartialChange(id, err);
+    }
   }
 
   async resetPassword(id: string): Promise<{ password: string; sessionRevoked: boolean }> {
-    const current = await this.request<KeycloakUserRepresentation>('GET', `/users/${encodeURIComponent(id)}`);
+    const summary = await this.request<KeycloakUserRepresentation>('GET', `/users/${encodeURIComponent(id)}`);
+    const current = await this.byUsername(String(summary.username ?? ''));
     this.assertHuman(current);
+    const managed = await this.withRealmRole(current);
     const password = generatedPassword();
     await this.request('PUT', `/users/${encodeURIComponent(id)}/reset-password`, {
       type: 'password', value: password, temporary: false,
@@ -373,7 +469,7 @@ export class KeycloakUserService {
     // 改密后旧令牌必须失效（见 revokeUserAuthorization）。
     // 指纹用**改密前**读到的状态：改密不改变角色 / 租户 / 部门 / 密级，
     // 用改密后的读回只会多打一次 Keycloak。
-    await this.options.onAuthorizationChanged?.(this.toManaged(current));
+    await this.options.onAuthorizationChanged?.(managed);
     return { password, sessionRevoked };
   }
 

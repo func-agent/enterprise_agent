@@ -1,0 +1,35 @@
+{
+  "attributes": [
+    {
+      "name": "role",
+      "displayName": "平台角色",
+      "permissions": { "view": ["admin"], "edit": ["admin"] },
+      "multivalued": false
+    },
+    {
+      "name": "tenant_id",
+      "displayName": "租户",
+      "permissions": { "view": ["admin"], "edit": ["admin"] },
+      "multivalued": false
+    },
+    {
+      "name": "dept_id",
+      "displayName": "主部门",
+      "permissions": { "view": ["admin"], "edit": ["admin"] },
+      "multivalued": false
+    },
+    {
+      "name": "dept_ids",
+      "displayName": "兼任部门",
+      "permissions": { "view": ["admin"], "edit": ["admin"] },
+      "multivalued": true
+    },
+    {
+      "name": "sensitivity",
+      "displayName": "密级",
+      "permissions": { "view": ["admin"], "edit": ["admin"] },
+      "multivalued": false
+    }
+  ],
+  "unmanagedAttributePolicy": "ADMIN_EDIT"
+}

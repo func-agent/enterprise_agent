@@ -39,6 +39,7 @@ import {
   type McpAssertionIdentity,
 } from '../packages/platform-core/src/index.js';
 import { buildMcpCallArguments, McpClientManager } from '../packages/mcp-hub/src/client.js';
+import { resolveInternalAssertion } from '../packages/mcp-hub/src/main.js';
 import { startMcpHttpServer } from '../packages/mcp-hub/src/server-base.js';
 
 const SECRET = 'internal-shared-secret-0123456789abcdef';
@@ -313,6 +314,13 @@ describe('内部 MCP 的密钥文件读取（**配了却读不了 → 明确失�
     expect(resolved.ok).toBe(false);
     if (resolved.ok) throw new Error('应当失败');
     expect(resolved.message).toMatch(/JSON/);
+  });
+
+  it('生产装配把元数据存储防重放守卫传给三个内部 MCP', () => {
+    const path = writeKeys('production.json', JSON.stringify({ [AUDIENCE]: SECRET }));
+    const replayGuard = { claim: async () => true };
+    const resolved = resolveInternalAssertion(replayGuard, path);
+    expect(resolved).toMatchObject({ audience: AUDIENCE, replayGuard });
   });
 
   it('路径为空 → 失败（不静默给一把空密钥）', () => {

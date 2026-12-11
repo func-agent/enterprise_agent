@@ -37,6 +37,14 @@ x-common: &common
   security_opt:
     - no-new-privileges:true
 
+x-internal-assertion-volume: &internal-assertion-volume
+  type: bind
+  source: ${MCP_INTERNAL_ASSERTION_KEYS_FILE:-/dev/null}
+  target: /run/eap/mcp-internal-keys.json
+  read_only: true
+  bind:
+    create_host_path: false
+
 services:
   # ===========================================================================
   # 一、支撑层（见 3.1 存储组件：PostgreSQL 16 / Redis 7 / MinIO）
@@ -669,6 +677,7 @@ services:
         condition: service_healthy
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      EAP_ENVIRONMENT: ${EAP_ENVIRONMENT:-local}
       EAP_PLATFORM_ID: ${EAP_PLATFORM_ID:-eap-main}
       # —— 网关自身
       GATEWAY_PORT: "8080"
@@ -719,6 +728,7 @@ services:
       # —— MCP 注册表（全部经网关收口，见 2.1 单一网关原则）
       MCP_SERVERS: ${MCP_SERVERS:-knowledge=http://mcp-hub:8091/mcp,chatbi=http://mcp-hub:8092/mcp,business=http://mcp-hub:8093/mcp}
       MCP_TIMEOUT_MS: ${MCP_TIMEOUT_MS:-60000}
+      MCP_INTERNAL_ASSERTION_KEYS_FILE: ${MCP_INTERNAL_ASSERTION_KEYS_FILE:+/run/eap/mcp-internal-keys.json}
       # —— 观测（Langfuse OTLP）
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://langfuse-web:3000/api/public/otel}
       OTEL_SERVICE_NAME: agentgateway
@@ -753,6 +763,7 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - platform-data:/app/data
+      - *internal-assertion-volume
     ports:
       - "127.0.0.1:${GATEWAY_PORT:-8080}:8080"
     networks:
@@ -783,6 +794,7 @@ services:
         condition: service_healthy
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      EAP_ENVIRONMENT: ${EAP_ENVIRONMENT:-local}
       AGENT_PORT: "8090"
       AGENT_HOST: "0.0.0.0"
       AGENT_MAX_ITERATIONS: ${AGENT_MAX_ITERATIONS:-8}
@@ -801,7 +813,7 @@ services:
       # —— 内部 MCP 的身份断言密钥（门控契约 §3 第 10 条）。
       #    内部 MCP 监听 0.0.0.0 → 同网络容器都能连上 → 明文 `__ctx` 谁都能伪造。
       #    **生产环境必须配**（否则网关拒绝启动）；本地留空 = 保持明文现状。
-      MCP_INTERNAL_ASSERTION_KEYS_FILE: ${MCP_INTERNAL_ASSERTION_KEYS_FILE:-}
+      MCP_INTERNAL_ASSERTION_KEYS_FILE: ${MCP_INTERNAL_ASSERTION_KEYS_FILE:+/run/eap/mcp-internal-keys.json}
       KEYCLOAK_BASE_URL: http://keycloak:8080
       KEYCLOAK_REALM: ${KEYCLOAK_REALM:-enterprise}
       KEYCLOAK_ISSUER: ${KEYCLOAK_ISSUER:-http://localhost:8081/realms/enterprise}
@@ -825,6 +837,7 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - platform-data:/app/data
+      - *internal-assertion-volume
     ports:
       - "127.0.0.1:${AGENT_PORT:-8090}:8090"
     networks:
@@ -854,6 +867,7 @@ services:
         condition: service_healthy
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      EAP_ENVIRONMENT: ${EAP_ENVIRONMENT:-local}
       EAP_DATA_DIR: /app/data
       # 容器内必须绑 0.0.0.0，供同网络容器按服务名互访；
       # 宿主进程模式请设 MCP_HUB_HOST=127.0.0.1 收口到回环
@@ -865,7 +879,7 @@ services:
       #    与网关**同一把**密钥（同一个信任域）；**生产环境必须配**
       #    （否则 MCP Hub 拒绝启动）。文件内容：
       #    { "eap-internal-mcp": "<共享密钥>" }，权限 0600。
-      MCP_INTERNAL_ASSERTION_KEYS_FILE: ${MCP_INTERNAL_ASSERTION_KEYS_FILE:-}
+      MCP_INTERNAL_ASSERTION_KEYS_FILE: ${MCP_INTERNAL_ASSERTION_KEYS_FILE:+/run/eap/mcp-internal-keys.json}
       CHATBI_DB_PATH: /app/data/chatbi.db
       STORE_KIND: ${STORE_KIND:-metadata}
       STORE_SQLITE_PATH: /app/data/platform.db
@@ -892,6 +906,7 @@ services:
       TZ: ${TZ:-Asia/Shanghai}
     volumes:
       - platform-data:/app/data
+      - *internal-assertion-volume
     ports:
       - "127.0.0.1:${MCP_KNOWLEDGE_PORT:-8091}:8091"
       - "127.0.0.1:${MCP_CHATBI_PORT:-8092}:8092"

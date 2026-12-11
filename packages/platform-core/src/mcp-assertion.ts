@@ -69,6 +69,7 @@ export const MCP_ASSERTION_DEFAULT_TTL_SECONDS = 60;
 /** 断言算法 —— **只允许 HS256**，不接受算法协商（防止 alg=none / RS256 混淆）。 */
 export const MCP_ASSERTION_ALG = 'HS256';
 
+
 /** 工具参数里携带断言的键名。 */
 export const MCP_ASSERTION_PARAM = '__assertion';
 
@@ -324,14 +325,26 @@ export async function verifyMcpAssertion(
   // —— 一把都没验过（`secrets` 非空 ⇒ 循环至少跑过一次）⇒ 报**最后一次**的错误。
   if (!payload) throw toAssertionError(lastError);
 
+  // —— 必要的时间与一次性声明：jwtVerify 默认只在 claim 存在时校验，
+  //    不能因为缺省就接受一条没有有效期或无法防重放的断言。
+  const expiresAt = payload.exp;
+  const issuedAt = payload.iat;
+  if (
+    typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) ||
+    typeof issuedAt !== 'number' || !Number.isFinite(issuedAt) ||
+    issuedAt > expiresAt
+  ) {
+    throw new McpAssertionError('claim_missing', 'MCP 断言缺少有效的 iat / exp claim');
+  }
+
+
   // ── jti 一次性语义 ──
   const jti = typeof payload.jti === 'string' ? payload.jti : '';
   if (!jti) {
     throw new McpAssertionError('claim_missing', 'MCP 断言缺少 jti');
   }
   if (options.replayGuard) {
-    const exp = typeof payload.exp === 'number' ? payload.exp : Math.floor(now / 1000);
-    const claimed = await options.replayGuard.claim(options.audience, jti, exp * 1000);
+    const claimed = await options.replayGuard.claim(options.audience, jti, expiresAt * 1000);
     if (!claimed) {
       throw new McpAssertionError('replayed', 'MCP 断言已被使用过（重放）');
     }

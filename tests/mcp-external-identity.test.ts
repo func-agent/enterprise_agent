@@ -188,6 +188,26 @@ describe('MCP 身份断言：签发与校验', () => {
     ).rejects.toMatchObject({ problem: 'claim_missing' });
   });
 
+  it('缺 exp 或 iat 的断言 → claim_missing，不能获得无限有效期', async () => {
+    const { SignJWT } = await import('jose');
+    const claims = {
+      tenant_id: IDENTITY.tenantId, role: IDENTITY.role, dept_id: IDENTITY.deptId,
+      dept_ids: IDENTITY.deptIds, sensitivity: IDENTITY.sensitivity, missing_attributes: [],
+    };
+    const withoutExpiration = await new SignJWT(claims)
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' }).setSubject(IDENTITY.userId)
+      .setIssuer('eap-gateway').setAudience(AUDIENCE).setJti('without-exp').setIssuedAt()
+      .sign(new TextEncoder().encode(SECRET));
+    const withoutIssuedAt = await new SignJWT(claims)
+      .setProtectedHeader({ alg: 'HS256', typ: 'JWT' }).setSubject(IDENTITY.userId)
+      .setIssuer('eap-gateway').setAudience(AUDIENCE).setJti('without-iat').setExpirationTime('60s')
+      .sign(new TextEncoder().encode(SECRET));
+    for (const token of [withoutExpiration, withoutIssuedAt]) {
+      await expect(verifyMcpAssertion(token, { audience: AUDIENCE, secret: SECRET }))
+        .rejects.toMatchObject({ problem: 'claim_missing' });
+    }
+  });
+
   it('缺身份 claim 的断言 → claim_missing（不做宽松兜底）', async () => {
     const { SignJWT } = await import('jose');
     const token = await new SignJWT({ role: 'employee' })
@@ -392,6 +412,7 @@ interface StoreBackend {
 }
 
 const ROTATION_DB = 'eap_mcp_assertion_test';
+const STORE_HOOK_TIMEOUT_MS = 120_000;
 
 function withDatabase(url: string, db: string): string {
   return url.replace(/\/[^/]*$/, `/${db}`);
@@ -453,19 +474,19 @@ describe('MCP 断言防重放：存储契约（两端同构）', () => {
       beforeAll(async () => {
         // 独立库必须先建出来 —— 否则第一次 create() 就会在 connect 阶段炸。
         await backend.prepare?.();
-      });
+      }, STORE_HOOK_TIMEOUT_MS);
 
       beforeEach(async () => {
         store = await backend.create();
-      });
+      }, STORE_HOOK_TIMEOUT_MS);
 
       afterEach(async () => {
         await store.close();
-      });
+      }, STORE_HOOK_TIMEOUT_MS);
 
       afterAll(async () => {
         await backend.cleanup?.();
-      });
+      }, STORE_HOOK_TIMEOUT_MS);
 
       it('首次占用 → true；再次占用 → false', async () => {
         const expires = Date.now() + 60_000;

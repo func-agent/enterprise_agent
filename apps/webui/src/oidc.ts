@@ -12,14 +12,11 @@
  *     过期由网关返回 401 触发重新登录。
  */
 import type { Identity } from './types';
-// 角色取值与优先级序取自 @eap/platform-core（PLATFORM_ROLES，权限从高到低）。
-// 原来这里手写了一份 Set 和一份优先级数组 —— 后端新增角色后前端既不认，
-// 也不会在 claim 带多个角色时按新顺序挑。
+// 角色判定与后端共用同一份实现；realm role 不允许被自定义 role 属性覆盖。
 import {
-  PLATFORM_ROLES,
   normalizeIdentityClaim,
   parseSensitivityLevel,
-  type PlatformRole,
+  platformRoleFromClaims,
 } from '@eap/platform-core/types';
 import { sha256 } from './sha256';
 
@@ -125,7 +122,7 @@ function nonEmpty(value: unknown): string | undefined {
 /**
  * 由 JWT claim 推导平台身份。
  * 口径与 packages/auth-middleware/src/index.ts 的 toIdentity 保持一致：
- * role 优先取 `role` claim，其次 realm_access.roles 命中平台角色，最后降级 employee。
+ * role 优先取已分配的 realm_access.roles，无平台角色时才兼容自定义 role。
  */
 export function identityFromClaims(
   claims: Record<string, unknown>,
@@ -137,11 +134,7 @@ export function identityFromClaims(
   const realmAccess = (claims.realm_access ?? {}) as { roles?: string[] };
   const realmRoles = Array.isArray(realmAccess.roles) ? realmAccess.roles : [];
 
-  let role = nonEmpty(claims.role);
-  if (!role || !PLATFORM_ROLES.includes(role as PlatformRole)) {
-    const hit = PLATFORM_ROLES.find((r) => realmRoles.includes(r));
-    role = hit ?? 'employee';
-  }
+  const role = platformRoleFromClaims(claims);
 
   const userId =
     nonEmpty(claims.sub) ?? nonEmpty(claims.preferred_username) ?? nonEmpty(claims.oid) ?? 'unknown';

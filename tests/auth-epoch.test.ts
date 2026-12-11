@@ -391,6 +391,7 @@ describe('鉴权中间件的撤权判定', () => {
 describe('平台侧改权触发撤权', () => {
   /** 一个会记调用的用户服务替身。 */
   function makeKeycloak() {
+    let realmRoles = [{ id: 'role-employee', name: 'employee' }];
     const raw = {
       id: 'user-1', username: 'zhangsan', email: 'zhangsan@example.com', firstName: '三', lastName: '张', enabled: true,
       attributes: { role: ['employee'], tenant_id: ['t-1'], dept_id: ['dept-general'], sensitivity: ['internal'] },
@@ -398,10 +399,21 @@ describe('平台侧改权触发撤权', () => {
     const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
       const method = init?.method ?? 'GET';
-      const body = init?.body && String(init.body).startsWith('{') ? JSON.parse(String(init.body)) : undefined;
+      const rawBody = init?.body ? String(init.body) : '';
+      const body = rawBody.startsWith('{') || rawBody.startsWith('[') ? JSON.parse(rawBody) : undefined;
       if (url.includes('/protocol/openid-connect/token')) return Response.json({ access_token: 'token', expires_in: 300 });
       if (url.includes('/users/user-1/logout')) return new Response(null, { status: 204 });
       if (url.endsWith('/users/user-1/reset-password')) return new Response(null, { status: 204 });
+      if (url.endsWith('/users/user-1/role-mappings/realm')) {
+        if (method === 'GET') return Response.json(realmRoles);
+        if (method === 'POST') realmRoles.push(...body);
+        if (method === 'DELETE') {
+          const removed = new Set(body.map((role: { id: string }) => role.id));
+          realmRoles = realmRoles.filter((role) => !removed.has(role.id));
+        }
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/roles/manager')) return Response.json({ id: 'role-manager', name: 'manager' });
       if (url.includes('/users?username=zhangsan')) return Response.json([raw]);
       if (url.endsWith('/users/user-1') && method === 'PUT') { Object.assign(raw, body); return new Response(null, { status: 204 }); }
       if (url.endsWith('/users/user-1')) return Response.json(raw);

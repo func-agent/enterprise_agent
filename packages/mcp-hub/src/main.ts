@@ -13,6 +13,8 @@ import {
   config,
   createLogger,
   resolveInternalAssertionSecret,
+  storeReplayGuard,
+  type McpAssertionReplayGuard,
 } from '@eap/platform-core';
 import { startMcpHttpServer } from './server-base.js';
 import { createKnowledgeTools } from './servers/knowledge.js';
@@ -128,11 +130,14 @@ export function seedChatbiDatabase(dbPath: string): void {
  *   （= 保持明文 `__ctx` 的现状）。
  * @throws 配了却读不了 / 缺条目时抛错 —— **不静默回落到明文**。
  */
-function resolveInternalAssertion(): { secret: string; secrets: string[]; audience: string } | undefined {
+export function resolveInternalAssertion(
+  replayGuard: McpAssertionReplayGuard,
+  configuredPath: string = config.mcp.internalAssertionKeysFile,
+): { secret: string; secrets: string[]; audience: string; replayGuard: McpAssertionReplayGuard } | undefined {
   // —— 生产环境**必须**有断言密钥，否则拒绝启动（fail closed）。
   assertInternalMcpAssertionConfigured();
 
-  const path = config.mcp.internalAssertionKeysFile.trim();
+  const path = configuredPath.trim();
   if (!path) {
     log.warn('内部 MCP 未配身份断言密钥 —— 明文 `__ctx` 可被同网络容器伪造', {
       env: process.env.EAP_ENVIRONMENT ?? 'local',
@@ -145,7 +150,7 @@ function resolveInternalAssertion(): { secret: string; secrets: string[]; audien
     throw new Error(resolved.message);
   }
   // —— **全部**密钥（第一把是当前签发用的，其余是轮换窗口内的旧把）。
-  return { secret: resolved.secrets[0]!, secrets: resolved.secrets, audience: resolved.audience };
+  return { secret: resolved.secrets[0]!, secrets: resolved.secrets, audience: resolved.audience, replayGuard };
 }
 
 async function main() {
@@ -277,7 +282,7 @@ async function main() {
   //    配了密钥文件 → 内部 MCP 也**要求**签名断言（收不到就 401），
   //    并用断言里的身份**覆盖**请求体里的明文 `__ctx`。
   //    没配 → 保持现状（明文），但**生产环境拒绝启动**（见 `resolveInternalAssertion`）。
-  const internalAssertion = resolveInternalAssertion();
+  const internalAssertion = resolveInternalAssertion(storeReplayGuard(store));
 
   await startMcpHttpServer({
     name: 'eap-knowledge',

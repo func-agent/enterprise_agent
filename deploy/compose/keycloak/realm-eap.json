@@ -719,6 +719,21 @@
           }
         },
         {
+          "name": "dept_ids",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-attribute-mapper",
+          "consentRequired": false,
+          "config": {
+            "user.attribute": "dept_ids",
+            "claim.name": "dept_ids",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        },
+        {
           "name": "sensitivity",
           "protocol": "openid-connect",
           "protocolMapper": "oidc-usermodel-attribute-mapper",

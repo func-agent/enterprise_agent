@@ -48,11 +48,15 @@ import hashlib
 import hmac
 import json
 import logging
+import math
 import os
 import re
+import sqlite3
+import stat
 import sys
 import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from typing import Any
@@ -350,6 +354,19 @@ CHATBI_TOOL_META = {
 INTERNAL_ASSERTION_AUDIENCE = "eap-internal-mcp"
 
 _PLAINTEXT_TRUST_WARNED = False
+_ASSERTION_REPLAY_LOCK = threading.Lock()
+
+
+def _validate_assertion_secret(secret: str) -> None:
+    """与平台 ``validateMasterKey`` 同口径，且不修改原始密钥。"""
+    if len(secret) < 32:
+        raise RuntimeError("内部断言密钥长度不足（至少 32 个字符）")
+    if secret[0] in " \t\n\r\f\v" or secret[-1] in " \t\n\r\f\v":
+        raise RuntimeError("内部断言密钥首尾不能包含空白")
+    for char in secret:
+        category = unicodedata.category(char)
+        if category in {"Cc", "Cf"} or (char != " " and category == "Zs"):
+            raise RuntimeError("内部断言密钥不能包含不可见字符或非 ASCII 空白")
 
 
 def _b64url_decode(data: str) -> bytes:
@@ -361,17 +378,31 @@ def _internal_assertion_secrets() -> list[str]:
     """读内部断言密钥文件（与 mcp-hub 同一份格式：``{ audience: 密钥 | [密钥…] }``）。"""
     path = os.environ.get("MCP_INTERNAL_ASSERTION_KEYS_FILE", "").strip()
     if not path:
+        if (os.environ.get("EAP_ENVIRONMENT", "local").lower() in {"prod", "production", "staging"}):
+            raise RuntimeError("生产环境必须配置 MCP_INTERNAL_ASSERTION_KEYS_FILE")
         return []
+    file_stat = os.stat(path)
+    mode = stat.S_IMODE(file_stat.st_mode)
+    if mode & 0o077:
+        raise RuntimeError(f"内部断言密钥文件权限过宽（应为 0600，当前 {mode:04o}）")
     with open(path, "r", encoding="utf-8") as fh:
         parsed = json.load(fh)
     if not isinstance(parsed, dict):
         raise RuntimeError("内部断言密钥文件必须是 { audience: 密钥 } 形式")
-    value = parsed.get(INTERNAL_ASSERTION_AUDIENCE)
+    if INTERNAL_ASSERTION_AUDIENCE not in parsed:
+        raise RuntimeError(f"内部断言密钥文件缺少条目 {INTERNAL_ASSERTION_AUDIENCE}")
+    value = parsed[INTERNAL_ASSERTION_AUDIENCE]
     if isinstance(value, str):
-        return [value] if value else []
-    if isinstance(value, list):
-        return [item for item in value if isinstance(item, str) and item]
-    return []
+        secrets = [value]
+    elif isinstance(value, list):
+        if not value or any(not isinstance(item, str) for item in value):
+            raise RuntimeError("内部断言密钥数组必须是非空字符串数组")
+        secrets = value
+    else:
+        raise RuntimeError("内部断言密钥必须是字符串或非空字符串数组")
+    for secret in secrets:
+        _validate_assertion_secret(secret)
+    return secrets
 
 
 def _verify_internal_assertion(token: str, secrets: list[str]) -> dict | None:
@@ -388,30 +419,72 @@ def _verify_internal_assertion(token: str, secrets: list[str]) -> dict | None:
         header = json.loads(_b64url_decode(header_b64))
         payload = json.loads(_b64url_decode(payload_b64))
         signature = _b64url_decode(signature_b64)
+        signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
     except Exception:  # noqa: BLE001 —— 解析失败即验签失败
         return None
     if not isinstance(header, dict) or not isinstance(payload, dict):
         return None
     if header.get("alg") != "HS256":
         return None
-    signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
     for secret in secrets:
-        expected = hmac.new(
-            secret.encode("utf-8"), signing_input, hashlib.sha256
-        ).digest()
+        expected = hmac.new(secret.encode("utf-8"), signing_input, hashlib.sha256).digest()
         if hmac.compare_digest(expected, signature):
             break
     else:
+        return None
+    if payload.get("iss") != "eap-gateway":
         return None
     audience = payload.get("aud")
     audiences = audience if isinstance(audience, list) else [audience]
     if INTERNAL_ASSERTION_AUDIENCE not in audiences:
         return None
+    now = time.time()
     expires = payload.get("exp")
-    if isinstance(expires, (int, float)) and expires < time.time():
+    issued = payload.get("iat")
+    not_before = payload.get("nbf")
+    timestamps = [expires, issued] + ([not_before] if not_before is not None else [])
+    if any(
+        isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+        for value in timestamps
+    ):
+        return None
+    if expires <= now or issued > now or issued > expires:
+        return None
+    if not_before is not None and not_before > now:
+        return None
+    jti = payload.get("jti")
+    if not isinstance(jti, str) or not jti.strip():
         return None
     return payload
 
+
+def _claim_assertion_once(payload: dict) -> bool:
+    """原子占用 jti；SQLite 主键让并发调用与进程重启后都不能重放。"""
+    path = os.environ.get(
+        "DBGPT_MCP_ASSERTION_REPLAY_DB", "/app/data/mcp_assertion_jti.db"
+    ).strip()
+    if not path:
+        raise RuntimeError("未配置 ChatBI 断言防重放数据库")
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    now = time.time()
+    with _ASSERTION_REPLAY_LOCK, sqlite3.connect(path, timeout=5) as db:
+        db.execute("PRAGMA busy_timeout = 5000")
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS mcp_assertion_jti ("
+            "audience TEXT NOT NULL, jti TEXT NOT NULL, expires_at REAL NOT NULL, "
+            "PRIMARY KEY (audience, jti))"
+        )
+        db.execute("DELETE FROM mcp_assertion_jti WHERE expires_at <= ?", (now,))
+        try:
+            db.execute(
+                "INSERT INTO mcp_assertion_jti(audience, jti, expires_at) VALUES (?, ?, ?)",
+                (INTERNAL_ASSERTION_AUDIENCE, payload["jti"], payload["exp"]),
+            )
+        except sqlite3.IntegrityError:
+            return False
+    return True
 
 def _identity_from_assertion(payload: dict) -> dict:
     """把**验签后**的断言载荷还原成工具侧的身份形状。"""
@@ -423,7 +496,7 @@ def _identity_from_assertion(payload: dict) -> dict:
         "dept_id": payload.get("dept_id", ""),
         "dept_ids": dept_ids if isinstance(dept_ids, list) else [],
         "sensitivity": payload.get("sensitivity", ""),
-        "missing_attributes": payload.get("missing_attributes") or [],
+        "missing_attributes": payload.get("missing_attributes"),
     }
 
 
@@ -465,7 +538,18 @@ async def _resolve_identity(ctx: Context) -> tuple[dict | None, str | None]:
         payload = _verify_internal_assertion(token, secrets)
         if payload is None:
             return None, "身份断言校验失败，禁止执行 ChatBI。"
-        return _identity_from_assertion(payload), None
+        try:
+            if not _claim_assertion_once(payload):
+                return None, "身份断言已被使用，禁止重放 ChatBI 调用。"
+        except Exception as exc:  # noqa: BLE001 —— 防重放状态不可用时失败关闭
+            return None, f"身份断言防重放状态不可用，禁止执行 ChatBI。（{exc}）"
+        identity = _identity_from_assertion(payload)
+        if not all(
+            isinstance(identity.get(key), str) and identity[key].strip()
+            for key in ("user_id", "role")
+        ):
+            return None, "身份断言缺少有效的用户或角色，禁止执行 ChatBI。"
+        return identity, None
 
     if not _PLAINTEXT_TRUST_WARNED:
         _PLAINTEXT_TRUST_WARNED = True
@@ -652,6 +736,11 @@ def main() -> int:
         DS_NAME,
         DS_PATH,
     )
+    try:
+        _internal_assertion_secrets()
+    except Exception as exc:  # noqa: BLE001 —— 生产缺配或配置损坏时不得开放服务
+        log.error("内部断言配置不可用，拒绝启动：%s", exc)
+        return 1
     # 预热连接器，失败不阻断启动（工具调用时会再试一次并报错）
     try:
         get_connector()

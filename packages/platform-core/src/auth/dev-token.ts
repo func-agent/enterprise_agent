@@ -5,9 +5,9 @@
 import { SignJWT } from 'jose';
 import { config } from '../config.js';
 import {
-  PLATFORM_ROLES,
   normalizeIdentityClaim,
   parseSensitivityLevel,
+  platformRoleFromClaims,
   type Identity,
   type SensitivityLevel,
 } from '../types.js';
@@ -73,10 +73,7 @@ export function identityFromClaims(
     ? config.auth.defaultTenantId
     : normalizeIdentityClaim(tenantRole?.slice('tenant:'.length)) ?? '');
 
-  const claimedRole = normalizeIdentityClaim(claims.role);
-  const role = claimedRole && (PLATFORM_ROLES as readonly string[]).includes(claimedRole)
-    ? claimedRole
-    : PLATFORM_ROLES.find((candidate) => realmRoles.includes(candidate)) ?? 'employee';
+  const role = platformRoleFromClaims(claims);
   const deptId = normalizeIdentityClaim(claims.dept_id) ?? '';
   const parsedSensitivity = parseSensitivityLevel(claims.sensitivity);
   const sensitivity: SensitivityLevel = parsedSensitivity ?? 'internal';

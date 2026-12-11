@@ -284,6 +284,9 @@ services:
       EMBEDDING_MODEL_API_URL: http://tei:80/embed
       EMBEDDING_API_KEY: empty
       # —— MCP Server 适配器 ——
+      EAP_ENVIRONMENT: ${EAP_ENVIRONMENT:-local}
+      MCP_INTERNAL_ASSERTION_KEYS_FILE: ${MCP_INTERNAL_ASSERTION_KEYS_FILE:+/run/eap/mcp-internal-keys.json}
+      DBGPT_MCP_ASSERTION_REPLAY_DB: /app/data/mcp_assertion_jti.db
       DBGPT_APISERVER: http://127.0.0.1:8092
       DBGPT_MCP_HOST: 0.0.0.0
       DBGPT_MCP_PORT: "8094"
@@ -297,6 +300,12 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
+      - type: bind
+        source: ${MCP_INTERNAL_ASSERTION_KEYS_FILE:-/dev/null}
+        target: /run/eap/mcp-internal-keys.json
+        read_only: true
+        bind:
+          create_host_path: false
       - ./dbgpt/dbgpt.toml:/app/dbgpt.toml:ro
       - ./dbgpt/init_db.py:/app/init_db.py:ro
       - ./dbgpt/mcp_adapter.py:/app/mcp_adapter.py:ro

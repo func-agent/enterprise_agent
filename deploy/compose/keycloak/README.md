@@ -213,7 +213,8 @@ sudo -n python3 scripts/keycloak-admin.py sync-users enterprise
 #    也可只同步某一个：sync-users enterprise eap-demo
 
 # ⑨ 给 Agent 平台「用户与权限」页面配置最小权限服务账号
-#    eap-gateway 仅获得 realm-management 的 view-users / manage-users；
+#    eap-gateway 获得 realm-management 的 view-users / manage-users / view-realm；
+#    view-realm 只读角色目录和角色成员，不能修改 realm 设置；
 #    同时确保 role 等自定义属性可写。ensure-admin 启动路径也会自动执行。
 sudo -n python3 scripts/keycloak-admin.py ensure-user-admin enterprise
 ```
@@ -240,14 +241,12 @@ sudo -n python3 scripts/keycloak-admin.py ensure-user-admin enterprise
 2. **User Profile 必填 email / firstName / lastName** —— 缺任意一项，
    Keycloak 判定「Account is not fully set up」，**该账号直接登不上**（HTTP 400）。
    管理控制台里新建用户时也必须填这三项。
-3. **`unmanagedAttributePolicy` 默认是 `DISABLED`** —— Keycloak 24+ 的声明式
-   User Profile 默认丢弃所有「未申报属性」，`role` / `tenant_id` / `dept_id` /
-   `sensitivity` 正好都属于未申报属性。**不打开的话属性会被静默丢弃**：
-   命令不报错、看着「改成功了」，但令牌里没有 claim。
-   本仓库的命令在写入前会自动把该策略置为 `ENABLED`（运行时自愈）。
-   > 这个策略**没有写进 `realm-eap.json`** —— Keycloak 26 的 REST 建 realm 路径
-   > 带 `components` 段会直接 500（三种写法都试过），不可靠。
-   > 所以每次**重建 realm** 后，跑一次任意用户命令即可自动恢复。
+3. **授权属性必须声明为仅管理员可维护** —— `role` / `tenant_id` / `dept_id` /
+   `dept_ids` / `sensitivity` 由 `user-profile.json` 声明为 admin-only，其他未声明属性
+   使用 `ADMIN_EDIT`。普通用户不能通过 Account REST 自助改角色、租户或部门。
+   `ensure-user-admin` 与用户写入命令会幂等应用这份配置，不再开启全员可写的 `ENABLED`。
+   > 该配置不能作为 `userProfile` 顶层字段塞进 `realm-eap.json`：Keycloak 26 实测
+   > 返回 HTTP 400。重建 realm 后执行 `ensure-user-admin` 通过 Admin REST 应用。
 
 ### 管理控制台里手工改属性的注意事项
 
@@ -256,7 +255,9 @@ sudo -n python3 scripts/keycloak-admin.py ensure-user-admin enterprise
 - 进 `Users` 列表 → 点用户 → **Attributes** 标签 → 增删属性 →
   每行 Value 填**单个值**（不要填逗号分隔的多值）；
 - 属性名必须**严格**是 `role` / `tenant_id` / `dept_id` / `sensitivity`；
-- `role` 取值只能是 `employee` / `manager` / `admin` / `platform-admin`；
+- `role` 取值只能是 `employee` / `manager` / `admin` / `platform-admin`；实际权限以
+  平台 realm role 为准，只改 Attributes 不会覆盖已有 realm role。优先用控制台或命令行，
+  两者会同步属性和角色映射并回读；
   `sensitivity` 只能是 `public` / `internal` / `confidential`；
 - 改完**必须保存**（右上角 Save），并确认 `email` / `First name` / `Last name`
   三栏非空 —— 控制台的 PUT 同样是全量替换。
@@ -463,14 +464,9 @@ curl -s -o /dev/null -w '%{http_code}\n' -X DELETE \
 改 realm 后**必须重启网关与 Web 控制台**（issuer 列表、客户端 redirectUris 都在配置里）。
 
 > **重新导入后 realm 不一定是「完全原样」**，有两处要自己补：
-> 1. **User Profile 的 `unmanagedAttributePolicy`** —— realm 文件里固化不了
->    （Keycloak 26 建 realm 带 `components` 段会 500），导入后回到未启用状态，
->    此时**任何管理 API 写平台属性都会被静默丢弃**。
->    跑一次任意用户命令即自动恢复（脚本内置运行时自愈）：
->    ```bash
->    sudo -n python3 scripts/keycloak-admin.py set-attrs enterprise eap-demo \
->        dept_id=dept-finance
->    ```
+> 1. **User Profile 授权边界** —— 配置在独立的 `user-profile.json`，不在 realm 顶层。
+>    导入后执行 `python3 scripts/keycloak-admin.py ensure-user-admin enterprise`，
+>    恢复 admin-only 属性权限与 `ADMIN_EDIT`。普通用户命令也会调用同一幂等配置函数。
 > 2. **客户端的 `attributes`** —— 按 Keycloak 版本不同，可能被导入丢弃。
 >    至少恢复控制台的 PKCE 属性和 RAGFlow 的 SSO 属性（机密客户端会核对密钥，不一致直接退出）：
 >    ```bash

@@ -103,6 +103,23 @@ export function missingIdentityAttributes(identity: {
 export const PLATFORM_ROLES = ['platform-admin', 'admin', 'manager', 'employee'] as const;
 export type PlatformRole = (typeof PLATFORM_ROLES)[number];
 
+/** 已分配的 realm role 优先；自定义 role 仅兼容没有平台角色的本地/服务身份。 */
+export function platformRoleFromClaims(claims: Record<string, unknown>): PlatformRole {
+  const access = claims.realm_access;
+  const rawRoles = access && typeof access === 'object'
+    ? (access as Record<string, unknown>).roles
+    : undefined;
+  const realmRoles = Array.isArray(rawRoles)
+    ? rawRoles.filter((role): role is string => typeof role === 'string')
+    : [];
+  const assigned = PLATFORM_ROLES.find((role) => realmRoles.includes(role));
+  if (assigned) return assigned;
+  const direct = normalizeIdentityClaim(claims.role);
+  return (PLATFORM_ROLES as readonly string[]).includes(direct ?? '')
+    ? direct as PlatformRole
+    : 'employee';
+}
+
 /**
  * 可进入管理页的角色。
  *

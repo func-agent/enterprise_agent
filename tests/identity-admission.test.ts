@@ -1441,7 +1441,7 @@ for fn, _ in registry.values():
         load_metrics=lambda: [],
     )
 
-SECRET = 'internal-assertion-secret'
+SECRET = 'internal-assertion-secret-0123456789abcdef0123456789'
 AUDIENCE = 'eap-internal-mcp'
 
 def b64u(raw):
@@ -1460,6 +1460,7 @@ def assertion_payload(**over):
         'tenant_id': 't-1', 'role': 'employee', 'dept_id': 'dept-east',
         'dept_ids': ['dept-east'], 'sensitivity': 'internal',
         'missing_attributes': [], 'sub': 'u-1', 'aud': AUDIENCE,
+        'iss': 'eap-gateway', 'jti': f'audit-{time.time_ns()}',
         'iat': now, 'exp': now + 60,
     }
     payload.update(over)
@@ -1524,33 +1525,64 @@ async def main():
     assert calls.count('llm') == 1 and calls.count('sql') == 2, calls
 
     # —— ② 启用内部断言：身份只认**验签后**的断言，明文 __ctx 一律不作数。
-    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as fh:
-        json.dump({AUDIENCE: SECRET}, fh)
-        keys_path = fh.name
-    os.environ['MCP_INTERNAL_ASSERTION_KEYS_FILE'] = keys_path
-    calls.clear()
+    with tempfile.TemporaryDirectory() as workdir:
+        keys_path = os.path.join(workdir, 'assertion-keys.json')
+        with open(keys_path, 'w', encoding='utf-8') as fh:
+            json.dump({AUDIENCE: SECRET}, fh)
+        os.chmod(keys_path, 0o600)
+        os.environ['MCP_INTERNAL_ASSERTION_KEYS_FILE'] = keys_path
+        os.environ['DBGPT_MCP_ASSERTION_REPLAY_DB'] = os.path.join(workdir, 'replay.db')
+        calls.clear()
 
-    good = sign(assertion_payload())
-    # 明文说自己是受限的，断言说自己是正常的 ⇒ **以断言为准**（明文不作数）。
-    result = await invoke('chatbi.list_metrics', restricted, good)
-    assert result.get('ok') is True, result
-    # 断言说是受限的，明文说自己是正常的 ⇒ **以断言为准**（仍然受限）。
-    await expect_refused(
-        'chatbi.list_metrics', confirmed,
-        sign(assertion_payload(missing_attributes=['dept_id'], dept_id='')),
-    )
-    # 断言缺失 / 验签失败 / audience 不对 / 过期 ⇒ 全部失败关闭。
-    await expect_refused('chatbi.list_metrics', confirmed, None, needle='缺少身份断言')
-    await expect_refused('chatbi.list_metrics', confirmed, good[:-3] + 'aaa', needle='身份断言校验失败')
-    await expect_refused('chatbi.list_metrics', confirmed, sign(assertion_payload(aud='wrong-audience')), needle='身份断言校验失败')
-    await expect_refused('chatbi.list_metrics', confirmed, sign(assertion_payload(exp=int(time.time()) - 10)), needle='身份断言校验失败')
-    assert calls == [], calls
+        good = sign(assertion_payload())
+        # 明文说自己是受限的，断言说自己是正常的 ⇒ **以断言为准**（明文不作数）。
+        result = await invoke('chatbi.list_metrics', restricted, good)
+        assert result.get('ok') is True, result
+        await expect_refused('chatbi.list_metrics', confirmed, good, needle='禁止重放')
+        # 断言说是受限的，明文说自己是正常的 ⇒ **以断言为准**（仍然受限）。
+        await expect_refused(
+            'chatbi.list_metrics', confirmed,
+            sign(assertion_payload(missing_attributes=['dept_id'], dept_id='')),
+        )
+        # 断言缺失 / 验签失败 / audience、issuer、时间或 jti 不对 ⇒ 全部失败关闭。
+        await expect_refused('chatbi.list_metrics', confirmed, None, needle='缺少身份断言')
+        await expect_refused('chatbi.list_metrics', confirmed, good[:-3] + 'aaa', needle='身份断言校验失败')
+        invalid_payloads = [
+            assertion_payload(aud='wrong-audience'),
+            assertion_payload(iss='untrusted'),
+            assertion_payload(exp=int(time.time()) - 10),
+            assertion_payload(exp='not-a-number'),
+            assertion_payload(iat=int(time.time()) + 60),
+            assertion_payload(nbf=int(time.time()) + 60),
+        ]
+        for missing_claim in ('exp', 'iat', 'jti'):
+            payload = assertion_payload()
+            payload.pop(missing_claim)
+            invalid_payloads.append(payload)
+        for payload in invalid_payloads:
+            await expect_refused(
+                'chatbi.list_metrics', confirmed, sign(payload), needle='身份断言校验失败'
+            )
+        assert calls == [], calls
 
-    # —— ③ 密钥文件坏掉 ⇒ 失败关闭（不是静默回落明文）。
-    with open(keys_path, 'w', encoding='utf-8') as fh:
-        fh.write('{ not json')
-    await expect_refused('chatbi.list_metrics', confirmed, good, needle='内部断言密钥不可用')
-    os.environ.pop('MCP_INTERNAL_ASSERTION_KEYS_FILE', None)
+        # —— ③ 已配置但密钥无效 / 权限过宽 ⇒ 失败关闭，绝不回落明文。
+        invalid_key_values = [{}, {AUDIENCE: ''}, {AUDIENCE: []}, {AUDIENCE: 'short'}, {AUDIENCE: [SECRET, 3]}]
+        for value in invalid_key_values:
+            with open(keys_path, 'w', encoding='utf-8') as fh:
+                json.dump(value, fh)
+            await expect_refused('chatbi.list_metrics', confirmed, good, needle='内部断言密钥不可用')
+        with open(keys_path, 'w', encoding='utf-8') as fh:
+            fh.write('{ not json')
+        await expect_refused('chatbi.list_metrics', confirmed, good, needle='内部断言密钥不可用')
+        with open(keys_path, 'w', encoding='utf-8') as fh:
+            json.dump({AUDIENCE: SECRET}, fh)
+        os.chmod(keys_path, 0o644)
+        await expect_refused('chatbi.list_metrics', confirmed, good, needle='内部断言密钥不可用')
+        os.environ.pop('MCP_INTERNAL_ASSERTION_KEYS_FILE', None)
+        os.environ['EAP_ENVIRONMENT'] = 'production'
+        await expect_refused('chatbi.list_metrics', confirmed, good, needle='内部断言密钥不可用')
+        os.environ.pop('EAP_ENVIRONMENT', None)
+        os.environ.pop('DBGPT_MCP_ASSERTION_REPLAY_DB', None)
 
     print(json.dumps({
         'tools': len(registry),
