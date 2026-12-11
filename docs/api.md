@@ -740,20 +740,25 @@ Authorization: Bearer <JWT>
 工具元数据通过 MCP `_meta` 下发给网关：
 
 ```json
-{ "requiresConfirmation": true, "sensitivity": "internal", "dataScope": "write" }
+{ "requiresConfirmation": true, "sensitivity": "internal", "dataScope": "write", "requiresConfirmedIdentity": true }
 ```
+
+`requiresConfirmedIdentity` 是受限身份的三态声明：`true` 要求已确认身份；
+`false` 显式允许进入知识/business 的受限资源过滤；未声明按失败关闭处理。
+TypeScript 与 DB-GPT ChatBI 均为 `true`，知识/business 读工具为 `false`，写工具为 `true`。
 
 ---
 
 ## 四、身份 claims 约定
 
+
 | claim | 含义 | 缺失时 |
 |---|---|---|
 | `sub` | 用户 ID（稳定主体标识，审计与权限判定以此为准） | 依次回退 `preferred_username` → `oid` → `unknown` |
-| `tenant_id` | 租户 ID | `AUTH_DEFAULT_TENANT_ID`（单租户模式） |
-| `role` | 角色 | `employee` |
-| `dept_id` | 部门 ID | `dept-general` |
-| `sensitivity` | 数据密级 | `internal` |
+| `tenant_id` | 租户 ID | 单租户使用服务端配置；多租户留空并受限 |
+| `role` | 角色 | `employee`（既有兼容规则） |
+| `dept_id` | 部门 ID | 不兜底；留空并受限 |
+| `sensitivity` | 数据密级 | 不静默按 internal 放行；留空并受限 |
 | `scope` / `scopes` | 授权范围 | 空数组 |
 
 > **`sub` 缺失必须回退，不能塌缩成 `unknown`**：否则所有用户的 `user_id` 相同，
@@ -794,9 +799,10 @@ realm 角色与平台内置角色一一对应：`platform-admin` / `admin` / `ma
 Keycloak 内置角色（`offline_access` / `uma_authorization`）**不会**被当作业务角色，
 也不会进入 `scopes` —— 否则会越过角色校验。
 
-**空串属性按缺失处理**：Keycloak 的 user-attribute 映射器在用户没有该属性时会下发空串，
-中间件会把空串的 `tenant_id` / `dept_id` / `sensitivity` / `role` 全部按「缺失」回落
-（默认租户 / `dept-general` / `internal` / `employee`），不产生畸形身份。
+**空串属性按缺失处理**：Keycloak 的 user-attribute 映射器在用户没有该属性时会下发空串。
+`role` 按上述兼容规则降为 `employee`；单租户可使用服务端配置的默认租户。
+`dept_id` / `sensitivity` 不兜底，多租户缺 `tenant_id` 也不落默认租户；这些身份进入受限状态，
+不能通过商业模型、ChatBI 或写入/管理接口把畸形身份当成正常身份。
 
 #### 服务账号令牌（组件间机器对机器调用）
 
@@ -945,7 +951,12 @@ PyPI `dbgpt`/`dbgpt-serve`/`dbgpt-app`/`dbgpt-client` 最高 0.8.2；GitHub `eos
 | `chatbi.list_metrics` | 指标口径字典（与平台侧共用 `packages/mcp-hub/src/servers/metrics.json`） |
 | `chatbi.run_sql` | 执行一条只读 SQL（写操作/DDL 一律拒绝） |
 
-工具名与平台原有 `chatbi.*` 一致，网关的 `MCP_SERVERS` 里把 `chatbi` 指向该地址即可无缝切换：
+工具名与平台原有 `chatbi.*` 一致，三个工具都通过 FastMCP `meta` 声明
+`requiresConfirmedIdentity=true`，并用原生 `Context` 复核网关注入的 `__ctx`；
+缺失、空白或非法身份在模型/SQL 调用前拒绝，`Context` 不出现在工具 inputSchema。
+网关对未声明能力位的内部工具也失败关闭，因此适配器元数据缺失不会变成放行。
+
+网关的 `MCP_SERVERS` 里把 `chatbi` 指向该地址即可切换：
 
 ```bash
 # .env

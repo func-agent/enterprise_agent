@@ -73,8 +73,9 @@
 | 18 | 空白部门、非法密级及多租户缺 `tenant_id` 被当成正常身份 | 全入口运行时校验；中央判定复核实际字段；多租户缺租户保持空值并受限，单租户保留显式默认配置 | `tests/identity-admission.test.ts`、`tests/auth.test.ts`、`tests/oidc-identity.test.ts` |
 | 19 | 受限身份仍可调用外部只读 MCP | 新增工具出网策略，并在 Registry 加不可配置的调用前硬门禁；策略放行时仍零下游调用 | `tests/identity-admission.test.ts` |
 | 20 | 管理/审批操作与前端按钮未执行受限边界 | 管理接口和审批决策拒绝受限身份，审批列表仅见本人；前端隐藏管理、模型选择、知识写入与审批操作 | `tests/admin-api.test.ts`、`tests/approval-permissions.test.ts` |
-| 21 | 内部 ChatBI 绕过受限读取，并以服务账号回调模型 | ChatBI 的工具**自己声明**「没有全员公开资源语义」的能力位（`requiresConfirmedIdentity`），网关据此在进入 MCP 前整体拒绝；查询、指标与 SQL 工具自身再次复核，模型与数据库调用均为零。⚠ 触发条件是**能力位**而不是 serverId —— serverId 来自可配的 `MCP_SERVERS`，按 id 硬编码等于把同一个事实写在两处 | `tests/identity-admission.test.ts` |
+| 21 | 内部 ChatBI 绕过受限读取，并以服务账号回调模型 | `requiresConfirmedIdentity` 使用三态：true=要求已确认身份；false=显式支持受限读取并进入资源过滤；未声明=失败关闭。TypeScript 与 DB-GPT 的查询、指标、SQL 都声明 true 且在工具层复核，模型与数据库调用为零；不按可配置的 serverId 判断 | `tests/identity-admission.test.ts` |
 | 22 | 受限管理员在工作流仍继承管理员权限，配置与运行变更未收口 | actor 不再采信未确认的角色/部门；工作流、模板、运行四组路由的变更统一返回 403，前端隐藏无效操作 | `tests/workflow-api.test.ts`、`tests/oidc-identity.test.ts` |
+| 23 | 能力位改成可选声明后，DB-GPT 适配器漏传导致重型 ChatBI 放行 | 三态缺省失败关闭；Python 适配器三个工具补齐 `_meta` 和 Context 身份复核；标准测试执行 Python 处理器，真实容器 MCP HTTP 验证元数据、schema、受限零调用和正常正向路径 | `tests/identity-admission.test.ts` |
 
 ## 4. 当前已知边界
 
@@ -87,7 +88,7 @@
 - 受限身份不能调用外部 MCP（含只读），不能执行管理或审批操作；查看本人审批记录不属于审批授权。
 - 内部 MCP 共用一把密钥和一个 audience，属于同一信任域；拿到密钥的内部容器仍可冒充其他内部服务，部署侧必须保护密钥文件和网络边界。
 - 受限身份只能读 `deptId='all'` 且非涉密的资源，`internal` 全员文档仍可读；business mock 没有可验证的全员公开数据形态，因此业务读取直接返回空集；ChatBI 查询、指标和 SQL 均非全员公开资源，直接拒绝。
-- 「没有全员公开资源语义」由**工具自己声明**（`meta.requiresConfirmedIdentity` → `_meta` → 网关 `ToolSpec`），不按 serverId 硬编码 —— serverId 可配，按 id 判等于把同一个事实写在两处。网关这一层只是**提前拒绝**（少一次下游调用），真正的闸在工具层。
+- `requiresConfirmedIdentity` 三态随 `_meta` 传递：true 要求已确认身份，false 显式支持受限读取并进入资源过滤，未声明失败关闭；不按可配置的 serverId 判断。TypeScript 与 DB-GPT ChatBI 都在工具层再次复核，适配器漏传元数据也不会打开网关旁路。
 - 工作流读取不信任未确认的管理员角色和部门范围；配置、模板、校验与运行变更统一要求已确认身份。前端同步隐藏对应操作，旧本地身份也会按实际字段恢复受限原因。
 - 签名断言只证明网关签发时的身份，不等于实时撤权通道；已建立的流不会因 epoch 变化自动断开。
 
