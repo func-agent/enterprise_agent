@@ -1,5 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import { authorizationFingerprint, config, PLATFORM_ROLES } from '@eap/platform-core';
+import {
+  AUTHORIZATION_DELETED_FINGERPRINT,
+  authorizationFingerprint,
+  config,
+  normalizeIdentityClaim,
+  PLATFORM_ROLES,
+} from '@eap/platform-core';
 
 const ROLES = new Set<string>(PLATFORM_ROLES);
 const SENSITIVITIES = new Set(['public', 'internal', 'confidential']);
@@ -22,6 +28,7 @@ export interface ManagedUser {
   role: string;
   tenantId: string;
   deptId: string;
+  deptIds: string[];
   sensitivity: string;
   serviceAccount: boolean;
 }
@@ -38,6 +45,12 @@ export interface ManagedUserInput {
 }
 
 export interface ManagedUserUpdate extends Omit<ManagedUserInput, 'username'> {}
+export interface UserAuthorizationChange {
+  previous: ManagedUser;
+  /** null 表示账号已删除；删除前读取的身份仍可用于撤销旧令牌。 */
+  current: ManagedUser | null;
+}
+
 export interface ManagedUserMutation {
   user: ManagedUser;
   password?: string;
@@ -78,19 +91,20 @@ interface UserAdminOptions {
   clientId?: string;
   clientSecret?: string;
   fetchImpl?: typeof fetch;
-  /**
-   * 授权状态发生变化后的回调（Batch 2 / C5）。
-   *
-   * **只在 Keycloak 写入成功之后调用** —— 写入失败会抛错，不会走到这里，
-   * 所以「撤权」不会先于「实际改动」发生。
-   */
-  onAuthorizationChanged?: (user: ManagedUser) => Promise<void>;
+  /** 授权写入成功后携带前后快照；跨租户和删除都需要变更前身份才能撤掉旧令牌。 */
+  onAuthorizationChanged?: (change: UserAuthorizationChange) => Promise<void>;
+}
+
+function attributeValues(user: KeycloakUserRepresentation, key: string): string[] {
+  const raw = user.attributes?.[key];
+  const values = Array.isArray(raw) ? raw : [raw];
+  return [...new Set(values
+    .map(normalizeIdentityClaim)
+    .filter((value): value is string => Boolean(value)))];
 }
 
 function attribute(user: KeycloakUserRepresentation, key: string): string {
-  const value = user.attributes?.[key];
-  if (Array.isArray(value)) return String(value[0] ?? '');
-  return value === undefined || value === null ? '' : String(value);
+  return attributeValues(user, key)[0] ?? '';
 }
 
 function generatedPassword(): string {
@@ -233,6 +247,7 @@ export class KeycloakUserService {
       role: realmRole && ROLES.has(realmRole) ? realmRole : 'employee',
       tenantId: attribute(user, 'tenant_id') || config.auth.defaultTenantId,
       deptId: attribute(user, 'dept_id') || 'dept-general',
+      deptIds: attributeValues(user, 'dept_ids'),
       sensitivity: attribute(user, 'sensitivity') || 'internal',
       serviceAccount: Boolean(user.serviceAccountClientId) || String(user.username ?? '').startsWith('service-account-'),
     };
@@ -307,11 +322,11 @@ export class KeycloakUserService {
     }
   }
 
-  private async revokePartialChange(id: string, cause: unknown): Promise<never> {
+  private async revokePartialChange(id: string, previous: ManagedUser, cause: unknown): Promise<never> {
     try {
       const partial = await this.get(id);
       await this.logout(id);
-      await this.options.onAuthorizationChanged?.(partial);
+      await this.options.onAuthorizationChanged?.({ previous, current: partial });
     } catch {
       throw new KeycloakUserError(
         502, 'authorization_change_incomplete',
@@ -426,6 +441,7 @@ export class KeycloakUserService {
     const summary = await this.request<KeycloakUserRepresentation>('GET', `/users/${encodeURIComponent(id)}`);
     const current = await this.byUsername(String(summary.username ?? ''));
     this.assertHuman(current);
+    const previous = await this.withRealmRole(current);
     const profile: ManagedUserInput = { ...input, username: String(current.username ?? '') };
     validateProfile(profile);
     const body = {
@@ -452,10 +468,10 @@ export class KeycloakUserService {
       }
       const sessionRevoked = await this.logout(id);
       // 角色 / 租户 / 部门 / 密级变了 → 旧令牌必须失效（见 revokeUserAuthorization）。
-      await this.options.onAuthorizationChanged?.(managed);
+      await this.options.onAuthorizationChanged?.({ previous, current: managed });
       return { user: managed, sessionRevoked };
     } catch (err) {
-      return this.revokePartialChange(id, err);
+      return this.revokePartialChange(id, previous, err);
     }
   }
 
@@ -463,16 +479,17 @@ export class KeycloakUserService {
     const summary = await this.request<KeycloakUserRepresentation>('GET', `/users/${encodeURIComponent(id)}`);
     const current = await this.byUsername(String(summary.username ?? ''));
     this.assertHuman(current);
+    const previous = await this.withRealmRole(current);
     await this.request('PUT', `/users/${encodeURIComponent(id)}`, { ...current, enabled });
     try {
       const updated = await this.byUsername(String(current.username ?? ''));
       const sessionRevoked = enabled ? false : await this.logout(id);
       const managed = await this.withRealmRole(updated);
       // 停用 / 启用都撤权：被停用时签发的令牌不该继续可用。
-      await this.options.onAuthorizationChanged?.(managed);
+      await this.options.onAuthorizationChanged?.({ previous, current: managed });
       return { user: managed, sessionRevoked };
     } catch (err) {
-      return this.revokePartialChange(id, err);
+      return this.revokePartialChange(id, previous, err);
     }
   }
 
@@ -489,27 +506,38 @@ export class KeycloakUserService {
     // 改密后旧令牌必须失效（见 revokeUserAuthorization）。
     // 指纹用**改密前**读到的状态：改密不改变角色 / 租户 / 部门 / 密级，
     // 用改密后的读回只会多打一次 Keycloak。
-    await this.options.onAuthorizationChanged?.(managed);
+    await this.options.onAuthorizationChanged?.({ previous: managed, current: managed });
     return { password, sessionRevoked };
   }
 
   async remove(id: string): Promise<void> {
-    const current = await this.request<KeycloakUserRepresentation>('GET', `/users/${encodeURIComponent(id)}`);
+    const summary = await this.request<KeycloakUserRepresentation>('GET', `/users/${encodeURIComponent(id)}`);
+    const current = await this.byUsername(String(summary.username ?? ''));
     this.assertHuman(current);
+    const previous = await this.withRealmRole(current);
+    const sessionRevoked = await this.logout(id);
     await this.request('DELETE', `/users/${encodeURIComponent(id)}`);
+    try {
+      await this.options.onAuthorizationChanged?.({ previous, current: null });
+    } catch {
+      throw new KeycloakUserError(
+        502,
+        'user_delete_revocation_incomplete',
+        `用户已删除，但旧令牌撤权未完成${sessionRevoked ? '' : '，且会话注销失败'}；请立即检查撤权存储`,
+      );
+    }
   }
 }
 
 /**
- * 撤掉某个用户的旧令牌（Batch 2 / C5）。
+ * 撤掉用户在所有相关租户里的旧令牌。
  *
- * 三件事，顺序有讲究：
- * 1. `bumpAuthEpoch` —— 权威源里 epoch +1、撤权时间前移（**原子**）；
- * 2. `setAuthEpochFingerprint` —— 记下这次改动后的授权状态，
- *    这样对账任务不会把「平台自己刚做的改动」又当成一次外部改动再撤一次权；
- * 3. `auth.invalidateEpoch` —— 本副本的缓存立刻失效，**不用等 TTL**。
+ * 旧租户也必须递增 epoch：授权记录以 `(tenantId, userId)` 为键，只撤新租户
+ * 会让旧租户令牌继续有效。两条记录都写同一个“当前 Keycloak 状态”指纹，
+ * 对账看到旧租户行时不会把平台自己的迁移再撤一次。删除写 `!deleted` 墓碑，
+ * 后续对账不会反复递增；直接删除有基线用户的补撤逻辑见 `EpochReconciler`。
  *
- * 别的副本仍要等 `AUTH_EPOCH_CACHE_TTL` 秒 —— 那是跨副本传播的真实窗口。
+ * 本副本立即失效；其它副本仍受 `AUTH_EPOCH_CACHE_TTL` 传播窗口约束。
  */
 export async function revokeUserAuthorization(
   store: {
@@ -517,19 +545,23 @@ export async function revokeUserAuthorization(
     setAuthEpochFingerprint(tenantId: string, userId: string, fingerprint: string): Promise<void>;
   },
   auth: { invalidateEpoch(tenantId: string, userId: string): void },
-  user: ManagedUser,
+  change: UserAuthorizationChange,
 ): Promise<void> {
-  await store.bumpAuthEpoch(user.tenantId, user.id);
-  await store.setAuthEpochFingerprint(
-    user.tenantId,
-    user.id,
-    authorizationFingerprint({
-      enabled: user.enabled,
-      role: user.role,
-      tenantId: user.tenantId,
-      deptId: user.deptId,
-      sensitivity: user.sensitivity,
-    }),
-  );
-  auth.invalidateEpoch(user.tenantId, user.id);
+  const { previous, current } = change;
+  const fingerprint = current
+    ? authorizationFingerprint({
+        enabled: current.enabled,
+        role: current.role,
+        tenantId: current.tenantId,
+        deptId: current.deptId,
+        deptIds: current.deptIds,
+        sensitivity: current.sensitivity,
+      })
+    : AUTHORIZATION_DELETED_FINGERPRINT;
+  const tenantIds = new Set([previous.tenantId, ...(current ? [current.tenantId] : [])]);
+  for (const tenantId of tenantIds) {
+    await store.bumpAuthEpoch(tenantId, previous.id);
+    await store.setAuthEpochFingerprint(tenantId, previous.id, fingerprint);
+    auth.invalidateEpoch(tenantId, previous.id);
+  }
 }

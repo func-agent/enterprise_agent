@@ -210,8 +210,8 @@ export async function createContext(): Promise<AppContext> {
 
   // —— 用户管理面（改权限后立刻撤权）
   const userAdmin = new KeycloakUserService({
-    onAuthorizationChanged: async (user) => {
-      await revokeUserAuthorization(store, auth, user);
+    onAuthorizationChanged: async (change) => {
+      await revokeUserAuthorization(store, auth, change);
     },
   });
 
@@ -235,6 +235,7 @@ export async function createContext(): Promise<AppContext> {
           role: user.role,
           tenantId: user.tenantId,
           deptId: user.deptId,
+          deptIds: user.deptIds,
           sensitivity: user.sensitivity,
         };
       } catch (err) {

@@ -88,6 +88,14 @@ describe('授权状态指纹', () => {
     expect(a).toBe(b);
   });
 
+  it('兼任部门集合变化会改指纹，仅调整顺序不会误撤权', () => {
+    const base = { enabled: true, role: 'manager', tenantId: 't-1', deptId: 'd-1', sensitivity: 'internal' };
+    const original = authorizationFingerprint({ ...base, deptIds: ['d-2', 'd-3'] });
+    expect(authorizationFingerprint({ ...base, deptIds: ['d-2'] })).not.toBe(original);
+    expect(authorizationFingerprint({ ...base, deptIds: ['d-3', 'd-2'] })).toBe(original);
+    expect(authorizationFingerprint({ ...base, deptIds: [] })).toBe(authorizationFingerprint(base));
+  });
+
   it('任一授权字段变化都会改指纹', () => {
     const base = { enabled: true, role: 'manager', tenantId: 't-1', deptId: 'd-1', sensitivity: 'internal' };
     const baseFp = authorizationFingerprint(base);
@@ -392,9 +400,10 @@ describe('平台侧改权触发撤权', () => {
   /** 一个会记调用的用户服务替身。 */
   function makeKeycloak() {
     let realmRoles = [{ id: 'role-employee', name: 'employee' }];
+    const calls = { logout: 0, delete: 0 };
     const raw = {
       id: 'user-1', username: 'zhangsan', email: 'zhangsan@example.com', firstName: '三', lastName: '张', enabled: true,
-      attributes: { role: ['employee'], tenant_id: ['t-1'], dept_id: ['dept-general'], sensitivity: ['internal'] },
+      attributes: { role: ['employee'], tenant_id: ['t-1'], dept_id: ['dept-general'], dept_ids: ['dept-east', 'dept-west'], sensitivity: ['internal'] },
     };
     const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
@@ -402,8 +411,9 @@ describe('平台侧改权触发撤权', () => {
       const rawBody = init?.body ? String(init.body) : '';
       const body = rawBody.startsWith('{') || rawBody.startsWith('[') ? JSON.parse(rawBody) : undefined;
       if (url.includes('/protocol/openid-connect/token')) return Response.json({ access_token: 'token', expires_in: 300 });
-      if (url.includes('/users/user-1/logout')) return new Response(null, { status: 204 });
+      if (url.includes('/users/user-1/logout')) { calls.logout++; return new Response(null, { status: 204 }); }
       if (url.endsWith('/users/user-1/reset-password')) return new Response(null, { status: 204 });
+      if (url.endsWith('/users/user-1') && method === 'DELETE') { calls.delete++; return new Response(null, { status: 204 }); }
       if (url.endsWith('/users/user-1/role-mappings/realm')) {
         if (method === 'GET') return Response.json(realmRoles);
         if (method === 'POST') realmRoles.push(...body);
@@ -419,7 +429,7 @@ describe('平台侧改权触发撤权', () => {
       if (url.endsWith('/users/user-1')) return Response.json(raw);
       throw new Error(`未处理的请求 ${method} ${url}`);
     };
-    return { raw, fetchImpl: fetchImpl as typeof fetch };
+    return { raw, calls, fetchImpl: fetchImpl as typeof fetch };
   }
 
   it('改角色 / 停用 / 改密之后都会触发撤权回调', async () => {
@@ -428,7 +438,10 @@ describe('平台侧改权触发撤权', () => {
     const service = new KeycloakUserService({
       baseUrl: 'http://keycloak', realm: 'enterprise', clientId: 'eap-gateway', clientSecret: 'secret',
       fetchImpl,
-      onAuthorizationChanged: async (user) => { changed.push(`${user.id}:${user.role}:${user.enabled}`); },
+      onAuthorizationChanged: async (change) => {
+        const user = change.current!;
+        changed.push(`${user.id}:${user.role}:${user.enabled}`);
+      },
     });
 
     await service.update('user-1', {
@@ -444,16 +457,91 @@ describe('平台侧改权触发撤权', () => {
     expect(raw.attributes.dept_id).toEqual(['dept-finance']);
   });
 
+  it('跨租户改权同时撤销旧租户令牌，并建立新租户撤权基线', async () => {
+    const { fetchImpl } = makeKeycloak();
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    try {
+      const auth = new AuthService({ epochSource: epochSourceFromStore(store) });
+      const issuedAt = Math.floor(Date.now() / 1000) - 5;
+      const old = await new SignJWT({ tenant_id: 't-1', role: 'employee', dept_id: 'dept-general', sensitivity: 'internal' })
+        .setProtectedHeader({ alg: 'HS256', typ: 'JWT' }).setSubject('user-1')
+        .setIssuedAt(issuedAt).setExpirationTime('1h').sign(new TextEncoder().encode(config.auth.devSecret));
+      await expect(auth.verify(old)).resolves.toBeTruthy();
+      const service = new KeycloakUserService({
+        baseUrl: 'http://keycloak', realm: 'enterprise', clientId: 'eap-gateway', clientSecret: 'secret', fetchImpl,
+        onAuthorizationChanged: async (change) => revokeUserAuthorization(store, auth, change),
+      });
+
+      const updated = await service.update('user-1', {
+        email: 'zhangsan@example.com', firstName: '三', lastName: '张', role: 'employee',
+        tenantId: 't-2', deptId: 'dept-general', sensitivity: 'internal',
+      });
+      expect(updated.user.deptIds).toEqual(['dept-east', 'dept-west']);
+
+      await expect(auth.verify(old)).rejects.toThrow(/撤权/);
+      expect((await store.getAuthEpoch('t-1', 'user-1'))?.epoch).toBe(1);
+      expect((await store.getAuthEpoch('t-2', 'user-1'))?.epoch).toBe(1);
+      const fresh = await new SignJWT({ tenant_id: 't-2', role: 'employee', dept_id: 'dept-general', sensitivity: 'internal' })
+        .setProtectedHeader({ alg: 'HS256', typ: 'JWT' }).setSubject('user-1')
+        .setIssuedAt(issuedAt + 10).setExpirationTime('1h').sign(new TextEncoder().encode(config.auth.devSecret));
+      await expect(auth.verify(fresh)).resolves.toBeTruthy();
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('删除用户注销会话并撤销旧令牌，不能依赖重新登录', async () => {
+    const { fetchImpl, calls } = makeKeycloak();
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    try {
+      const auth = new AuthService({ epochSource: epochSourceFromStore(store) });
+      const old = await new SignJWT({ tenant_id: 't-1', role: 'employee', dept_id: 'dept-general', sensitivity: 'internal' })
+        .setProtectedHeader({ alg: 'HS256', typ: 'JWT' }).setSubject('user-1')
+        .setIssuedAt(Math.floor(Date.now() / 1000) - 5).setExpirationTime('1h')
+        .sign(new TextEncoder().encode(config.auth.devSecret));
+      await expect(auth.verify(old)).resolves.toBeTruthy();
+      const service = new KeycloakUserService({
+        baseUrl: 'http://keycloak', realm: 'enterprise', clientId: 'eap-gateway', clientSecret: 'secret', fetchImpl,
+        onAuthorizationChanged: async (change) => revokeUserAuthorization(store, auth, change),
+      });
+
+      await service.remove('user-1');
+
+      expect(calls).toEqual({ logout: 1, delete: 1 });
+      await expect(auth.verify(old)).rejects.toThrow(/撤权/);
+      expect((await store.getAuthEpoch('t-1', 'user-1'))?.epoch).toBe(1);
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('删除后的撤权写入失败必须显式报错，不能伪报完整成功', async () => {
+    const { fetchImpl, calls } = makeKeycloak();
+    const service = new KeycloakUserService({
+      baseUrl: 'http://keycloak', realm: 'enterprise', clientId: 'eap-gateway', clientSecret: 'secret', fetchImpl,
+      onAuthorizationChanged: async () => { throw new Error('撤权存储不可用'); },
+    });
+
+    await expect(service.remove('user-1')).rejects.toMatchObject({
+      status: 502,
+      code: 'user_delete_revocation_incomplete',
+    });
+    expect(calls).toEqual({ logout: 1, delete: 1 });
+  });
+
   it('撤权助手：递增 epoch、写指纹、让本地缓存失效', async () => {
     const store = new SqliteMetadataStore(':memory:');
     await store.init();
     const invalidated: string[] = [];
     const auth = { invalidateEpoch: (t: string, u: string) => invalidated.push(`${t}/${u}`) };
 
-    await revokeUserAuthorization(store, auth, {
+    const user = {
       id: 'u-9', username: 'u9', email: 'u9@example.com', firstName: '九', lastName: '王',
-      enabled: false, role: 'employee', tenantId: 't-9', deptId: 'dept-general', sensitivity: 'internal', serviceAccount: false,
-    });
+      enabled: false, role: 'employee', tenantId: 't-9', deptId: 'dept-general', deptIds: [], sensitivity: 'internal', serviceAccount: false,
+    };
+    await revokeUserAuthorization(store, auth, { previous: user, current: user });
 
     const record = await store.getAuthEpoch('t-9', 'u-9');
     expect(record?.epoch).toBe(1);
@@ -481,10 +569,11 @@ describe('平台侧改权触发撤权', () => {
     await expect(service.verify(old)).resolves.toBeTruthy();
 
     // 平台把这个用户降权 → 撤权。
-    await revokeUserAuthorization(store, service, {
+    const user = {
       id: userId, username: 'u', email: 'u@example.com', firstName: '一', lastName: '王',
-      enabled: true, role: 'employee', tenantId: 't-e2e', deptId: 'dept-general', sensitivity: 'internal', serviceAccount: false,
-    });
+      enabled: true, role: 'employee', tenantId: 't-e2e', deptId: 'dept-general', deptIds: [], sensitivity: 'internal', serviceAccount: false,
+    };
+    await revokeUserAuthorization(store, service, { previous: user, current: user });
 
     await expect(service.verify(old)).rejects.toThrow(/撤权/);
     await store.close();

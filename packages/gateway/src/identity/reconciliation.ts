@@ -27,7 +27,11 @@
  * **只建行不撤权**）。没有基线就无从判断「后来有没有被改过」——
  * 这是「已知状态」与「未知状态」的区别，不该混为一谈。
  */
-import { authorizationFingerprint, createLogger } from '@eap/platform-core';
+import {
+  AUTHORIZATION_DELETED_FINGERPRINT,
+  authorizationFingerprint,
+  createLogger,
+} from '@eap/platform-core';
 
 const log = createLogger('gateway:epoch');
 
@@ -43,9 +47,9 @@ export interface EpochReconcileDeps {
   setFingerprint(tenantId: string, userId: string, fingerprint: string): Promise<void>;
   /** 让本副本的撤权缓存立刻失效。 */
   invalidate(tenantId: string, userId: string): void;
-  /** 取用户在 Keycloak 里的当前状态；取不到返回 undefined。 */
+  /** 用户明确不存在（404）时返回 undefined；网络、鉴权等读取失败必须抛错。 */
   fetchUser(userId: string): Promise<
-    | { enabled: boolean; role: string; tenantId: string; deptId: string; sensitivity: string }
+    | { enabled: boolean; role: string; tenantId: string; deptId: string; deptIds?: string[]; sensitivity: string }
     | undefined
   >;
 }
@@ -92,9 +96,20 @@ export class EpochReconciler {
         continue;
       }
       if (!current) {
-        // 用户在 Keycloak 里已经不存在 —— 也可能是它不是 Keycloak 用户
-        // （开发令牌的 sub 是任意的）。跳过，不当成「被改了」。
-        result.skipped += 1;
+        // 只有成功读取过 Keycloak 状态、留下基线的用户，404 才能证明“已被删除”。
+        // 没有基线的开发令牌主体仍然跳过；删除墓碑避免后续每轮重复撤权。
+        if (row.fingerprint && row.fingerprint !== AUTHORIZATION_DELETED_FINGERPRINT) {
+          await this.deps.bumpEpoch(row.tenantId, row.userId);
+          await this.deps.setFingerprint(row.tenantId, row.userId, AUTHORIZATION_DELETED_FINGERPRINT);
+          this.deps.invalidate(row.tenantId, row.userId);
+          result.revoked += 1;
+          log.warn('撤权对账：已有基线的 Keycloak 用户已删除，旧令牌已撤权', {
+            userId: row.userId,
+            tenantId: row.tenantId,
+          });
+        } else {
+          result.skipped += 1;
+        }
         continue;
       }
 

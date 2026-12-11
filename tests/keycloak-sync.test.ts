@@ -219,8 +219,8 @@ print(json.dumps({'authoritative': True, 'preservedBuiltin': True, 'idempotent':
   });
 
   it('升级自检 check-roles：列出「有 role 属性但没有平台 realm role」的存量用户', () => {
-    // 升级到「realm role 优先」后，这类用户会被**静默降级**成 employee
-    // （令牌里的角色变了 ⇒ 管理入口与审批权限一起消失）。
+    // 自检发现的是「正式角色映射缺失」；当前仍兼容 role 属性，不会直接降级。
+    // 种子用户用 sync-users，外部用户需走平台用户管理或 set-attrs 同步。
     const script = `
 import importlib.util
 import json

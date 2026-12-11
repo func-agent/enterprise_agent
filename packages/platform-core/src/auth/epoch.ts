@@ -190,20 +190,22 @@ export function approvalAuthorizationEpochMatches(
   return snapshot.epoch === 0 && snapshot.revokedAt === 0 && current.revokedAt === 0;
 }
 
+/** 已删除用户的对账基线；正常指纹固定含 `|`，不会与该标记冲突。 */
+export const AUTHORIZATION_DELETED_FINGERPRINT = '!deleted';
+
 /**
  * 用户授权状态指纹 —— 用于「直接在 Keycloak 改了用户」的对账。
  *
- * 只纳入**影响授权**的字段：启用状态、角色、租户、部门、密级。
- * 指纹变了 = 授权状态变了 = 旧令牌必须失效。
- *
- * 字段顺序固定、只取字符串值 —— 同样的状态必须算出同样的指纹，
- * 否则对账会一直报「变了」，把用户全部踢下线。
+ * 纳入启用状态、角色、租户、主部门、兼任部门和密级。兼任部门去空白、去重并排序，
+ * 只调整 IdP 返回顺序不会触发撤权。空兼任部门保留旧版五段格式，避免无多部门的
+ * 存量用户升级后被全部误撤权；已有多部门的旧基线会保守撤权一次并补全新基线。
  */
 export function authorizationFingerprint(input: {
   enabled?: boolean;
   role?: string;
   tenantId?: string;
   deptId?: string;
+  deptIds?: readonly string[];
   sensitivity?: string;
 }): string {
   const parts = [
@@ -213,5 +215,6 @@ export function authorizationFingerprint(input: {
     input.deptId ?? '',
     input.sensitivity ?? '',
   ];
-  return parts.join('|');
+  const deptIds = [...new Set((input.deptIds ?? []).map((id) => id.trim()).filter(Boolean))].sort();
+  return deptIds.length > 0 ? `${parts.join('|')}|${JSON.stringify(deptIds)}` : parts.join('|');
 }

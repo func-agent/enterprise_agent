@@ -16,7 +16,7 @@ const target = makeUser('user-1', 'zhangsan', 'employee');
 function makeUser(id: string, username: string, role: string): ManagedUser {
   return {
     id, username, email: `${username}@example.com`, firstName: '三', lastName: '张',
-    enabled: true, role, tenantId: 't-1', deptId: 'dept-general', sensitivity: 'internal', serviceAccount: false,
+    enabled: true, role, tenantId: 't-1', deptId: 'dept-general', deptIds: [], sensitivity: 'internal', serviceAccount: false,
   };
 }
 

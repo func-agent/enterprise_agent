@@ -5,15 +5,15 @@
  *
  * 1. **外部改动被发现**：Keycloak 里的授权状态变了 → 撤权。
  * 2. **没有外部改动就不撤权**：状态没变 → 一次都不撤（否则每次对账都把用户踢下线）。
- * 3. **查不到 ≠ 变了**：Keycloak 不可达 / 用户不存在 → **不撤权**
- *    （凭「查不到」就撤权会把所有人踢下线 —— 这是安全动作，必须保守）。
+ * 3. **查不到 ≠ 变了**：Keycloak 不可达 → 不撤权；但已有 Keycloak 基线的用户
+ *    随后返回 404，说明账号已被删除，必须撤权。没有基线的开发主体仍不能凭 404 撤权。
  *
  * 另外还要证明：建基线时**不撤权**（没有基线就无从判断后来有没有被改过）。
  *
  * 判据自检：**正反成对**。
  */
 import { describe, expect, it } from 'vitest';
-import { authorizationFingerprint } from '@eap/platform-core';
+import { AUTHORIZATION_DELETED_FINGERPRINT, authorizationFingerprint } from '@eap/platform-core';
 import { EpochReconciler } from '../packages/gateway/src/identity/reconciliation.js';
 
 interface FakeUser {
@@ -21,6 +21,7 @@ interface FakeUser {
   role: string;
   tenantId: string;
   deptId: string;
+  deptIds?: string[];
   sensitivity: string;
 }
 
@@ -91,6 +92,22 @@ describe('撤权对账', () => {
     expect(env.calls.fingerprints).toEqual([]);
   });
 
+  it('跨租户后旧、新记录都保存当前指纹，不会在下一轮重复撤权', async () => {
+    const current = { ...baseUser, tenantId: 't-2' };
+    const fingerprint = authorizationFingerprint(current);
+    const env = makeEnv({
+      users: { 'u-1': current },
+      rows: [
+        { tenantId: 't-1', userId: 'u-1', fingerprint },
+        { tenantId: 't-2', userId: 'u-1', fingerprint },
+      ],
+    });
+    const result = await env.reconciler.reconcileOnce();
+    expect(result.checked).toBe(2);
+    expect(result.revoked).toBe(0);
+    expect(env.calls.bumped).toEqual([]);
+  });
+
   it('停用（enabled 变 false）也算状态变化', async () => {
     const env = makeEnv({
       users: { 'u-1': { ...baseUser, enabled: false } },
@@ -124,14 +141,47 @@ describe('撤权对账', () => {
     expect(env.calls.bumped).toEqual([]);
   });
 
-  it('用户查不到 → 不撤权', async () => {
+  it('已有基线的用户被直接删除 → 撤权并写入删除标记', async () => {
     const env = makeEnv({
       users: {},
       rows: [{ tenantId: 't-1', userId: 'u-1', fingerprint: authorizationFingerprint(baseUser) }],
     });
     const result = await env.reconciler.reconcileOnce();
+    expect(result.revoked).toBe(1);
+    expect(env.calls.bumped).toEqual(['t-1/u-1']);
+    expect(env.calls.invalidated).toEqual(['t-1/u-1']);
+    expect(env.calls.fingerprints).toEqual([`t-1/u-1:${AUTHORIZATION_DELETED_FINGERPRINT}`]);
+  });
+
+  it('已写删除墓碑的账号不会在每轮对账中反复撤权', async () => {
+    const env = makeEnv({
+      users: {},
+      rows: [{ tenantId: 't-1', userId: 'u-1', fingerprint: AUTHORIZATION_DELETED_FINGERPRINT }],
+    });
+    const result = await env.reconciler.reconcileOnce();
     expect(result.revoked).toBe(0);
     expect(result.skipped).toBe(1);
+    expect(env.calls.bumped).toEqual([]);
+  });
+
+  it('没有基线的开发主体查不到 → 不撤权', async () => {
+    const env = makeEnv({ users: {}, rows: [{ tenantId: 't-1', userId: 'dev-user' }] });
+    const result = await env.reconciler.reconcileOnce();
+    expect(result.revoked).toBe(0);
+    expect(result.skipped).toBe(1);
+    expect(env.calls.bumped).toEqual([]);
+  });
+
+  it('兼任部门被缩减也触发撤权', async () => {
+    const previous = { ...baseUser, deptIds: ['dept-east', 'dept-west'] };
+    const current = { ...baseUser, deptIds: ['dept-east'] };
+    const env = makeEnv({
+      users: { 'u-1': current },
+      rows: [{ tenantId: 't-1', userId: 'u-1', fingerprint: authorizationFingerprint(previous) }],
+    });
+    const result = await env.reconciler.reconcileOnce();
+    expect(result.revoked).toBe(1);
+    expect(env.calls.fingerprints).toEqual([`t-1/u-1:${authorizationFingerprint(current)}`]);
   });
 
   it('多个用户里只有变化的那个被撤权', async () => {
