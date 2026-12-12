@@ -67,7 +67,7 @@ export function TraceChainDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl">
+      <DialogContent className="sm:max-w-3xl">
         <DialogHeader>
           <DialogTitle>Trace 调用链</DialogTitle>
           <DialogDescription className="font-mono text-xs break-all">{traceId ?? '—'}</DialogDescription>

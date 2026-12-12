@@ -96,7 +96,7 @@ function TemplateEditor({
       />
       {mode === 'ref' ? (
         <Select
-          
+
           value={refText(value)}
           onChange={(event) => onChange(event.target.value ? { $ref: event.target.value } : { $ref: '' })}
         >
@@ -112,7 +112,7 @@ function TemplateEditor({
           {typedLiteral ? (
             <Select
               aria-label="字面量类型"
-              
+
               value={literalType}
               onChange={(event) => {
                 const next = event.target.value;
@@ -127,7 +127,7 @@ function TemplateEditor({
           {typedLiteral && literalType === 'boolean' ? (
             <Select
               aria-label="布尔值"
-              
+
               value={typeof value === 'boolean' ? String(value) : 'true'}
               onChange={(event) => onChange(event.target.value === 'true')}
             >
@@ -136,7 +136,7 @@ function TemplateEditor({
             </Select>
           ) : (
             <Input
-              
+
               type={typedLiteral && literalType === 'number' ? 'number' : 'text'}
               value={literal}
               placeholder={placeholder}
@@ -266,7 +266,7 @@ function ConditionEditor({
         <div className="flex flex-col gap-1.5">
           <TemplateEditor typedLiteral value={clause.left} refs={refs} onChange={(next) => onChange({ ...clause, left: next })} />
           <Select
-            
+
             value={operator}
             onChange={(event) => {
               const nextOperator = event.target.value;
@@ -362,7 +362,7 @@ function FieldMapEditor({
         <div key={key} className="flex flex-col gap-1.5 rounded-lg border p-2">
           <div className="flex items-center gap-2">
             <Input
-              
+
               value={key}
               onChange={(event) => {
                 const renamed = renameFieldKey(value, key, event.target.value, item);
@@ -524,7 +524,7 @@ function InputSchemaEditor({
         <div key={key} className="flex flex-col gap-1.5 rounded-lg border p-2">
           <div className="flex items-center gap-2">
             <Input
-              
+
               value={key}
               onChange={(event) => renameProperty(key, event.target.value, value)}
             />
@@ -548,8 +548,9 @@ function InputSchemaEditor({
             </button>
           </div>
           <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
-            <Input
+            <input
               type="checkbox"
+              className="accent-primary size-4"
               checked={required.includes(key)}
               onChange={(event) => {
                 const next = event.target.checked
@@ -657,7 +658,7 @@ export function NodeConfigForm({
           <>
             <Section title="模型">
               <Select
-                
+
                 value={selectedModel}
                 onChange={(event) => patch({ model: event.target.value })}
               >
@@ -681,7 +682,7 @@ export function NodeConfigForm({
             </Section>
             <Section title="输出上限">
               <Input
-                
+
                 type="number"
                 min={1}
                 value={typeof config.maxOutputTokens === 'number' ? config.maxOutputTokens : ''}
@@ -712,7 +713,7 @@ export function NodeConfigForm({
             </Section>
             <Section title="返回条数">
               <Input
-                
+
                 type="number"
                 min={1}
                 max={100}
@@ -729,7 +730,7 @@ export function NodeConfigForm({
             </Section>
             <Section title="知识范围">
               <Input
-                
+
                 value={typeof config.knowledgeScope === 'string' ? config.knowledgeScope : ''}
                 placeholder="留空表示不额外限定部门"
                 onChange={(event) => patch({ knowledgeScope: event.target.value || undefined })}
@@ -743,7 +744,7 @@ export function NodeConfigForm({
           <>
             <Section title="工具">
               <Select
-                
+
                 value={selectedTool}
                 onChange={(event) => {
                   const found = tools.find((item) => `${item.serverId}/${item.name}` === event.target.value);
@@ -785,7 +786,7 @@ export function NodeConfigForm({
           <>
             <Section title="模型">
               <Select
-                
+
                 value={selectedModel}
                 onChange={(event) => patch({ model: event.target.value })}
               >
@@ -803,7 +804,7 @@ export function NodeConfigForm({
             </Section>
             <Section title="任务指令">
               <Input
-                
+
                 value={typeof config.instruction === 'string' ? config.instruction : ''}
                 onChange={(event) => patch({ instruction: event.target.value })}
                 placeholder="Agent 要完成的任务"
@@ -814,7 +815,7 @@ export function NodeConfigForm({
             </Section>
             <Section title="最大迭代次数">
               <Input
-                
+
                 type="number"
                 min={1}
                 value={typeof config.maxIterations === 'number' ? config.maxIterations : ''}
@@ -842,8 +843,9 @@ export function NodeConfigForm({
                     const unavailable = tool.requiresConfirmation || !tool.readOnly;
                     return (
                       <label key={ref} className="flex items-start gap-2 text-xs">
-                        <Input
+                        <input
                           type="checkbox"
+                          className="accent-primary size-4"
                           checked={selected}
                           disabled={unavailable && !selected}
                           onChange={(event) => {
@@ -881,14 +883,14 @@ export function NodeConfigForm({
           <>
             <Section title="审核标题">
               <Input
-                
+
                 value={typeof config.title === 'string' ? config.title : ''}
                 onChange={(event) => patch({ title: event.target.value })}
               />
             </Section>
             <Section title="审核说明">
               <Input
-                
+
                 value={typeof config.description === 'string' ? config.description : ''}
                 onChange={(event) => patch({ description: event.target.value })}
               />
@@ -931,7 +933,7 @@ export function NodeConfigForm({
           </label>
           <Input
             id="wf-node-name"
-            
+
             value={typeof node.name === 'string' ? node.name : ''}
             placeholder={meta.label}
             onChange={(event) => onChange({ ...node, name: event.target.value })}

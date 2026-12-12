@@ -465,7 +465,7 @@ function InstallTemplateDialog({
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !submitting) onClose(); }}>
-      <DialogContent className="max-w-2xl">
+      <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>安装模板：{template.name}</DialogTitle>
           <DialogDescription>

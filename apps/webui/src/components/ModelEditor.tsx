@@ -182,7 +182,7 @@ export function ModelEditor({
                     <div>
                       <Select
                         aria-label={`目标 ${index + 1} 的 Provider`}
-                        
+
                         value={target.provider}
                         disabled={saving}
                         onChange={(event) => updateTarget(index, { provider: event.target.value, account: undefined })}

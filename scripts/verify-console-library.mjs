@@ -98,6 +98,28 @@ try {
   await gotoLibrary(demo);
 
   await demo.getByRole('button', { name: '新建资料', exact: true }).click();
+  const createDialog = demo.getByRole('dialog');
+  assert((await createDialog.boundingBox()).width > 600, '新建资料弹窗应使用桌面端 2xl 宽度');
+  await createDialog.getByLabel('类型', { exact: true }).selectOption('folder');
+  await createDialog.getByLabel('名称', { exact: true }).fill(`${marker}-忙时关闭`);
+  let releaseCreate;
+  const createGate = new Promise((resolve) => { releaseCreate = resolve; });
+  await demo.route('**/v1/library/items', async (route) => {
+    await createGate;
+    await route.fulfill({ status: 201, contentType: 'application/json', body: JSON.stringify({ data: {} }) });
+  });
+  await createDialog.getByRole('button', { name: '创建', exact: true }).click();
+  await demo.waitForTimeout(150);
+  await demo.keyboard.press('Escape');
+  await demo.mouse.click(5, 5);
+  await demo.waitForTimeout(150);
+  assert(await createDialog.isVisible(), '忙时 Esc 或点击遮罩不得关闭弹窗');
+  releaseCreate();
+  await createDialog.waitFor({ state: 'hidden' });
+  await demo.unroute('**/v1/library/items');
+  console.log('通过：弹窗宽度、Select 标签与忙时关闭控制');
+
+  await demo.getByRole('button', { name: '新建资料', exact: true }).click();
   await demo.getByLabel('类型', { exact: true }).selectOption('folder');
   await demo.getByLabel('名称', { exact: true }).fill(folderName);
   await demo.getByRole('button', { name: '创建', exact: true }).click();
@@ -115,6 +137,7 @@ try {
 
   await demo.locator('tbody button').filter({ hasText: documentName }).first().click();
   const detail = demo.getByRole('dialog');
+  assert((await detail.boundingBox()).width > 800, '文件详情弹窗应使用桌面端 4xl 宽度');
   await detail.getByText(`${marker}-第一版`, { exact: false }).waitFor();
   await detail.getByRole('button', { name: '编辑正文', exact: true }).click();
   await detail.getByRole('textbox', { name: '文件正文编辑', exact: true }).fill(`# 验收周报\n${marker}-第二版`);
@@ -153,7 +176,11 @@ try {
   await search(demo, csvName);
   const csvRow = demo.locator('tbody tr').filter({ hasText: csvName });
   await csvRow.waitFor();
-  await demo.getByRole('button', { name: `移入回收站 ${csvName}`, exact: true }).click();
+  const dangerButton = demo.getByRole('button', { name: `移入回收站 ${csvName}`, exact: true });
+  const dangerColorBefore = await dangerButton.evaluate((element) => getComputedStyle(element).color);
+  await dangerButton.hover();
+  assert.equal(await dangerButton.evaluate((element) => getComputedStyle(element).color), dangerColorBefore, '危险按钮悬停不得变灰');
+  await dangerButton.click();
   await demo.getByRole('button', { name: '移入回收站', exact: true }).click();
   await csvRow.waitFor({ state: 'detached' });
   await clearSearch(demo);

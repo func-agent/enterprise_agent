@@ -578,8 +578,8 @@ export function LibraryPage({
           extra={(
             <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); setQuery(search.trim()); setPage(1); }}>
               <Input className="w-48 sm:w-64" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索资料名称" aria-label="搜索资料名称" />
-              <button type="submit" className="btn btn-ghost btn-sm min-h-6" aria-label="搜索"><Search aria-hidden="true" className="size-4" /></button>
-              {query ? <button type="button" className="btn btn-ghost btn-sm min-h-6" onClick={() => { setSearch(''); setQuery(''); setPage(1); }}>清除</button> : null}
+              <button type="submit" className="btn btn-ghost btn-sm" aria-label="搜索"><Search aria-hidden="true" className="size-4" /></button>
+              {query ? <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setSearch(''); setQuery(''); setPage(1); }}>清除</button> : null}
             </form>
           )}
         >
@@ -614,6 +614,9 @@ export function LibraryPage({
                           <td className="whitespace-nowrap">{displayUserName(userNames, item.updatedBy)}</td>
                           <td className="text-muted-foreground whitespace-nowrap">{formatDateTime(item.updatedAt)}</td>
                           <td>
+                            {/* 行内是**纯图标**按钮：`size-3.5` 图标 14px + `py-1` 8px = 22px，
+                                差 2px 到不了触控下限，所以补 `min-h-6`（24px）。
+                                带文字的按钮不需要 —— `text-xs` 行高 16px + 8px 已是 24px。 */}
                             <div className="flex flex-wrap items-center justify-end gap-1">
                               {view === 'trash' ? (
                                 <>
@@ -642,13 +645,13 @@ export function LibraryPage({
         </Panel>
       </div>
 
-      <Dialog open={createOpen} onOpenChange={setCreateOpen}>
+      <Dialog open={createOpen} onOpenChange={(open) => { if (busy === null) setCreateOpen(open); }}>
         <DialogContent className="sm:max-w-2xl" showCloseButton={busy === null}>
           <DialogHeader><DialogTitle>新建资料</DialogTitle><DialogDescription>保存到{currentSpace() === 'team' ? `团队空间 ${teamSpaceId}` : '我的资料'}{currentParent ? '的当前目录' : ''}。</DialogDescription></DialogHeader>
           <div className="grid gap-3 sm:grid-cols-2">
-            <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-create-kind"><span>类型</span><Select id="library-create-kind" value={createKind} onChange={(event) => setCreateKind(event.target.value as CreateKind)}>{CREATE_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</Select></label>
-            <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-create-sensitivity"><span>密级</span><Select id="library-create-sensitivity" value={sensitivity} onChange={(event) => setSensitivity(event.target.value as Sensitivity)}>{sensitivityOptions.map((level) => <option key={level} value={level}>{sensitivityLabel(level)}</option>)}</Select></label>
-            {currentSpace() === 'team' ? <label className="flex flex-col gap-1.5 text-xs font-medium sm:col-span-2" htmlFor="library-create-space"><span>目标团队空间</span><Select id="library-create-space" value={teamSpaceId} disabled={Boolean(currentParent)} onChange={(event) => setTeamSpaceId(event.target.value)}>{[...new Set([...teamDepartments, teamSpaceId])].map((dept) => <option key={dept} value={dept}>{dept === 'all' ? '全员空间' : dept}</option>)}</Select></label> : null}
+            <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-create-kind"><span>类型</span><Select id="library-create-kind" aria-label="类型" value={createKind} onChange={(event) => setCreateKind(event.target.value as CreateKind)}>{CREATE_TYPES.map((type) => <option key={type.value} value={type.value}>{type.label}</option>)}</Select></label>
+            <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-create-sensitivity"><span>密级</span><Select id="library-create-sensitivity" aria-label="密级" value={sensitivity} onChange={(event) => setSensitivity(event.target.value as Sensitivity)}>{sensitivityOptions.map((level) => <option key={level} value={level}>{sensitivityLabel(level)}</option>)}</Select></label>
+            {currentSpace() === 'team' ? <label className="flex flex-col gap-1.5 text-xs font-medium sm:col-span-2" htmlFor="library-create-space"><span>目标团队空间</span><Select id="library-create-space" aria-label="目标团队空间" value={teamSpaceId} disabled={Boolean(currentParent)} onChange={(event) => setTeamSpaceId(event.target.value)}>{[...new Set([...teamDepartments, teamSpaceId])].map((dept) => <option key={dept} value={dept}>{dept === 'all' ? '全员空间' : dept}</option>)}</Select></label> : null}
             <label className="flex flex-col gap-1.5 text-xs font-medium sm:col-span-2" htmlFor="library-create-name"><span>名称</span><Input id="library-create-name" value={name} onChange={(event) => setName(event.target.value)} placeholder={createKind === 'folder' ? '文件夹名称' : '资料名称'} autoFocus /></label>
             {createKind === 'link' ? <label className="flex flex-col gap-1.5 text-xs font-medium sm:col-span-2" htmlFor="library-create-url"><span>HTTPS 链接</span><Input id="library-create-url" type="url" value={url} onChange={(event) => setUrl(event.target.value)} placeholder="https://example.com/document" /></label> : null}
             {createKind !== 'folder' && createKind !== 'link' ? <label className="flex flex-col gap-1.5 text-xs font-medium sm:col-span-2" htmlFor="library-create-content"><span>正文</span><Textarea id="library-create-content" className="h-56 resize-y font-mono leading-6" value={content} onChange={(event) => setContent(event.target.value)} placeholder={createKind === 'csv' ? '列名1,列名2\n内容1,内容2' : '输入文档内容'} /></label> : null}
@@ -658,19 +661,19 @@ export function LibraryPage({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={uploadOpen} onOpenChange={setUploadOpen}>
+      <Dialog open={uploadOpen} onOpenChange={(open) => { if (busy === null) setUploadOpen(open); }}>
         <DialogContent showCloseButton={busy === null}>
           <DialogHeader><DialogTitle>上传文件</DialogTitle><DialogDescription>支持办公文档、Markdown、CSV、HTML、图片、音视频和压缩包；超出空间或租户容量上限时会被拒绝。</DialogDescription></DialogHeader>
           <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-upload-file"><span>选择文件</span><Input id="library-upload-file" className="h-auto py-2" type="file" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} /></label>
           {files.length > 0 ? <p className="text-muted-foreground text-xs">已选择 {files.length} 个文件：{files.map((file) => file.name).join('、')}</p> : null}
-          <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-upload-sensitivity"><span>密级</span><Select id="library-upload-sensitivity" value={sensitivity} onChange={(event) => setSensitivity(event.target.value as Sensitivity)}>{sensitivityOptions.map((level) => <option key={level} value={level}>{sensitivityLabel(level)}</option>)}</Select></label>
-          {currentSpace() === 'team' ? <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-upload-space"><span>目标团队空间</span><Select id="library-upload-space" value={teamSpaceId} disabled={Boolean(currentParent)} onChange={(event) => setTeamSpaceId(event.target.value)}>{[...new Set([...teamDepartments, teamSpaceId])].map((dept) => <option key={dept} value={dept}>{dept === 'all' ? '全员空间' : dept}</option>)}</Select></label> : null}
+          <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-upload-sensitivity"><span>密级</span><Select id="library-upload-sensitivity" aria-label="密级" value={sensitivity} onChange={(event) => setSensitivity(event.target.value as Sensitivity)}>{sensitivityOptions.map((level) => <option key={level} value={level}>{sensitivityLabel(level)}</option>)}</Select></label>
+          {currentSpace() === 'team' ? <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-upload-space"><span>目标团队空间</span><Select id="library-upload-space" aria-label="目标团队空间" value={teamSpaceId} disabled={Boolean(currentParent)} onChange={(event) => setTeamSpaceId(event.target.value)}>{[...new Set([...teamDepartments, teamSpaceId])].map((dept) => <option key={dept} value={dept}>{dept === 'all' ? '全员空间' : dept}</option>)}</Select></label> : null}
           {actionError ? <div className="inline-error mb-0" role="alert">{actionError}</div> : null}
           <DialogFooter><button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => setUploadOpen(false)}>取消</button><button type="button" className="btn btn-primary" disabled={busy !== null || files.length === 0} onClick={() => void upload()}>{busy === 'upload' ? '上传中…' : '开始上传'}</button></DialogFooter>
         </DialogContent>
       </Dialog>
 
-      <Dialog open={detailOpen} onOpenChange={(open) => { if (!open) closeDetail(); }}>
+      <Dialog open={detailOpen} onOpenChange={(open) => { if (!open && busy === null) closeDetail(); }}>
         <DialogContent className="sm:max-w-4xl" showCloseButton={busy === null}>
           {selected ? (
             <>
@@ -680,7 +683,7 @@ export function LibraryPage({
               {detailLoading ? <Loading text="文件预览加载中…" /> : null}
               {detailError ? <div className="inline-error mb-0" role="alert">{detailError}</div> : null}
               {!detailLoading && selected.kind === 'file' && isTextLibraryItem(selected) ? (
-                editingContent ? <Textarea className="h-96 resize-y font-mono leading-6" value={editDraft} onChange={(event) => setEditDraft(event.target.value)} aria-label="文件正文编辑" /> : <pre className="border-border bg-muted/30 max-h-96 overflow-auto rounded-lg border p-4 text-sm leading-6 whitespace-pre-wrap break-words">{detailText || '（空文件）'}</pre>
+                editingContent ? <Textarea className="h-96 resize-y font-mono leading-6" value={editDraft} onChange={(event) => setEditDraft(event.target.value)} aria-label="文件正文编辑" /> : <pre className="border-border bg-muted/30 max-h-96 overflow-y-auto rounded-lg border p-3 text-sm leading-6 whitespace-pre-wrap break-words">{detailText || '（空文件）'}</pre>
               ) : null}
               {!detailLoading && previewUrl ? <img className="mx-auto max-h-96 max-w-full object-contain" src={previewUrl} alt={selected.name} /> : null}
               {!detailLoading && selected.kind === 'file' && !isTextLibraryItem(selected) && !previewUrl && !detailError ? <EmptyState compact text="该文件类型暂不支持预览" hint="可下载文件后查看；文本文件可加入工作任务。" /> : null}
@@ -694,14 +697,14 @@ export function LibraryPage({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={renameTarget !== null} onOpenChange={(open) => { if (!open) setRenameTarget(null); }}>
+      <Dialog open={renameTarget !== null} onOpenChange={(open) => { if (!open && busy === null) setRenameTarget(null); }}>
         <DialogContent showCloseButton={busy === null}>
           {renameTarget ? (
             <>
               <DialogHeader><DialogTitle>编辑资料</DialogTitle><DialogDescription>可重命名、移动目录{renameTarget.canManage ? '、调整密级' : ''}{renameTarget.kind === 'link' ? '或修改链接' : ''}。</DialogDescription></DialogHeader>
               <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-rename-name"><span>名称</span><Input id="library-rename-name" value={renameName} onChange={(event) => setRenameName(event.target.value)} /></label>
-              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-rename-parent"><span>所在目录</span><Select id="library-rename-parent" value={renameParent} onChange={(event) => setRenameParent(event.target.value)}><option value="">根目录</option>{folders.filter((item) => item.kind === 'folder' && item.space === renameTarget.space && item.spaceId === renameTarget.spaceId && !descendantIds.has(item.id)).map((folder) => <option key={folder.id} value={folder.id}>{libraryItemPath(folder, folders).join(' / ')}</option>)}</Select></label>
-              {renameTarget.canManage ? <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-rename-sensitivity"><span>密级</span><Select id="library-rename-sensitivity" value={renameSensitivity} onChange={(event) => setRenameSensitivity(event.target.value as Sensitivity)}>{sensitivityOptions.map((level) => <option key={level} value={level}>{sensitivityLabel(level)}</option>)}</Select></label> : null}
+              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-rename-parent"><span>所在目录</span><Select id="library-rename-parent" aria-label="所在目录" value={renameParent} onChange={(event) => setRenameParent(event.target.value)}><option value="">根目录</option>{folders.filter((item) => item.kind === 'folder' && item.space === renameTarget.space && item.spaceId === renameTarget.spaceId && !descendantIds.has(item.id)).map((folder) => <option key={folder.id} value={folder.id}>{libraryItemPath(folder, folders).join(' / ')}</option>)}</Select></label>
+              {renameTarget.canManage ? <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-rename-sensitivity"><span>密级</span><Select id="library-rename-sensitivity" aria-label="密级" value={renameSensitivity} onChange={(event) => setRenameSensitivity(event.target.value as Sensitivity)}>{sensitivityOptions.map((level) => <option key={level} value={level}>{sensitivityLabel(level)}</option>)}</Select></label> : null}
               {renameTarget.kind === 'link' ? <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-rename-url"><span>HTTPS 链接</span><Input id="library-rename-url" value={renameUrl} onChange={(event) => setRenameUrl(event.target.value)} /></label> : null}
               {actionError ? <div className="inline-error mb-0" role="alert">{actionError}</div> : null}
               <DialogFooter><button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => setRenameTarget(null)}>取消</button><button type="button" className="btn btn-primary" disabled={busy !== null || !renameName.trim()} onClick={() => void rename()}>{busy === 'rename' ? '保存中…' : '保存'}</button></DialogFooter>
@@ -710,7 +713,7 @@ export function LibraryPage({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={deleteTarget !== null} onOpenChange={(open) => { if (!open) setDeleteTarget(null); }}>
+      <Dialog open={deleteTarget !== null} onOpenChange={(open) => { if (!open && busy === null) setDeleteTarget(null); }}>
         <DialogContent showCloseButton={busy === null}>
           <DialogHeader><DialogTitle>移入回收站</DialogTitle><DialogDescription>确定把“{deleteTarget?.name}”移入回收站吗？可在回收站里还原；彻底删除后文件内容会从对象存储清理，无法撤销。</DialogDescription></DialogHeader>
           {deleteTarget?.kind === 'folder' ? <p className="text-muted-foreground text-sm">文件夹仅在为空时可以移入回收站。</p> : null}
@@ -719,8 +722,8 @@ export function LibraryPage({
         </DialogContent>
       </Dialog>
 
-      <Dialog open={purgeTarget !== null} onOpenChange={(open) => { if (!open) setPurgeTarget(null); }}>
-        <DialogContent>
+      <Dialog open={purgeTarget !== null} onOpenChange={(open) => { if (!open && busy === null) setPurgeTarget(null); }}>
+        <DialogContent showCloseButton={busy === null}>
           <DialogHeader><DialogTitle>彻底删除资料</DialogTitle><DialogDescription>确定彻底删除“{purgeTarget?.name}”吗？元数据和对象存储中的文件内容将一并清理，无法还原。</DialogDescription></DialogHeader>
           {actionError ? <div className="inline-error mb-0" role="alert">{actionError}</div> : null}
           <DialogFooter><button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => setPurgeTarget(null)}>取消</button><button type="button" className="btn btn-danger" disabled={busy !== null} onClick={() => { if (purgeTarget) void purge(purgeTarget); }}>{busy?.startsWith('purge:') ? '删除中…' : '彻底删除'}</button></DialogFooter>

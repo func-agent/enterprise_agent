@@ -471,6 +471,10 @@ async function main() {
     await page.waitForTimeout(400);
     await page.getByRole('button', { name: '添加输入字段' }).click();
     await page.waitForTimeout(400);
+    const requiredCheckbox = page.locator('label', { hasText: '必填' }).locator('input[type="checkbox"]').first();
+    const checkboxBox = await requiredCheckbox.boundingBox();
+    check('checkbox 保持原生复选框尺寸而非文本输入框', checkboxBox !== null && checkboxBox.width <= 24 && checkboxBox.height <= 24,
+      checkboxBox ? JSON.stringify(checkboxBox) : '无尺寸');
     // 勾成必填：服务端要求开始节点的 config.fields 覆盖 inputSchema.required，
     // 前端不同步字段清单的话，这一步之后必然保存失败。
     await page.locator('label', { hasText: '必填' }).locator('input[type="checkbox"]').first().check();

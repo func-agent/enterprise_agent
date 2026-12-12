@@ -601,8 +601,9 @@ export function KnowledgePage({
         <p>文档按部门与密级控制可见范围，新增和删除须经审批后生效。RAGFlow 使用独立的数据与界面，与本页不互通。</p>
       </footer>
 
-      <Dialog open={formOpen} onOpenChange={setFormOpen}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl">
+      {/* 提交中不接受 Esc / 遮罩关闭 —— 与用户页、模型页、工作流页、资料空间页同口径 */}
+      <Dialog open={formOpen} onOpenChange={(open) => { if (!submitting) setFormOpen(open); }}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-2xl" showCloseButton={!submitting}>
           <DialogHeader>
             <DialogTitle>新增知识文档</DialogTitle>
             <DialogDescription>提交后生成审批单，审批通过后文档才会生效。</DialogDescription>
@@ -618,7 +619,7 @@ export function KnowledgePage({
               标题
               <Input
                 id="knowledge-title"
-                
+
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="例如：员工年假管理制度"
@@ -630,7 +631,7 @@ export function KnowledgePage({
                 归属部门
                 <Input
                   id="knowledge-dept"
-                  
+
                   value={deptId}
                   onChange={(e) => setDeptId(e.target.value)}
                   placeholder="dept-general"
@@ -640,7 +641,7 @@ export function KnowledgePage({
                 密级
                 <Select
                   id="knowledge-sensitivity"
-                  
+
                   value={sensitivity}
                   onChange={(e) => setSensitivity(e.target.value)}
                 >
