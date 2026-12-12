@@ -133,6 +133,14 @@ spec:
                 secretKeyRef:
                   name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "eap.fullname" .)) }}
                   key: minio-root-password
+            - name: LIBRARY_MAX_FILE_BYTES
+              value: {{ .Values.library.maxFileBytes | quote }}
+            - name: LIBRARY_SPACE_QUOTA_BYTES
+              value: {{ .Values.library.spaceQuotaBytes | quote }}
+            - name: LIBRARY_TENANT_QUOTA_BYTES
+              value: {{ .Values.library.tenantQuotaBytes | quote }}
+            - name: LIBRARY_TASK_CONTEXT_CHARS
+              value: {{ .Values.library.taskContextChars | quote }}
             # —— MCP 注册表（全部经网关收口，见 2.1 单一网关）
             - name: MCP_SERVERS
               value: {{ printf "knowledge=http://%s-mcp-hub.%s.svc:%v/mcp,chatbi=http://%s-mcp-hub.%s.svc:%v/mcp,business=http://%s-mcp-hub.%s.svc:%v/mcp" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.gatewayLayer.mcpHub.service.knowledgePort (include "eap.fullname" .) (include "eap.ns.app" .) .Values.gatewayLayer.mcpHub.service.chatbiPort (include "eap.fullname" .) (include "eap.ns.app" .) .Values.gatewayLayer.mcpHub.service.businessPort | quote }}

@@ -7,6 +7,7 @@ import { mcpRoutes } from './routes/mcp.js';
 import { adminRoutes } from './routes/admin.js';
 import { authRoutes } from './routes/auth.js';
 import { knowledgeRoutes } from './routes/knowledge.js';
+import { libraryRoutes } from './routes/library.js';
 import { gatewayErrorHandler } from './error-handler.js';
 
 const log = createLogger('gateway:server');
@@ -73,6 +74,7 @@ export function createServer(ctx: AppContext) {
   app.use(mcpRoutes(ctx));
   app.use(adminRoutes(ctx));
   app.use(knowledgeRoutes(ctx));
+  app.use(libraryRoutes(ctx));
 
   app.use((req: Request, res: Response) => {
     res.status(404).json({ error: 'not_found', path: req.path });

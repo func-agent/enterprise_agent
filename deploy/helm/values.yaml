@@ -258,6 +258,12 @@ chatbiLayer:
         cpu: "4"
         memory: 8Gi
 
+library:
+  maxFileBytes: 16777216
+  spaceQuotaBytes: 104857600
+  tenantQuotaBytes: 2147483648
+  taskContextChars: 20000
+
 gatewayLayer:
   gateway:
     enabled: true
