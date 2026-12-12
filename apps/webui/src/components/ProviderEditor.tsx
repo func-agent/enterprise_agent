@@ -8,10 +8,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from './ui/dialog';
+import { Input } from './ui/input';
 import { Select } from './ui/select';
 
-const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors disabled:opacity-60';
 
 export function emptyProvider(): ProviderDefinitionInput {
   return { name: '', protocol: 'openai', authMode: 'auto', baseUrl: '', accounts: ['default'], enabled: true };
@@ -68,12 +67,12 @@ export function ProviderEditor({
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium">Provider 标识 <span className="text-destructive">*</span></span>
-              <input className={`${FIELD_CLASS} font-mono`} value={draft.name} disabled={!creating || saving} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} placeholder="例如 volcengine" maxLength={63} required />
+              <Input className="font-mono" value={draft.name} disabled={!creating || saving} onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))} placeholder="例如 volcengine" maxLength={63} required />
               <span className="text-muted-foreground mt-1 block text-xs">用于路由和审计，创建后不可修改。</span>
             </label>
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium">接口协议</span>
-              <Select aria-label="接口协议" className={FIELD_CLASS} value={draft.protocol} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, protocol: event.target.value as ProviderProtocol }))}>
+              <Select aria-label="接口协议"  value={draft.protocol} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, protocol: event.target.value as ProviderProtocol }))}>
                 <option value="openai">OpenAI Chat Completions</option>
                 <option value="anthropic">Anthropic Messages</option>
               </Select>
@@ -82,13 +81,13 @@ export function ProviderEditor({
           </div>
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium">API Base URL <span className="text-destructive">*</span></span>
-            <input className={`${FIELD_CLASS} font-mono`} type="url" value={draft.baseUrl} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, baseUrl: event.target.value }))} placeholder="https://api.example.com/v1" maxLength={500} required />
+            <Input className="font-mono" type="url" value={draft.baseUrl} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, baseUrl: event.target.value }))} placeholder="https://api.example.com/v1" maxLength={500} required />
             <span className="text-muted-foreground mt-1 block text-xs">公网必须使用 HTTPS；HTTP 仅限内网。不能包含账号、密码或查询参数。</span>
           </label>
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium">认证方式</span>
-              <Select aria-label="认证方式" className={FIELD_CLASS} value={draft.authMode} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, authMode: event.target.value as ProviderAuthMode }))}>
+              <Select aria-label="认证方式"  value={draft.authMode} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, authMode: event.target.value as ProviderAuthMode }))}>
                 <option value="auto">自动（按协议与密钥）</option>
                 <option value="bearer">Authorization: Bearer</option>
                 <option value="x-api-key">x-api-key</option>
@@ -96,7 +95,7 @@ export function ProviderEditor({
             </label>
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium">账号池</span>
-              <input className={`${FIELD_CLASS} font-mono`} value={accounts} disabled={saving} onChange={(event) => setAccounts(event.target.value)} placeholder="default，acct-2" required />
+              <Input className="font-mono" value={accounts} disabled={saving} onChange={(event) => setAccounts(event.target.value)} placeholder="default，acct-2" required />
               <span className="text-muted-foreground mt-1 block text-xs">逗号分隔，必须包含 default，最多 8 个。</span>
             </label>
           </div>

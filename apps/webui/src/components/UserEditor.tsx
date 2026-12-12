@@ -3,10 +3,9 @@ import type { ManagedTenant, ManagedUser, ManagedUserInput } from '../types';
 import { ROLES, SENSITIVITIES } from '../types';
 import { roleLabel, sensitivityLabel } from '../format';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog';
+import { Input } from './ui/input';
 import { Select } from './ui/select';
 
-const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60';
 
 export function UserEditor({
   initial,
@@ -75,42 +74,42 @@ export function UserEditor({
         <form id="user-editor" className="grid gap-4 sm:grid-cols-2" onSubmit={(event) => void submit(event)}>
           <label className="block sm:col-span-2">
             <span className="mb-1.5 block text-xs font-medium">用户名</span>
-            <input className={`${FIELD_CLASS} font-mono`} value={draft.username} disabled={editing || saving} onChange={(event) => update({ username: event.target.value })} placeholder="例如 zhangsan" aria-label="用户名" autoComplete="off" required />
+            <Input className="font-mono" value={draft.username} disabled={editing || saving} onChange={(event) => update({ username: event.target.value })} placeholder="例如 zhangsan" aria-label="用户名" autoComplete="off" required />
             <span className="text-muted-foreground mt-1 block text-xs">小写字母开头，可含数字、点、下划线和连字符；创建后不可修改。</span>
           </label>
           <label className="block sm:col-span-2">
             <span className="mb-1.5 block text-xs font-medium">邮箱</span>
-            <input className={FIELD_CLASS} type="email" value={draft.email} disabled={saving} onChange={(event) => update({ email: event.target.value })} placeholder="zhangsan@example.com" aria-label="邮箱" autoComplete="off" required />
+            <Input type="email" value={draft.email} disabled={saving} onChange={(event) => update({ email: event.target.value })} placeholder="zhangsan@example.com" aria-label="邮箱" autoComplete="off" required />
           </label>
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium">姓氏</span>
-            <input className={FIELD_CLASS} value={draft.lastName} disabled={saving} onChange={(event) => update({ lastName: event.target.value })} placeholder="张" aria-label="姓氏" maxLength={80} required />
+            <Input value={draft.lastName} disabled={saving} onChange={(event) => update({ lastName: event.target.value })} placeholder="张" aria-label="姓氏" maxLength={80} required />
           </label>
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium">名字</span>
-            <input className={FIELD_CLASS} value={draft.firstName} disabled={saving} onChange={(event) => update({ firstName: event.target.value })} placeholder="三" aria-label="名字" maxLength={80} required />
+            <Input value={draft.firstName} disabled={saving} onChange={(event) => update({ firstName: event.target.value })} placeholder="三" aria-label="名字" maxLength={80} required />
           </label>
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium">平台角色</span>
-            <Select aria-label="平台角色" className={FIELD_CLASS} value={draft.role} disabled={saving || self} onChange={(event) => update({ role: event.target.value })}>
+            <Select aria-label="平台角色"  value={draft.role} disabled={saving || self} onChange={(event) => update({ role: event.target.value })}>
               {ROLES.map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}
             </Select>
           </label>
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium">数据密级</span>
-            <Select aria-label="数据密级" className={FIELD_CLASS} value={draft.sensitivity} disabled={saving} onChange={(event) => update({ sensitivity: event.target.value })}>
+            <Select aria-label="数据密级"  value={draft.sensitivity} disabled={saving} onChange={(event) => update({ sensitivity: event.target.value })}>
               {SENSITIVITIES.map((level) => <option key={level} value={level}>{sensitivityLabel(level)}</option>)}
             </Select>
           </label>
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium">租户</span>
-            <Select aria-label="租户" className={FIELD_CLASS} value={draft.tenantId} disabled={saving || self} onChange={(event) => update({ tenantId: event.target.value })}>
+            <Select aria-label="租户"  value={draft.tenantId} disabled={saving || self} onChange={(event) => update({ tenantId: event.target.value })}>
               {tenantOptions.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name}（{tenant.id}）</option>)}
             </Select>
           </label>
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium">部门 ID</span>
-            <input className={`${FIELD_CLASS} font-mono`} value={draft.deptId} disabled={saving} onChange={(event) => update({ deptId: event.target.value })} placeholder="dept-general" aria-label="部门 ID" required />
+            <Input className="font-mono" value={draft.deptId} disabled={saving} onChange={(event) => update({ deptId: event.target.value })} placeholder="dept-general" aria-label="部门 ID" required />
           </label>
           {self ? <p className="text-muted-foreground text-xs sm:col-span-2">当前登录账号不能修改自己的角色或租户。</p> : null}
           {draft.sensitivity === 'confidential' ? <p className="text-xs text-warning sm:col-span-2">机密身份禁止通过商业模型出网，请确认该用户的使用场景。</p> : null}

@@ -13,6 +13,7 @@ import {
 } from '../api';
 import type { Identity, ManagedTenant, ManagedUser, ManagedUserInput } from '../types';
 import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Pagination, Panel } from '../components/ui';
+import { Input } from '../components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { UserEditor } from '../components/UserEditor';
 import { useToast } from '../components/Toast';
@@ -182,13 +183,12 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
           </div>
 
           <Panel title={`人员账号（${filteredUsers.length}）`}>
-            {/* 搜索框：input 自带 h-9、容器不再加纵向 padding ——
-                原来容器 py-2 把 input 压在 20px，点上下 padding 不聚焦。
-                focus-within 焦点环：input 是 outline-none，焦点指示必须由容器给出，
-                否则键盘聚焦时完全没有可见反馈。 */}
-            <div className="border-border focus-within:border-ring focus-within:ring-ring/50 focus-within:ring-[3px] mb-3 flex items-center gap-2 rounded-md border px-3">
+            {/* 搜索框改用共享 Input —— 焦点环由组件自己给（focus-visible:ring-[3px]），
+                不再靠外层容器的 focus-within 兜底：input 是 outline-none，
+                焦点指示必须来自输入框自身，否则键盘聚焦没有可见反馈。 */}
+            <div className="mb-3 flex items-center gap-2">
               <Search className="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
-              <input className="bg-transparent h-9 min-w-0 flex-1 text-sm outline-none" value={query} onChange={(event) => { setQuery(event.target.value); setRequestedPage(1); }} placeholder="搜索用户名、邮箱、角色、租户或部门" aria-label="搜索用户" />
+              <Input className="flex-1" value={query} onChange={(event) => { setQuery(event.target.value); setRequestedPage(1); }} placeholder="搜索用户名、邮箱、角色、租户或部门" aria-label="搜索用户" />
             </div>
             {filteredUsers.length === 0 ? (
               <EmptyState text={query ? '没有匹配的用户' : '暂无人员账号'} hint={query ? '请调整搜索条件。' : '点击右上角「新增用户」创建账号。'} />

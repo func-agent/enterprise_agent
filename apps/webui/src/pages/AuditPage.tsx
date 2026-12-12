@@ -29,6 +29,7 @@ import {
 } from '../components/ui';
 import { TraceChainDialog } from '../components/ApprovalCard';
 import { displayUserName, useUserNames } from '../useUserNames';
+import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 
 type KindFilter = 'all' | 'llm' | 'tool' | 'admin' | 'library';
@@ -67,8 +68,6 @@ const STATUS_TONE: Record<string, 'success' | 'error' | 'warning'> = {
 /** 单页条数 —— 翻页由游标负责，这里只决定一页显示多少 */
 const PAGE_SIZE = 100;
 
-const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:border-destructive h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors';
 
 /** 预算 scope → 中文（见 4.3 预算与配额三级体系） */
 const SCOPE_LABEL: Record<string, string> = {
@@ -351,7 +350,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           {/* 过滤条件全部下推服务端（与知识库页同款做法） */}
           <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <Select
-              className={`${FIELD_CLASS} sm:w-32`}
+              className="sm:w-32"
               value={status}
               onChange={(e) => {
                 setStatus(e.target.value as StatusFilter);
@@ -365,8 +364,8 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                 </option>
               ))}
             </Select>
-            <input
-              className={`${FIELD_CLASS} sm:w-44`}
+            <Input
+              className="sm:w-44"
               value={userId}
               onChange={(e) => {
                 setUserId(e.target.value);
@@ -375,8 +374,8 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
               placeholder="按用户 ID 过滤"
               aria-label="按用户过滤"
             />
-            <input
-              className={`${FIELD_CLASS} sm:w-40`}
+            <Input
+              className="sm:w-40"
               value={tool}
               onChange={(e) => {
                 setTool(e.target.value);
@@ -385,8 +384,8 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
               placeholder="按工具过滤"
               aria-label="按工具过滤"
             />
-            <input
-              className={`${FIELD_CLASS} sm:w-44`}
+            <Input
+              className="sm:w-44"
               value={model}
               onChange={(e) => {
                 setModel(e.target.value);
@@ -395,13 +394,13 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
               placeholder="按模型过滤"
               aria-label="按模型过滤"
             />
-            <input
+            <Input
               type="text"
               inputMode="numeric"
               placeholder="YYYY-MM-DD HH:mm"
               pattern="\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}"
               title="格式：YYYY-MM-DD HH:mm，例如 2026-12-12 09:30"
-              className={`${FIELD_CLASS} sm:w-52`}
+              className="sm:w-52"
               value={from}
               onChange={(e) => {
                 setFrom(e.target.value);
@@ -410,13 +409,13 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
               aria-label="起始时间"
               aria-invalid={from.trim() !== '' && toIso(from) === undefined}
             />
-            <input
+            <Input
               type="text"
               inputMode="numeric"
               placeholder="YYYY-MM-DD HH:mm"
               pattern="\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}"
               title="格式：YYYY-MM-DD HH:mm，例如 2026-12-12 09:30"
-              className={`${FIELD_CLASS} sm:w-52`}
+              className="sm:w-52"
               value={to}
               onChange={(e) => {
                 setTo(e.target.value);

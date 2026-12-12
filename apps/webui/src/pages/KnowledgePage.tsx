@@ -42,6 +42,7 @@ import {
 import { useToast } from '../components/Toast';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { displayUserName, useUserNames } from '../useUserNames';
+import { Input, Textarea } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 
 const SENSITIVITY_OPTIONS = [
@@ -57,8 +58,6 @@ const SENSITIVITY_LABEL: Record<string, string> = {
   confidential: '机密',
 };
 
-const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors';
 
 function DocumentDetail({
   selectedId,
@@ -391,8 +390,8 @@ export function KnowledgePage({
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <div className="relative min-w-0 flex-1">
             <Search className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
-            <input
-              className={`${FIELD_CLASS} ps-9`}
+            <Input
+              className="ps-9"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
@@ -465,8 +464,8 @@ export function KnowledgePage({
           <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <div className="relative min-w-0 flex-1 sm:min-w-52">
               <Search className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
-              <input
-                className={`${FIELD_CLASS} ps-9`}
+              <Input
+                className="ps-9"
                 value={keyword}
                 onChange={(e) => { setKeyword(e.target.value); setPage(1); }}
                 placeholder="搜索标题或正文"
@@ -474,7 +473,7 @@ export function KnowledgePage({
               />
             </div>
             <Select
-              className={`${FIELD_CLASS} sm:w-36`}
+              className="sm:w-36"
               value={deptFilter}
               onChange={(e) => { setDeptFilter(e.target.value); setPage(1); }}
               aria-label="按部门过滤"
@@ -483,7 +482,7 @@ export function KnowledgePage({
               {deptOptions.map((d) => <option key={d} value={d}>{d}</option>)}
             </Select>
             <Select
-              className={`${FIELD_CLASS} sm:w-32`}
+              className="sm:w-32"
               value={sensFilter}
               onChange={(e) => { setSensFilter(e.target.value); setPage(1); }}
               aria-label="按密级过滤"
@@ -617,9 +616,9 @@ export function KnowledgePage({
           >
             <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-title">
               标题
-              <input
+              <Input
                 id="knowledge-title"
-                className={FIELD_CLASS}
+                
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="例如：员工年假管理制度"
@@ -629,9 +628,9 @@ export function KnowledgePage({
             <div className="grid gap-4 sm:grid-cols-2">
               <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-dept">
                 归属部门
-                <input
+                <Input
                   id="knowledge-dept"
-                  className={FIELD_CLASS}
+                  
                   value={deptId}
                   onChange={(e) => setDeptId(e.target.value)}
                   placeholder="dept-general"
@@ -641,7 +640,7 @@ export function KnowledgePage({
                 密级
                 <Select
                   id="knowledge-sensitivity"
-                  className={FIELD_CLASS}
+                  
                   value={sensitivity}
                   onChange={(e) => setSensitivity(e.target.value)}
                 >
@@ -653,9 +652,9 @@ export function KnowledgePage({
             </div>
             <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-content">
               正文
-              <textarea
+              <Textarea
                 id="knowledge-content"
-                className={`${FIELD_CLASS} min-h-48 resize-y leading-relaxed`}
+                className="min-h-48 resize-y leading-relaxed"
                 value={content}
                 onChange={(e) => setContent(e.target.value)}
                 placeholder="输入供 Agent 检索的文档正文"

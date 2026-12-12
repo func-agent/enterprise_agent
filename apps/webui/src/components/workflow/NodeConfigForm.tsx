@@ -8,7 +8,7 @@
  * 体验太差。可引用项按拓扑上游实时计算（见 workflow/refs.ts）。
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Input } from '../ui/input';
+import { Input, Textarea } from '../ui/input';
 import { Select } from '../ui/select';
 import { EmptyState } from '../ui';
 import { CONDITION_OPERATORS, UNARY_CONDITION_OPERATORS, nodeMeta } from '../../workflow/nodeCatalog';
@@ -16,8 +16,6 @@ import { availableRefs, isRefValue, refText, type RefChoice } from '../../workfl
 import { nextFieldKey, renameFieldKey } from '../../workflow/fields';
 import type { JsonSchema, WorkflowDefinition, WorkflowNode, WorkflowNodeType } from '../../workflow/types';
 
-const FIELD_CLASS =
-  'border-input bg-background focus-visible:border-ring focus-visible:ring-ring/50 h-9 w-full rounded-md border px-3 text-sm shadow-xs outline-none transition-[color,box-shadow] focus-visible:ring-[3px]';
 
 const LABEL_CLASS = 'text-muted-foreground mb-1 block text-xs font-medium';
 
@@ -98,7 +96,7 @@ function TemplateEditor({
       />
       {mode === 'ref' ? (
         <Select
-          className={FIELD_CLASS}
+          
           value={refText(value)}
           onChange={(event) => onChange(event.target.value ? { $ref: event.target.value } : { $ref: '' })}
         >
@@ -114,7 +112,7 @@ function TemplateEditor({
           {typedLiteral ? (
             <Select
               aria-label="字面量类型"
-              className={FIELD_CLASS}
+              
               value={literalType}
               onChange={(event) => {
                 const next = event.target.value;
@@ -129,7 +127,7 @@ function TemplateEditor({
           {typedLiteral && literalType === 'boolean' ? (
             <Select
               aria-label="布尔值"
-              className={FIELD_CLASS}
+              
               value={typeof value === 'boolean' ? String(value) : 'true'}
               onChange={(event) => onChange(event.target.value === 'true')}
             >
@@ -138,7 +136,7 @@ function TemplateEditor({
             </Select>
           ) : (
             <Input
-              className={FIELD_CLASS}
+              
               type={typedLiteral && literalType === 'number' ? 'number' : 'text'}
               value={literal}
               placeholder={placeholder}
@@ -246,7 +244,7 @@ function ConditionEditor({
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
         <Select
-          className={`${FIELD_CLASS} w-auto`}
+          className="w-auto"
           value={mode}
           onChange={(event) => {
             const next = event.target.value;
@@ -268,7 +266,7 @@ function ConditionEditor({
         <div className="flex flex-col gap-1.5">
           <TemplateEditor typedLiteral value={clause.left} refs={refs} onChange={(next) => onChange({ ...clause, left: next })} />
           <Select
-            className={FIELD_CLASS}
+            
             value={operator}
             onChange={(event) => {
               const nextOperator = event.target.value;
@@ -364,7 +362,7 @@ function FieldMapEditor({
         <div key={key} className="flex flex-col gap-1.5 rounded-lg border p-2">
           <div className="flex items-center gap-2">
             <Input
-              className={FIELD_CLASS}
+              
               value={key}
               onChange={(event) => {
                 const renamed = renameFieldKey(value, key, event.target.value, item);
@@ -454,8 +452,8 @@ function ArgsEditor({
 
   return (
     <div className="flex flex-col gap-1">
-      <textarea
-        className={`${FIELD_CLASS} h-28 font-mono ${invalid ? 'border-destructive' : ''}`}
+      <Textarea
+        className={`h-28 font-mono ${invalid ? 'border-destructive' : ''}`}
         value={text}
         spellCheck={false}
         onChange={(event) => {
@@ -526,12 +524,12 @@ function InputSchemaEditor({
         <div key={key} className="flex flex-col gap-1.5 rounded-lg border p-2">
           <div className="flex items-center gap-2">
             <Input
-              className={FIELD_CLASS}
+              
               value={key}
               onChange={(event) => renameProperty(key, event.target.value, value)}
             />
             <Select
-              className={`${FIELD_CLASS} w-auto`}
+              className="w-auto"
               value={value.type ?? 'string'}
               onChange={(event) => updateProperty(key, { ...value, type: event.target.value as JsonSchema['type'] })}
             >
@@ -550,7 +548,7 @@ function InputSchemaEditor({
             </button>
           </div>
           <label className="text-muted-foreground flex items-center gap-1.5 text-xs">
-            <input
+            <Input
               type="checkbox"
               checked={required.includes(key)}
               onChange={(event) => {
@@ -659,7 +657,7 @@ export function NodeConfigForm({
           <>
             <Section title="模型">
               <Select
-                className={FIELD_CLASS}
+                
                 value={selectedModel}
                 onChange={(event) => patch({ model: event.target.value })}
               >
@@ -683,7 +681,7 @@ export function NodeConfigForm({
             </Section>
             <Section title="输出上限">
               <Input
-                className={FIELD_CLASS}
+                
                 type="number"
                 min={1}
                 value={typeof config.maxOutputTokens === 'number' ? config.maxOutputTokens : ''}
@@ -714,7 +712,7 @@ export function NodeConfigForm({
             </Section>
             <Section title="返回条数">
               <Input
-                className={FIELD_CLASS}
+                
                 type="number"
                 min={1}
                 max={100}
@@ -731,7 +729,7 @@ export function NodeConfigForm({
             </Section>
             <Section title="知识范围">
               <Input
-                className={FIELD_CLASS}
+                
                 value={typeof config.knowledgeScope === 'string' ? config.knowledgeScope : ''}
                 placeholder="留空表示不额外限定部门"
                 onChange={(event) => patch({ knowledgeScope: event.target.value || undefined })}
@@ -745,7 +743,7 @@ export function NodeConfigForm({
           <>
             <Section title="工具">
               <Select
-                className={FIELD_CLASS}
+                
                 value={selectedTool}
                 onChange={(event) => {
                   const found = tools.find((item) => `${item.serverId}/${item.name}` === event.target.value);
@@ -787,7 +785,7 @@ export function NodeConfigForm({
           <>
             <Section title="模型">
               <Select
-                className={FIELD_CLASS}
+                
                 value={selectedModel}
                 onChange={(event) => patch({ model: event.target.value })}
               >
@@ -805,7 +803,7 @@ export function NodeConfigForm({
             </Section>
             <Section title="任务指令">
               <Input
-                className={FIELD_CLASS}
+                
                 value={typeof config.instruction === 'string' ? config.instruction : ''}
                 onChange={(event) => patch({ instruction: event.target.value })}
                 placeholder="Agent 要完成的任务"
@@ -816,7 +814,7 @@ export function NodeConfigForm({
             </Section>
             <Section title="最大迭代次数">
               <Input
-                className={FIELD_CLASS}
+                
                 type="number"
                 min={1}
                 value={typeof config.maxIterations === 'number' ? config.maxIterations : ''}
@@ -844,7 +842,7 @@ export function NodeConfigForm({
                     const unavailable = tool.requiresConfirmation || !tool.readOnly;
                     return (
                       <label key={ref} className="flex items-start gap-2 text-xs">
-                        <input
+                        <Input
                           type="checkbox"
                           checked={selected}
                           disabled={unavailable && !selected}
@@ -883,14 +881,14 @@ export function NodeConfigForm({
           <>
             <Section title="审核标题">
               <Input
-                className={FIELD_CLASS}
+                
                 value={typeof config.title === 'string' ? config.title : ''}
                 onChange={(event) => patch({ title: event.target.value })}
               />
             </Section>
             <Section title="审核说明">
               <Input
-                className={FIELD_CLASS}
+                
                 value={typeof config.description === 'string' ? config.description : ''}
                 onChange={(event) => patch({ description: event.target.value })}
               />
@@ -933,7 +931,7 @@ export function NodeConfigForm({
           </label>
           <Input
             id="wf-node-name"
-            className={FIELD_CLASS}
+            
             value={typeof node.name === 'string' ? node.name : ''}
             placeholder={meta.label}
             onChange={(event) => onChange({ ...node, name: event.target.value })}
@@ -943,7 +941,7 @@ export function NodeConfigForm({
           <label className={LABEL_CLASS} htmlFor="wf-node-id">
             节点 ID
           </label>
-          <Input id="wf-node-id" className={`${FIELD_CLASS} font-mono`} value={node.id} readOnly />
+          <Input id="wf-node-id" className="font-mono" value={node.id} readOnly />
         </div>
       </Section>
       {renderByType()}

@@ -13,14 +13,13 @@ import {
 } from '../api';
 import type { ProviderCredential, ProviderDefinitionInput, ProviderOption, ProviderTestResult } from '../types';
 import { Badge, EmptyState, ErrorNotice, Loading, PageHead } from './ui';
+import { Input } from './ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog';
 import { emptyProvider, ProviderEditor } from './ProviderEditor';
 import { useToast } from './Toast';
 import { formatDateTime } from '../format';
 import { displayUserName, useUserNames } from '../useUserNames';
 
-const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors disabled:opacity-60';
 const SOURCE_META: Record<ProviderCredential['source'], { label: string; tone: 'primary' | 'neutral' | 'warning' }> = {
   console: { label: '控制台', tone: 'primary' },
   env: { label: '环境变量', tone: 'neutral' },
@@ -281,7 +280,7 @@ export function ProviderManager({
                                   </div>
                                   {isAdmin ? (
                                     <div className="mt-2 flex flex-col gap-2 xl:flex-row xl:items-center">
-                                      <input className={FIELD_CLASS} type="password" autoComplete="new-password" spellCheck={false} value={draft} disabled={!masterKeyConfigured || credentialBusy === id} onChange={(event) => setDrafts((current) => ({ ...current, [id]: event.target.value }))} onKeyDown={(event) => { if (event.key === 'Enter') void saveKey(provider.name, account); }} placeholder={configured ? '输入新 Key（留空表示不改动）' : '粘贴该账号的 API Key'} aria-label={`${provider.name}/${account} 的 API Key`} />
+                                      <Input type="password" autoComplete="new-password" spellCheck={false} value={draft} disabled={!masterKeyConfigured || credentialBusy === id} onChange={(event) => setDrafts((current) => ({ ...current, [id]: event.target.value }))} onKeyDown={(event) => { if (event.key === 'Enter') void saveKey(provider.name, account); }} placeholder={configured ? '输入新 Key（留空表示不改动）' : '粘贴该账号的 API Key'} aria-label={`${provider.name}/${account} 的 API Key`} />
                                       <div className="flex shrink-0 items-center gap-1">
                                         <button type="button" className="btn btn-primary btn-sm" disabled={!masterKeyConfigured || credentialBusy === id || !draft.trim()} onClick={() => void saveKey(provider.name, account)}>{credentialBusy === id ? '保存中…' : '保存密钥'}</button>
                                         {source === 'console' ? <button type="button" className="btn btn-ghost btn-sm text-destructive" disabled={credentialBusy === id} onClick={() => void removeKey(provider.name, account)}>删除密钥</button> : null}

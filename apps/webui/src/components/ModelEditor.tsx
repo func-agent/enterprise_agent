@@ -9,10 +9,9 @@ import {
   DialogHeader,
   DialogTitle,
 } from './ui/dialog';
+import { Input, Textarea } from './ui/input';
 import { Select } from './ui/select';
 
-const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full min-w-0 rounded-md border px-2.5 text-sm outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60';
 
 export function emptyModel(provider = ''): AgentModel {
   return {
@@ -134,8 +133,8 @@ export function ModelEditor({
           <div className="grid gap-4 md:grid-cols-2">
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium">虚拟模型名 <span className="text-destructive">*</span></span>
-              <input
-                className={`${FIELD_CLASS} font-mono`}
+              <Input
+                className="font-mono"
                 value={draft.name}
                 disabled={!creating || saving}
                 onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
@@ -147,13 +146,13 @@ export function ModelEditor({
             </label>
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium">适用场景</span>
-              <input className={FIELD_CLASS} value={scenarios} disabled={saving} onChange={(event) => setScenarios(event.target.value)} placeholder="日常对话，工具调用" />
+              <Input value={scenarios} disabled={saving} onChange={(event) => setScenarios(event.target.value)} placeholder="日常对话，工具调用" />
               <span className="text-muted-foreground mt-1 block text-xs">使用逗号分隔，最多 10 项。</span>
             </label>
           </div>
           <label className="mt-4 block">
             <span className="mb-1.5 block text-xs font-medium">模型描述</span>
-            <textarea className={`${FIELD_CLASS} min-h-16 resize-y`} value={draft.description} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, description: event.target.value }))} maxLength={300} placeholder="说明用途、默认 Provider 和降级策略" />
+            <Textarea className="min-h-16 resize-y" value={draft.description} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, description: event.target.value }))} maxLength={300} placeholder="说明用途、默认 Provider 和降级策略" />
           </label>
           <label className={`mt-3 flex items-center gap-2 text-sm ${isDefault ? 'cursor-not-allowed' : 'cursor-pointer'}`}>
             <input type="checkbox" className="accent-primary size-4" checked={isDefault || draft.enabled} disabled={saving || isDefault} onChange={(event) => setDraft((current) => ({ ...current, enabled: event.target.checked }))} />
@@ -183,7 +182,7 @@ export function ModelEditor({
                     <div>
                       <Select
                         aria-label={`目标 ${index + 1} 的 Provider`}
-                        className={FIELD_CLASS}
+                        
                         value={target.provider}
                         disabled={saving}
                         onChange={(event) => updateTarget(index, { provider: event.target.value, account: undefined })}
@@ -193,16 +192,16 @@ export function ModelEditor({
                       </Select>
                       {credential && !credential.configured && provider?.protocol !== 'tei' ? <span className="mt-1 block text-xs text-warning">尚未配置密钥</span> : null}
                     </div>
-                    <input aria-label={`目标 ${index + 1} 的真实模型名`} className={`${FIELD_CLASS} font-mono text-xs`} value={target.model} disabled={saving} onChange={(event) => updateTarget(index, { model: event.target.value })} placeholder="例如 MiniMax-M3" required />
-                    <Select aria-label={`目标 ${index + 1} 的账号`} className={FIELD_CLASS} value={target.account ?? ''} disabled={saving} onChange={(event) => updateTarget(index, { account: event.target.value || undefined })}>
+                    <Input aria-label={`目标 ${index + 1} 的真实模型名`} className="font-mono text-xs" value={target.model} disabled={saving} onChange={(event) => updateTarget(index, { model: event.target.value })} placeholder="例如 MiniMax-M3" required />
+                    <Select aria-label={`目标 ${index + 1} 的账号`}  value={target.account ?? ''} disabled={saving} onChange={(event) => updateTarget(index, { account: event.target.value || undefined })}>
                       <option value="">默认账号</option>
                       {accounts.filter((account) => account !== 'default').map((account) => <option key={account} value={account}>{account}{provider?.accounts.includes(account) ? '' : '（未配置）'}</option>)}
                     </Select>
-                    <Select aria-label={`目标 ${index + 1} 的角色`} className={FIELD_CLASS} value={target.role} disabled={saving} onChange={(event) => updateTarget(index, { role: event.target.value as ProviderTarget['role'], weight: event.target.value === 'primary' ? (target.weight ?? 100) : undefined })}>
+                    <Select aria-label={`目标 ${index + 1} 的角色`}  value={target.role} disabled={saving} onChange={(event) => updateTarget(index, { role: event.target.value as ProviderTarget['role'], weight: event.target.value === 'primary' ? (target.weight ?? 100) : undefined })}>
                       <option value="primary">主用</option><option value="fallback">备用</option>
                     </Select>
-                    <input aria-label={`目标 ${index + 1} 的权重`} className={FIELD_CLASS} type="number" min={0} max={1000000} step={1} value={target.weight ?? ''} disabled={saving || target.role !== 'primary'} onChange={(event) => updateTarget(index, { weight: event.target.value === '' ? undefined : Number(event.target.value) })} placeholder="1" />
-                    <input aria-label={`目标 ${index + 1} 的输出上限`} className={FIELD_CLASS} type="number" min={1} max={65536} step={1} value={target.maxTokens ?? ''} disabled={saving} onChange={(event) => updateTarget(index, { maxTokens: event.target.value === '' ? undefined : Number(event.target.value) })} placeholder="默认" />
+                    <Input aria-label={`目标 ${index + 1} 的权重`} type="number" min={0} max={1000000} step={1} value={target.weight ?? ''} disabled={saving || target.role !== 'primary'} onChange={(event) => updateTarget(index, { weight: event.target.value === '' ? undefined : Number(event.target.value) })} placeholder="1" />
+                    <Input aria-label={`目标 ${index + 1} 的输出上限`} type="number" min={1} max={65536} step={1} value={target.maxTokens ?? ''} disabled={saving} onChange={(event) => updateTarget(index, { maxTokens: event.target.value === '' ? undefined : Number(event.target.value) })} placeholder="默认" />
                     <div className="flex items-center gap-0.5">
                       <button type="button" className="btn btn-ghost size-7 px-0" title="上移" aria-label={`上移目标 ${index + 1}`} disabled={saving || index === 0} onClick={() => moveTarget(index, -1)}><ArrowUp className="size-3.5" /></button>
                       <button type="button" className="btn btn-ghost size-7 px-0" title="下移" aria-label={`下移目标 ${index + 1}`} disabled={saving || index === draft.targets.length - 1} onClick={() => moveTarget(index, 1)}><ArrowDown className="size-3.5" /></button>
