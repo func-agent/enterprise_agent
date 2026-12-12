@@ -663,7 +663,7 @@ export function KnowledgePage({
             </label>
             <DialogFooter className="border-border border-t pt-4">
               <DialogClose asChild>
-                <button type="button" className="btn btn-ghost">取消</button>
+                <button type="button" className="btn btn-ghost" disabled={submitting}>取消</button>
               </DialogClose>
               <button type="submit" className="btn btn-primary" disabled={submitting}>
                 {submitting ? '提交中…' : '提交审批'}
