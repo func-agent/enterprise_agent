@@ -79,7 +79,7 @@ try {
     const selectedSessionId = storedSessionIds[0];
     await admin.locator(`[data-session-id="${selectedSessionId}"]`).click();
     await selector.selectOption('fast-model');
-    await admin.getByRole('button', { name: '新建对话', exact: true }).click();
+    await admin.getByRole('button', { name: '新建工作任务', exact: true }).click();
     assert.equal(await selector.inputValue(), '');
     await admin.locator(`[data-session-id="${selectedSessionId}"]`).click();
     assert.equal(await selector.inputValue(), 'fast-model');

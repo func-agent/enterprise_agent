@@ -12,6 +12,7 @@ import { Badge, EmptyState, ErrorNotice, JsonBlock, Loading } from './ui';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
 import { cn } from '../lib/utils';
 import { errorMessage, fetchAuditTrace, type AuditTrace } from '../api';
+import { displayUserName, useUserNames } from '../useUserNames';
 
 /** 审计状态 → 徽标色调 */
 const STATUS_TONE: Record<string, 'success' | 'error' | 'warning' | 'neutral'> = {
@@ -38,6 +39,10 @@ export function TraceChainDialog({
   const [chain, setChain] = useState<AuditTrace | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const userNames = useUserNames([
+    ...(chain?.events.map((event) => event.userId) ?? []),
+    ...(chain?.traces.map((trace) => trace.userId) ?? []),
+  ]);
 
   useEffect(() => {
     if (!open || !traceId) return;
@@ -85,7 +90,7 @@ export function TraceChainDialog({
                         <Badge tone={STATUS_TONE[event.status] ?? 'neutral'}>{event.status}</Badge>
                         <span className="text-muted-foreground">{formatDateTime(event.ts)}</span>
                         <span>{event.kind}</span>
-                        <span className="text-muted-foreground">用户 {event.userId}</span>
+                        <span className="text-muted-foreground">用户 {displayUserName(userNames, event.userId)}</span>
                         {event.model ? <span>模型 {event.model}</span> : null}
                         {event.tool ? <span>工具 {event.tool}</span> : null}
                         {event.costUsd !== undefined ? (
@@ -110,7 +115,7 @@ export function TraceChainDialog({
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="font-medium">{trace.name}</span>
                         <span className="text-muted-foreground">{formatDateTime(trace.ts)}</span>
-                        <span className="text-muted-foreground">用户 {trace.userId}</span>
+                        <span className="text-muted-foreground">用户 {displayUserName(userNames, trace.userId)}</span>
                         {trace.model ? <span>模型 {trace.model}</span> : null}
                       </div>
                       {trace.input !== undefined ? (
@@ -151,6 +156,7 @@ export function ApprovalCard({
   const pending = approval.status === 'pending';
   const canDecide = canDecideApproval(identity, approval);
   const [traceId, setTraceId] = useState<string | null>(null);
+  const userNames = useUserNames([approval.userId, approval.decidedBy]);
 
   return (
     <article
@@ -190,7 +196,7 @@ export function ApprovalCard({
       <div className="text-muted-foreground mb-3 grid gap-x-6 gap-y-1 text-xs sm:grid-cols-2">
         <span>
           <em className="not-italic">申请人 </em>
-          {approval.userId}
+          {displayUserName(userNames, approval.userId)}
         </span>
         <span>
           <em className="not-italic">时间 </em>
@@ -242,7 +248,7 @@ export function ApprovalCard({
         )
       ) : (
         <footer className="text-muted-foreground text-xs">
-          由 {approval.decidedBy ?? '—'} 于 {approval.decidedAt ? formatDateTime(approval.decidedAt) : '—'} 处理
+          由 {displayUserName(userNames, approval.decidedBy)} 于 {approval.decidedAt ? formatDateTime(approval.decidedAt) : '—'} 处理
         </footer>
       )}
 

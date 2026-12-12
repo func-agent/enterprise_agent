@@ -20,6 +20,8 @@ import { devLogin, ApiError } from '../api';
 import { ROLES, SENSITIVITIES, type AuthConfig, type Identity } from '../types';
 import { roleLabel, sensitivityLabel } from '../format';
 import { ThemeToggle } from '../components/ThemeToggle';
+import { Input } from '../components/ui/input';
+import { Select } from '../components/ui/select';
 import { startOidcLogin } from '../oidc';
 
 export interface LoginPageProps {
@@ -30,7 +32,7 @@ export interface LoginPageProps {
 }
 
 const PLATFORM_FEATURES = [
-  { label: 'Agent 对话', description: '工具编排与流式响应', icon: MessagesSquare },
+  { label: 'Agent 工作执行', description: '工具编排与流式响应', icon: MessagesSquare },
   { label: '知识检索', description: '企业文档统一问答', icon: BookOpen },
   { label: '安全与审批', description: '权限隔离与人工确认', icon: ShieldCheck },
   { label: '运营治理', description: '预算、审计与调用追踪', icon: GaugeCircle },
@@ -122,9 +124,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
     </label>
   );
 }
-
-const INPUT_CLASS =
-  'border-input bg-background focus:border-ring focus:ring-ring/20 h-9 w-full rounded-md border px-3 text-sm outline-none transition-shadow focus:ring-2';
 
 export function LoginPage({ onLogin, config, configError, onRetryConfig }: LoginPageProps) {
   const [role, setRole] = useState<string>('employee');
@@ -235,18 +234,18 @@ export function LoginPage({ onLogin, config, configError, onRetryConfig }: Login
     <LoginCard>
       <form onSubmit={submit}>
         <Field label="角色">
-          <select className={INPUT_CLASS} value={role} onChange={(e) => setRole(e.target.value)}>
+          <Select value={role} onChange={(e) => setRole(e.target.value)}>
             {ROLES.map((item) => (
               <option key={item} value={item}>
                 {roleLabel(item)}（{item}）
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
 
         <Field label="租户 ID">
-          <input
-            className={INPUT_CLASS}
+          <Input
+
             type="text"
             value={tenantId}
             onChange={(e) => setTenantId(e.target.value)}
@@ -256,8 +255,8 @@ export function LoginPage({ onLogin, config, configError, onRetryConfig }: Login
         </Field>
 
         <Field label="部门 ID">
-          <input
-            className={INPUT_CLASS}
+          <Input
+
             type="text"
             value={deptId}
             onChange={(e) => setDeptId(e.target.value)}
@@ -267,13 +266,13 @@ export function LoginPage({ onLogin, config, configError, onRetryConfig }: Login
         </Field>
 
         <Field label="数据密级">
-          <select className={INPUT_CLASS} value={sensitivity} onChange={(e) => setSensitivity(e.target.value)}>
+          <Select value={sensitivity} onChange={(e) => setSensitivity(e.target.value)}>
             {SENSITIVITIES.map((item) => (
               <option key={item} value={item}>
                 {sensitivityLabel(item)}（{item}）
               </option>
             ))}
-          </select>
+          </Select>
         </Field>
 
         {error ? (

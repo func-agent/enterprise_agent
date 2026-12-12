@@ -1,6 +1,7 @@
 import { Bot } from 'lucide-react';
 import { useAuiState } from '@assistant-ui/react';
 import type { VirtualModel } from '../types';
+import { Select } from './ui/select';
 
 export function ChatModelSelector({
   models,
@@ -26,7 +27,7 @@ export function ChatModelSelector({
     >
       <Bot className="size-3.5 shrink-0" aria-hidden="true" />
       <span className="sr-only">选择对话模型</span>
-      <select
+      <Select
         aria-label="选择对话模型"
         className="border-border bg-background text-foreground hover:bg-accent focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-8 min-w-0 max-w-40 cursor-pointer rounded-md border px-2 text-xs outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:max-w-56"
         value={value}
@@ -39,7 +40,7 @@ export function ChatModelSelector({
             {model.id}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   );
 }

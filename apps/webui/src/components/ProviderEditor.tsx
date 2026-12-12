@@ -8,6 +8,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from './ui/dialog';
+import { Select } from './ui/select';
 
 const FIELD_CLASS =
   'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors disabled:opacity-60';
@@ -72,10 +73,10 @@ export function ProviderEditor({
             </label>
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium">接口协议</span>
-              <select aria-label="接口协议" className={FIELD_CLASS} value={draft.protocol} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, protocol: event.target.value as ProviderProtocol }))}>
+              <Select aria-label="接口协议" className={FIELD_CLASS} value={draft.protocol} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, protocol: event.target.value as ProviderProtocol }))}>
                 <option value="openai">OpenAI Chat Completions</option>
                 <option value="anthropic">Anthropic Messages</option>
-              </select>
+              </Select>
               <span className="text-muted-foreground mt-1 block text-xs">其他私有协议仍需开发对应适配器。</span>
             </label>
           </div>
@@ -87,11 +88,11 @@ export function ProviderEditor({
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium">认证方式</span>
-              <select aria-label="认证方式" className={FIELD_CLASS} value={draft.authMode} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, authMode: event.target.value as ProviderAuthMode }))}>
+              <Select aria-label="认证方式" className={FIELD_CLASS} value={draft.authMode} disabled={saving} onChange={(event) => setDraft((current) => ({ ...current, authMode: event.target.value as ProviderAuthMode }))}>
                 <option value="auto">自动（按协议与密钥）</option>
                 <option value="bearer">Authorization: Bearer</option>
                 <option value="x-api-key">x-api-key</option>
-              </select>
+              </Select>
             </label>
             <label className="block">
               <span className="mb-1.5 block text-xs font-medium">账号池</span>

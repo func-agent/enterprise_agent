@@ -207,6 +207,7 @@ POST /v1/mcp/call
 |---|---|---|---|
 | GET | `/v1/admin/tenants` | 租户列表 | admin / platform-admin |
 | POST | `/v1/admin/tenants` | 新建/更新租户 | admin / platform-admin |
+| GET | `/v1/users/lookup?ids=<逗号分隔ID>` | 人物展示专用的轻量用户目录：只返回同租户用户的 `id` 与 `username`，每次最多 100 个 ID；未知、已删除或跨租户用户不返回 | 任意已登录用户，仅限本人租户 |
 | GET | `/v1/admin/users` | Keycloak 人员账号实时列表，排除服务账号 | **仅 platform-admin** |
 | POST | `/v1/admin/users` | 新建人员账号并返回一次性随机密码；校验角色、租户、部门和密级 | **仅 platform-admin** |
 | PUT | `/v1/admin/users/:id` | 修改邮箱、姓名和平台属性并尝试注销现有会话；**跨租户修改会同时撤销旧、新租户的令牌**（旧租户令牌立即失效，本副本立即生效，其它副本最长 `AUTH_EPOCH_CACHE_TTL`）；禁止修改自己的角色或租户，也禁止降级最后一个启用中的平台管理员 | **仅 platform-admin** |

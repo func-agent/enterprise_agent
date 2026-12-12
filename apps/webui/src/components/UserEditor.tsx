@@ -3,6 +3,7 @@ import type { ManagedTenant, ManagedUser, ManagedUserInput } from '../types';
 import { ROLES, SENSITIVITIES } from '../types';
 import { roleLabel, sensitivityLabel } from '../format';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog';
+import { Select } from './ui/select';
 
 const FIELD_CLASS =
   'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60';
@@ -91,21 +92,21 @@ export function UserEditor({
           </label>
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium">平台角色</span>
-            <select aria-label="平台角色" className={FIELD_CLASS} value={draft.role} disabled={saving || self} onChange={(event) => update({ role: event.target.value })}>
+            <Select aria-label="平台角色" className={FIELD_CLASS} value={draft.role} disabled={saving || self} onChange={(event) => update({ role: event.target.value })}>
               {ROLES.map((role) => <option key={role} value={role}>{roleLabel(role)}</option>)}
-            </select>
+            </Select>
           </label>
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium">数据密级</span>
-            <select aria-label="数据密级" className={FIELD_CLASS} value={draft.sensitivity} disabled={saving} onChange={(event) => update({ sensitivity: event.target.value })}>
+            <Select aria-label="数据密级" className={FIELD_CLASS} value={draft.sensitivity} disabled={saving} onChange={(event) => update({ sensitivity: event.target.value })}>
               {SENSITIVITIES.map((level) => <option key={level} value={level}>{sensitivityLabel(level)}</option>)}
-            </select>
+            </Select>
           </label>
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium">租户</span>
-            <select aria-label="租户" className={FIELD_CLASS} value={draft.tenantId} disabled={saving || self} onChange={(event) => update({ tenantId: event.target.value })}>
+            <Select aria-label="租户" className={FIELD_CLASS} value={draft.tenantId} disabled={saving || self} onChange={(event) => update({ tenantId: event.target.value })}>
               {tenantOptions.map((tenant) => <option key={tenant.id} value={tenant.id}>{tenant.name}（{tenant.id}）</option>)}
-            </select>
+            </Select>
           </label>
           <label className="block">
             <span className="mb-1.5 block text-xs font-medium">部门 ID</span>

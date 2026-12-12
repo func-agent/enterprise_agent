@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from './ui/dialog';
+import { Select } from './ui/select';
 
 const FIELD_CLASS =
   'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full min-w-0 rounded-md border px-2.5 text-sm outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-60';
@@ -180,7 +181,7 @@ export function ModelEditor({
                 return (
                   <div key={index} className="border-border grid grid-cols-[minmax(140px,1fr)_minmax(180px,1.3fr)_110px_100px_80px_100px_94px] items-center gap-2 border-t px-3 py-2.5">
                     <div>
-                      <select
+                      <Select
                         aria-label={`目标 ${index + 1} 的 Provider`}
                         className={FIELD_CLASS}
                         value={target.provider}
@@ -189,17 +190,17 @@ export function ModelEditor({
                       >
                         <option value="">选择 Provider</option>
                         {providerOptions.map((item) => <option key={item.name} value={item.name}>{item.name} · {item.protocol}{item.enabled ? '' : ' · 已停用'}</option>)}
-                      </select>
+                      </Select>
                       {credential && !credential.configured && provider?.protocol !== 'tei' ? <span className="mt-1 block text-xs text-warning">尚未配置密钥</span> : null}
                     </div>
                     <input aria-label={`目标 ${index + 1} 的真实模型名`} className={`${FIELD_CLASS} font-mono text-xs`} value={target.model} disabled={saving} onChange={(event) => updateTarget(index, { model: event.target.value })} placeholder="例如 MiniMax-M3" required />
-                    <select aria-label={`目标 ${index + 1} 的账号`} className={FIELD_CLASS} value={target.account ?? ''} disabled={saving} onChange={(event) => updateTarget(index, { account: event.target.value || undefined })}>
+                    <Select aria-label={`目标 ${index + 1} 的账号`} className={FIELD_CLASS} value={target.account ?? ''} disabled={saving} onChange={(event) => updateTarget(index, { account: event.target.value || undefined })}>
                       <option value="">默认账号</option>
                       {accounts.filter((account) => account !== 'default').map((account) => <option key={account} value={account}>{account}{provider?.accounts.includes(account) ? '' : '（未配置）'}</option>)}
-                    </select>
-                    <select aria-label={`目标 ${index + 1} 的角色`} className={FIELD_CLASS} value={target.role} disabled={saving} onChange={(event) => updateTarget(index, { role: event.target.value as ProviderTarget['role'], weight: event.target.value === 'primary' ? (target.weight ?? 100) : undefined })}>
+                    </Select>
+                    <Select aria-label={`目标 ${index + 1} 的角色`} className={FIELD_CLASS} value={target.role} disabled={saving} onChange={(event) => updateTarget(index, { role: event.target.value as ProviderTarget['role'], weight: event.target.value === 'primary' ? (target.weight ?? 100) : undefined })}>
                       <option value="primary">主用</option><option value="fallback">备用</option>
-                    </select>
+                    </Select>
                     <input aria-label={`目标 ${index + 1} 的权重`} className={FIELD_CLASS} type="number" min={0} max={1000000} step={1} value={target.weight ?? ''} disabled={saving || target.role !== 'primary'} onChange={(event) => updateTarget(index, { weight: event.target.value === '' ? undefined : Number(event.target.value) })} placeholder="1" />
                     <input aria-label={`目标 ${index + 1} 的输出上限`} className={FIELD_CLASS} type="number" min={1} max={65536} step={1} value={target.maxTokens ?? ''} disabled={saving} onChange={(event) => updateTarget(index, { maxTokens: event.target.value === '' ? undefined : Number(event.target.value) })} placeholder="默认" />
                     <div className="flex items-center gap-0.5">

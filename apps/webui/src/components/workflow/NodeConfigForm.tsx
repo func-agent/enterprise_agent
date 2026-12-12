@@ -9,6 +9,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Input } from '../ui/input';
+import { Select } from '../ui/select';
 import { EmptyState } from '../ui';
 import { CONDITION_OPERATORS, UNARY_CONDITION_OPERATORS, nodeMeta } from '../../workflow/nodeCatalog';
 import { availableRefs, isRefValue, refText, type RefChoice } from '../../workflow/refs';
@@ -96,7 +97,7 @@ function TemplateEditor({
         }}
       />
       {mode === 'ref' ? (
-        <select
+        <Select
           className={FIELD_CLASS}
           value={refText(value)}
           onChange={(event) => onChange(event.target.value ? { $ref: event.target.value } : { $ref: '' })}
@@ -107,11 +108,11 @@ function TemplateEditor({
               {item.label}
             </option>
           ))}
-        </select>
+        </Select>
       ) : (
         <>
           {typedLiteral ? (
-            <select
+            <Select
               aria-label="字面量类型"
               className={FIELD_CLASS}
               value={literalType}
@@ -123,10 +124,10 @@ function TemplateEditor({
               <option value="string">文本</option>
               <option value="number">数字</option>
               <option value="boolean">布尔</option>
-            </select>
+            </Select>
           ) : null}
           {typedLiteral && literalType === 'boolean' ? (
-            <select
+            <Select
               aria-label="布尔值"
               className={FIELD_CLASS}
               value={typeof value === 'boolean' ? String(value) : 'true'}
@@ -134,7 +135,7 @@ function TemplateEditor({
             >
               <option value="true">true</option>
               <option value="false">false</option>
-            </select>
+            </Select>
           ) : (
             <Input
               className={FIELD_CLASS}
@@ -244,7 +245,7 @@ function ConditionEditor({
   return (
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
-        <select
+        <Select
           className={`${FIELD_CLASS} w-auto`}
           value={mode}
           onChange={(event) => {
@@ -260,13 +261,13 @@ function ConditionEditor({
           <option value="all">全部满足</option>
           <option value="any">任一满足</option>
           <option value="not">取反</option>
-        </select>
+        </Select>
       </div>
 
       {mode === 'clause' ? (
         <div className="flex flex-col gap-1.5">
           <TemplateEditor typedLiteral value={clause.left} refs={refs} onChange={(next) => onChange({ ...clause, left: next })} />
-          <select
+          <Select
             className={FIELD_CLASS}
             value={operator}
             onChange={(event) => {
@@ -282,7 +283,7 @@ function ConditionEditor({
                 {item}
               </option>
             ))}
-          </select>
+          </Select>
           {unary ? null : (
             <TemplateEditor typedLiteral value={clause.right} refs={refs} onChange={(next) => onChange({ ...clause, right: next })} />
           )}
@@ -529,7 +530,7 @@ function InputSchemaEditor({
               value={key}
               onChange={(event) => renameProperty(key, event.target.value, value)}
             />
-            <select
+            <Select
               className={`${FIELD_CLASS} w-auto`}
               value={value.type ?? 'string'}
               onChange={(event) => updateProperty(key, { ...value, type: event.target.value as JsonSchema['type'] })}
@@ -539,7 +540,7 @@ function InputSchemaEditor({
                   {item}
                 </option>
               ))}
-            </select>
+            </Select>
             <button
               type="button"
               className="text-muted-foreground hover:text-destructive text-xs"
@@ -657,7 +658,7 @@ export function NodeConfigForm({
         return (
           <>
             <Section title="模型">
-              <select
+              <Select
                 className={FIELD_CLASS}
                 value={selectedModel}
                 onChange={(event) => patch({ model: event.target.value })}
@@ -671,7 +672,7 @@ export function NodeConfigForm({
                     {item}
                   </option>
                 ))}
-              </select>
+              </Select>
               <p className="text-muted-foreground text-xs">只能选择平台虚拟模型，不填写真实厂商与密钥。</p>
             </Section>
             <Section title="系统提示词">
@@ -743,7 +744,7 @@ export function NodeConfigForm({
         return (
           <>
             <Section title="工具">
-              <select
+              <Select
                 className={FIELD_CLASS}
                 value={selectedTool}
                 onChange={(event) => {
@@ -761,7 +762,7 @@ export function NodeConfigForm({
                     {item.requiresConfirmation ? '（需人工确认）' : ''}
                   </option>
                 ))}
-              </select>
+              </Select>
               <p className="text-muted-foreground text-xs">
                 {tools.find((item) => item.name === config.tool && item.serverId === config.serverId)?.description ?? ''}
               </p>
@@ -785,7 +786,7 @@ export function NodeConfigForm({
         return (
           <>
             <Section title="模型">
-              <select
+              <Select
                 className={FIELD_CLASS}
                 value={selectedModel}
                 onChange={(event) => patch({ model: event.target.value })}
@@ -799,7 +800,7 @@ export function NodeConfigForm({
                     {item}
                   </option>
                 ))}
-              </select>
+              </Select>
               <p className="text-muted-foreground text-xs">只能选择平台虚拟模型，不填写真实厂商与密钥。</p>
             </Section>
             <Section title="任务指令">

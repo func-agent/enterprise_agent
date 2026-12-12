@@ -101,6 +101,11 @@ export interface ManagedUserMutation {
   sessionRevoked?: boolean;
 }
 
+export interface UserDirectoryEntry {
+  id: string;
+  username: string;
+}
+
 export interface ManagedTenant {
   id: string;
   name: string;

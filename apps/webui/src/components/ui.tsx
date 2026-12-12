@@ -9,6 +9,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 import { cn } from '../lib/utils';
 import { SidebarTrigger } from './ui/sidebar';
+import { Select } from './ui/select';
 
 /**
  * 徽标色调 → 语义位。
@@ -237,7 +238,7 @@ function PageSizeSelect({
   return (
     <label className="text-muted-foreground flex items-center gap-1.5 whitespace-nowrap">
       <span>每页</span>
-      <select
+      <Select
         className="border-border bg-background text-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-7 rounded-md border px-1.5 text-xs outline-none"
         value={pageSize}
         disabled={disabled}
@@ -245,7 +246,7 @@ function PageSizeSelect({
         aria-label="每页条数"
       >
         {PAGE_SIZE_OPTIONS.map((size) => <option key={size} value={size}>{size} 条</option>)}
-      </select>
+      </Select>
     </label>
   );
 }
@@ -396,7 +397,7 @@ export function PageHead({
         <NavToggle />
         <h1 className="page-title">{title}</h1>
       </div>
-      {actions ? <div className="page-actions ml-auto shrink-0 justify-end">{actions}</div> : null}
+      {actions ? <div className="page-actions ml-auto shrink-0 justify-end max-sm:ml-0 max-sm:w-full max-sm:justify-start">{actions}</div> : null}
       {subtitle || description ? (
         <div className="min-w-0 basis-full sm:col-span-full">
           {subtitle ? <p className="page-subtitle whitespace-nowrap">{subtitle}</p> : null}
@@ -418,7 +419,7 @@ export function Segmented<T extends string>({
   onChange: (key: T) => void;
 }) {
   return (
-    <div className="bg-muted inline-flex rounded-lg p-0.5">
+    <div className="bg-muted inline-flex max-w-full overflow-x-auto rounded-lg p-0.5">
       {items.map((item) => (
         <button
           key={item.key}
@@ -426,7 +427,7 @@ export function Segmented<T extends string>({
           onClick={() => onChange(item.key)}
           aria-pressed={value === item.key}
           className={cn(
-            'rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+            'shrink-0 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
             value === item.key
               ? 'bg-background text-foreground shadow-sm'
               : 'text-muted-foreground hover:text-foreground',

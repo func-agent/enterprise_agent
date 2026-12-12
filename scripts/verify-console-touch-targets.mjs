@@ -56,7 +56,7 @@ const MIN_FONT_PX = 12;
 
 /** 需要检查的页签（侧栏按钮名）。 */
 const TABS = [
-  { label: '对话', user: true },
+  { label: '工作任务', user: true },
   { label: '审批中心', user: true },
   { label: '工作流', user: true },
   { label: '知识库', user: true },

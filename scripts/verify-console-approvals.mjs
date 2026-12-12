@@ -272,6 +272,17 @@ async function main() {
       !demoCard.approve && !demoCard.reject && demoCard.readonly,
       `approve=${demoCard.approve} reject=${demoCard.reject} readonly=${demoCard.readonly}`,
     );
+    const ownApplicantText = await demoPage.locator(`article:visible:has-text("${RUN_ID}"):not(:has-text("${TEST_TITLE}"))`)
+      .locator('span').filter({ hasText: /^申请人/ }).first().innerText();
+    check('审批申请人显示用户名', ownApplicantText.includes('申请人 eap-demo')
+      && !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(ownApplicantText));
+    await demoPage.setViewportSize({ width: 390, height: 844 });
+    const mobileRefresh = demoPage.getByRole('button', { name: '刷新', exact: true });
+    const refreshBox = await mobileRefresh.boundingBox();
+    check('窄屏审批筛选与刷新完整可见', await mobileRefresh.isVisible()
+      && refreshBox !== null && refreshBox.x >= 0 && refreshBox.x + refreshBox.width <= 390,
+    refreshBox ? JSON.stringify(refreshBox) : '无布局框');
+    await demoPage.setViewportSize({ width: 1600, height: 1000 });
 
     /* ---------- 4. 管理员发起一张知识库单 ---------- */
     adminPage = (await contextFor()).page;

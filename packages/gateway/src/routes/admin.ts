@@ -1000,6 +1000,31 @@ export function adminRoutes(ctx: AppContext): Router {
     });
   }));
 
+  router.get('/v1/users/lookup', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const ids = [...new Set(
+      String(req.query.ids ?? '')
+        .split(',')
+        .map((id) => id.trim())
+        .filter(Boolean),
+    )];
+    if (ids.length > 100 || ids.some((id) => id.length > 128)) {
+      res.status(400).json({ error: 'invalid_user_ids', message: '每次最多查询 100 个用户 ID，单个 ID 最长 128 字符' });
+      return;
+    }
+    if (ids.length === 0) {
+      res.json({ data: [] });
+      return;
+    }
+    const requested = new Set(ids);
+    const users = await ctx.userAdmin.list();
+    res.json({
+      data: users
+        .filter((user) => user.tenantId === identity.tenantId && requested.has(user.id))
+        .map((user) => ({ id: user.id, username: user.username })),
+    });
+  }));
+
   // —— Keycloak 人员用户与权限（仅平台管理员；身份数据以 Keycloak 为准）
   // 说明：这些路由必须用 asyncHandler 包起来 —— Express 4 不会接管 async
   // handler 抛出的 rejected promise，未包装时请求会一直挂起，且 Node ≥15

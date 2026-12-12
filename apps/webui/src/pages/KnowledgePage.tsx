@@ -28,7 +28,7 @@ import {
   searchKnowledge,
 } from '../api';
 import type { Identity, KnowledgeDoc, KnowledgeSearchResult, KnowledgeSummary } from '../types';
-import { formatDateTime } from '../format';
+import { formatDateTime, sensitivityTone } from '../format';
 import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Pagination, Panel } from '../components/ui';
 import {
   Dialog,
@@ -41,6 +41,8 @@ import {
 } from '../components/ui/dialog';
 import { useToast } from '../components/Toast';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
+import { displayUserName, useUserNames } from '../useUserNames';
+import { Select } from '../components/ui/select';
 
 const SENSITIVITY_OPTIONS = [
   { key: '', label: '全部密级' },
@@ -58,17 +60,12 @@ const SENSITIVITY_LABEL: Record<string, string> = {
 const FIELD_CLASS =
   'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors';
 
-function sensitivityTone(level: string): 'neutral' | 'primary' | 'warning' {
-  if (level === 'confidential') return 'warning';
-  if (level === 'public') return 'neutral';
-  return 'primary';
-}
-
 function DocumentDetail({
   selectedId,
   detail,
   loading,
   canWrite,
+  ownerName,
   onClose,
   onDelete,
 }: {
@@ -76,6 +73,7 @@ function DocumentDetail({
   detail: KnowledgeDoc | null;
   loading: boolean;
   canWrite: boolean;
+  ownerName: string;
   onClose: () => void;
   onDelete: (doc: KnowledgeDoc) => void;
 }) {
@@ -107,7 +105,7 @@ function DocumentDetail({
           <dl className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-2 xl:grid-cols-3">
             <div className="min-w-0">
               <dt className="text-muted-foreground">所有者</dt>
-              <dd className="mt-1 break-all font-mono">{detail.ownerId}</dd>
+              <dd className="mt-1 break-all">{ownerName}</dd>
             </div>
             <div>
               <dt className="text-muted-foreground">更新时间</dt>
@@ -166,6 +164,7 @@ export function KnowledgePage({
   const [detailSource, setDetailSource] = useState<'list' | 'search'>('list');
   const [detail, setDetail] = useState<KnowledgeDoc | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const userNames = useUserNames([detail?.ownerId]);
   const detailRequest = useRef(0);
 
   const [query, setQuery] = useState('');
@@ -330,6 +329,7 @@ export function KnowledgePage({
         detail={detail}
         loading={detailLoading}
         canWrite={canWrite}
+        ownerName={detail ? displayUserName(userNames, detail.ownerId) : '—'}
         onClose={closeDetail}
         onDelete={(doc) => void submitDelete(doc)}
       />
@@ -473,7 +473,7 @@ export function KnowledgePage({
                 aria-label="关键字过滤"
               />
             </div>
-            <select
+            <Select
               className={`${FIELD_CLASS} sm:w-36`}
               value={deptFilter}
               onChange={(e) => { setDeptFilter(e.target.value); setPage(1); }}
@@ -481,15 +481,15 @@ export function KnowledgePage({
             >
               <option value="">全部部门</option>
               {deptOptions.map((d) => <option key={d} value={d}>{d}</option>)}
-            </select>
-            <select
+            </Select>
+            <Select
               className={`${FIELD_CLASS} sm:w-32`}
               value={sensFilter}
               onChange={(e) => { setSensFilter(e.target.value); setPage(1); }}
               aria-label="按密级过滤"
             >
               {SENSITIVITY_OPTIONS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
-            </select>
+            </Select>
             {hasFilters ? (
               <button type="button" className="btn btn-ghost" onClick={resetFilters}>重置</button>
             ) : null}
@@ -639,7 +639,7 @@ export function KnowledgePage({
               </label>
               <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-sensitivity">
                 密级
-                <select
+                <Select
                   id="knowledge-sensitivity"
                   className={FIELD_CLASS}
                   value={sensitivity}
@@ -648,7 +648,7 @@ export function KnowledgePage({
                   {SENSITIVITY_OPTIONS.filter((o) => o.key).map((o) => (
                     <option key={o.key} value={o.key}>{o.label}</option>
                   ))}
-                </select>
+                </Select>
               </label>
             </div>
             <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-content">

@@ -17,6 +17,7 @@ import { cn } from '../lib/utils';
 import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel } from '../components/ui';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
+import { Select } from '../components/ui/select';
 import {
   createWorkflowTemplate,
   deleteWorkflowTemplate,
@@ -29,6 +30,7 @@ import {
 } from '../workflow/api';
 import { navigateWorkflow } from '../workflow/router';
 import { useWorkflowResources } from '../workflow/resources';
+import { displayUserName, useUserNames } from '../useUserNames';
 import type {
   WorkflowSummary,
   WorkflowTemplateBinding,
@@ -37,10 +39,6 @@ import type {
   WorkflowTemplateSlot,
   WorkflowTemplateSummary,
 } from '../workflow/types';
-
-/** 表单控件的统一样式。 */
-const FIELD_CLASS =
-  'border-border bg-background h-9 w-full rounded-md border px-3 text-sm outline-none focus:ring-2 focus:ring-ring';
 
 /** 槽位类别 → 界面标签。 */
 const SLOT_KIND_LABEL: Record<WorkflowTemplateSlot['kind'], string> = {
@@ -90,6 +88,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
   const [publishing, setPublishing] = useState<string | null>(null);
   const [draftTarget, setDraftTarget] = useState<WorkflowTemplateSummary | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
+  const userNames = useUserNames(templates.map((template) => template.createdBy));
   const isAdmin = canViewAdminPages(identity);
   const restricted = isIdentityRestricted(identity);
 
@@ -255,7 +254,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
                     ) : null}
                     <p className="text-muted-foreground mt-1 text-xs">
                       更新于 {formatDateTime(template.updatedAt)}
-                      {template.createdBy ? ` · 创建者 ${template.createdBy}` : ''}
+                      {template.createdBy ? ` · 创建者 ${displayUserName(userNames, template.createdBy)}` : ''}
                       {installed.get(template.id)?.count
                         ? ` · 已安装 ${installed.get(template.id)!.count} 份`
                         : ''}
@@ -485,16 +484,17 @@ function InstallTemplateDialog({
           <ul className="space-y-3">
             {slots.map((slot) => (
               <li key={slot.name}>
-                <label className="mb-1 block text-sm font-medium" htmlFor={`slot-${slot.name}`}>
+                <label className="mb-1 block text-muted-foreground text-xs font-medium" htmlFor={`slot-${slot.name}`}>
                   {slot.label}
                   <span className="text-muted-foreground ml-2 text-xs">
                     {SLOT_KIND_LABEL[slot.kind]} · {slot.name}
                   </span>
                 </label>
                 {slot.kind === 'model' ? (
-                  <select
+                  <Select
                     id={`slot-${slot.name}`}
-                    className={FIELD_CLASS}
+
+
                     value={values[slot.name] ?? ''}
                     onChange={(event) => setValues((prev) => ({ ...prev, [slot.name]: event.target.value }))}
                   >
@@ -502,11 +502,12 @@ function InstallTemplateDialog({
                     {models.map((item) => (
                       <option key={item} value={item}>{item}</option>
                     ))}
-                  </select>
+                  </Select>
                 ) : slot.kind === 'tool' ? (
-                  <select
+                  <Select
                     id={`slot-${slot.name}`}
-                    className={FIELD_CLASS}
+
+
                     value={values[slot.name] ?? ''}
                     onChange={(event) => setValues((prev) => ({ ...prev, [slot.name]: event.target.value }))}
                   >
@@ -516,7 +517,7 @@ function InstallTemplateDialog({
                         {item.serverId}/{item.name}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 ) : (
                   <Input
                     id={`slot-${slot.name}`}
@@ -534,10 +535,11 @@ function InstallTemplateDialog({
         ) : null}
 
         <div className="space-y-2">
-          <label className="block text-sm font-medium" htmlFor="install-target">安装到</label>
-          <select
+          <label className="block text-muted-foreground text-xs font-medium" htmlFor="install-target">安装到</label>
+          <Select
             id="install-target"
-            className={FIELD_CLASS}
+
+
             value={target}
             onChange={(event) => setTarget(event.target.value)}
           >
@@ -545,7 +547,7 @@ function InstallTemplateDialog({
             {workflows.map((item) => (
               <option key={item.id} value={item.id}>升级到：{item.name}</option>
             ))}
-          </select>
+          </Select>
           <p className="text-muted-foreground text-xs">
             升级只会在目标工作流下生成一份新的草稿，已发布版本与正在运行的流程不受影响。
           </p>
@@ -553,7 +555,7 @@ function InstallTemplateDialog({
 
         {isNewInstall ? (
           <div className="space-y-2">
-            <label className="block text-sm font-medium" htmlFor="install-name">新工作流名称</label>
+            <label className="block text-muted-foreground text-xs font-medium" htmlFor="install-name">新工作流名称</label>
             <Input
               id="install-name"
               value={name}
@@ -688,17 +690,18 @@ function CreateTemplateDialog({
         {workflows.length > 0 ? (
           <>
             <div className="space-y-2">
-              <label className="block text-sm font-medium" htmlFor="tpl-source">来源工作流</label>
-              <select
+              <label className="block text-muted-foreground text-xs font-medium" htmlFor="tpl-source">来源工作流</label>
+              <Select
                 id="tpl-source"
-                className={FIELD_CLASS}
+
+
                 value={sourceId}
                 onChange={(event) => setSourceId(event.target.value)}
               >
                 {workflows.map((item) => (
                   <option key={item.id} value={item.id}>{item.name}（已发布 v{item.latestPublishedVersion}）</option>
                 ))}
-              </select>
+              </Select>
               <p className="text-muted-foreground text-xs">
                 来源必须是已发布版本 —— 模板是给别人用的，未审草稿不该外流。
               </p>
@@ -706,7 +709,7 @@ function CreateTemplateDialog({
             {!isNewVersion ? (
               <>
                 <div className="space-y-2">
-                  <label className="block text-sm font-medium" htmlFor="tpl-name">模板名称</label>
+                  <label className="block text-muted-foreground text-xs font-medium" htmlFor="tpl-name">模板名称</label>
                   <Input
                     id="tpl-name"
                     value={name}
@@ -715,7 +718,7 @@ function CreateTemplateDialog({
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="block text-sm font-medium" htmlFor="tpl-desc">说明（可选）</label>
+                  <label className="block text-muted-foreground text-xs font-medium" htmlFor="tpl-desc">说明（可选）</label>
                   <Input
                     id="tpl-desc"
                     value={description}
@@ -724,10 +727,11 @@ function CreateTemplateDialog({
                   />
                 </div>
                 <div className="space-y-2">
-                  <label className="block text-sm font-medium" htmlFor="tpl-scope">作用域</label>
-                  <select
+                  <label className="block text-muted-foreground text-xs font-medium" htmlFor="tpl-scope">作用域</label>
+                  <Select
                     id="tpl-scope"
-                    className={FIELD_CLASS}
+
+
                     value={scope}
                     onChange={(event) => setScope(event.target.value as WorkflowTemplateScope)}
                   >
@@ -735,7 +739,7 @@ function CreateTemplateDialog({
                     {identity.role === 'platform-admin' ? (
                       <option value="platform">平台模板（所有租户可见）</option>
                     ) : null}
-                  </select>
+                  </Select>
                   <p className="text-muted-foreground text-xs">
                     平台模板是 V1 唯一的跨租户载体；里面不含任何租户物理资源。
                   </p>

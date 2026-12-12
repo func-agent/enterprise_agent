@@ -139,7 +139,7 @@ const ThreadWelcome: FC = () => {
   return (
     <div className="aui-thread-welcome-root my-auto flex grow flex-col justify-center px-2 py-8 sm:px-6">
       <div className="flex flex-col items-center text-center">
-        <h2 className="text-lg font-semibold tracking-tight">今天想完成什么工作？</h2>
+        <h2 className="text-lg font-semibold tracking-tight">今天能帮你完成什么工作？</h2>
         <p className="text-muted-foreground mt-3 max-w-lg text-sm leading-6">
           描述你的需求，智能助手将结合企业知识与业务工具协助完成。
         </p>

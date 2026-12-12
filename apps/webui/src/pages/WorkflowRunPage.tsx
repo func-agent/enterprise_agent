@@ -28,6 +28,7 @@ import {
 } from '../workflow/api';
 import { navigateWorkflow } from '../workflow/router';
 import { sortWorkflowSteps } from '../workflow/timeline';
+import { displayUserName, useUserNames } from '../useUserNames';
 import type { WorkflowDefinition, WorkflowRun, WorkflowStepRun } from '../workflow/types';
 
 /** 运行状态 → 徽标色调。 */
@@ -122,6 +123,10 @@ export function WorkflowRunPage({
 
   const canApprove = canApproveRequests(identity);
   const restricted = isIdentityRestricted(identity);
+  const userNames = useUserNames([
+    run?.initiatorId,
+    ...Object.values(decisions).map((decision) => decision.decidedBy),
+  ]);
 
   /* ---------------- 初始加载 ---------------- */
   useEffect(() => {
@@ -593,7 +598,7 @@ export function WorkflowRunPage({
           <div className="flex flex-col gap-4">
             <Panel title="运行信息">
               <DetailGrid>
-                <DetailItem label="发起人">{run.initiatorId}</DetailItem>
+                <DetailItem label="发起人">{displayUserName(userNames, run.initiatorId)}</DetailItem>
                 <DetailItem label="Trace" mono>
                   <button
                     type="button"
@@ -663,7 +668,7 @@ export function WorkflowRunPage({
                             ? (decisions[step.approvalId!].status === 'approved'
                               ? '审批已通过，请恢复运行继续执行。'
                               : '审批已驳回，运行不会继续执行。')
-                            : `${decisions[step.approvalId!].decidedBy ?? '审批人'}已${decisions[step.approvalId!].status === 'approved' ? '批准' : '驳回'}，请勿重复审批。`}
+                            : `${displayUserName(userNames, decisions[step.approvalId!].decidedBy ?? '审批人')}已${decisions[step.approvalId!].status === 'approved' ? '批准' : '驳回'}，请勿重复审批。`}
                         </p>
                       ) : canDecide ? (
                         <div className="mt-2 flex gap-2">

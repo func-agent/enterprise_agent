@@ -21,6 +21,7 @@ import type { Identity } from '../types';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { Badge, ErrorNotice, Loading, NavToggle } from '../components/ui';
 import { Input } from '../components/ui/input';
+import { Select } from '../components/ui/select';
 import { useToast } from '../components/Toast';
 import { WorkflowCanvas } from '../components/workflow/WorkflowCanvas';
 import { NodeConfigForm } from '../components/workflow/NodeConfigForm';
@@ -1136,7 +1137,7 @@ export function WorkflowEditorPage({
                 </label>
                 <label className="flex flex-col gap-1.5">
                   <span className="text-muted-foreground text-xs font-medium">可见范围</span>
-                  <select
+                  <Select
                     className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
                     value={visibility}
                     onChange={(event) => {
@@ -1147,11 +1148,11 @@ export function WorkflowEditorPage({
                     <option value="private">仅自己</option>
                     <option value="department">本部门</option>
                     <option value="tenant">全租户</option>
-                  </select>
+                  </Select>
                 </label>
                 <label className="flex flex-col gap-1.5">
                   <span className="text-muted-foreground text-xs font-medium">归属部门</span>
-                  <select
+                  <Select
                     className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
                     value={clearDept ? CLEAR_DEPT : deptId}
                     onChange={(event) => {
@@ -1172,7 +1173,7 @@ export function WorkflowEditorPage({
                         {item}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                   <span className="text-muted-foreground text-xs">
                     「部门可见」必须绑定部门；多部门身份需要在此显式选择所属部门。
                   </span>
@@ -1221,7 +1222,7 @@ function KeyboardConnectionForm({
   return (
     <div className="border-border mt-3 flex flex-col gap-2 border-t pt-3">
       <p className="text-muted-foreground px-1 text-xs font-medium">用表单连接节点（键盘可用）</p>
-      <select
+      <Select
         aria-label="连接起点"
         className={selectClass}
         disabled={disabled}
@@ -1234,9 +1235,9 @@ function KeyboardConnectionForm({
       >
         <option value="">选择起点</option>
         {sources.map((node) => <option key={node.id} value={node.id}>{displayName(node)}</option>)}
-      </select>
+      </Select>
       {branches.length > 0 ? (
-        <select
+        <Select
           aria-label="连接分支"
           className={selectClass}
           disabled={disabled}
@@ -1245,9 +1246,9 @@ function KeyboardConnectionForm({
         >
           <option value="">选择分支</option>
           {branches.map((item) => <option key={item} value={item}>{item}</option>)}
-        </select>
+        </Select>
       ) : null}
-      <select
+      <Select
         aria-label="连接目标"
         className={selectClass}
         disabled={disabled || !validSource}
@@ -1256,7 +1257,7 @@ function KeyboardConnectionForm({
       >
         <option value="">选择目标</option>
         {targets.map((node) => <option key={node.id} value={node.id}>{displayName(node)}</option>)}
-      </select>
+      </Select>
       <button
         type="button"
         className="btn btn-ghost btn-sm self-start"
@@ -1417,7 +1418,7 @@ function RunInputButton({
                       {hint ? ` · ${hint}` : ''}
                     </span>
                     {spec.type === 'boolean' ? (
-                      <select
+                      <Select
                         className="border-input bg-background h-8 w-full rounded-md border px-2 text-xs"
                         value={values[field] ?? ''}
                         onChange={(event) =>
@@ -1427,7 +1428,7 @@ function RunInputButton({
                         <option value="">{isRequired ? '请选择' : '不传'}</option>
                         <option value="true">是（true）</option>
                         <option value="false">否（false）</option>
-                      </select>
+                      </Select>
                     ) : spec.type === 'number' || spec.type === 'integer' ? (
                       <Input
                         type="number"

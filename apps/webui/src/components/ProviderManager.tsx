@@ -17,6 +17,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { emptyProvider, ProviderEditor } from './ProviderEditor';
 import { useToast } from './Toast';
 import { formatDateTime } from '../format';
+import { displayUserName, useUserNames } from '../useUserNames';
 
 const FIELD_CLASS =
   'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors disabled:opacity-60';
@@ -65,6 +66,10 @@ export function ProviderManager({
   const [actionError, setActionError] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [testResults, setTestResults] = useState<Record<string, ProviderTestResult>>({});
+  const userNames = useUserNames([
+    ...providers.map((provider) => provider.updatedBy),
+    ...credentials.map((credential) => credential.updatedBy),
+  ]);
 
   const cards = useMemo<ProviderOption[]>(() => {
     if (isAdmin) return providers.filter((provider) => provider.protocol !== 'tei');
@@ -253,7 +258,7 @@ export function ProviderManager({
                         <div className="model-scenarios">
                           <span className="model-label">Base URL</span>
                           <code className="failover-model break-all">{provider.baseUrl || '由环境变量管理'}</code>
-                          {provider.updatedAt ? <span className="text-muted-foreground ml-auto text-xs">更新于 {formatDateTime(provider.updatedAt)} · {provider.updatedBy}</span> : null}
+                          {provider.updatedAt ? <span className="text-muted-foreground ml-auto text-xs">更新于 {formatDateTime(provider.updatedAt)} · {displayUserName(userNames, provider.updatedBy)}</span> : null}
                         </div>
                         <div className="failover">
                           <span className="model-label">账号与凭证</span>
@@ -272,7 +277,7 @@ export function ProviderManager({
                                     <Badge tone={SOURCE_META[source].tone}>{SOURCE_META[source].label}</Badge>
                                     <Badge tone={configured ? 'success' : 'warning'}>{configured ? '密钥可用' : '未配置密钥'}</Badge>
                                     <code>{credential?.masked || '——'}</code>
-                                    {credential?.updatedAt ? <span className="text-muted-foreground ml-auto">{formatDateTime(credential.updatedAt)} · {credential.updatedBy}</span> : null}
+                                    {credential?.updatedAt ? <span className="text-muted-foreground ml-auto">{formatDateTime(credential.updatedAt)} · {displayUserName(userNames, credential.updatedBy)}</span> : null}
                                   </div>
                                   {isAdmin ? (
                                     <div className="mt-2 flex flex-col gap-2 xl:flex-row xl:items-center">

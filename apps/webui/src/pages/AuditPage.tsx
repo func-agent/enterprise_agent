@@ -28,6 +28,8 @@ import {
   Segmented,
 } from '../components/ui';
 import { TraceChainDialog } from '../components/ApprovalCard';
+import { displayUserName, useUserNames } from '../useUserNames';
+import { Select } from '../components/ui/select';
 
 type KindFilter = 'all' | 'llm' | 'tool' | 'admin';
 type StatusFilter = 'all' | 'ok' | 'error' | 'blocked';
@@ -56,7 +58,7 @@ const STATUS_TONE: Record<string, 'success' | 'error' | 'warning'> = {
 const PAGE_SIZE = 100;
 
 const FIELD_CLASS =
-  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors';
+  'border-border bg-background focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:border-destructive h-9 w-full rounded-md border px-3 text-sm outline-none transition-colors';
 
 /** 预算 scope → 中文（见 4.3 预算与配额三级体系） */
 const SCOPE_LABEL: Record<string, string> = {
@@ -75,8 +77,8 @@ const ACTION_LABEL: Record<string, string> = {
 
 /** datetime-local 的本地时间 → ISO（UTC）；空值返回 undefined（不过滤） */
 function toIso(value: string): string | undefined {
-  if (!value) return undefined;
-  const date = new Date(value);
+  if (!value.trim()) return undefined;
+  const date = new Date(value.trim().replace(' ', 'T'));
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
@@ -164,6 +166,10 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const [traceId, setTraceId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const userNames = useUserNames([
+    ...events.map((event) => event.userId),
+    ...traces.map((trace) => trace.userId),
+  ]);
 
   const cursor = cursors[pageIndex] ?? null;
 
@@ -304,7 +310,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
         <Panel title={`审计事件（第 ${pageIndex + 1} 页 · ${events.length} 条）`} className="mb">
           {/* 过滤条件全部下推服务端（与知识库页同款做法） */}
           <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-            <select
+            <Select
               className={`${FIELD_CLASS} sm:w-32`}
               value={status}
               onChange={(e) => {
@@ -318,7 +324,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                   {item.label}
                 </option>
               ))}
-            </select>
+            </Select>
             <input
               className={`${FIELD_CLASS} sm:w-44`}
               value={userId}
@@ -326,7 +332,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                 setUserId(e.target.value);
                 resetPage();
               }}
-              placeholder="按用户过滤"
+              placeholder="按用户 ID 过滤"
               aria-label="按用户过滤"
             />
             <input
@@ -350,7 +356,11 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
               aria-label="按模型过滤"
             />
             <input
-              type="datetime-local"
+              type="text"
+              inputMode="numeric"
+              placeholder="YYYY-MM-DD HH:mm"
+              pattern="\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}"
+              title="格式：YYYY-MM-DD HH:mm，例如 2026-12-12 09:30"
               className={`${FIELD_CLASS} sm:w-52`}
               value={from}
               onChange={(e) => {
@@ -358,9 +368,14 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                 resetPage();
               }}
               aria-label="起始时间"
+              aria-invalid={from.trim() !== '' && toIso(from) === undefined}
             />
             <input
-              type="datetime-local"
+              type="text"
+              inputMode="numeric"
+              placeholder="YYYY-MM-DD HH:mm"
+              pattern="\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}"
+              title="格式：YYYY-MM-DD HH:mm，例如 2026-12-12 09:30"
               className={`${FIELD_CLASS} sm:w-52`}
               value={to}
               onChange={(e) => {
@@ -368,6 +383,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                 resetPage();
               }}
               aria-label="截止时间"
+              aria-invalid={to.trim() !== '' && toIso(to) === undefined}
             />
             {hasFilters ? (
               <button type="button" className="btn btn-ghost" onClick={resetFilters}>
@@ -424,7 +440,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                           </td>
                           <td className="min-w-72 whitespace-nowrap">
                             <div className="td-subject">
-                              <span>{event.userId}</span>
+                              <span>{displayUserName(userNames, event.userId)}</span>
                               <span className="td-sub">
                                 {event.role ?? '—'} · {event.tenantId}
                               </span>
@@ -556,7 +572,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                   <span className="trace-time">{formatDateTime(trace.ts)}</span>
                 </header>
                 <div className="trace-meta">
-                  <span>用户 {trace.userId}</span>
+                  <span>用户 {displayUserName(userNames, trace.userId)}</span>
                   <span>租户 {trace.tenantId}</span>
                   {trace.model ? <span>模型 {trace.model}</span> : null}
                   <span>Token {formatTokens(trace.promptTokens + trace.completionTokens)}</span>

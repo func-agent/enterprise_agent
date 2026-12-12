@@ -21,6 +21,12 @@ export function sensitivityLabel(level: string): string {
   return SENSITIVITY_LABEL[level] ?? level;
 }
 
+export function sensitivityTone(level: string): 'neutral' | 'primary' | 'warning' {
+  if (level === 'public') return 'neutral';
+  if (level === 'confidential') return 'warning';
+  return 'primary';
+}
+
 /**
  * 统一时间展示格式：yyyy-MM-dd HH:mm:ss（浏览器本地时区）。
  *

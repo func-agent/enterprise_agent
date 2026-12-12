@@ -116,6 +116,25 @@ describe('用户与权限管理接口', () => {
     expect((await call('/v1/admin/users/user-1', { method: 'DELETE' }, 'manager')).status).toBe(403);
   });
 
+  it('用户目录向普通登录用户仅返回同租户用户名，不暴露其他资料', async () => {
+    users.push({ ...makeUser('other-tenant', 'other-user', 'employee'), tenantId: 't-2' });
+
+    const response = await call('/v1/users/lookup?ids=user-1,other-tenant,deleted,user-1', {}, 'employee', 'user-1');
+
+    expect(response.status).toBe(200);
+    const body = await response.json();
+    expect(body.data).toEqual([{ id: 'user-1', username: 'zhangsan' }]);
+    expect(body.data[0]).not.toHaveProperty('email');
+    expect(body.data[0]).not.toHaveProperty('role');
+  });
+
+  it('用户目录限制批量大小和 ID 长度，不触发全量用户读取', async () => {
+    const tooMany = Array.from({ length: 101 }, (_, index) => `user-${index}`).join(',');
+    expect((await call(`/v1/users/lookup?ids=${tooMany}`)).status).toBe(400);
+    expect((await call(`/v1/users/lookup?ids=${'x'.repeat(129)}`)).status).toBe(400);
+    expect(service.list).not.toHaveBeenCalled();
+  });
+
   it('创建用户只返回一次随机密码，审计不记录密码', async () => {
     const invalid = await call('/v1/admin/users', { method: 'POST', body: JSON.stringify({ ...validInput(), tenantId: 't-missing' }) });
     expect(invalid.status).toBe(400);

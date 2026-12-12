@@ -366,7 +366,7 @@ function Console() {
   );
 
   // 顶栏隐藏后，会话标题在对话页标题行展示，窄屏则展示在内容区顶条。
-  const activeTitle = sessions.find((session) => session.id === activeSessionId)?.title || '新对话';
+  const activeTitle = sessions.find((session) => session.id === activeSessionId)?.title || '新工作任务';
 
   return (
     <SidebarProvider
@@ -398,7 +398,7 @@ function Console() {
           {activeTab === 'chat' ? (
             <button type="button" className="btn btn-ghost btn-sm ml-auto shrink-0" onClick={createSession}>
               <Plus className="size-4" aria-hidden="true" />
-              新建对话
+              新建工作任务
             </button>
           ) : null}
         </div>
@@ -446,9 +446,9 @@ function Console() {
       <Dialog open={sessionPendingDeletion !== null} onOpenChange={(open) => { if (!open && !deletingSessionId) setSessionPendingDeletion(null); }}>
         <DialogContent showCloseButton={!deletingSessionId}>
           <DialogHeader>
-            <DialogTitle>删除最近对话</DialogTitle>
+            <DialogTitle>删除最近工作任务</DialogTitle>
             <DialogDescription>
-              确定删除“{sessionPendingDeletion?.title || '新对话'}”吗？会话及其消息将永久删除，无法恢复；关联审批、审计和 Trace 保留。正在生成中的回复需先停止生成。
+              确定删除“{sessionPendingDeletion?.title || '新工作任务'}”吗？会话及其消息将永久删除，无法恢复；关联审批、审计和 Trace 保留。正在生成中的回复需先停止生成。
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

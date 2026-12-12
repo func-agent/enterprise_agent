@@ -6,7 +6,7 @@ import { RefreshCw } from 'lucide-react';
 import { errorMessage, fetchMcpHealth, listMcpTools } from '../api';
 import type { GatewayTool, McpServerHealth } from '../types';
 import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel } from '../components/ui';
-import { sensitivityLabel } from '../format';
+import { sensitivityLabel, sensitivityTone } from '../format';
 
 export function ToolsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const [tools, setTools] = useState<GatewayTool[]>([]);
@@ -133,15 +133,7 @@ export function ToolsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                             </td>
                             <td>{tool.data_scope ?? '—'}</td>
                             <td>
-                              <Badge
-                                tone={
-                                  tool.sensitivity === 'confidential'
-                                    ? 'error'
-                                    : tool.sensitivity === 'internal'
-                                      ? 'warning'
-                                      : 'neutral'
-                                }
-                              >
+                              <Badge tone={sensitivityTone(tool.sensitivity)}>
                                 {sensitivityLabel(tool.sensitivity)}
                               </Badge>
                             </td>

@@ -15,7 +15,7 @@ delete BROWSER_ENV.DISPLAY;
 const BASE = process.argv[2] ?? 'http://127.0.0.1:5173';
 const OUTDIR = process.argv[3] ?? '/tmp/shots';
 
-const TABS = ['对话', '审批中心', '工具目录', '模型与路由', '预算看板', '审计与 Trace'];
+const TABS = ['工作任务', '审批中心', '工具目录', '模型与路由', '预算看板', '审计与 Trace'];
 
 const browser = await chromium.launch({ headless: true, channel: 'chromium', env: BROWSER_ENV });
 const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });

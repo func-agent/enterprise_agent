@@ -6,9 +6,10 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Inbox, LayoutTemplate, Plus, RefreshCw, Trash2, Workflow as WorkflowIcon } from 'lucide-react';
-import { ApiError, errorMessage, listManagedUsers } from '../api';
+import { ApiError, errorMessage } from '../api';
 import type { Identity } from '../types';
-import { canManageUsers, canViewAdminPages, isIdentityRestricted } from '../permissions';
+import { canViewAdminPages, isIdentityRestricted } from '../permissions';
+import { useUserNames } from '../useUserNames';
 import { formatDateTime } from '../format';
 import { identityDepartmentIds } from '../workflow/departments';
 import { Badge, CursorPagination, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel, Segmented } from '../components/ui';
@@ -47,6 +48,7 @@ const VISIBILITY_LABEL: Record<WorkflowVisibility, string> = {
   department: '本部门',
   tenant: '全租户',
 };
+const VISIBILITY_OPTIONS = Object.entries(VISIBILITY_LABEL) as [WorkflowVisibility, string][];
 
 /** 运行状态 → 徽标色调。 */
 const RUN_TONE: Record<string, 'neutral' | 'primary' | 'success' | 'warning' | 'error'> = {
@@ -132,26 +134,13 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
   const [queueError, setQueueError] = useState<string | null>(null);
   /** 「加载更多」失败 —— 与首屏加载失败分开，避免一次翻页失败把已加载的列表整个顶掉。 */
   const [queueMoreError, setQueueMoreError] = useState<string | null>(null);
-  /** 用户目录仅平台管理员可查；其他管理员直接展示版本作者 ID。 */
-  const [userNames, setUserNames] = useState<Map<string, string>>(new Map());
+  const userNames = useUserNames(queue.map((item) => item.createdBy));
   const isAdmin = canViewAdminPages(identity);
   const restricted = isIdentityRestricted(identity);
-  const canResolveUserNames = canManageUsers(identity);
   const canManage = useCallback(
     (workflow: WorkflowSummary) => !restricted && (isAdmin || workflow.ownerId === identity.user_id),
     [isAdmin, identity.user_id, restricted],
   );
-  const loadUserNames = useCallback(async (signal?: AbortSignal): Promise<void> => {
-    if (!canResolveUserNames) return;
-    try {
-      const users = await listManagedUsers(signal);
-      if (!signal?.aborted) setUserNames(new Map(users.map((item) => [item.id, item.username])));
-    } catch (err) {
-      if (signal?.aborted) return;
-      if (err instanceof ApiError && err.status === 401) throw err;
-      // 用户名只是展示增强；目录暂时不可用时保留用户 ID。
-    }
-  }, [canResolveUserNames]);
 
   const workflowCursor = workflowCursors[workflowPage - 1];
   const runCursor = runCursors[runPage - 1];
@@ -220,8 +209,6 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
           setQueueCursor(page.nextCursor);
           setQueueError(null);
           setQueueMoreError(null);
-          // 队列非空且有权访问用户目录时才补用户名。
-          if (page.items.length > 0) await loadUserNames(signal);
         } catch (err) {
           if (signal?.aborted) return;
           if (err instanceof ApiError && err.status === 401) {
@@ -259,7 +246,6 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
     runCursor,
     runAvailability,
     isAdmin,
-    loadUserNames,
     onUnauthorized,
   ]);
 
@@ -293,9 +279,6 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
       });
       setQueueCursor(page.nextCursor);
       setQueueMoreError(null);
-      // 新页可能带来没见过的版本作者，补一次用户名。
-      const missing = page.items.some((item) => !userNames.has(item.createdBy));
-      if (missing) await loadUserNames();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
@@ -306,7 +289,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
     } finally {
       setQueueLoadingMore(false);
     }
-  }, [queueCursor, queueLoadingMore, userNames, loadUserNames, onUnauthorized]);
+  }, [queueCursor, queueLoadingMore, onUnauthorized]);
 
   const remove = useCallback(
     async (workflow: WorkflowSummary): Promise<void> => {
@@ -687,6 +670,7 @@ function CreateWorkflowDialog({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [visibility, setVisibility] = useState<WorkflowVisibility>('private');
+  const [visibilityText, setVisibilityText] = useState(VISIBILITY_LABEL.private);
   const [deptId, setDeptId] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -709,6 +693,7 @@ function CreateWorkflowDialog({
       setName('');
       setDescription('');
       setVisibility('private');
+      setVisibilityText(VISIBILITY_LABEL.private);
       setDeptId('');
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -750,24 +735,32 @@ function CreateWorkflowDialog({
               onChange={(event) => setDescription(event.target.value)}
             />
           </label>
-          <label className="flex flex-col gap-1.5">
+          <label className="flex flex-col gap-1.5" htmlFor="workflow-create-visibility">
             <span className="text-muted-foreground text-xs font-medium">可见范围</span>
-            <select
-              className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
-              value={visibility}
-              onChange={(event) => setVisibility(event.target.value as WorkflowVisibility)}
-            >
-              <option value="private">仅自己</option>
-              <option value="department">本部门</option>
-              <option value="tenant">全租户</option>
-            </select>
+            <Input
+              id="workflow-create-visibility"
+              list="workflow-create-visibilities"
+              value={visibilityText}
+              autoComplete="off"
+              onChange={(event) => {
+                const value = event.target.value;
+                setVisibilityText(value);
+                const next = VISIBILITY_OPTIONS.find(([, label]) => label === value)?.[0];
+                if (next) setVisibility(next);
+              }}
+              onBlur={() => setVisibilityText(VISIBILITY_LABEL[visibility])}
+            />
+            <datalist id="workflow-create-visibilities">
+              {VISIBILITY_OPTIONS.map(([value, label]) => <option key={value} value={label} />)}
+            </datalist>
             <span className="text-muted-foreground text-xs">
               部门可见需要绑定部门；多部门身份需在下方显式选择所属部门。
             </span>
           </label>
-          <label className="flex flex-col gap-1.5">
+          <label className="flex flex-col gap-1.5" htmlFor="workflow-create-department">
             <span className="text-muted-foreground text-xs font-medium">归属部门（部门可见时必填）</span>
             <Input
+              id="workflow-create-department"
               list="workflow-create-departments"
               value={deptId}
               placeholder={identity.dept_id || '例如：dept-general'}

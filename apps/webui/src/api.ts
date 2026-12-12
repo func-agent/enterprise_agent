@@ -28,6 +28,7 @@ import type {
   ProviderOption,
   ProviderTestResult,
   ManagedTenant,
+  UserDirectoryEntry,
   ManagedUser,
   ManagedUserInput,
   ManagedUserMutation,
@@ -346,6 +347,16 @@ export async function getAuthConfig(signal?: AbortSignal): Promise<AuthConfig> {
 
 export async function listModels(signal?: AbortSignal): Promise<VirtualModel[]> {
   return unwrap<VirtualModel[]>(await request(GATEWAY_URL, '/v1/models', { signal }));
+}
+
+export async function lookupUsers(ids: readonly string[], signal?: AbortSignal): Promise<UserDirectoryEntry[]> {
+  const unique = [...new Set(ids.map((id) => id.trim()).filter(Boolean))];
+  const chunks: string[][] = [];
+  for (let index = 0; index < unique.length; index += 100) chunks.push(unique.slice(index, index + 100));
+  const pages = await Promise.all(chunks.map((chunk) => (
+    request<{ data: UserDirectoryEntry[] }>(GATEWAY_URL, `/v1/users/lookup?ids=${encodeURIComponent(chunk.join(','))}`, { signal })
+  )));
+  return pages.flatMap((page) => page.data);
 }
 
 export async function listManagedUsers(signal?: AbortSignal): Promise<ManagedUser[]> {

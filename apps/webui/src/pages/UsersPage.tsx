@@ -16,7 +16,7 @@ import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Paginatio
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { UserEditor } from '../components/UserEditor';
 import { useToast } from '../components/Toast';
-import { roleLabel, sensitivityLabel } from '../format';
+import { roleLabel, sensitivityLabel, sensitivityTone } from '../format';
 
 export function UsersPage({ identity, onUnauthorized }: { identity: Identity; onUnauthorized: () => void }) {
   const toast = useToast();
@@ -205,11 +205,10 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
                           <td>
                             <div className="flex items-center gap-2"><span className="font-medium">{user.username}</span>{self ? <Badge tone="primary">当前账号</Badge> : null}</div>
                             <div className="text-muted-foreground mt-1 text-xs">{user.lastName}{user.firstName} · {user.email}</div>
-                            <div className="text-muted-foreground mt-1 max-w-40 truncate font-mono text-xs" title={user.id}>{user.id}</div>
                           </td>
                           <td><Badge tone={user.role === 'platform-admin' ? 'primary' : 'neutral'}>{roleLabel(user.role)}</Badge></td>
                           <td><code className="text-xs">{user.tenantId}</code><div className="text-muted-foreground mt-1 text-xs">{user.deptId}</div></td>
-                          <td><Badge tone={user.sensitivity === 'confidential' ? 'warning' : 'neutral'}>{sensitivityLabel(user.sensitivity)}</Badge></td>
+                          <td><Badge tone={sensitivityTone(user.sensitivity)}>{sensitivityLabel(user.sensitivity)}</Badge></td>
                           <td><Badge tone={user.enabled ? 'success' : 'warning'}>{user.enabled ? '已启用' : '已停用'}</Badge></td>
                           <td>
                             <div className="flex flex-wrap items-center gap-1">

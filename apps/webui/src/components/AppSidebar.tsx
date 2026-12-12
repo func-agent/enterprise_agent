@@ -42,7 +42,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { EmptyState, Loading } from './ui';
 
 export const TABS = [
-  { key: 'chat', label: '对话', icon: MessagesSquare },
+  { key: 'chat', label: '工作任务', icon: MessagesSquare },
   { key: 'approvals', label: '审批中心', icon: ShieldCheck },
   { key: 'workflows', label: '工作流', icon: Workflow },
   { key: 'knowledge', label: '知识库', icon: BookOpen },
@@ -93,7 +93,7 @@ export function AppSidebar({
   deletingSessionId,
 }: AppSidebarProps) {
   const { isMobile, setOpenMobile } = useSidebar();
-  /** 折叠态「最近对话」浮层的开关 —— 选中一条后要主动收起 */
+  /** 折叠态「最近工作任务」浮层的开关 —— 选中一条后要主动收起 */
   const [recentOpen, setRecentOpen] = useState(false);
   /** 身份浮层的开关 —— 点「退出登录」要主动收起 */
   const [accountOpen, setAccountOpen] = useState(false);
@@ -107,7 +107,7 @@ export function AppSidebar({
           id: activeSessionId,
           tenantId: identity.tenant_id,
           userId: identity.user_id,
-          title: '新对话',
+          title: '新工作任务',
           createdAt: '',
           updatedAt: '',
         },
@@ -177,11 +177,11 @@ export function AppSidebar({
         ) : null}
 
         <SidebarGroup className="min-h-0 flex-1 py-1">
-          <SidebarGroupLabel className="group-data-[collapsible=icon]:hidden">最近对话</SidebarGroupLabel>
+          <SidebarGroupLabel className="group-data-[collapsible=icon]:hidden">最近工作任务</SidebarGroupLabel>
           <SidebarGroupAction
             type="button"
-            title="刷新最近对话"
-            aria-label="刷新最近对话"
+            title="刷新最近工作任务"
+            aria-label="刷新最近工作任务"
             onClick={onRefreshSessions}
             className="group-data-[collapsible=icon]:hidden"
           >
@@ -194,8 +194,8 @@ export function AppSidebar({
               <SidebarMenu>
                 {recentSessions.map((session) => {
                   const isActive = active === 'chat' && activeSessionId === session.id;
-                  const title = session.title || '新对话';
-                  const time = session.updatedAt ? formatDateTime(session.updatedAt) : '当前对话';
+                  const title = session.title || '新工作任务';
+                  const time = session.updatedAt ? formatDateTime(session.updatedAt) : '当前工作任务';
                   return (
                     <SidebarMenuItem key={session.id}>
                       <SidebarMenuButton
@@ -232,26 +232,26 @@ export function AppSidebar({
             )}
           </SidebarGroupContent>
           {/* 折叠态：导轨只有 55px 宽，放不下列表 —— 只留一个入口图标，
-              点开在右侧浮层里挑最近对话（浮层走 Portal，不会被内容区裁掉）。 */}
+              点开在右侧浮层里挑最近工作任务（浮层走 Portal，不会被内容区裁掉）。 */}
           <Popover open={recentOpen} onOpenChange={setRecentOpen}>
             <PopoverTrigger asChild>
               <button
                 type="button"
                 className="hover:bg-sidebar-accent focus-visible:ring-ring/50 focus-visible:ring-[3px] mt-1 hidden size-8 shrink-0 items-center justify-center rounded-md outline-none group-data-[collapsible=icon]:flex"
-                title="最近对话"
-                aria-label="最近对话"
+                title="最近工作任务"
+                aria-label="最近工作任务"
               >
                 <MessageSquareText className="text-muted-foreground size-4" aria-hidden="true" />
               </button>
             </PopoverTrigger>
             <PopoverContent side="right" align="start" className="w-72">
               <div className="text-muted-foreground flex items-center justify-between px-2 py-1 text-xs">
-                <span>最近对话</span>
+                <span>最近工作任务</span>
                 <button
                   type="button"
                   className="hover:text-foreground flex items-center gap-1 rounded px-1 py-0.5"
-                  title="刷新最近对话"
-                  aria-label="刷新最近对话"
+                  title="刷新最近工作任务"
+                  aria-label="刷新最近工作任务"
                   onClick={onRefreshSessions}
                 >
                   <RefreshCw className={cn('size-3', sessionsLoading && 'animate-spin')} aria-hidden="true" />
@@ -264,8 +264,8 @@ export function AppSidebar({
                 ) : (
                   recentSessions.map((session) => {
                     const isActive = active === 'chat' && activeSessionId === session.id;
-                    const title = session.title || '新对话';
-                    const time = session.updatedAt ? formatDateTime(session.updatedAt) : '当前对话';
+                    const title = session.title || '新工作任务';
+                    const time = session.updatedAt ? formatDateTime(session.updatedAt) : '当前工作任务';
                     return (
                       <button
                         key={session.id}
@@ -303,7 +303,7 @@ export function AppSidebar({
           <span className="text-muted-foreground text-xs group-data-[collapsible=icon]:sr-only">外观</span>
           <ThemeToggle />
         </div>
-        {/* 身份浮层用 Radix Popover，与上面「最近对话」同一套实现。
+        {/* 身份浮层用 Radix Popover，与上面「最近工作任务」同一套实现。
             早先是原生 <details>：实测外部点击、点侧边栏、跨导航切换都不关闭，
             只有手写 onKeyDown 的 Escape 生效 —— 与同文件的 Popover 行为不一致。
             Popover 走 Portal，不会被侧边栏的 overflow-hidden 裁掉。 */}

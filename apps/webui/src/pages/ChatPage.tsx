@@ -206,13 +206,13 @@ export function ChatPage({
               对话页主体是全高铺满的（输入区要贴底），不能整个包进 PageShell。 */}
           <div className="mx-auto hidden w-full max-w-[90rem] shrink-0 px-4 pt-5 sm:px-6 md:block lg:px-8">
             <PageHead
-              title="对话"
-              subtitle="与智能助手对话，结合企业知识与业务工具推进工作。"
-              description="对话记录保存在侧边栏「最近对话」，可随时回看。"
+              title="工作任务"
+              subtitle="与智能助手协作，结合企业知识与业务工具推进工作。"
+              description="工作任务记录保存在侧边栏「最近工作任务」，可随时回看。"
               actions={
                 <button type="button" className="btn btn-ghost" onClick={onNewSession}>
                   <Plus className="size-4" aria-hidden="true" />
-                  新建对话
+                  新建工作任务
                 </button>
               }
             />

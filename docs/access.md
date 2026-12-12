@@ -552,6 +552,9 @@ sudo -n python3 scripts/keycloak-admin.py sync-users enterprise
 - **用户 PUT 是全量替换** —— 漏传 `email` / `firstName` / `lastName` 会被清空，
   而 User Profile 把这三项设为必填，缺了账号直接登不上。
   命令行工具因此强制构造完整表示；管理控制台里手工改也要注意同样的坑。
+- **界面人物优先显示用户名** —— 审批、审计、工作流、知识所有者、模板和厂商更新人通过
+  `GET /v1/users/lookup` 解析；接口只返回同租户的 ID 与用户名，不开放管理员完整用户列表。
+  历史账号或查询失败时保留原 ID，避免无法追溯。
 
 ### 管理控制台
 

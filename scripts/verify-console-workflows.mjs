@@ -393,6 +393,19 @@ async function main() {
     console.log('▶ 新建工作流');
     await page.getByRole('button', { name: '新建工作流' }).click();
     await page.waitForSelector('text=新建工作流', { timeout: 10000 });
+    const visibilityControl = page.locator('#workflow-create-visibility');
+    const departmentControl = page.locator('#workflow-create-department');
+    check('可见范围与归属部门使用同一控件和样式',
+      await visibilityControl.getAttribute('data-slot') === 'input'
+      && await departmentControl.getAttribute('data-slot') === 'input'
+      && await visibilityControl.getAttribute('list') === 'workflow-create-visibilities'
+      && await visibilityControl.getAttribute('class') === await departmentControl.getAttribute('class'));
+    await visibilityControl.fill('本部门');
+    check('可见范围可通过中文选项切换', await visibilityControl.inputValue() === '本部门');
+    await visibilityControl.fill('无效范围');
+    await visibilityControl.press('Tab');
+    check('可见范围失焦后恢复上一个合法选项', await visibilityControl.inputValue() === '本部门');
+    await visibilityControl.fill('仅自己');
     const wfName = `E2E流程-${Date.now()}`;
     await page.locator('input[placeholder*="合同初审流程"]').fill(wfName);
     await page.getByRole('button', { name: '创建并编辑' }).click();
@@ -806,6 +819,9 @@ async function main() {
     check('管理员看到待审收件箱', (await inboxPage.locator('text=待我审核').count()) > 0);
     check('待审条目出现在收件箱里', (await inboxItem(inboxPage).count()) > 0);
     check('待审条目显示版本作者', (await inboxItem(inboxPage).locator('text=版本作者').count()) > 0);
+    const inboxAuthorText = await inboxItem(inboxPage).innerText();
+    check('版本作者显示用户名而非 UUID', inboxAuthorText.includes(`版本作者 ${demoUser}`)
+      && !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(inboxAuthorText));
     await inboxPage.screenshot({ path: `${SHOT_DIR}/console-wf-inbox.png` });
 
     // 从收件箱点「审核」→ 进编辑器 → 审核面板
