@@ -14,6 +14,8 @@ import {
   type SensitivityLevel,
 } from '@eap/platform-core/types';
 
+export type { LibraryItem, LibraryItemView, LibrarySpace, LibrarySpaceUsage, LibraryTaskContext, LibraryUsage } from '@eap/platform-core/types';
+
 /**
  * 平台角色 —— 取自 `@eap/platform-core`（三端共用的唯一来源）。
  *
@@ -432,4 +434,10 @@ export interface KnowledgeWriteTicket {
   reason: string;
   createdAt: string;
   message: string;
+}
+
+export interface TaskContextRequest {
+  id: number;
+  name: string;
+  text: string;
 }

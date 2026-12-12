@@ -102,6 +102,20 @@ export function formatTokens(value: number): string {
   return formatNumber(value);
 }
 
+export function formatBytes(value: number): string {
+  if (!Number.isFinite(value) || value < 0) return '0 B';
+  if (value < 1024) return `${Math.round(value)} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let size = value;
+  let unit = 'B';
+  for (const next of units) {
+    if (size < 1024) break;
+    size /= 1024;
+    unit = next;
+  }
+  return `${size >= 10 ? size.toFixed(1) : size.toFixed(2)} ${unit}`;
+}
+
 /** 美元金额 */
 export function formatUsd(value: number): string {
   if (!Number.isFinite(value)) return '$0.0000';

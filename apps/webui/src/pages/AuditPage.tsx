@@ -31,7 +31,7 @@ import { TraceChainDialog } from '../components/ApprovalCard';
 import { displayUserName, useUserNames } from '../useUserNames';
 import { Select } from '../components/ui/select';
 
-type KindFilter = 'all' | 'llm' | 'tool' | 'admin';
+type KindFilter = 'all' | 'llm' | 'tool' | 'admin' | 'library';
 type StatusFilter = 'all' | 'ok' | 'error' | 'blocked';
 
 const KINDS: { key: KindFilter; label: string }[] = [
@@ -39,7 +39,17 @@ const KINDS: { key: KindFilter; label: string }[] = [
   { key: 'llm', label: '模型调用' },
   { key: 'tool', label: '工具调用' },
   { key: 'admin', label: '管理操作' },
+  { key: 'library', label: '资料空间' },
 ];
+
+/** 审计事件类型的中文标签 —— 新增 kind 时别忘了在这里登记。 */
+const AUDIT_KIND_LABEL: Record<string, string> = {
+  llm: '模型调用',
+  tool: '工具调用',
+  admin: '管理操作',
+  auth: '身份',
+  library: '资料空间',
+};
 
 const STATUSES: { key: StatusFilter; label: string }[] = [
   { key: 'all', label: '全部状态' },
@@ -471,7 +481,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                         >
                           <td className="td-nowrap">{formatDateTime(event.ts)}</td>
                           <td>
-                            <Badge tone="neutral">{event.kind}</Badge>
+                            <Badge tone="neutral">{AUDIT_KIND_LABEL[event.kind] ?? event.kind}</Badge>
                           </td>
                           <td className="min-w-72 whitespace-nowrap">
                             <div className="td-subject">

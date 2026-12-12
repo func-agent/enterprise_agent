@@ -287,6 +287,44 @@ export async function request<T>(base: string, path: string, options: RequestOpt
   return payload as T;
 }
 
+export async function requestRaw<T>(
+  base: string,
+  path: string,
+  options: Omit<RequestOptions, 'body'> & { body?: BodyInit; responseType?: 'json' | 'blob' } = {},
+): Promise<T> {
+  const headers = new Headers({ Accept: options.responseType === 'blob' ? '*/*' : 'application/json' });
+  if (options.body !== undefined) headers.set('Content-Type', 'application/octet-stream');
+  if (options.auth !== false) {
+    const token = getToken();
+    if (token) headers.set('Authorization', `Bearer ${token}`);
+  }
+  let response: Response;
+  try {
+    response = await fetch(`${base}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body,
+      signal: options.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') throw err;
+    throw new ApiError('网络请求失败，请确认网关与 Agent 服务已启动', 0);
+  }
+  if (!response.ok) {
+    const text = await response.text();
+    let payload: unknown = text;
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      // Keep the plain-text response for the shared error mapper.
+    }
+    const { message, code } = extractError(payload, response.status);
+    throw new ApiError(message, response.status, code);
+  }
+  if (options.responseType === 'blob') return await response.blob() as T;
+  return await response.json() as T;
+}
+
 /** 解包 `{ data: [...] }` 包装 */
 /** 取响应体里的 `data` 字段；没有就原样返回。 */
 export function unwrap<T>(payload: unknown): T {
@@ -440,7 +478,7 @@ export async function fetchAudit(
  * 不传即不过滤（后端语义）；`all` 表示该维度不限。
  */
 export interface AuditQuery {
-  kind?: 'llm' | 'tool' | 'admin' | 'auth' | 'all';
+  kind?: 'llm' | 'tool' | 'admin' | 'auth' | 'library' | 'all';
   status?: 'ok' | 'error' | 'blocked' | 'all';
   userId?: string;
   tool?: string;

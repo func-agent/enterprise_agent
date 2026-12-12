@@ -4,6 +4,7 @@ import {
   BookOpen,
   Bot,
   ChevronUp,
+  Files,
   GaugeCircle,
   LayoutGrid,
   LogOut,
@@ -46,6 +47,7 @@ export const TABS = [
   { key: 'approvals', label: '审批中心', icon: ShieldCheck },
   { key: 'workflows', label: '工作流', icon: Workflow },
   { key: 'knowledge', label: '知识库', icon: BookOpen },
+  { key: 'library', label: '资料空间', icon: Files },
   { key: 'tools', label: '工具目录', icon: LayoutGrid },
   { key: 'users', label: '用户与权限', icon: UsersRound },
   { key: 'providers', label: '厂商接入与凭证', icon: PlugZap },
@@ -58,7 +60,7 @@ export type TabKey = (typeof TABS)[number]['key'];
 
 const ADMIN_TAB_KEYS = new Set<TabKey>(['providers', 'models', 'budget', 'audit']);
 const PLATFORM_ADMIN_TAB_KEYS = new Set<TabKey>(['users']);
-const WORKSPACE_KEYS = new Set<TabKey>(['chat', 'knowledge', 'approvals', 'tools', 'workflows']);
+const WORKSPACE_KEYS = new Set<TabKey>(['chat', 'knowledge', 'library', 'approvals', 'tools', 'workflows']);
 
 export function canAccessTab(identity: Identity, tab: TabKey): boolean {
   if (PLATFORM_ADMIN_TAB_KEYS.has(tab)) return canManageUsers(identity);

@@ -4,10 +4,10 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldCheck, Plus } from 'lucide-react';
-import { useAuiState } from '@assistant-ui/react';
+import { useAuiState, useComposerRuntime } from '@assistant-ui/react';
 
 import { ApiError, decideApproval, errorMessage, listApprovals, listMessages, listModelConfigs, listModels } from '../api';
-import type { Approval, Identity, VirtualModel } from '../types';
+import type { Approval, Identity, TaskContextRequest, VirtualModel } from '../types';
 import { canDecideApproval, canViewAdminPages } from '../permissions';
 import { useToast } from '../components/Toast';
 import { ChatModelSelector } from '../components/ChatModelSelector';
@@ -80,6 +80,25 @@ function SessionActivity({ onSettled }: { onSettled: (sessionId: string) => void
   return null;
 }
 
+function TaskContextBridge({
+  request,
+  onConsumed,
+}: {
+  request: TaskContextRequest;
+  onConsumed: () => void;
+}) {
+  const composer = useComposerRuntime();
+  const consumedId = useRef<number | null>(null);
+  useEffect(() => {
+    if (consumedId.current === request.id) return;
+    consumedId.current = request.id;
+    const existing = composer.getState().text.trimEnd();
+    composer.setText(`${request.text}${existing ? `\n我的具体需求：\n${existing}\n` : ''}`);
+    onConsumed();
+  }, [request, composer, onConsumed]);
+  return null;
+}
+
 export function ChatPage({
   identity,
   activeId,
@@ -89,6 +108,8 @@ export function ChatPage({
   isDraftSession,
   onUnauthorized,
   onNewSession,
+  taskContextRequest,
+  onConsumeTaskContext,
 }: {
   identity: Identity;
   activeId: string;
@@ -98,6 +119,8 @@ export function ChatPage({
   isDraftSession: (sessionId: string) => boolean;
   onUnauthorized: () => void;
   onNewSession: () => void;
+  taskContextRequest?: TaskContextRequest | null;
+  onConsumeTaskContext?: () => void;
 }) {
   const toast = useToast();
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -198,6 +221,7 @@ export function ChatPage({
 
   return (
     <AgentRuntimeProvider sessionId={activeId} model={selectedModel || undefined} onSessionChange={onSessionChange} loadHistory={loadHistory}>
+      {taskContextRequest && onConsumeTaskContext ? <TaskContextBridge request={taskContextRequest} onConsumed={onConsumeTaskContext} /> : null}
       <SessionActivity onSettled={onSessionSettled} />
       <div className="flex h-full min-h-0 w-full">
         <section className="flex min-w-0 flex-1 flex-col">

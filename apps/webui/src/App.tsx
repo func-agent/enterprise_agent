@@ -25,7 +25,7 @@ import {
   persistIdToken,
   persistRefreshToken,
 } from './api';
-import type { AuthConfig, Identity, SessionSummary } from './types';
+import type { AuthConfig, Identity, SessionSummary, TaskContextRequest } from './types';
 import { ToastProvider, useToast } from './components/Toast';
 import { AppSidebar, canAccessTab, type TabKey } from './components/AppSidebar';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from './components/ui/sidebar';
@@ -39,6 +39,7 @@ const ChatPage = lazy(() => import('./pages/ChatPage').then((m) => ({ default: m
 const ApprovalsPage = lazy(() => import('./pages/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage })));
 const WorkflowsPage = lazy(() => import('./pages/WorkflowsPage').then((m) => ({ default: m.WorkflowsPage })));
 const KnowledgePage = lazy(() => import('./pages/KnowledgePage').then((m) => ({ default: m.KnowledgePage })));
+const LibraryPage = lazy(() => import('./pages/LibraryPage').then((m) => ({ default: m.LibraryPage })));
 const ToolsPage = lazy(() => import('./pages/ToolsPage').then((m) => ({ default: m.ToolsPage })));
 const UsersPage = lazy(() => import('./pages/UsersPage').then((m) => ({ default: m.UsersPage })));
 const ProvidersPage = lazy(() => import('./pages/ProvidersPage').then((m) => ({ default: m.ProvidersPage })));
@@ -107,6 +108,7 @@ function Console() {
   const [sessionsLoading, setSessionsLoading] = useState(true);
   const [sessionPendingDeletion, setSessionPendingDeletion] = useState<SessionSummary | null>(null);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
+  const [taskContextRequest, setTaskContextRequest] = useState<TaskContextRequest | null>(null);
   /** 已访问过的标签页（懒挂载，但保持挂载以保留页面状态） */
   const [visited, setVisited] = useState<Set<TabKey>>(() => new Set<TabKey>([tabFromHash()]));
   const draftSessionIdsRef = useRef(new Set<string>([activeSessionId]));
@@ -124,6 +126,11 @@ function Console() {
       return nextSet;
     });
   }, [auth]);
+
+  const addTaskContext = useCallback((request: TaskContextRequest): void => {
+    setTaskContextRequest(request);
+    changeTab('chat');
+  }, [changeTab]);
 
   /**
    * hash 变化时把页签带过去。
@@ -151,6 +158,7 @@ function Console() {
     setSessions([]);
     setSessionPendingDeletion(null);
     setDeletingSessionId(null);
+    setTaskContextRequest(null);
     setTab('chat');
     setVisited(new Set<TabKey>(['chat']));
   }, []);
@@ -421,6 +429,8 @@ function Console() {
                 isDraftSession={isDraftSession}
                 onUnauthorized={onUnauthorized}
                 onNewSession={createSession}
+                taskContextRequest={taskContextRequest}
+                onConsumeTaskContext={() => setTaskContextRequest(null)}
               />,
               false,
             )}
@@ -433,6 +443,9 @@ function Console() {
             ) : null}
             {visited.has('knowledge') ? (
               pane('knowledge', <KnowledgePage identity={auth.identity} onUnauthorized={onUnauthorized} />)
+            ) : null}
+            {visited.has('library') ? (
+              pane('library', <LibraryPage identity={auth.identity} onUnauthorized={onUnauthorized} onAddToTask={addTaskContext} />)
             ) : null}
             {visited.has('tools') ? pane('tools', <ToolsPage onUnauthorized={onUnauthorized} />) : null}
             {visited.has('users') ? pane('users', <UsersPage identity={auth.identity} onUnauthorized={onUnauthorized} />) : null}
