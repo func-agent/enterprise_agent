@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { lookupUserNames } from './userDirectory';
+import { lookupUserNames, normalizeUserIds } from './userDirectory';
 
 /**
  * 把一批用户 ID 解析成用户名。
@@ -8,7 +8,7 @@ import { lookupUserNames } from './userDirectory';
  * 每张卡片各调一次会变成 N 次往返（每张卡片的 ID 集合都不同，缓存也命中不了）。
  */
 export function useUserNames(ids: readonly (string | undefined)[]): Map<string, string> {
-  const key = [...new Set(ids.filter((id): id is string => Boolean(id?.trim())))].sort().join('\n');
+  const key = normalizeUserIds(ids).join('\n');
   const [userNames, setUserNames] = useState<Map<string, string>>(new Map());
 
   useEffect(() => {
@@ -32,6 +32,7 @@ export function useUserNames(ids: readonly (string | undefined)[]): Map<string, 
 }
 
 export function displayUserName(userNames: ReadonlyMap<string, string>, id: string | undefined): string {
-  if (!id) return '—';
-  return userNames.get(id) ?? id;
+  const normalized = id?.trim();
+  if (!normalized) return '—';
+  return userNames.get(normalized) ?? normalized;
 }

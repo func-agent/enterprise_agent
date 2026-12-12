@@ -4,6 +4,7 @@ import { displayUserName } from '../apps/webui/src/useUserNames';
 import { lookupUserNames } from '../apps/webui/src/userDirectory';
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -55,8 +56,10 @@ describe('用户目录展示', () => {
   it('有用户名时显示用户名，未知或已删除用户保留原 ID', () => {
     const names = new Map([['user-1', 'eap-demo']]);
     expect(displayUserName(names, 'user-1')).toBe('eap-demo');
+    expect(displayUserName(names, ' user-1 ')).toBe('eap-demo');
     expect(displayUserName(names, 'deleted-user')).toBe('deleted-user');
     expect(displayUserName(names, undefined)).toBe('—');
+    expect(displayUserName(names, '   ')).toBe('—');
   });
 
   it('缓存命中后不再重复请求，只补查没查过的 ID', async () => {
@@ -82,6 +85,38 @@ describe('用户目录展示', () => {
     expect(more.has('c-3')).toBe(false);
     expect(calls).toHaveLength(2);
     expect(calls[1]).toEqual(['c-3']);
+  });
+
+  it('带空白或重复的 ID 先归一化再查询和展示', async () => {
+    const { calls } = stubDirectory([{ id: 'padded-1', username: 'alice' }]);
+
+    const names = await lookupUserNames([' padded-1 ', 'padded-1'], 't-normalize');
+
+    expect(calls).toEqual([['padded-1']]);
+    expect(names.get('padded-1')).toBe('alice');
+    expect(displayUserName(names, ' padded-1 ')).toBe('alice');
+  });
+
+  it('TTL 到期后使用新名字，已消失的用户不回退到过期缓存', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime('2026-12-12T00:00:00Z');
+    const directory = [
+      { id: 'ttl-renamed', username: 'before' },
+      { id: 'ttl-deleted', username: 'deleted-before' },
+    ];
+    const { calls } = stubDirectory(directory);
+
+    const first = await lookupUserNames(['ttl-renamed', 'ttl-deleted'], 't-expiry');
+    expect(first.get('ttl-renamed')).toBe('before');
+    expect(first.get('ttl-deleted')).toBe('deleted-before');
+
+    directory.splice(0, 2, { id: 'ttl-renamed', username: 'after' });
+    vi.setSystemTime(Date.now() + 30_001);
+    const refreshed = await lookupUserNames(['ttl-renamed', 'ttl-deleted'], 't-expiry');
+
+    expect(calls).toHaveLength(2);
+    expect(refreshed.get('ttl-renamed')).toBe('after');
+    expect(refreshed.has('ttl-deleted')).toBe(false);
   });
 
   it('并发查同一批 ID 只发一次请求', async () => {

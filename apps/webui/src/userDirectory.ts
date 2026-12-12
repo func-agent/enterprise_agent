@@ -34,6 +34,13 @@ export function currentTenantId(): string {
   }
 }
 
+/** 与 lookupUsers 使用同一套 ID 归一化，同时让在途请求的键与顺序无关。 */
+export function normalizeUserIds(ids: readonly (string | undefined)[]): string[] {
+  return [...new Set(
+    ids.map((id) => id?.trim()).filter((id): id is string => Boolean(id)),
+  )].sort();
+}
+
 /** 取一批 ID 的用户名（命中缓存就不发请求）。 */
 async function fetchNames(tenantId: string, ids: readonly string[]): Promise<void> {
   const key = `${tenantId}\n${ids.join('\n')}`;
@@ -66,19 +73,22 @@ export async function lookupUserNames(
   const now = Date.now();
   const resolved = new Map<string, string>();
   const missing: string[] = [];
-  for (const id of ids) {
-    const hit = nameCache.get(`${tenantId}\n${id}`);
+  for (const id of normalizeUserIds(ids)) {
+    const cacheKey = `${tenantId}\n${id}`;
+    const hit = nameCache.get(cacheKey);
     if (hit && now - hit.at < NAME_CACHE_TTL_MS) {
       resolved.set(id, hit.username);
       continue;
     }
+    if (hit) nameCache.delete(cacheKey);
     missing.push(id);
   }
   if (missing.length) {
     await fetchNames(tenantId, missing);
+    const refreshedAt = Date.now();
     for (const id of missing) {
       const hit = nameCache.get(`${tenantId}\n${id}`);
-      if (hit) resolved.set(id, hit.username);
+      if (hit && refreshedAt - hit.at < NAME_CACHE_TTL_MS) resolved.set(id, hit.username);
     }
   }
   return resolved;

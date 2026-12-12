@@ -175,6 +175,10 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
 
   const cursor = cursors[pageIndex] ?? null;
 
+  useEffect(() => {
+    setExportError(null);
+  }, [from, to]);
+
   /** 当前过滤条件 —— 列表与导出共用同一份，保证「看到的」与「导出的」一致 */
   const filters = useMemo<Omit<AuditQuery, 'cursor' | 'limit'>>(
     () => ({

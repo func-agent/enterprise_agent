@@ -152,6 +152,24 @@ try {
       }
     }
   }
+
+  const fromInput = admin.getByRole('textbox', { name: '起始时间', exact: true });
+  const exportButton = admin.getByRole('button', { name: '导出 CSV', exact: true });
+  const exportError = admin.getByText('导出失败', { exact: true });
+  await fromInput.fill('2026-13-45 09:30');
+  await admin.getByRole('alert').filter({ hasText: '起始时间格式应为' }).waitFor();
+  await exportButton.click();
+  await exportError.waitFor();
+  await fromInput.fill('2026-12-12 09:30');
+  await exportError.waitFor({ state: 'detached' });
+  await fromInput.fill('2026-13-45 09:30');
+  await exportButton.click();
+  await exportError.waitFor();
+  await admin.getByRole('button', { name: '重置', exact: true }).click();
+  await exportError.waitFor({ state: 'detached' });
+  assert.equal(await fromInput.inputValue(), '');
+  console.log('通过：非法时间拒绝导出，修正时间与重置筛选都会清除旧错误');
+
   assert.deepEqual(errors, []);
   console.log('通过：审批、知识库、用户与权限分页可用，各管理页标题栏一致，浏览器无运行错误');
 
