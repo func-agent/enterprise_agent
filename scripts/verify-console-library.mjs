@@ -153,7 +153,7 @@ try {
   await search(demo, csvName);
   const csvRow = demo.locator('tbody tr').filter({ hasText: csvName });
   await csvRow.waitFor();
-  await demo.getByRole('button', { name: `删除 ${csvName}`, exact: true }).click();
+  await demo.getByRole('button', { name: `移入回收站 ${csvName}`, exact: true }).click();
   await demo.getByRole('button', { name: '移入回收站', exact: true }).click();
   await csvRow.waitFor({ state: 'detached' });
   await clearSearch(demo);
