@@ -78,6 +78,17 @@ import {
   type WorkflowVersionRecord,
   type WorkflowVisibility,
 } from './workflow.js';
+import {
+  type LibraryAccessScope,
+  type LibraryItem,
+  type LibraryListOptions,
+  type LibraryListPage,
+  type LibraryQuotas,
+  type LibrarySpace,
+  type LibrarySpaceUsage,
+  type LibraryUsage,
+} from './library.js';
+import { PG_LIBRARY_SCHEMA, PgLibraryStore } from './library-pg.js';
 
 export interface PgMetadataStoreOptions {
   connectTimeoutMs?: number;
@@ -207,6 +218,7 @@ export class PgMetadataStore implements MetadataStore {
   readonly kind = 'postgres' as const;
 
   private pool: Pool;
+  private readonly library: PgLibraryStore;
   /** 上次**自动**清理证据记录的时刻（epoch 毫秒）—— 用于节流。 */
   private lastEvidencePurgeAt?: number;
   private readonly connectTimeoutMs: number;
@@ -224,6 +236,7 @@ export class PgMetadataStore implements MetadataStore {
       max: 10,
       connectionTimeoutMillis: Math.min(this.connectTimeoutMs, this.initTimeoutMs),
     });
+    this.library = new PgLibraryStore(this.pool);
   }
 
   async init(): Promise<void> {
@@ -285,7 +298,7 @@ export class PgMetadataStore implements MetadataStore {
         await query(`SELECT set_config('statement_timeout', $1, true)`, [`${this.statementTimeoutMs}ms`]);
         stage = 'advisory_lock';
         await query('SELECT pg_advisory_xact_lock(1163155543)');
-        const statements = PG_METADATA_SCHEMA.split(';');
+        const statements = [...PG_METADATA_SCHEMA.split(';'), ...PG_LIBRARY_SCHEMA.split(';')];
         for (let index = 0; index < statements.length; index++) {
           const sql = statements[index].trim();
           if (!sql) continue;
@@ -305,6 +318,8 @@ export class PgMetadataStore implements MetadataStore {
         await addColumn('workflows', 'source_template_id', 'TEXT');
         await addColumn('workflows', 'source_template_version', 'INTEGER');
         await addColumn('workflows', 'source_checksum', 'TEXT');
+        stage = 'library_trash_schema';
+        await this.library.init(query);
         stage = 'COMMIT';
         await query('COMMIT');
       } catch (error) {
@@ -1704,6 +1719,50 @@ export class PgMetadataStore implements MetadataStore {
       ownerId: row.owner_id,
       updatedAt: new Date(row.updated_at).toISOString(),
     }));
+  }
+
+  async listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage> {
+    return this.library.listLibraryItems(scope, options);
+  }
+
+  async listLibraryFolders(scope: LibraryAccessScope): Promise<LibraryItem[]> {
+    return this.library.listLibraryFolders(scope);
+  }
+
+  async getLibraryItem(id: string, tenantId: string): Promise<LibraryItem | undefined> {
+    return this.library.getLibraryItem(id, tenantId);
+  }
+
+  async getLibraryUsage(scope: LibraryAccessScope & { space: LibrarySpace; spaceId?: string }, quotaBytes: number): Promise<LibraryUsage> {
+    return this.library.getLibraryUsage(scope, quotaBytes);
+  }
+
+  async listLibrarySpaceUsage(scope: LibraryAccessScope & { space: LibrarySpace }, quotaBytes: number): Promise<LibrarySpaceUsage[]> {
+    return this.library.listLibrarySpaceUsage(scope, quotaBytes);
+  }
+
+  async createLibraryItem(item: LibraryItem, quotas: LibraryQuotas): Promise<void> {
+    return this.library.createLibraryItem(item, quotas);
+  }
+
+  async updateLibraryItem(item: LibraryItem, quotas: LibraryQuotas): Promise<void> {
+    return this.library.updateLibraryItem(item, quotas);
+  }
+
+  async deleteLibraryItem(id: string, tenantId: string): Promise<boolean> {
+    return this.library.deleteLibraryItem(id, tenantId);
+  }
+
+  async restoreLibraryItem(id: string, tenantId: string, quotas: LibraryQuotas): Promise<boolean> {
+    return this.library.restoreLibraryItem(id, tenantId, quotas);
+  }
+
+  async purgeLibraryItem(id: string, tenantId: string): Promise<LibraryItem | undefined> {
+    return this.library.purgeLibraryItem(id, tenantId);
+  }
+
+  async listLibraryTrash(scope: LibraryAccessScope, options?: Pick<LibraryListOptions, 'limit' | 'offset' | 'q'>): Promise<LibraryListPage> {
+    return this.library.listLibraryTrash(scope, options);
   }
 
   async getAuthEpoch(tenantId: string, userId: string): Promise<AuthEpochRecord | undefined> {

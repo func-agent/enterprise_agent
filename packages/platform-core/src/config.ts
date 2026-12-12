@@ -509,6 +509,17 @@ export const config = {
     localTraceDir: env('LOCAL_TRACE_DIR', './data/traces'),
   },
 
+  library: {
+    maxFileBytes: positiveInt('LIBRARY_MAX_FILE_BYTES', 16 * 1024 * 1024),
+    spaceQuotaBytes: positiveInt('LIBRARY_SPACE_QUOTA_BYTES', 100 * 1024 * 1024),
+    /**
+     * 租户级总量上限 —— 「每空间一份」会随部门数放大，没有总量闸门的话
+     * 一个部门 100MB × 50 个部门 = 5GB。
+     */
+    tenantQuotaBytes: positiveInt('LIBRARY_TENANT_QUOTA_BYTES', 2 * 1024 * 1024 * 1024),
+    taskContextChars: positiveInt('LIBRARY_TASK_CONTEXT_CHARS', 20_000),
+  },
+
   agent: {
     port: num('AGENT_PORT', 8090),
     /** 监听地址 —— 默认只绑回环；容器化部署时由 compose 显式设为 0.0.0.0 */

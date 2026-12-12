@@ -311,7 +311,7 @@ export type BudgetAction = 'alert' | 'throttle' | 'circuit_break';
 export interface AuditEvent {
   id: string;
   ts: string;
-  kind: 'llm' | 'tool' | 'admin' | 'auth';
+  kind: 'llm' | 'tool' | 'admin' | 'auth' | 'library';
   tenantId: string;
   userId: string;
   role?: string;
@@ -447,4 +447,71 @@ export interface ApprovalRequest {
   identityScope?: ApprovalIdentityScope;
   /** 创建审批时的撤权状态；执行前必须仍与权威源一致。旧审批缺失时仅在从未撤权的情况下兼容。 */
   authorizationEpoch?: AuthEpochState;
+}
+
+export const LIBRARY_SPACES = ['personal', 'team'] as const;
+export type LibrarySpace = (typeof LIBRARY_SPACES)[number];
+export const LIBRARY_ITEM_KINDS = ['folder', 'file', 'link'] as const;
+export type LibraryItemKind = (typeof LIBRARY_ITEM_KINDS)[number];
+
+export interface LibraryItem {
+  id: string;
+  tenantId: string;
+  space: LibrarySpace;
+  /** 个人空间为 owner userId，团队空间为 deptId 或 all。 */
+  spaceId: string;
+  parentId?: string;
+  kind: LibraryItemKind;
+  name: string;
+  mimeType?: string;
+  sizeBytes: number;
+  /** 仅服务端使用；API 不返回对象存储键。 */
+  objectKey?: string;
+  url?: string;
+  sensitivity: SensitivityLevel;
+  ownerId: string;
+  updatedBy: string;
+  createdAt: string;
+  updatedAt: string;
+  /** 软删除时间 —— 还原时置空，彻底删除时移除整条记录。 */
+  deletedAt?: string;
+}
+
+export interface LibraryUsage {
+  usedBytes: number;
+  quotaBytes: number;
+}
+
+export interface LibrarySpaceUsage extends LibraryUsage {
+  spaceId: string;
+}
+
+/**
+ * 对外的资料视图 —— **不含对象存储键**，另带两个「你能做什么」的判定。
+ *
+ * 由服务端按调用者身份算出：前端不再自己复制一遍权限规则（避免两边漂移）。
+ */
+export interface LibraryItemView extends Omit<LibraryItem, 'objectKey'> {
+  /** 能不能改名 / 移动 / 替换正文。 */
+  canEdit: boolean;
+  /** 能不能改密级 / 删除 / 还原 / 彻底删除。 */
+  canManage: boolean;
+}
+
+export interface LibraryTaskContext {
+  item: LibraryItemView;
+  content: string;
+  truncated: boolean;
+}
+
+const LIBRARY_TEXT_EXTENSIONS = new Set([
+  'md', 'markdown', 'csv', 'html', 'htm', 'txt', 'json', 'log', 'xml', 'yaml', 'yml',
+  'css', 'js', 'jsx', 'ts', 'tsx',
+]);
+
+export function isTextLibraryItem(item: Pick<LibraryItem, 'name' | 'mimeType'>): boolean {
+  const mime = item.mimeType?.toLowerCase().split(';')[0]?.trim() ?? '';
+  if (mime.startsWith('text/') || ['application/json', 'application/xml', 'application/x-yaml'].includes(mime)) return true;
+  const extension = item.name.toLowerCase().split('.').pop() ?? '';
+  return LIBRARY_TEXT_EXTENSIONS.has(extension);
 }

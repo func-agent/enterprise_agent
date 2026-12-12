@@ -69,6 +69,19 @@ import {
   type WorkflowVersionRecord,
   type WorkflowVisibility,
 } from './workflow.js';
+import {
+  SQLITE_LIBRARY_SCHEMA,
+  SqliteLibraryStore,
+  type LibraryAccessScope,
+  type LibraryItem,
+  type LibraryListOptions,
+  type LibraryListPage,
+  type LibraryQuotas,
+  type LibrarySpace,
+  type LibrarySpaceUsage,
+  type LibraryStore,
+  type LibraryUsage,
+} from './library.js';
 
 export interface UsageRecord {
   scope: 'platform' | 'tenant' | 'app';
@@ -298,7 +311,7 @@ export function unpackApprovalArgs(raw: unknown): {
   return { args: obj };
 }
 
-export interface MetadataStore extends WorkflowStore {
+export interface MetadataStore extends WorkflowStore, LibraryStore {
   /**
    * **实际**在跑的存储引擎。
    *
@@ -381,6 +394,19 @@ export interface MetadataStore extends WorkflowStore {
    *   更宽会漏召回，更窄会误拒。不传 = 全量（**行为不变**）。
    */
   listKnowledgeDocs(tenantId: string, scope?: KnowledgeDocScope): Promise<KnowledgeDoc[]>;
+
+  // 资料空间
+  listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage>;
+  listLibraryFolders(scope: LibraryAccessScope): Promise<LibraryItem[]>;
+  getLibraryItem(id: string, tenantId: string): Promise<LibraryItem | undefined>;
+  getLibraryUsage(scope: LibraryAccessScope & { space: LibrarySpace; spaceId?: string }, quotaBytes: number): Promise<LibraryUsage>;
+  listLibrarySpaceUsage(scope: LibraryAccessScope & { space: LibrarySpace }, quotaBytes: number): Promise<LibrarySpaceUsage[]>;
+  createLibraryItem(item: LibraryItem, quotas: LibraryQuotas): Promise<void>;
+  updateLibraryItem(item: LibraryItem, quotas: LibraryQuotas): Promise<void>;
+  deleteLibraryItem(id: string, tenantId: string): Promise<boolean>;
+  restoreLibraryItem(id: string, tenantId: string, quotas: LibraryQuotas): Promise<boolean>;
+  purgeLibraryItem(id: string, tenantId: string): Promise<LibraryItem | undefined>;
+  listLibraryTrash(scope: LibraryAccessScope, options?: Pick<LibraryListOptions, 'limit' | 'offset' | 'q'>): Promise<LibraryListPage>;
 
   // 撤权 epoch（Batch 2 / C5）—— 权威源
   /** 取某个用户当前的撤权状态；从未撤权过则返回 undefined。 */
@@ -573,6 +599,7 @@ export class SqliteMetadataStore implements MetadataStore {
   readonly kind = 'sqlite' as const;
 
   private db: Database.Database;
+  private readonly library: SqliteLibraryStore;
 
   /** 上次**自动**清理证据记录的时刻（epoch 毫秒）—— 用于节流。 */
   private lastEvidencePurgeAt?: number;
@@ -581,10 +608,13 @@ export class SqliteMetadataStore implements MetadataStore {
     mkdirSync(dirname(file), { recursive: true });
     this.db = new Database(file);
     this.db.pragma('journal_mode = WAL');
+    this.library = new SqliteLibraryStore(this.db);
   }
 
   async init(): Promise<void> {
     this.db.exec(SQLITE_METADATA_SCHEMA);
+    this.db.exec(SQLITE_LIBRARY_SCHEMA);
+    this.library.init();
     // 轻量迁移：新增列（老库兼容）。
     // 必须先查列是否存在再 ALTER：SQLite 在列已存在时抛 "duplicate column name"，
     // 直接 catch 会把其他真实错误一起吞掉，两端行为也会分裂。
@@ -1937,6 +1967,50 @@ export class SqliteMetadataStore implements MetadataStore {
       ownerId: r.owner_id,
       updatedAt: r.updated_at,
     }));
+  }
+
+  async listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage> {
+    return this.library.listLibraryItems(scope, options);
+  }
+
+  async listLibraryFolders(scope: LibraryAccessScope): Promise<LibraryItem[]> {
+    return this.library.listLibraryFolders(scope);
+  }
+
+  async getLibraryItem(id: string, tenantId: string): Promise<LibraryItem | undefined> {
+    return this.library.getLibraryItem(id, tenantId);
+  }
+
+  async getLibraryUsage(scope: LibraryAccessScope & { space: LibrarySpace; spaceId?: string }, quotaBytes: number): Promise<LibraryUsage> {
+    return this.library.getLibraryUsage(scope, quotaBytes);
+  }
+
+  async listLibrarySpaceUsage(scope: LibraryAccessScope & { space: LibrarySpace }, quotaBytes: number): Promise<LibrarySpaceUsage[]> {
+    return this.library.listLibrarySpaceUsage(scope, quotaBytes);
+  }
+
+  async createLibraryItem(item: LibraryItem, quotas: LibraryQuotas): Promise<void> {
+    return this.library.createLibraryItem(item, quotas);
+  }
+
+  async updateLibraryItem(item: LibraryItem, quotas: LibraryQuotas): Promise<void> {
+    return this.library.updateLibraryItem(item, quotas);
+  }
+
+  async deleteLibraryItem(id: string, tenantId: string): Promise<boolean> {
+    return this.library.deleteLibraryItem(id, tenantId);
+  }
+
+  async restoreLibraryItem(id: string, tenantId: string, quotas: LibraryQuotas): Promise<boolean> {
+    return this.library.restoreLibraryItem(id, tenantId, quotas);
+  }
+
+  async purgeLibraryItem(id: string, tenantId: string): Promise<LibraryItem | undefined> {
+    return this.library.purgeLibraryItem(id, tenantId);
+  }
+
+  async listLibraryTrash(scope: LibraryAccessScope, options?: Pick<LibraryListOptions, 'limit' | 'offset' | 'q'>): Promise<LibraryListPage> {
+    return this.library.listLibraryTrash(scope, options);
   }
 
   async getAuthEpoch(tenantId: string, userId: string): Promise<AuthEpochRecord | undefined> {

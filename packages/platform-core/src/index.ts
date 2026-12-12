@@ -11,6 +11,8 @@ export * from './identity.js';
 export * from './store/metadata.js';
 export * from './store/workflow.js';
 export * from './store/object.js';
+export * from './store/library.js';
+export * from './store/library-pg.js';
 export * from './store/pg.js';
 export * from './store/factory.js';
 export * from './store/migrations/index.js';

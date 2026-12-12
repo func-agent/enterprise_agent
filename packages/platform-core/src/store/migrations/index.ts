@@ -23,13 +23,15 @@ export * from './migrate.js';
 export * from './schema/index.js';
 
 import { DEFINITION as BASELINE_MIGRATION } from './0001_baseline/index.js';
+import { DEFINITION as LIBRARY_SPACE_MIGRATION } from './0002_library_space/index.js';
+import { DEFINITION as LIBRARY_TRASH_MIGRATION } from './0003_library_trash/index.js';
 import type { MigrationDefinition } from './types.js';
 
-export { BASELINE_MIGRATION };
+export { BASELINE_MIGRATION, LIBRARY_SPACE_MIGRATION, LIBRARY_TRASH_MIGRATION };
 
 /**
  * 当前发布包里的**全部迁移**（按序号升序）。
  *
  * 新增迁移时**追加**到这里 —— 不要修改已发布的条目。
  */
-export const MIGRATIONS: readonly MigrationDefinition[] = [BASELINE_MIGRATION];
+export const MIGRATIONS: readonly MigrationDefinition[] = [BASELINE_MIGRATION, LIBRARY_SPACE_MIGRATION, LIBRARY_TRASH_MIGRATION];

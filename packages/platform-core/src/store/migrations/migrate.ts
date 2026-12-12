@@ -45,37 +45,40 @@ export interface MigrationRunResult {
  *
  * 1. 在**影子**上跑一遍基线迁移 → 期望结构；
  * 2. 读出目标库的结构 → 实际结构；
- * 3. 比对 —— **完全符合**才返回可接管的迁移 ID；
- *    不符合就**抛错**并带上差异报告，**绝不自动修补**。
+ * 3. 比对 —— 按发布顺序找出**完全符合的最长迁移前缀**；
+ *    不符合任何前缀就**抛错**并带上差异报告，**绝不自动修补**。
+ *    老库可以只接管基线再执行后续迁移，已经含后续结构的库则一并接管，避免把新增表误判成漂移。
  *
  * @param driver 两端各自的执行器。
  * @param definitions 发布包里的全部迁移。
- * @returns 可接管的迁移 ID（当前只有基线一条）。
+ * @returns 与存量结构完全一致的最长迁移前缀。
  * @throws {MigrationError} 结构与基线不一致 → `adopt_rejected`。
  */
 async function resolveAdoption(
   driver: MigrationDriver,
   definitions: readonly MigrationDefinition[],
 ): Promise<MigrationId[]> {
-  const baseline = [...definitions]
-    .sort((a, b) => (migrationSequence(a.id) ?? 0) - (migrationSequence(b.id) ?? 0))
-    .find((definition) => migrationSequence(definition.id) === 1);
+  const ordered = [...definitions].sort((a, b) => (migrationSequence(a.id) ?? 0) - (migrationSequence(b.id) ?? 0));
+  const baseline = ordered.find((definition) => migrationSequence(definition.id) === 1);
   if (!baseline) {
     throw new MigrationError(
       'invalid_manifest',
       '发布包里没有序号为 1 的基线迁移 —— 无法判定存量库能不能接管。',
     );
   }
-  const expected = await driver.buildExpectedSchema([baseline]);
   const actual = await driver.introspectSchema();
-  const evaluation = evaluateAdoption(expected, actual);
-  if (!evaluation.ok) {
-    throw new MigrationError(
-      'adopt_rejected',
-      `存量库的结构与基线不一致，**不能自动接管**：\n${evaluation.report}`,
-    );
+  const baselineEvaluation = evaluateAdoption(await driver.buildExpectedSchema([baseline]), actual);
+  let matched: MigrationId[] | undefined;
+  for (let length = 1; length <= ordered.length; length += 1) {
+    const prefix = ordered.slice(0, length);
+    const evaluation = evaluateAdoption(await driver.buildExpectedSchema(prefix), actual);
+    if (evaluation.ok) matched = prefix.map((definition) => definition.id);
   }
-  return [baseline.id];
+  if (matched) return matched;
+  throw new MigrationError(
+    'adopt_rejected',
+    `存量库的结构与基线不一致，**不能自动接管**：\n${baselineEvaluation.report}`,
+  );
 }
 
 /**
