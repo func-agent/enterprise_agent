@@ -28,6 +28,7 @@ describe('用户与权限管理接口', () => {
   let audits: AuditInput[];
   let service: {
     list: ReturnType<typeof vi.fn>;
+    listCached: ReturnType<typeof vi.fn>;
     get: ReturnType<typeof vi.fn>;
     create: ReturnType<typeof vi.fn>;
     update: ReturnType<typeof vi.fn>;
@@ -44,6 +45,7 @@ describe('用户与权限管理接口', () => {
     audits = [];
     service = {
       list: vi.fn(async () => users),
+      listCached: vi.fn(async () => users),
       get: vi.fn(async (id: string) => {
         const user = users.find((item) => item.id === id);
         if (!user) throw new KeycloakUserError(404, 'user_not_found', '用户不存在');
@@ -133,6 +135,38 @@ describe('用户与权限管理接口', () => {
     expect((await call(`/v1/users/lookup?ids=${tooMany}`)).status).toBe(400);
     expect((await call(`/v1/users/lookup?ids=${'x'.repeat(129)}`)).status).toBe(400);
     expect(service.list).not.toHaveBeenCalled();
+    expect(service.listCached).not.toHaveBeenCalled();
+  });
+
+  it('用户目录走带缓存的目录快照，不每次扫全量用户表', async () => {
+    const response = await call('/v1/users/lookup?ids=user-1', {}, 'employee', 'user-1');
+
+    expect(response.status).toBe(200);
+    expect(service.listCached).toHaveBeenCalledTimes(1);
+    // 实时列表（list）只在管理端用，展示目录不该走它
+    expect(service.list).not.toHaveBeenCalled();
+  });
+
+  it('Keycloak 不可用时按错误码降级，不返回笼统 500', async () => {
+    service.listCached.mockRejectedValueOnce(
+      new KeycloakUserError(503, 'user_admin_not_configured', '未配置 KEYCLOAK_USER_ADMIN_CLIENT_ID'),
+    );
+    const response = await call('/v1/users/lookup?ids=user-1', {}, 'employee', 'user-1');
+
+    expect(response.status).toBe(503);
+    const body = await response.json();
+    expect(body.error).toBe('user_admin_not_configured');
+    expect(body.message).toContain('KEYCLOAK_USER_ADMIN_CLIENT_ID');
+  });
+
+  it('用户目录遇到非预期异常时仍然失败关闭（500），不泄露内部细节', async () => {
+    service.listCached.mockRejectedValueOnce(new Error('模拟内部异常'));
+    const response = await call('/v1/users/lookup?ids=user-1', {}, 'employee', 'user-1');
+
+    expect(response.status).toBe(500);
+    const body = await response.json();
+    expect(body).toEqual({ error: 'internal_error', message: '服务内部错误' });
+    expect(JSON.stringify(body)).not.toContain('模拟内部异常');
   });
 
   it('创建用户只返回一次随机密码，审计不记录密码', async () => {
@@ -357,5 +391,45 @@ describe('Keycloak 用户服务', () => {
     // 第一次：每个平台角色扫一次（4 个角色）；第二次：命中缓存 ⇒ 不再扫。
     expect(scansAfterFirst).toBeGreaterThan(0);
     expect(roleScans).toBe(scansAfterFirst);
+  });
+
+  it('目录快照有 TTL 缓存且并发调用共用一次全量扫描（防惊群）', async () => {
+    const all = Array.from({ length: 3 }, (_, index) => ({
+      id: `user-${index}`,
+      username: `user-${String(index).padStart(3, '0')}`,
+      enabled: true,
+      attributes: { role: ['employee'] },
+    }));
+    let directoryScans = 0;
+    const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input);
+      if (url.includes('/protocol/openid-connect/token')) return Response.json({ access_token: 'token', expires_in: 300 });
+      const parsed = new URL(url);
+      if (parsed.pathname.includes('/roles/') && parsed.pathname.endsWith('/users')) return Response.json([]);
+      if (parsed.pathname.endsWith('/users')) {
+        directoryScans += 1;
+        return Response.json(all);
+      }
+      throw new Error(`未处理的请求 ${url}`);
+    };
+    const service = new KeycloakUserService({
+      baseUrl: 'http://keycloak', realm: 'enterprise',
+      clientId: 'eap-gateway', clientSecret: 'secret', fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    // 并发 5 次（模拟一页 5 张卡片各查一次）⇒ 只扫一次目录
+    const concurrent = await Promise.all([
+      service.listCached(), service.listCached(), service.listCached(), service.listCached(), service.listCached(),
+    ]);
+    expect(concurrent.every((users) => users.length === 3)).toBe(true);
+    expect(directoryScans).toBe(1);
+
+    // TTL 内再次调用 ⇒ 仍然不扫
+    await service.listCached();
+    expect(directoryScans).toBe(1);
+
+    // TTL 过期后重新扫一次
+    await service.listCached(0);
+    expect(directoryScans).toBe(2);
   });
 });

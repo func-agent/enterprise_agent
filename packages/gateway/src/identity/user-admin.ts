@@ -14,6 +14,11 @@ const SENSITIVITIES = new Set(['public', 'internal', 'confidential']);
  * 角色映射只在**改角色**时变，而列表要按角色分页扫一遍 realm。
  */
 const REALM_ROLE_CACHE_TTL_MS = 30_000;
+/**
+ * 人物目录快照的存活时间 —— 界面只把 ID 显示成用户名，
+ * 不值得为此每次都把整个 realm 的用户表翻一遍。
+ */
+const DIRECTORY_CACHE_TTL_MS = 30_000;
 const USERNAME_PATTERN = /^[a-z][a-z0-9._-]{1,62}$/;
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -142,6 +147,10 @@ export class KeycloakUserService {
   private tokenInflight: Promise<string> | null = null;
   /** 角色目录缓存（见 `realmRoleMap()`）。 */
   private roleMapCache: { at: number; roles: Map<string, string> } | null = null;
+  /** 人员目录快照缓存（见 `listCached()`）。 */
+  private directoryCache: { at: number; users: ManagedUser[] } | null = null;
+  /** 正在进行的目录拉取 —— 并发请求共用一次全量扫描（防惊群）。 */
+  private directoryInflight: Promise<ManagedUser[]> | null = null;
 
   constructor(private readonly options: UserAdminOptions = {}) {
     this.baseUrl = (options.baseUrl ?? config.auth.baseUrl).replace(/\/+$/, '');
@@ -383,6 +392,31 @@ export class KeycloakUserService {
     const roles = await this.realmRoleMap();
     return people.map((user) => this.toManaged(user, roles.get(String(user.id ?? ''))))
       .sort((a, b) => a.username.localeCompare(b.username));
+  }
+
+  /**
+   * 带缓存的人员目录 —— 供「把 ID 显示成用户名」这类只读展示用。
+   *
+   * 为什么不用 `list()` 直接读：`list()` 会把整个 realm 的用户表分页翻完，
+   * 一页 50 条审批卡片各查一次就是 50 次全量扫描。这里给一份短 TTL 快照，
+   * 并让并发请求共用同一次扫描（否则惊群会把缓存打穿）。
+   *
+   * 注意：**管理端要看到实时数据，不要用这个** —— `/v1/admin/users` 仍走 `list()`。
+   */
+  async listCached(maxAgeMs = DIRECTORY_CACHE_TTL_MS): Promise<ManagedUser[]> {
+    const cached = this.directoryCache;
+    if (cached && Date.now() - cached.at < maxAgeMs) return cached.users;
+    if (!this.directoryInflight) {
+      this.directoryInflight = this.list()
+        .then((users) => {
+          this.directoryCache = { at: Date.now(), users };
+          return users;
+        })
+        .finally(() => {
+          this.directoryInflight = null;
+        });
+    }
+    return this.directoryInflight;
   }
 
   async get(id: string): Promise<ManagedUser> {

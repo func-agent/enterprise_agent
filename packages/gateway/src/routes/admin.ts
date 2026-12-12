@@ -1017,7 +1017,21 @@ export function adminRoutes(ctx: AppContext): Router {
       return;
     }
     const requested = new Set(ids);
-    const users = await ctx.userAdmin.list();
+    let users: ManagedUser[];
+    try {
+      // 用带缓存的目录：这一层只把 ID 显示成用户名，不值得每次都翻整个 realm。
+      users = await ctx.userAdmin.listCached();
+    } catch (err) {
+      // Keycloak 不可用不是 500：它有明确的错误码与排障信息，
+      // 按 KeycloakUserError 的既定约定回传（前端降级为保留原 ID）。
+      // 不走 handleUserError —— 那是写操作路径，会给只读查询记审计流水。
+      if (err instanceof KeycloakUserError) {
+        log.warn('用户目录查询失败，降级为保留原始 ID', { code: err.code, message: err.message });
+        res.status(err.status).json({ error: err.code, message: err.message });
+        return;
+      }
+      throw err;
+    }
     res.json({
       data: users
         .filter((user) => user.tenantId === identity.tenantId && requested.has(user.id))
