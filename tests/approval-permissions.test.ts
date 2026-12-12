@@ -28,7 +28,13 @@ const pendingApproval: Approval = {
 };
 
 function renderCard(identity: Identity, approval: Approval): string {
-  return renderToStaticMarkup(createElement(ApprovalCard, { identity, approval, onDecide: () => undefined }));
+  // 用户名由列表层解析后传进来（见 ApprovalsPage）—— 卡片自己不查目录。
+  return renderToStaticMarkup(createElement(ApprovalCard, {
+    identity,
+    approval,
+    userNames: new Map<string, string>(),
+    onDecide: () => undefined,
+  }));
 }
 
 describe('审批操作显示权限', () => {

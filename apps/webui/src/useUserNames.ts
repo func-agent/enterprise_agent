@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react';
-import { lookupUsers } from './api';
+import { lookupUserNames } from './userDirectory';
 
+/**
+ * 把一批用户 ID 解析成用户名。
+ *
+ * 用法约束：**要在列表层调用一次**，把结果 Map 传给各个条目组件 ——
+ * 每张卡片各调一次会变成 N 次往返（每张卡片的 ID 集合都不同，缓存也命中不了）。
+ */
 export function useUserNames(ids: readonly (string | undefined)[]): Map<string, string> {
   const key = [...new Set(ids.filter((id): id is string => Boolean(id?.trim())))].sort().join('\n');
   const [userNames, setUserNames] = useState<Map<string, string>>(new Map());
@@ -10,17 +16,16 @@ export function useUserNames(ids: readonly (string | undefined)[]): Map<string, 
       setUserNames(new Map());
       return;
     }
-    const controller = new AbortController();
-    void lookupUsers(key.split('\n'), controller.signal)
-      .then((users) => {
-        if (controller.signal.aborted) return;
-        setUserNames((previous) => new Map([
-          ...previous,
-          ...users.map((user) => [user.id, user.username] as const),
-        ]));
+    // 不在这里 abort：请求是共享的，中断一个组件的查询会连累别的组件。
+    let cancelled = false;
+    void lookupUserNames(key.split('\n'))
+      .then((names) => {
+        if (!cancelled) setUserNames(names);
       })
       .catch(() => undefined);
-    return () => controller.abort();
+    return () => {
+      cancelled = true;
+    };
   }, [key]);
 
   return userNames;

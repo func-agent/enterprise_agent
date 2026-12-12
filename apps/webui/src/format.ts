@@ -21,9 +21,18 @@ export function sensitivityLabel(level: string): string {
   return SENSITIVITY_LABEL[level] ?? level;
 }
 
-export function sensitivityTone(level: string): 'neutral' | 'primary' | 'warning' {
+/**
+ * 密级 → 徽标色调。**严重度必须单调**：越敏感越显眼。
+ *
+ * 为什么 public 才是 neutral、internal 是 primary、confidential 是 error：
+ * 早先三页各判各的 —— 工具页 confidential 用 error、用户页用 warning、
+ * 知识页用 warning，同一密级在不同页面颜色不一样；收口时若照搬某一页，
+ * 就会出现「internal 是强调色、confidential 只是警告色」的倒挂。
+ * 这里按严重度排：error（confidential）> primary（internal）> neutral（public）。
+ */
+export function sensitivityTone(level: string): 'neutral' | 'primary' | 'warning' | 'error' {
+  if (level === 'confidential') return 'error';
   if (level === 'public') return 'neutral';
-  if (level === 'confidential') return 'warning';
   return 'primary';
 }
 
@@ -41,6 +50,43 @@ export function formatDateTime(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(
     d.getMinutes(),
   )}:${pad(d.getSeconds())}`;
+}
+
+/**
+ * 本地时间文本 → ISO 字符串（UTC）。
+ *
+ * 输入格式固定为 `YYYY-MM-DD HH:mm`（`T` 分隔也认）—— 与审计页时间框
+ * 声明的 `pattern` 一致。**按本地时区**解释：用户填的是本地时间。
+ *
+ * 解析不出来时返回 undefined，调用方**必须显式提示**「该条件未生效」，
+ * 不能静默当成「不过滤」—— 否则用户以为筛过了，看到的却是全量。
+ *
+ * 之所以自己拼 `Date` 而不是 `new Date(text)`：`new Date('2026-12-12')`
+ * 按规范当成 UTC 零点，和其余「本地时间」输入混在一起会出现 8 小时的偏差；
+ * 而且 `'2026-13-45'` 会被 Date 滚成下一年，看起来像个合法日期。
+ */
+const LOCAL_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/;
+
+export function localDateTimeToIso(value: string): string | undefined {
+  const text = value.trim();
+  if (!text) return undefined;
+  const matched = LOCAL_DATE_TIME.exec(text);
+  if (!matched) return undefined;
+  const [year, month, day, hour, minute] = matched.slice(1, 6).map((part) => Number(part));
+  const second = matched[6] === undefined ? 0 : Number(matched[6]);
+  const date = new Date(year, month - 1, day, hour, minute, second);
+  // 溢出检查：'2026-13-45' 会被 Date 滚成下一年，不能当成合法输入
+  if (
+    date.getFullYear() !== year ||
+    date.getMonth() !== month - 1 ||
+    date.getDate() !== day ||
+    date.getHours() !== hour ||
+    date.getMinutes() !== minute ||
+    date.getSeconds() !== second
+  ) {
+    return undefined;
+  }
+  return date.toISOString();
 }
 
 /** 千分位 */

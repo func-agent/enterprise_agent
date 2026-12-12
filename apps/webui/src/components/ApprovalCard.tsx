@@ -145,18 +145,24 @@ export function TraceChainDialog({
 export function ApprovalCard({
   approval,
   identity,
+  userNames,
   busy = false,
   onDecide,
 }: {
   approval: Approval;
   identity: Identity;
+  /**
+   * 用户名解析结果 —— 由**列表层**统一查询后传进来。
+   * 卡片自己查目录会让一页 N 张卡片发 N 次请求（每张卡的 ID 集合都不同，
+   * 前端缓存也命中不了），后端每次都要扫一遍 Keycloak 用户表。
+   */
+  userNames: ReadonlyMap<string, string>;
   busy?: boolean;
   onDecide: (id: string, decision: 'approved' | 'rejected') => void;
 }) {
   const pending = approval.status === 'pending';
   const canDecide = canDecideApproval(identity, approval);
   const [traceId, setTraceId] = useState<string | null>(null);
-  const userNames = useUserNames([approval.userId, approval.decidedBy]);
 
   return (
     <article

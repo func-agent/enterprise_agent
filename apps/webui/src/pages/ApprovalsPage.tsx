@@ -8,6 +8,7 @@ import type { Approval, Identity } from '../types';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { EmptyState, ForbiddenNotice, Loading, PageHead, PageShell, Pagination, Segmented } from '../components/ui';
 import { useToast } from '../components/Toast';
+import { useUserNames } from '../useUserNames';
 
 type StatusFilter = 'pending' | 'approved' | 'executed' | 'rejected' | 'cancelled' | 'all';
 
@@ -42,6 +43,11 @@ export function ApprovalsPage({
     () => items.slice((page - 1) * pageSize, page * pageSize),
     [items, page, pageSize],
   );
+  /**
+   * 用户名在**列表层**解析一次 —— 卡片各查各的会让一页 N 张卡发 N 次请求，
+   * 后端每次都要扫一遍 Keycloak 用户表。
+   */
+  const userNames = useUserNames(pageItems.flatMap((approval) => [approval.userId, approval.decidedBy]));
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -120,6 +126,7 @@ export function ApprovalsPage({
                   key={approval.id}
                   approval={approval}
                   identity={identity}
+                  userNames={userNames}
                   busy={deciding === approval.id}
                   onDecide={(id, decision) => void decide(id, decision)}
                 />

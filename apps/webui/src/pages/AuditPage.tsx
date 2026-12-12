@@ -14,7 +14,7 @@ import {
   type AuditQuery,
 } from '../api';
 import type { AuditEvent, TraceRecord } from '../types';
-import { formatDateTime, formatTokens, formatUsd, prettyJson, truncate } from '../format';
+import { formatDateTime, formatTokens, formatUsd, localDateTimeToIso, prettyJson, truncate } from '../format';
 import {
   Badge,
   DetailGrid,
@@ -75,12 +75,14 @@ const ACTION_LABEL: Record<string, string> = {
   none: '不处置',
 };
 
-/** datetime-local 的本地时间 → ISO（UTC）；空值返回 undefined（不过滤） */
-function toIso(value: string): string | undefined {
-  if (!value.trim()) return undefined;
-  const date = new Date(value.trim().replace(' ', 'T'));
-  return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
-}
+/**
+ * 时间框文本 → ISO（UTC）。
+ *
+ * 解析规则收在 `format.ts` 的 `localDateTimeToIso`（与时间框声明的 pattern 一致）。
+ * 空值 / 非法值都返回 undefined（= 没有这个条件）—— 所以调用方必须把
+ * 「非法」这件事显式告诉用户，不能让它悄悄变成「不过滤」。
+ */
+const toIso = localDateTimeToIso;
 
 /**
  * 把后端写进审计 detail 的结构化原因翻译成人话。
@@ -187,6 +189,20 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
     [kind, status, userId, tool, model, from, to],
   );
 
+  /**
+   * 时间输入的合法性提示。
+   *
+   * 时间框是自由文本（原来的 `datetime-local` 在部分浏览器里排版不可控），
+   * 非法文本解析不出来就被**当成没有这个条件** —— 不提示的话用户会以为
+   * 自己按时间筛过了，实际看到的是全量。
+   */
+  const dateFilterError =
+    from.trim() !== '' && toIso(from) === undefined
+      ? '起始时间格式应为 YYYY-MM-DD HH:mm；当前输入未生效，仍按全量查询'
+      : to.trim() !== '' && toIso(to) === undefined
+        ? '截止时间格式应为 YYYY-MM-DD HH:mm；当前输入未生效，仍按全量查询'
+        : null;
+
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     setError(null);
@@ -260,6 +276,12 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   }, [resetPage]);
 
   const exportCsv = useCallback(async (): Promise<void> => {
+    // 时间文本非法时导出会**静默丢掉**这个条件，导出的 CSV 与用户以为的不一致 ——
+    // 与其导出一份错的，不如直接报错让用户先把时间改对。
+    if (dateFilterError) {
+      setExportError(dateFilterError);
+      return;
+    }
     setExporting(true);
     setExportError(null);
     try {
@@ -269,8 +291,12 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
     } finally {
       setExporting(false);
     }
-  }, [filters]);
+  }, [dateFilterError, filters]);
 
+  /**
+   * 是否显示「重置」—— 按**输入框里的原文**算，不用解析后的值：
+   * 时间写错了也得能一键清掉，否则这个条件既没生效、又没法重置。
+   */
   const hasFilters =
     kind !== 'all' ||
     status !== 'all' ||
@@ -385,6 +411,11 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
               aria-label="截止时间"
               aria-invalid={to.trim() !== '' && toIso(to) === undefined}
             />
+            {dateFilterError ? (
+              <p role="alert" className="text-destructive w-full text-xs sm:w-full">
+                {dateFilterError}
+              </p>
+            ) : null}
             {hasFilters ? (
               <button type="button" className="btn btn-ghost" onClick={resetFilters}>
                 重置
