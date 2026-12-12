@@ -334,6 +334,30 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 > `engine` 字段标明本次检索实际走的引擎：`infinity` = 向量 + 全文融合召回；
 > `local-bm25` = Infinity 不可用时的本地兜底（全文 BM25，无向量语义）。
 
+### 1.9 资料空间接口（控制台「资料空间」页）
+
+资料空间保存个人与团队工作文件，与用于 RAG 检索的 `knowledge_docs` 分库分表。目录、文件和链接统一存放在 `library_items`，文件正文进入既有对象存储，接口不返回 `objectKey`。个人空间仅本人可见（管理员也不能读取他人个人空间）；团队空间按部门与密级过滤，管理员可跨部门但仍受自身密级限制。受限身份只能读取全员可见的非涉密团队资料，禁止写入。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/v1/library/items?space=&parentId=&root=&q=&recent=&limit=&offset=` | 可见资料列表（**服务端分页**，返回 `total`）、个人与团队容量；`root=1` 取根目录，`parentId` 取某目录直属内容；搜索按资料名称过滤 |
+| GET | `/v1/library/folders?space=` | 目录树用：只要文件夹，不分页 |
+| GET | `/v1/library/trash?q=&limit=&offset=` | 回收站：调用者可见范围内的已删除资料，服务端分页并返回 `total` |
+| GET | `/v1/library/items/:id` | 资料元数据；不可见统一返回 404 |
+| POST | `/v1/library/items` | 新建文件夹或 HTTPS 链接；同级名称冲突返回 409 |
+| PUT | `/v1/library/items/:id` | 重命名、移动目录、修改密级或链接；禁止目录成环 |
+| DELETE | `/v1/library/items/:id` | **移入回收站**（软删除）：对象保留、可还原；非空目录返回 409 |
+| POST | `/v1/library/items/:id/restore` | 从回收站还原；同级重名返回 409；重新校验两层容量，父目录未还原返回 `library_parent_deleted` |
+| DELETE | `/v1/library/items/:id/purge` | 彻底删除：元数据与对象存储一并清理 |
+| POST | `/v1/library/files?...` | `application/octet-stream` 上传文件，查询参数携带名称、空间、父目录、密级和 MIME |
+| PUT | `/v1/library/files/:id/content` | 以新对象替换文件内容，成功后清理旧对象 |
+| GET | `/v1/library/files/:id/content?download=` | 鉴权读取或下载文件；HTML 强制下载，响应带 `nosniff` |
+| GET | `/v1/library/items/:id/task-context` | 返回可加入工作任务的文本或链接内容；单份最多 `LIBRARY_TASK_CONTEXT_CHARS` 字符 |
+
+资料视图带两个权限标记：`canEdit`（可改名 / 移动 / 替换正文）与 `canManage`（可改密级 / 删除 / 还原）。团队空间同空间成员可协作改名，**改密级与删除只限所有者与平台管理员** —— 降级会让原本不可见的资料变得可见，删除不可逆，两者都不能由同空间普通成员发起（`403 library_sensitivity_forbidden` / `403 library_delete_forbidden`）；不可见资料一律 404，不泄露存在性。
+
+单文件上限为 `LIBRARY_MAX_FILE_BYTES`；每个个人或团队空间容量上限为 `LIBRARY_SPACE_QUOTA_BYTES`，**租户总量上限为 `LIBRARY_TENANT_QUOTA_BYTES`**（否则「每空间一份」会随部门数放大）；容量校验在元数据事务内执行，超限返回 `409 library_quota_exceeded` / `409 library_tenant_quota_exceeded`，还原也重新校验容量。`limit` 必须是正整数，`offset` 必须是非负整数，非法值返回 `400 invalid_pagination`；最近更新在分页前排除文件夹。资料写操作是用户在控制台主动管理文件，记录审计但不新增审批单；Agent 仅通过当前用户鉴权后的只读上下文接口使用资料，首版不提供 Agent 写回工具，因此没有新增写工具审批路径。文本加入任务只填入输入框草稿，不自动发送；涉密内容仍由既有模型出域策略处理。**下载、预览和加入任务的文件读取都记审计**（`library.file.read`），密级变更记录变更前后的值。彻底删除只接受已在回收站中的资料，前端要求二次确认。
+
 ---
 
 ## 二、Agent Core（默认 8090）

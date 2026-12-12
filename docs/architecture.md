@@ -164,6 +164,8 @@ Infinity 不可用时才切换到本地 BM25，工具契约与权限语义保持
 | agent-core | Agent 内核与会话服务 | `runtime.ts` `toolkit.ts` `middleware.ts` `hitl.ts` `gateway-client.ts` |
 | mcp-hub | MCP 客户端 + 三个本地 MCP Server | `client.ts` `server-base.ts` `sandbox.ts` `servers/*` |
 
+资料空间与 RAG 知识库分离：`library_items` 保存个人/团队目录与文件元数据，对象存储保存正文，`gateway/routes/library.ts` 统一执行空间、部门、密级和容量校验；`0002_library_space` 与 `0003_library_trash` 为独立增量迁移，老库接管与当前结构使用同一套 SQL，已有旧 V2 会在初始化时幂等补列并替换部分唯一索引。列表与回收站走**服务端分页**（过滤与分页都下推到 SQLite / PostgreSQL），最近更新在分页前排除文件夹，目录树单独取文件夹；删除是**软删除**（`deleted_at`），还原时重新校验父目录与两层容量，彻底删除才清理对象存储；写入权限分「可改内容」与「可管理（改密级/删除）」两档，判定在服务端算好后随资料视图返回。
+
 ---
 
 ## 可扩展点
