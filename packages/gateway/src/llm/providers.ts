@@ -110,16 +110,20 @@ export class CredentialResolver {
       const raw = JSON.parse(readFileSync(this.credentialFile, 'utf8')) as {
         records?: Record<string, unknown>;
       };
-      const records = Object.values(raw.records ?? {});
-      if (!records.length) return undefined;
-      const rec = (typeof records[0] === 'string' ? JSON.parse(records[0] as string) : records[0]) as {
-        accessToken?: string;
-        expiresAtMs?: number;
-      };
-      if (!rec.accessToken) return undefined;
-      // 过期则不返回，交由上层报错而非用坏令牌
-      if (rec.expiresAtMs && rec.expiresAtMs < Date.now()) return undefined;
-      return rec.accessToken;
+      for (const value of Object.values(raw.records ?? {})) {
+        try {
+          const rec = (typeof value === 'string' ? JSON.parse(value) : value) as {
+            accessToken?: string;
+            expiresAtMs?: number;
+          } | null;
+          if (!rec || typeof rec !== 'object' || !rec.accessToken) continue;
+          if (rec.expiresAtMs && rec.expiresAtMs < Date.now()) continue;
+          return rec.accessToken;
+        } catch {
+          continue;
+        }
+      }
+      return undefined;
     } catch {
       return undefined;
     }

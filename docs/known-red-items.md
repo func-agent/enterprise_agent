@@ -28,13 +28,13 @@
 
 ---
 
-## R-01 —— 控制台审批与流式对话验收失败（模型 Provider 无可用凭证）
+## R-01（已归档）—— 控制台审批与流式对话验收失败（模型 Provider 无可用凭证）
 
 | 字段 | 内容 |
 | --- | --- |
-| **状态** | `blocked` —— 环境阻断，非产品代码缺陷 |
+| **状态** | `resolved` —— Coding Plan OAuth 链路已恢复并完成真实页面验收 |
 | **首次观测** | 2026-12-07（`25a9dad` 提交信息记录：approvals 3/6、stream 3/4） |
-| **最近观测** | **2026-12-08 05:33–05:42Z**（改动 5 项 review 问题后全量复跑，结果与基线逐项一致，见「复验记录」） |
+| **最近观测** | **2026-12-12 02:37Z**（approvals 19/19、stream 18/18；见「首次变绿记录」） |
 | **提交** | `25a9dad`（HEAD `25a9dad`） |
 | **环境** | 本机全栈：webui 5173 / gateway 8080 / agent-core 8090 / Keycloak 8082 / PG 5432 / Redis 6379 / TEI 6380 |
 | **是否本次引入** | 否。`25a9dad` 与 `0b0f936` 的 stash 基线对照已确认两条提交都不引入该失败（见 commit message） |
@@ -198,8 +198,19 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 
 ### 首次变绿记录
 
-> 尚未变绿。首次变绿后在此行追加：时间 / 提交 / 命令 / 输出摘要，
-> 并把条目从开放列表移到「已归档」。
+**2026-12-12T02:37:24Z 首次变绿。**
+
+| 字段 | 内容 |
+| --- | --- |
+| 需求来源 | 用户确认 Coding Plan 本身可用，要求修复平台模型调用 |
+| 根因 | `CredentialResolver.readOAuthToken()` 只读取 `records` 第一条；首条过期或缺令牌时直接返回空凭证，不尝试后续有效记录。MCode 能正常使用 OAuth，平台却报「未配置可用凭证」。控制台另配置过普通按量 Key，真实调用返回 402，不能替代 Coding Plan OAuth |
+| 改法 | `packages/gateway/src/llm/providers.ts` 逐条解析并跳过损坏、过期、缺令牌记录，选择第一条有效记录；`smart-model` 在线恢复为内置 `minimax` OAuth 的 M3.1-Flash → M3 路由 |
+| 刻意不做 | 不充值、不改 API Key、不放宽涉密出网策略、不修改 MCode 或其凭证文件；不把普通 `minimax-public` 设为缺省 |
+| 行为变化 | 平台复用 MCode 维护的 OAuth 活文件，Coding Plan 可用于网关和页面真实对话 |
+| 验证 | 新用例先在旧实现 1 红，修复后 `provider-credentials.test.ts` 16/16；构建与类型检查通过；默认全量 96 文件 / 1331 用例通过，2 文件 / 125 用例跳过；真实网关 HTTP 200 返回「连接正常」；审批浏览器 19/19、流式对话浏览器 18/18 |
+| 未执行 | 真实 PostgreSQL/Redis 存储契约与 CI；默认全量的 125 项跳过仍在。OAuth 真实刷新未做故障注入，由 MCode 维护活文件；`minimax` 的 `/models` 探测与对话可用性不是同一契约，不能用该探测替代真实对话验收 |
+| 状态 | `resolved` |
+| 日期 | 2026-12-12 |
 
 ---
 
@@ -1003,6 +1014,7 @@ npx vitest run tests/start-all.test.ts tests/timing-guards.test.ts
 
 > 已解决项在标题中标记「已归档」，保留原 ID 和证据，不计入开放项。
 
+- R-01：Coding Plan OAuth 只读首条记录导致平台误判无凭证 —— 有效记录选择已修复，真实网关与浏览器验收变绿。
 - R-02：功能分支 CI 触发与同 ref 并发取消 —— run `47981772125` 首次全绿，后续完成取消语义验证。
 - R-06：干净 checkout 缺 `.cache` 导致测试失败 —— 测试自行创建目录，CI `npm test` 已 success。
 - R-07：cross-spawn critical 漏洞 —— 固定 7.1.2，CI `npm audit --omit=dev` 已 success。

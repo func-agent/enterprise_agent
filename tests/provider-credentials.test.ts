@@ -8,6 +8,9 @@ vi.hoisted(() => {
 });
 
 import express from 'express';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { SqliteMetadataStore, decryptSecret, encryptSecret, maskSecret } from '@eap/platform-core';
 import { CredentialService } from '../packages/gateway/src/llm/credentials.js';
@@ -71,6 +74,26 @@ describe('凭证来源优先级', () => {
     expect(resolver.resolve('minimax-public', '').mode).toBe('bearer');
     // minimax 走 x-api-key
     expect(resolver.resolve('minimax', '').mode).toBe('x-api-key');
+  });
+
+  it('OAuth 文件跳过过期和缺令牌记录，选择仍有效的记录', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'eap-oauth-records-'));
+    const credentialFile = join(directory, 'auth.json');
+    try {
+      writeFileSync(credentialFile, JSON.stringify({
+        records: {
+          expired: JSON.stringify({ accessToken: 'expired-token', expiresAtMs: Date.now() - 1000 }),
+          missing: { expiresAtMs: Date.now() + 60_000 },
+          broken: 'not-json',
+          active: JSON.stringify({ accessToken: 'active-token', expiresAtMs: Date.now() + 60_000 }),
+        },
+      }), { mode: 0o600 });
+      const resolver = new CredentialResolver(credentialFile, 'auto', ['minimax']);
+      expect(resolver.resolve('minimax', '')).toEqual({ key: 'active-token', mode: 'bearer' });
+      expect(resolver.resolve('openai', '').key).toBe('');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 });
 
