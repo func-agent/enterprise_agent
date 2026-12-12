@@ -60,6 +60,7 @@ const TABS = [
   { label: '审批中心', user: true },
   { label: '工作流', user: true },
   { label: '知识库', user: true },
+  { label: '资料空间', user: true },
   { label: '工具目录', user: true },
   { label: '用户与权限', user: false },
   { label: '厂商接入与凭证', user: false },

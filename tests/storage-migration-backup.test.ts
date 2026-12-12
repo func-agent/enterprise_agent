@@ -64,7 +64,7 @@ import { PgMetadataStore } from '../packages/platform-core/src/store/pg.js';
 import { SqliteMigrationDriver } from '../packages/platform-core/src/store/migrations/sqlite-driver.js';
 import { PgMigrationDriver } from '../packages/platform-core/src/store/migrations/pg-driver.js';
 import { runMigrations } from '../packages/platform-core/src/store/migrations/migrate.js';
-import { DEFINITION as BASELINE_MIGRATION } from '../packages/platform-core/src/store/migrations/0001_baseline/index.js';
+import { MIGRATIONS } from '../packages/platform-core/src/store/migrations/index.js';
 import {
   diffSchemas,
   formatDiffReport,
@@ -583,12 +583,12 @@ describe('真实备份 + 恢复演练 · SQLite', () => {
     const db = new Database(restored);
     try {
       const before = introspectSqliteSchema(db);
-      const result = await runMigrations(new SqliteMigrationDriver(db), [BASELINE_MIGRATION], {
+      const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, {
         appliedBy: 'backup-drill',
       });
 
       // —— **接管**而不是**执行**。
-      expect(result.adopted).toEqual(['0001_baseline']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
 
       // —— 脚本没跑 ⇒ **结构一点没变**（只多了一张版本记录表）。
       const after = introspectSqliteSchema(db);
@@ -627,7 +627,7 @@ describe('真实备份 + 恢复演练 · SQLite', () => {
 
       let caught: unknown;
       try {
-        await runMigrations(new SqliteMigrationDriver(db), [BASELINE_MIGRATION], {
+        await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, {
           appliedBy: 'backup-drill',
         });
       } catch (error) {
@@ -651,7 +651,7 @@ describe('真实备份 + 恢复演练 · SQLite', () => {
     const { store, live } = await openSourceDb(source);
 
     // —— 先让它被迁移器接管（于是有了 `schema_migrations`）。
-    await runMigrations(new SqliteMigrationDriver(live), [BASELINE_MIGRATION], {
+    await runMigrations(new SqliteMigrationDriver(live), MIGRATIONS, {
       appliedBy: 'backup-drill',
     });
 
@@ -665,19 +665,19 @@ describe('真实备份 + 恢复演练 · SQLite', () => {
 
     const db = new Database(restored);
     try {
-      const result = await runMigrations(new SqliteMigrationDriver(db), [BASELINE_MIGRATION], {
+      const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, {
         appliedBy: 'backup-drill',
       });
 
       // —— 版本记录**跟着备份一起活过来了** → 不该重新接管、更不该重跑。
       expect(result.adopted).toEqual([]);
-      expect(result.alreadyApplied).toEqual(['0001_baseline']);
+      expect(result.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
       expect(result.applied).toEqual([]);
 
       const rows = db.prepare('SELECT count(*) AS total FROM schema_migrations').get() as {
         total: number;
       };
-      expect(Number(rows.total)).toBe(1);
+      expect(Number(rows.total)).toBe(3);
     } finally {
       db.close();
     }
@@ -916,11 +916,11 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     const pool = new Pool({ connectionString: restoreUrl });
     try {
       const before = await introspectPostgresSchema(pool, 'public');
-      const result = await runMigrations(new PgMigrationDriver(pool), [BASELINE_MIGRATION], {
+      const result = await runMigrations(new PgMigrationDriver(pool), MIGRATIONS, {
         appliedBy: 'backup-drill',
       });
 
-      expect(result.adopted).toEqual(['0001_baseline']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
 
       const after = await introspectPostgresSchema(pool, 'public');
       expect(Object.keys(after.tables)).toEqual(Object.keys(before.tables));
@@ -953,7 +953,7 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
 
       let caught: unknown;
       try {
-        await runMigrations(new PgMigrationDriver(pool), [BASELINE_MIGRATION], {
+        await runMigrations(new PgMigrationDriver(pool), MIGRATIONS, {
           appliedBy: 'backup-drill',
         });
       } catch (error) {
@@ -981,7 +981,7 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     {
       const pool = new Pool({ connectionString: sourceUrl });
       try {
-        await runMigrations(new PgMigrationDriver(pool), [BASELINE_MIGRATION], {
+        await runMigrations(new PgMigrationDriver(pool), MIGRATIONS, {
           appliedBy: 'backup-drill',
         });
       } finally {
@@ -996,16 +996,17 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
 
     const pool = new Pool({ connectionString: restoreUrl });
     try {
-      const result = await runMigrations(new PgMigrationDriver(pool), [BASELINE_MIGRATION], {
+      const result = await runMigrations(new PgMigrationDriver(pool), MIGRATIONS, {
         appliedBy: 'backup-drill',
       });
 
       expect(result.adopted).toEqual([]);
-      expect(result.alreadyApplied).toEqual(['0001_baseline']);
+      expect(result.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
       expect(result.applied).toEqual([]);
 
       const rows = await pool.query('SELECT count(*)::int AS total FROM schema_migrations');
-      expect(Number(rows.rows[0]?.total)).toBe(1);
+      // 每个迁移一行 —— 当前有 3 个迁移（0001 基线 / 0002 资料空间 / 0003 回收站）。
+      expect(Number(rows.rows[0]?.total)).toBe(3);
     } finally {
       await pool.end();
     }

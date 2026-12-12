@@ -1,0 +1,135 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isTextLibraryItem } from '@eap/platform-core/types';
+import { updateLibraryItem, uploadLibraryFile } from '../apps/webui/src/api/library';
+import { canAccessTab } from '../apps/webui/src/components/AppSidebar';
+import { formatBytes } from '../apps/webui/src/format';
+import {
+  availableSensitivities,
+  buildLibraryTree,
+  libraryDescendantIds,
+  libraryItemPath,
+} from '../apps/webui/src/library';
+import type { Identity, LibraryItemView } from '../apps/webui/src/types';
+
+const IDENTITY: Identity = {
+  tenant_id: 't-1',
+  user_id: 'u-1',
+  role: 'employee',
+  dept_id: 'dept-general',
+  sensitivity: 'internal',
+};
+
+function folder(id: string, name: string, parentId?: string): LibraryItemView {
+  return {
+    id,
+    tenantId: 't-1',
+    space: 'personal',
+    spaceId: 'u-1',
+    parentId,
+    kind: 'folder',
+    name,
+    sizeBytes: 0,
+    sensitivity: 'internal',
+    ownerId: 'u-1',
+    updatedBy: 'u-1',
+    createdAt: 'now',
+    updatedAt: 'now',
+    canEdit: true,
+    canManage: true,
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('资料空间前端契约', () => {
+  it('普通员工与管理员都能进入资料空间', () => {
+    expect(canAccessTab(IDENTITY, 'library')).toBe(true);
+    expect(canAccessTab({ ...IDENTITY, role: 'platform-admin' }, 'library')).toBe(true);
+  });
+
+  it('文本类型同时识别 MIME 与扩展名，二进制不冒充文本', () => {
+    expect(isTextLibraryItem({ name: '文档.md', mimeType: 'application/octet-stream' })).toBe(true);
+    expect(isTextLibraryItem({ name: '数据.csv', mimeType: 'text/csv' })).toBe(true);
+    expect(isTextLibraryItem({ name: '素材.bin', mimeType: 'application/octet-stream' })).toBe(false);
+  });
+
+  it('文件上传使用二进制正文和统一错误解析', async () => {
+    const file = new Blob(['# 标题'], { type: 'text/markdown' });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      data: {
+        id: 'file-1', tenantId: 't-1', space: 'personal', spaceId: 'u-1', kind: 'file', name: '文档.md',
+        sizeBytes: 7, sensitivity: 'internal', ownerId: 'u-1', updatedBy: 'u-1', createdAt: 'now', updatedAt: 'now',
+      },
+    }), { status: 201, headers: { 'content-type': 'application/json' } })));
+    const result = await uploadLibraryFile({ file, name: '文档.md', space: 'personal', sensitivity: 'internal', mimeType: 'text/markdown' });
+
+    expect(result.id).toBe('file-1');
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain('/v1/library/files?');
+    expect(url).toContain('name=%E6%96%87%E6%A1%A3.md');
+    expect(new Headers(init.headers).get('content-type')).toBe('application/octet-stream');
+    expect(init.body).toBe(file);
+  });
+
+  it('移动到根目录时显式发送 null，而不是漏掉 parentId', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: { id: 'file-1' } })));
+    await updateLibraryItem('file-1', { parentId: null });
+    const [, init] = vi.mocked(fetch).mock.calls[0] as unknown as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({ parentId: null });
+  });
+
+  it('容量展示按二进制单位换算', () => {
+    expect(formatBytes(0)).toBe('0 B');
+    expect(formatBytes(1024)).toBe('1.00 KB');
+    expect(formatBytes(10 * 1024 * 1024)).toBe('10.0 MB');
+    expect(formatBytes(Number.NaN)).toBe('0 B');
+  });
+});
+
+describe('资料空间目录树（纯函数）', () => {
+  it('按 parentId 拼出层级，目录按名称排序', () => {
+    const tree = buildLibraryTree([
+      folder('b', '乙目录'),
+      folder('a', '甲目录'),
+      folder('a1', '甲子目录', 'a'),
+    ]);
+    expect(tree.map((node) => node.item.id)).toEqual(['a', 'b']);
+    expect(tree[0].children.map((node) => node.item.id)).toEqual(['a1']);
+    expect(tree[0].children[0].depth).toBe(1);
+  });
+
+  it('父目录不可见时把子树提到根，不丢内容', () => {
+    const tree = buildLibraryTree([folder('child', '子目录', 'hidden-parent')]);
+    expect(tree.map((node) => node.item.id)).toEqual(['child']);
+  });
+
+  it('路径按层级拼出面包屑', () => {
+    const folders = [folder('root', '根'), folder('mid', '中层', 'root'), folder('leaf', '叶子', 'mid')];
+    expect(libraryItemPath(leaf(folders), folders)).toEqual(['根', '中层', '叶子']);
+  });
+
+  it('后代集合用于「移动」时排除自己与子孙', () => {
+    const folders = [folder('root', '根'), folder('mid', '中层', 'root'), folder('leaf', '叶子', 'mid')];
+    expect([...libraryDescendantIds(folders, 'root')].sort()).toEqual(['leaf', 'mid', 'root']);
+    expect(libraryDescendantIds(folders, 'leaf').has('leaf')).toBe(true);
+    expect(libraryDescendantIds(folders, 'leaf').has('mid')).toBe(false);
+  });
+});
+
+describe('资料空间密级选项（纯函数）', () => {
+  it('可选密级不高于本人密级', () => {
+    expect(availableSensitivities('public')).toEqual(['public']);
+    expect(availableSensitivities('internal')).toEqual(['public', 'internal']);
+    expect(availableSensitivities('confidential')).toEqual(['public', 'internal', 'confidential']);
+  });
+
+  it('未知密级按 internal 收敛，不给机密选项', () => {
+    expect(availableSensitivities('unknown')).toEqual(['public', 'internal']);
+  });
+});
+
+function leaf(folders: LibraryItemView[]): LibraryItemView {
+  return folders.find((item) => item.id === 'leaf') as LibraryItemView;
+}

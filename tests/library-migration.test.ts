@@ -1,0 +1,97 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import Database from 'better-sqlite3';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import {
+  BASELINE_MIGRATION,
+  LIBRARY_SPACE_MIGRATION,
+  MIGRATIONS,
+  SqliteMetadataStore,
+  buildExpectedSqliteSchema,
+  introspectSqliteSchema,
+  isEmptyDiff,
+  diffSchemas,
+  runMigrations,
+  SqliteMigrationDriver,
+} from '@eap/platform-core';
+
+let directory: string;
+let sequence = 0;
+
+function nextFile(): string {
+  sequence += 1;
+  return join(directory, `library-${sequence}.db`);
+}
+
+beforeAll(() => {
+  directory = mkdtempSync(join(tmpdir(), 'eap-library-migration-'));
+});
+
+afterAll(() => {
+  rmSync(directory, { recursive: true, force: true });
+});
+
+describe('资料空间增量迁移', () => {
+  it('只有基线的老库接管基线并应用资料空间迁移', async () => {
+    const db = new Database(nextFile());
+    try {
+      db.exec(BASELINE_MIGRATION.scripts.sqlite);
+      const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, { appliedBy: 'library-test' });
+      expect(result.adopted).toEqual(['0001_baseline']);
+      expect(result.plan.pending.map((definition) => definition.id)).toEqual(['0002_library_space', '0003_library_trash']);
+      expect(isEmptyDiff(diffSchemas(buildExpectedSqliteSchema(MIGRATIONS), introspectSqliteSchema(db)))).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('旧 0002 结构补列并替换唯一索引后升级到回收站结构', async () => {
+    const db = new Database(nextFile());
+    try {
+      db.exec(BASELINE_MIGRATION.scripts.sqlite);
+      db.exec(LIBRARY_SPACE_MIGRATION.scripts.sqlite);
+      const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, { appliedBy: 'library-test' });
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space']);
+      expect(result.plan.pending.map((definition) => definition.id)).toEqual(['0003_library_trash']);
+      const columns = db.prepare('PRAGMA table_info(library_items)').all() as { name: string }[];
+      expect(columns.some((column) => column.name === 'deleted_at')).toBe(true);
+      const index = db.prepare("SELECT sql FROM sqlite_master WHERE name='idx_library_sibling_name_active'").get() as { sql: string };
+      expect(index.sql).toContain('WHERE deleted_at IS NULL');
+      expect(isEmptyDiff(diffSchemas(buildExpectedSqliteSchema(MIGRATIONS), introspectSqliteSchema(db)))).toBe(true);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('已经包含资料空间的当前库按最长前缀接管，不重复执行迁移', async () => {
+    const file = nextFile();
+    const store = new SqliteMetadataStore(file);
+    await store.init();
+    await store.init();
+    await store.close();
+    const db = new Database(file);
+    try {
+      const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, { appliedBy: 'library-test' });
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
+      expect(result.plan.pending).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('当前结构之外再出现未知表仍然拒绝接管', async () => {
+    const file = nextFile();
+    const store = new SqliteMetadataStore(file);
+    await store.init();
+    await store.init();
+    await store.close();
+    const db = new Database(file);
+    try {
+      db.exec('CREATE TABLE unexpected_library_drift (id TEXT)');
+      await expect(runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, { appliedBy: 'library-test' })).rejects.toThrow(/adopt_rejected|unexpected_library_drift/);
+    } finally {
+      db.close();
+    }
+  });
+});

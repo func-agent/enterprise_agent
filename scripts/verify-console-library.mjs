@@ -1,0 +1,240 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { requiredPasswordFor } from './demo-credentials.mjs';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const CONSOLE_URL = process.env.EAP_CONSOLE_URL ?? 'http://127.0.0.1:5173';
+const LIB_DIR = resolve(ROOT, '.cache/chromium-libs');
+if (existsSync(LIB_DIR)) process.env.LD_LIBRARY_PATH = `${LIB_DIR}:${process.env.LD_LIBRARY_PATH ?? ''}`;
+const FONT_CONFIG = resolve(ROOT, '.cache/fonts/fonts.conf');
+if (existsSync(FONT_CONFIG)) process.env.FONTCONFIG_FILE = FONT_CONFIG;
+const BROWSER_ENV = { ...process.env };
+delete BROWSER_ENV.DISPLAY;
+
+async function login(page, username) {
+  await page.goto(CONSOLE_URL, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.login-card', { timeout: 20000 });
+  await page.getByRole('button', { name: '使用企业账号登录', exact: true }).click();
+  await page.waitForURL(/protocol\/openid-connect\/auth/, { timeout: 20000 });
+  await page.fill('#username', username);
+  await page.fill('#password', requiredPasswordFor(username));
+  await Promise.all([
+    page.waitForURL(/\/auth\/callback/, { timeout: 25000 }),
+    page.click('#kc-login'),
+  ]);
+  await page.waitForSelector('.app-shell', { timeout: 25000 });
+}
+
+async function gotoLibrary(page) {
+  await page.getByRole('button', { name: '资料空间', exact: true }).click();
+  await page.getByRole('heading', { name: '资料空间', exact: true }).waitFor();
+}
+
+async function selectSpace(page, name) {
+  await page.getByRole('navigation', { name: '资料空间分类', exact: true }).getByRole('button', { name, exact: true }).click();
+}
+
+async function search(page, keyword) {
+  const input = page.getByRole('textbox', { name: '搜索资料名称', exact: true });
+  await input.fill(keyword);
+  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  await page.waitForTimeout(250);
+}
+
+async function clearSearch(page) {
+  const clear = page.getByRole('button', { name: '清除', exact: true });
+  if (await clear.count()) await clear.click();
+  await page.waitForTimeout(200);
+}
+
+async function cleanup(page, marker) {
+  const items = await page.evaluate(async (value) => {
+    const response = await fetch(`/v1/library/items?q=${encodeURIComponent(value)}`, {
+      headers: { Authorization: `Bearer ${localStorage.getItem('eap.token')}` },
+    });
+    if (!response.ok) return [];
+    return (await response.json()).data ?? [];
+  }, marker);
+  items.sort((a, b) => (a.kind === 'folder' ? 1 : 0) - (b.kind === 'folder' ? 1 : 0));
+  for (const item of items) {
+    // 先软删除（进回收站），再彻底删除（清对象存储）—— 缺一步会留下回收站残留。
+    for (const suffix of ['', '/purge']) {
+      const status = await page.evaluate(async ({ id, path }) => {
+        const response = await fetch(`/v1/library/items/${encodeURIComponent(id)}${path}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${localStorage.getItem('eap.token')}` },
+        });
+        return response.status;
+      }, { id: item.id, path: suffix });
+      assert([200, 404].includes(status), `清理资料 ${item.name} 返回 HTTP ${status}`);
+    }
+  }
+}
+
+const marker = `library-${Date.now().toString(36)}`;
+const folderName = `${marker}-目录`;
+const documentName = `${marker}-周报.md`;
+const csvName = `${marker}-数据.csv`;
+const teamDocumentName = `${marker}-团队.md`;
+const linkName = `${marker}-参考链接`;
+const browser = await chromium.launch({ headless: true, channel: 'chromium', env: BROWSER_ENV });
+const contexts = [];
+let demo;
+const errors = [];
+
+try {
+  const demoContext = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+  contexts.push(demoContext);
+  demo = await demoContext.newPage();
+  demo.on('console', (message) => {
+    if (message.type() === 'error') errors.push(message.text());
+  });
+  demo.on('pageerror', (error) => errors.push(String(error)));
+  await login(demo, process.env.EAP_DEMO_USER ?? 'eap-demo');
+  await gotoLibrary(demo);
+
+  await demo.getByRole('button', { name: '新建资料', exact: true }).click();
+  await demo.getByLabel('类型', { exact: true }).selectOption('folder');
+  await demo.getByLabel('名称', { exact: true }).fill(folderName);
+  await demo.getByRole('button', { name: '创建', exact: true }).click();
+  await search(demo, folderName);
+  await demo.locator('tbody button').filter({ hasText: folderName }).first().waitFor();
+
+  await demo.locator('tbody button').filter({ hasText: folderName }).first().click();
+  await demo.getByRole('button', { name: '新建资料', exact: true }).click();
+  await demo.getByLabel('类型', { exact: true }).selectOption('md');
+  await demo.getByLabel('名称', { exact: true }).fill(documentName.replace(/\.md$/, ''));
+  await demo.getByLabel('正文', { exact: true }).fill(`# 验收周报\n${marker}-第一版`);
+  await demo.getByRole('button', { name: '创建', exact: true }).click();
+  await search(demo, documentName);
+  await demo.locator('tbody button').filter({ hasText: documentName }).first().waitFor();
+
+  await demo.locator('tbody button').filter({ hasText: documentName }).first().click();
+  const detail = demo.getByRole('dialog');
+  await detail.getByText(`${marker}-第一版`, { exact: false }).waitFor();
+  await detail.getByRole('button', { name: '编辑正文', exact: true }).click();
+  await detail.getByRole('textbox', { name: '文件正文编辑', exact: true }).fill(`# 验收周报\n${marker}-第二版`);
+  await detail.getByRole('button', { name: '保存内容', exact: true }).click();
+  await detail.getByText(`${marker}-第二版`, { exact: false }).waitFor();
+  const downloadEvent = demo.waitForEvent('download');
+  await detail.getByRole('button', { name: '下载', exact: true }).click();
+  const downloaded = await downloadEvent;
+  assert.equal(downloaded.suggestedFilename(), documentName);
+
+  const aguiRequests = [];
+  demo.on('request', (request) => {
+    if (request.url().includes('/ag-ui')) aguiRequests.push(request.url());
+  });
+  await detail.getByRole('button', { name: '添加到工作任务', exact: true }).click();
+  const composer = demo.getByRole('textbox', { name: '消息输入框', exact: true });
+  await composer.waitFor();
+  const draft = await composer.inputValue();
+  assert(draft.includes(`${marker}-第二版`));
+  assert(draft.includes('【资料结束】'));
+  await demo.waitForTimeout(300);
+  assert.equal(aguiRequests.length, 0, '添加资料不得自动调用模型');
+  await composer.fill('');
+  console.log('通过：个人目录、新建文档、预览编辑与加入任务草稿');
+
+  await gotoLibrary(demo);
+  await demo.keyboard.press('Escape');
+  await clearSearch(demo);
+  await demo.getByRole('button', { name: '上传文件', exact: true }).click();
+  await demo.locator('input[type="file"]').setInputFiles({
+    name: csvName,
+    mimeType: 'text/csv',
+    buffer: Buffer.from(`名称,数量\n${marker},1`),
+  });
+  await demo.getByRole('button', { name: '开始上传', exact: true }).click();
+  await search(demo, csvName);
+  const csvRow = demo.locator('tbody tr').filter({ hasText: csvName });
+  await csvRow.waitFor();
+  await demo.getByRole('button', { name: `删除 ${csvName}`, exact: true }).click();
+  await demo.getByRole('button', { name: '移入回收站', exact: true }).click();
+  await csvRow.waitFor({ state: 'detached' });
+  await clearSearch(demo);
+
+  // 回收站：能看到被删掉的资料，可以还原
+  await selectSpace(demo, '回收站');
+  await demo.locator('tbody button').filter({ hasText: csvName }).first().waitFor();
+  await demo.getByRole('button', { name: `彻底删除 ${csvName}`, exact: true }).click();
+  await demo.getByRole('dialog').getByText('彻底删除资料', { exact: true }).waitFor();
+  await demo.getByRole('button', { name: '取消', exact: true }).click();
+  await demo.getByRole('button', { name: `还原 ${csvName}`, exact: true }).click();
+  await selectSpace(demo, '我的资料');
+  await search(demo, csvName);
+  await demo.locator('tbody button').filter({ hasText: csvName }).first().waitFor();
+  console.log('通过：删除进回收站并可还原');
+
+  await search(demo, documentName);
+  await demo.getByRole('button', { name: `编辑 ${documentName}`, exact: true }).click();
+  await demo.getByLabel('所在目录', { exact: true }).selectOption('');
+  await demo.getByRole('button', { name: '保存', exact: true }).click();
+  await demo.getByRole('dialog').waitFor({ state: 'hidden' });
+  console.log('通过：二进制上传、删除与移动到根目录');
+
+  await clearSearch(demo);
+  await demo.getByRole('button', { name: '新建资料', exact: true }).click();
+  await demo.getByLabel('类型', { exact: true }).selectOption('link');
+  await demo.getByLabel('名称', { exact: true }).fill(linkName);
+  await demo.getByLabel('HTTPS 链接', { exact: true }).fill(`https://example.com/${marker}`);
+  await demo.getByRole('button', { name: '创建', exact: true }).click();
+  await search(demo, linkName);
+  await demo.locator('tbody button').filter({ hasText: linkName }).first().click();
+  const link = demo.getByRole('dialog').getByRole('link', { name: `https://example.com/${marker}`, exact: true });
+  assert.equal(await link.getAttribute('href'), `https://example.com/${marker}`);
+  assert.equal(await link.getAttribute('rel'), 'noopener noreferrer');
+  await demo.keyboard.press('Escape');
+  await clearSearch(demo);
+  console.log('通过：真实下载与 HTTPS 链接保存');
+
+  await selectSpace(demo, '团队空间');
+  await demo.getByRole('button', { name: '新建资料', exact: true }).click();
+  await demo.getByLabel('类型', { exact: true }).selectOption('md');
+  await demo.getByLabel('名称', { exact: true }).fill(teamDocumentName.replace(/\.md$/, ''));
+  await demo.getByLabel('正文', { exact: true }).fill(`# 团队资料\n${marker}`);
+  await demo.getByRole('button', { name: '创建', exact: true }).click();
+  await search(demo, teamDocumentName);
+  await demo.locator('tbody button').filter({ hasText: teamDocumentName }).first().waitFor();
+
+  const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  contexts.push(adminContext);
+  const admin = await adminContext.newPage();
+  await login(admin, process.env.EAP_ADMIN_USER ?? 'eap-ops');
+  await gotoLibrary(admin);
+  await selectSpace(admin, '团队空间');
+  await search(admin, teamDocumentName);
+  await admin.locator('tbody button').filter({ hasText: teamDocumentName }).first().waitFor();
+  await selectSpace(admin, '我的资料');
+  await search(admin, documentName);
+  await admin.getByText('没有找到匹配的资料', { exact: true }).waitFor();
+  console.log('通过：同部门团队资料共享，管理员也不能读取他人个人空间');
+
+  await demo.setViewportSize({ width: 390, height: 844 });
+  await demo.waitForTimeout(300);
+  const mobileWidth = await demo.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
+  assert(mobileWidth.document <= mobileWidth.viewport, `窄屏页面横向溢出：${JSON.stringify(mobileWidth)}`);
+  console.log('通过：390px 窄屏无页面级横向溢出');
+
+  assert.deepEqual(errors, []);
+  console.log('资料空间浏览器验收全部通过；未调用模型，未改变全局样式。');
+} catch (error) {
+  console.error('浏览器运行错误', errors);
+  throw error;
+} finally {
+  if (demo) {
+    try {
+      await cleanup(demo, marker);
+      console.log('临时资料已清理');
+    } catch (error) {
+      console.error('临时资料清理失败', error);
+      process.exitCode = 1;
+    }
+  }
+  await Promise.all(contexts.map((context) => context.close()));
+  await browser.close();
+}

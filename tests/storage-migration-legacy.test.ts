@@ -54,6 +54,7 @@ import { SqliteMigrationDriver } from '../packages/platform-core/src/store/migra
 import { PgMigrationDriver } from '../packages/platform-core/src/store/migrations/pg-driver.js';
 import { runMigrations } from '../packages/platform-core/src/store/migrations/migrate.js';
 import { DEFINITION as BASELINE_MIGRATION } from '../packages/platform-core/src/store/migrations/0001_baseline/index.js';
+import { MIGRATIONS } from '../packages/platform-core/src/store/migrations/index.js';
 import {
   buildExpectedPostgresSchema,
   buildExpectedSqliteSchema,
@@ -100,19 +101,19 @@ describe('旧库升级演练 · SQLite（真实 init() 造的库）', () => {
     await store.close();
   }
 
-  it('现有 init() 造出来的库，结构与 V1 baseline **零差异**', async () => {
+  it('现有 init() 造出来的库，结构与当前迁移清单 **零差异**', async () => {
     const file = join(dir, 'legacy.db');
     await buildLegacyDb(file);
 
     const db = new Database(file);
     try {
       const diff = diffSchemas(
-        buildExpectedSqliteSchema([BASELINE_MIGRATION]),
+        buildExpectedSqliteSchema(MIGRATIONS),
         introspectSqliteSchema(db),
       );
       expect(
         isEmptyDiff(diff),
-        'V1 baseline 与真实 init() 造出来的库必须完全一致，否则每个存量库都会被误拒：\n' +
+        '当前迁移清单与真实 init() 造出来的库必须完全一致，否则每个存量库都会被误拒：\n' +
           formatDiffReport(diff),
       ).toBe(true);
     } finally {
@@ -138,13 +139,13 @@ describe('旧库升级演练 · SQLite（真实 init() 造的库）', () => {
       );
 
       const before = introspectSqliteSchema(db);
-      const result = await runMigrations(new SqliteMigrationDriver(db), [BASELINE_MIGRATION], {
+      const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, {
         appliedBy: 'legacy-drill',
       });
 
       // —— **接管**而不是**执行**：脚本没跑。
-      expect(result.adopted).toEqual(['0001_baseline']);
-      expect(result.applied).toEqual(['0001_baseline']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
+      expect(result.applied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
 
       // —— 脚本没跑 ⇒ **结构一点没变**（只多了一张版本记录表）。
       const after = introspectSqliteSchema(db);
@@ -170,16 +171,16 @@ describe('旧库升级演练 · SQLite（真实 init() 造的库）', () => {
     const db = new Database(file);
     try {
       const driver = new SqliteMigrationDriver(db);
-      await runMigrations(driver, [BASELINE_MIGRATION], { appliedBy: 'legacy-drill' });
-      const second = await runMigrations(driver, [BASELINE_MIGRATION], { appliedBy: 'legacy-drill' });
+      await runMigrations(driver, MIGRATIONS, { appliedBy: 'legacy-drill' });
+      const second = await runMigrations(driver, MIGRATIONS, { appliedBy: 'legacy-drill' });
 
       expect(second.adopted).toEqual([]);
-      expect(second.alreadyApplied).toEqual(['0001_baseline']);
+      expect(second.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
 
       const rows = db.prepare('SELECT count(*) AS total FROM schema_migrations').get() as {
         total: number;
       };
-      expect(Number(rows.total)).toBe(1);
+      expect(Number(rows.total)).toBe(3);
     } finally {
       db.close();
     }
@@ -205,7 +206,7 @@ describe('旧库升级演练 · SQLite（真实 init() 造的库）', () => {
     const db = new Database(file);
     try {
       const diff = diffSchemas(
-        buildExpectedSqliteSchema([BASELINE_MIGRATION]),
+        buildExpectedSqliteSchema(MIGRATIONS),
         introspectSqliteSchema(db),
       );
       expect(
@@ -213,10 +214,10 @@ describe('旧库升级演练 · SQLite（真实 init() 造的库）', () => {
         '补列修好的老库必须与基线一致：\n' + formatDiffReport(diff),
       ).toBe(true);
 
-      const result = await runMigrations(new SqliteMigrationDriver(db), [BASELINE_MIGRATION], {
+      const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, {
         appliedBy: 'legacy-drill',
       });
-      expect(result.adopted).toEqual(['0001_baseline']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
     } finally {
       db.close();
     }
@@ -264,7 +265,7 @@ describe('旧库升级演练 · SQLite（真实 init() 造的库）', () => {
 
       let caught: unknown;
       try {
-        await runMigrations(new SqliteMigrationDriver(db), [BASELINE_MIGRATION], {
+        await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, {
           appliedBy: 'legacy-drill',
         });
       } catch (error) {
@@ -329,7 +330,7 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
 
   const skip = postgresAvailable ? it : it.skip;
 
-  skip('现有 init() 造出来的库，结构与 V1 baseline **零差异**', async () => {
+  skip('现有 init() 造出来的库，结构与当前迁移清单 **零差异**', async () => {
     const url = withDatabase(POSTGRES_URL!, LEGACY_DB);
     const store = new PgMetadataStore(url);
     try {
@@ -341,12 +342,12 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
     const pool = new Pool({ connectionString: url });
     try {
       const diff = diffSchemas(
-        await buildExpectedPostgresSchema([BASELINE_MIGRATION], url),
+        await buildExpectedPostgresSchema(MIGRATIONS, url),
         await introspectPostgresSchema(pool, 'public'),
       );
       expect(
         isEmptyDiff(diff),
-        'V1 baseline 与真实 init() 造出来的库必须完全一致，否则每个存量库都会被误拒：\n' +
+        '当前迁移清单与真实 init() 造出来的库必须完全一致，否则每个存量库都会被误拒：\n' +
           formatDiffReport(diff),
       ).toBe(true);
     } finally {
@@ -377,12 +378,12 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
       );
 
       const before = await introspectPostgresSchema(pool, 'public');
-      const result = await runMigrations(new PgMigrationDriver(pool), [BASELINE_MIGRATION], {
+      const result = await runMigrations(new PgMigrationDriver(pool), MIGRATIONS, {
         appliedBy: 'legacy-drill',
       });
 
-      expect(result.adopted).toEqual(['0001_baseline']);
-      expect(result.applied).toEqual(['0001_baseline']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
+      expect(result.applied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
 
       const after = await introspectPostgresSchema(pool, 'public');
       expect(Object.keys(after.tables)).toEqual(Object.keys(before.tables));
@@ -409,14 +410,14 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
     const pool = new Pool({ connectionString: url });
     try {
       const driver = new PgMigrationDriver(pool);
-      await runMigrations(driver, [BASELINE_MIGRATION], { appliedBy: 'legacy-drill' });
-      const second = await runMigrations(driver, [BASELINE_MIGRATION], { appliedBy: 'legacy-drill' });
+      await runMigrations(driver, MIGRATIONS, { appliedBy: 'legacy-drill' });
+      const second = await runMigrations(driver, MIGRATIONS, { appliedBy: 'legacy-drill' });
 
       expect(second.adopted).toEqual([]);
-      expect(second.alreadyApplied).toEqual(['0001_baseline']);
+      expect(second.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
 
       const rows = await pool.query('SELECT count(*)::int AS total FROM schema_migrations');
-      expect(Number(rows.rows[0]?.total)).toBe(1);
+      expect(Number(rows.rows[0]?.total)).toBe(3);
     } finally {
       await pool.end();
     }
@@ -452,7 +453,7 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
     const pool = new Pool({ connectionString: url });
     try {
       const diff = diffSchemas(
-        await buildExpectedPostgresSchema([BASELINE_MIGRATION], url),
+        await buildExpectedPostgresSchema(MIGRATIONS, url),
         await introspectPostgresSchema(pool, 'public'),
       );
       expect(
@@ -460,10 +461,10 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
         '补列修好的老库必须与基线一致：\n' + formatDiffReport(diff),
       ).toBe(true);
 
-      const result = await runMigrations(new PgMigrationDriver(pool), [BASELINE_MIGRATION], {
+      const result = await runMigrations(new PgMigrationDriver(pool), MIGRATIONS, {
         appliedBy: 'legacy-drill',
       });
-      expect(result.adopted).toEqual(['0001_baseline']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
     } finally {
       await pool.end();
     }
@@ -484,7 +485,7 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
 
       let caught: unknown;
       try {
-        await runMigrations(new PgMigrationDriver(pool), [BASELINE_MIGRATION], {
+        await runMigrations(new PgMigrationDriver(pool), MIGRATIONS, {
           appliedBy: 'legacy-drill',
         });
       } catch (error) {
