@@ -493,6 +493,7 @@ function InstallTemplateDialog({
                 {slot.kind === 'model' ? (
                   <Select
                     id={`slot-${slot.name}`}
+                    aria-label={slot.label}
 
 
                     value={values[slot.name] ?? ''}
@@ -506,6 +507,7 @@ function InstallTemplateDialog({
                 ) : slot.kind === 'tool' ? (
                   <Select
                     id={`slot-${slot.name}`}
+                    aria-label={slot.label}
 
 
                     value={values[slot.name] ?? ''}
@@ -538,6 +540,7 @@ function InstallTemplateDialog({
           <label className="block text-muted-foreground text-xs font-medium" htmlFor="install-target">安装到</label>
           <Select
             id="install-target"
+            aria-label="安装到"
 
 
             value={target}
@@ -693,6 +696,7 @@ function CreateTemplateDialog({
               <label className="block text-muted-foreground text-xs font-medium" htmlFor="tpl-source">来源工作流</label>
               <Select
                 id="tpl-source"
+                aria-label="来源工作流"
 
 
                 value={sourceId}
@@ -730,6 +734,7 @@ function CreateTemplateDialog({
                   <label className="block text-muted-foreground text-xs font-medium" htmlFor="tpl-scope">作用域</label>
                   <Select
                     id="tpl-scope"
+                    aria-label="作用域"
 
 
                     value={scope}

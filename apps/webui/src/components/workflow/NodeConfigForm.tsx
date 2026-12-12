@@ -96,7 +96,7 @@ function TemplateEditor({
       />
       {mode === 'ref' ? (
         <Select
-
+          aria-label="引用项"
           value={refText(value)}
           onChange={(event) => onChange(event.target.value ? { $ref: event.target.value } : { $ref: '' })}
         >
@@ -244,6 +244,7 @@ function ConditionEditor({
     <div className="flex flex-col gap-2">
       <div className="flex items-center gap-2">
         <Select
+          aria-label="条件模式"
           className="w-auto"
           value={mode}
           onChange={(event) => {
@@ -266,7 +267,7 @@ function ConditionEditor({
         <div className="flex flex-col gap-1.5">
           <TemplateEditor typedLiteral value={clause.left} refs={refs} onChange={(next) => onChange({ ...clause, left: next })} />
           <Select
-
+            aria-label="比较运算符"
             value={operator}
             onChange={(event) => {
               const nextOperator = event.target.value;
@@ -529,6 +530,7 @@ function InputSchemaEditor({
               onChange={(event) => renameProperty(key, event.target.value, value)}
             />
             <Select
+              aria-label="字段类型"
               className="w-auto"
               value={value.type ?? 'string'}
               onChange={(event) => updateProperty(key, { ...value, type: event.target.value as JsonSchema['type'] })}
@@ -658,7 +660,7 @@ export function NodeConfigForm({
           <>
             <Section title="模型">
               <Select
-
+                aria-label="模型"
                 value={selectedModel}
                 onChange={(event) => patch({ model: event.target.value })}
               >
@@ -744,7 +746,7 @@ export function NodeConfigForm({
           <>
             <Section title="工具">
               <Select
-
+                aria-label="工具"
                 value={selectedTool}
                 onChange={(event) => {
                   const found = tools.find((item) => `${item.serverId}/${item.name}` === event.target.value);
@@ -786,7 +788,7 @@ export function NodeConfigForm({
           <>
             <Section title="模型">
               <Select
-
+                aria-label="模型"
                 value={selectedModel}
                 onChange={(event) => patch({ model: event.target.value })}
               >

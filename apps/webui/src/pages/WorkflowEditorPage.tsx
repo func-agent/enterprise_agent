@@ -20,7 +20,7 @@ import { ApiError, errorMessage } from '../api';
 import type { Identity } from '../types';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { Badge, ErrorNotice, Loading, NavToggle } from '../components/ui';
-import { Input } from '../components/ui/input';
+import { Input, Textarea } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { useToast } from '../components/Toast';
 import { WorkflowCanvas } from '../components/workflow/WorkflowCanvas';
@@ -877,7 +877,7 @@ export function WorkflowEditorPage({
           列表
         </button>
         <Input
-          className="border-input bg-background h-8 w-56 rounded-md border px-2 text-sm"
+          className="h-8 w-56 px-2"
           value={name}
           maxLength={200}
           aria-label="工作流名称"
@@ -1125,8 +1125,8 @@ export function WorkflowEditorPage({
               <fieldset disabled={editingDisabled} className="contents">
                 <label className="flex flex-col gap-1.5">
                   <span className="text-muted-foreground text-xs font-medium">描述</span>
-                  <textarea
-                    className="border-input bg-background min-h-16 w-full rounded-md border px-3 py-2 text-sm"
+                  <Textarea
+                    className="min-h-16"
                     value={description}
                     maxLength={2000}
                     onChange={(event) => {
@@ -1138,7 +1138,8 @@ export function WorkflowEditorPage({
                 <label className="flex flex-col gap-1.5">
                   <span className="text-muted-foreground text-xs font-medium">可见范围</span>
                   <Select
-                    className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
+                    aria-label="可见范围"
+                    
                     value={visibility}
                     onChange={(event) => {
                       setVisibility(event.target.value as WorkflowVisibility);
@@ -1153,7 +1154,8 @@ export function WorkflowEditorPage({
                 <label className="flex flex-col gap-1.5">
                   <span className="text-muted-foreground text-xs font-medium">归属部门</span>
                   <Select
-                    className="border-input bg-background h-9 w-full rounded-md border px-3 text-sm"
+                    aria-label="归属部门"
+                    
                     value={clearDept ? CLEAR_DEPT : deptId}
                     onChange={(event) => {
                       const value = event.target.value;
@@ -1419,7 +1421,8 @@ function RunInputButton({
                     </span>
                     {spec.type === 'boolean' ? (
                       <Select
-                        className="border-input bg-background h-8 w-full rounded-md border px-2 text-xs"
+                        aria-label={field}
+                        className="h-8 px-2"
                         value={values[field] ?? ''}
                         onChange={(event) =>
                           setValues((prev) => ({ ...prev, [field]: event.target.value }))
@@ -1432,7 +1435,7 @@ function RunInputButton({
                     ) : spec.type === 'number' || spec.type === 'integer' ? (
                       <Input
                         type="number"
-                        className="border-input bg-background h-8 w-full rounded-md border px-2 text-xs"
+                        className="h-8 px-2"
                         value={values[field] ?? ''}
                         min={spec.minimum}
                         max={spec.maximum}
@@ -1442,8 +1445,8 @@ function RunInputButton({
                         }
                       />
                     ) : spec.type === 'object' || spec.type === 'array' ? (
-                      <textarea
-                        className="border-input bg-background min-h-16 w-full rounded-md border px-2 py-1 font-mono text-xs"
+                      <Textarea
+                        className="min-h-16 px-2 py-1 font-mono"
                         value={values[field] ?? ''}
                         placeholder={spec.type === 'array' ? '[]' : '{}'}
                         onChange={(event) =>
@@ -1452,7 +1455,7 @@ function RunInputButton({
                       />
                     ) : (
                       <Input
-                        className="border-input bg-background h-8 w-full rounded-md border px-2 text-xs"
+                        className="h-8 px-2"
                         value={values[field] ?? ''}
                         onChange={(event) =>
                           setValues((prev) => ({ ...prev, [field]: event.target.value }))
@@ -1509,8 +1512,8 @@ function ReviewPanel({
 
   return (
     <div className="flex flex-col gap-2">
-      <textarea
-        className="border-input bg-background min-h-16 w-full rounded-md border px-2 py-1.5 text-xs"
+      <Textarea
+        className="min-h-16 px-2 py-1.5"
         placeholder="审核意见（驳回时必填）"
         maxLength={4000}
         value={comment}

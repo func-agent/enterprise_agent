@@ -641,6 +641,7 @@ export function KnowledgePage({
                 密级
                 <Select
                   id="knowledge-sensitivity"
+                  aria-label="密级"
 
                   value={sensitivity}
                   onChange={(e) => setSensitivity(e.target.value)}

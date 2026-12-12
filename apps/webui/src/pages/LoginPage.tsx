@@ -234,7 +234,7 @@ export function LoginPage({ onLogin, config, configError, onRetryConfig }: Login
     <LoginCard>
       <form onSubmit={submit}>
         <Field label="角色">
-          <Select value={role} onChange={(e) => setRole(e.target.value)}>
+          <Select aria-label="角色" value={role} onChange={(e) => setRole(e.target.value)}>
             {ROLES.map((item) => (
               <option key={item} value={item}>
                 {roleLabel(item)}（{item}）
@@ -266,7 +266,7 @@ export function LoginPage({ onLogin, config, configError, onRetryConfig }: Login
         </Field>
 
         <Field label="数据密级">
-          <Select value={sensitivity} onChange={(e) => setSensitivity(e.target.value)}>
+          <Select aria-label="数据密级" value={sensitivity} onChange={(e) => setSensitivity(e.target.value)}>
             {SENSITIVITIES.map((item) => (
               <option key={item} value={item}>
                 {sensitivityLabel(item)}（{item}）
