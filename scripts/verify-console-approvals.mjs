@@ -272,8 +272,19 @@ async function main() {
       !demoCard.approve && !demoCard.reject && demoCard.readonly,
       `approve=${demoCard.approve} reject=${demoCard.reject} readonly=${demoCard.readonly}`,
     );
-    const ownApplicantText = await demoPage.locator(`article:visible:has-text("${RUN_ID}"):not(:has-text("${TEST_TITLE}"))`)
-      .locator('span').filter({ hasText: /^申请人/ }).first().innerText();
+    const ownApplicant = demoPage.locator(`article:visible:has-text("${RUN_ID}"):not(:has-text("${TEST_TITLE}"))`)
+      .locator('span').filter({ hasText: /^申请人/ }).first();
+    // 用户名是**异步**解析出来的（卡片先渲染原始 ID，目录接口回来后才换成用户名）。
+    // 不等就会读到还没替换的 UUID —— 断言要等名字到位，而不是读个快照。
+    await demoPage.waitForFunction((runId) => {
+      const article = [...document.querySelectorAll('article')]
+        .find((el) => el.offsetParent !== null && el.innerText.includes(runId));
+      const text = article
+        ? [...article.querySelectorAll('span')].find((s) => /^申请人/.test(s.textContent ?? ''))?.textContent ?? ''
+        : '';
+      return text.includes('申请人') && !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(text);
+    }, RUN_ID, { timeout: 10_000 }).catch(() => undefined);
+    const ownApplicantText = await ownApplicant.innerText();
     check('审批申请人显示用户名', ownApplicantText.includes('申请人 eap-demo')
       && !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(ownApplicantText));
     await demoPage.setViewportSize({ width: 390, height: 844 });
