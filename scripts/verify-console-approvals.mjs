@@ -276,6 +276,7 @@ async function main() {
       .locator('span').filter({ hasText: /^申请人/ }).first();
     // 用户名是**异步**解析出来的（卡片先渲染原始 ID，目录接口回来后才换成用户名）。
     // 不等就会读到还没替换的 UUID —— 断言要等名字到位，而不是读个快照。
+    let applicantWaitError = '';
     await demoPage.waitForFunction((runId) => {
       const article = [...document.querySelectorAll('article')]
         .find((el) => el.offsetParent !== null && el.innerText.includes(runId));
@@ -283,10 +284,16 @@ async function main() {
         ? [...article.querySelectorAll('span')].find((s) => /^申请人/.test(s.textContent ?? ''))?.textContent ?? ''
         : '';
       return text.includes('申请人') && !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(text);
-    }, RUN_ID, { timeout: 10_000 }).catch(() => undefined);
-    const ownApplicantText = await ownApplicant.innerText();
-    check('审批申请人显示用户名', ownApplicantText.includes('申请人 eap-demo')
-      && !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(ownApplicantText));
+    }, RUN_ID, { timeout: 10_000 }).catch((err) => {
+      applicantWaitError = String(err?.message ?? err);
+    });
+    // 读文本本身也要兜住：申请人字段不存在时 innerText() 会抛，
+    // 抛出去会被外层 catch 吞掉 → 后续检查全被跳过。兜成空串后，
+    // 断言照常报告（判红），后面的检查与清理继续跑。
+    const ownApplicantText = await ownApplicant.innerText().catch(() => '(未找到申请人字段)');
+    check('审批申请人显示用户名', !applicantWaitError && ownApplicantText.includes('申请人 eap-demo')
+      && !/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/.test(ownApplicantText),
+    [applicantWaitError, `实际文本：${ownApplicantText}`].filter(Boolean).join('；'));
     await demoPage.setViewportSize({ width: 390, height: 844 });
     const mobileRefresh = demoPage.getByRole('button', { name: '刷新', exact: true });
     const refreshBox = await mobileRefresh.boundingBox();
