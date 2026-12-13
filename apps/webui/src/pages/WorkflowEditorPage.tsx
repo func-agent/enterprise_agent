@@ -1139,7 +1139,7 @@ export function WorkflowEditorPage({
                   <span className="text-muted-foreground text-xs font-medium">可见范围</span>
                   <Select
                     aria-label="可见范围"
-                    
+
                     value={visibility}
                     onChange={(event) => {
                       setVisibility(event.target.value as WorkflowVisibility);
@@ -1155,7 +1155,7 @@ export function WorkflowEditorPage({
                   <span className="text-muted-foreground text-xs font-medium">归属部门</span>
                   <Select
                     aria-label="归属部门"
-                    
+
                     value={clearDept ? CLEAR_DEPT : deptId}
                     onChange={(event) => {
                       const value = event.target.value;
@@ -1219,7 +1219,7 @@ function KeyboardConnectionForm({
   const targets = definition.nodes.filter((node) => node.type !== 'input' && node.id !== source);
   const validSource = sources.some((node) => node.id === source) ? source : '';
   const validTarget = targets.some((node) => node.id === target) ? target : '';
-  const selectClass = 'border-input bg-background h-8 w-full rounded-md border px-2 text-xs';
+  const selectClass = 'h-8 w-full px-2';
 
   return (
     <div className="border-border mt-3 flex flex-col gap-2 border-t pt-3">
