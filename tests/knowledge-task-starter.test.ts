@@ -74,6 +74,28 @@ function violations(prompt: string): string[] {
   return problems;
 }
 
+/**
+ * 界面上给用户的**示例文案**是否指向了「只有部分身份能看到」的文档。
+ *
+ * 同一类毛病在三个地方都出现过（示例提问、检索问题占位、标题占位）：
+ * 拿《员工年假管理制度》举例，而它挂在 dept-general ——
+ * dept-finance 的普通员工按部门过滤根本看不到，一试就空。
+ */
+function placeholderViolations(text: string): string[] {
+  const problems: string[] = [];
+  for (const title of SEEDED_TITLES) {
+    if (text.includes(title)) problems.push(`示例文案写死了文档标题「${title}」`);
+  }
+  if (text.includes('年假')) problems.push('示例文案出现了只有部分身份能看到的主题词「年假」');
+  return problems;
+}
+
+/** 取出知识库页的所有 placeholder 文案。 */
+function knowledgePlaceholders(): string[] {
+  const source = read('apps/webui/src/pages/KnowledgePage.tsx');
+  return [...source.matchAll(/placeholder="([^"]+)"/g)].map((match) => match[1]);
+}
+
 describe('聊天示例提问：查找企业知识', () => {
   it('已播种的知识文档标题都读到了（判据本身要能工作）', () => {
     expect(SEEDED_TITLES.length).toBeGreaterThan(5);
@@ -89,5 +111,24 @@ describe('聊天示例提问：查找企业知识', () => {
     expect(violations(oldPrompt)).toContain('写死了文档标题「员工年假管理制度」');
     expect(violations(oldPrompt)).toContain('出现了具体制度主题词「年假」');
     expect(violations(oldPrompt).length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('知识库页的示例文案', () => {
+  it('占位文案不得指向只有部分身份能看到的文档', () => {
+    const placeholders = knowledgePlaceholders();
+    expect(placeholders.length).toBeGreaterThan(3);
+    for (const placeholder of placeholders) {
+      expect(placeholderViolations(placeholder)).toEqual([]);
+    }
+  });
+
+  it('反向验证：旧占位文案（年假）必须被判红', () => {
+    expect(placeholderViolations('例如：年假怎么计算')).toContain(
+      '示例文案出现了只有部分身份能看到的主题词「年假」',
+    );
+    expect(placeholderViolations('例如：员工年假管理制度')).toContain(
+      '示例文案写死了文档标题「员工年假管理制度」',
+    );
   });
 });
