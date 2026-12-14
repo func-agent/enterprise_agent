@@ -274,7 +274,7 @@
 | `scripts/verify-console-approval-pagination.mjs` | 审批中心服务端游标分页浏览器验收（4 处断言）：第一页 10 条、下一页最老记录、上一页恢复、临时审批清理 | 需全栈 + Keycloak，不需要模型；不替代原审批权限与模型链路 | 4/4（2026-12-16） | ❌ |
 | `scripts/verify-console-approvals.mjs` | 审批链路浏览器验收（21 处断言）：OIDC 登录、对话触发审批单、只读员工无批准/驳回按钮、列表分页、临时数据清理 | 需全栈 + 模型；**失败时无法区分「权限错」与「模型不可用」** | 3/6（R-01） | ❌ |
 | `scripts/verify-console-stream.mjs` | 流式对话浏览器验收（20 处断言） | 同上 | 3/4（R-01） | ❌ |
-| `scripts/verify-console-workflows.mjs` | 工作流页浏览器验收（149 处断言） | 不覆盖工作流的**真实执行**（只覆盖 UI 与接口） | 148/148 通过 | ❌ |
+| `scripts/verify-console-workflows.mjs` | 工作流页浏览器验收（153 处断言） | 不覆盖工作流的**真实执行**（只覆盖 UI 与接口）；其中「运行记录内容可滚动」断言依赖库里运行条数（≥9 条才成立，见 `docs/ui-consistency-fixes.md` 第二十节） | 153/153 通过 | ❌ |
 | `scripts/verify-console-knowledge.mjs` | 知识库页浏览器验收（28 处断言） | 不覆盖文档**写入**的部门/密级判定 | 26/26 通过 | ❌ |
 | `scripts/verify-console-login.mjs` | 登录流程浏览器验收（23 处断言） | 不覆盖 IdP 侧的真实异常流 | 21/21 通过 | ❌ |
 | `scripts/verify-console-management-pages.mjs` | 管理页布局与权限浏览器验收（30 处断言） | 只验布局与可达性，不验数据正确性 | 全通过 | ❌ |
