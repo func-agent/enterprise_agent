@@ -1049,62 +1049,188 @@ async function definitionMismatches(
   }
 }
 
+/**
+ * 模板计划 —— 每个模板从哪个**已发布**工作流派生、装到哪个名字。
+ *
+ * 模板的价值在于「流程结构可以带着走，租户资源不能」：模型、知识范围、逻辑工具
+ * 在模板里一律抽成槽位，安装时由调用者绑定成自己有权用的资源。
+ * 所以要做出**有槽位**的模板，源工作流必须真的用到模型或工具 ——
+ * 只用 input/approval/output 的流程抽不出槽位，演示不出「安装时要选资源」这件事。
+ */
+const TEMPLATE_PLANS: {
+  source: string;
+  template: string;
+  description: string;
+  installed: string;
+}[] = [
+  {
+    source: '演示·合同评审（已发布）',
+    template: '演示模板·合同评审',
+    description: '以「合同评审」工作流为源，可在别的租户/部门安装成副本。',
+    installed: '演示·合同评审（模板安装）',
+  },
+  {
+    source: '演示·合同评审（知识检索 + 条件分支）',
+    template: '演示模板·合同评审（条件分支 + 法务会签）',
+    description: '检索合同要点 → 按金额分流 → 超阈值加一道法务会签。装成副本后仍要绑定调用者自己的资源。',
+    installed: '演示·合同评审（模板安装·条件分支）',
+  },
+  {
+    source: '演示·费用报销全流程（写工具 + 主管审核）',
+    template: '演示模板·费用报销（写工具 + 主管审核）',
+    description: '写工具（自带确认）+ 主管审批 + 输出工具结果。含一个「逻辑工具」槽位。',
+    installed: '演示·费用报销（模板安装·写工具）',
+  },
+  {
+    source: '演示·知识问答（检索 + 模型作答）',
+    template: '演示模板·知识问答（检索 + 模型作答）',
+    description: '检索企业知识库 → 模型依据检索结果作答 → 输出。含一个「对话模型」槽位。',
+    installed: '演示·知识问答（模板安装）',
+  },
+  {
+    source: '演示·多级审批（主管 → 财务）',
+    template: '演示模板·多级审批（主管 → 财务）',
+    description: '两级人工审核串联，一次运行两张审批单。纯流程模板，没有资源槽位。',
+    installed: '演示·多级审批（模板安装）',
+  },
+  {
+    source: '演示·Agent 自主处理（只读工具）',
+    template: '演示模板·Agent 自主处理（只读工具）',
+    description: 'Agent 自主循环，只允许调用只读工具。含「对话模型」与「逻辑工具」两个槽位。',
+    installed: '演示·Agent 自主处理（模板安装）',
+  },
+];
+
+/**
+ * 按模板的槽位，算出安装时要绑定的资源。
+ *
+ * 槽位只带类别与节点 id，**不带资源名**（模板是跨租户载体，资源名不能外泄），
+ * 所以绑定值要从**源工作流的定义**里反查：
+ * - `model` 槽 → LLM / Agent 节点的 `config.model`；
+ * - `knowledge` 槽 → 知识节点的 `config.knowledgeScope`；
+ * - `tool` 槽 → 工具节点的 `serverId/tool`；Agent 节点的 `allowedTools` 每个条目各成一个槽位，
+ *   按出现顺序消耗。
+ *
+ * 反查出来的值必然是**源工作流本来就在用**的资源，也就是作者有权用的那些 ——
+ * 安装时的二次校验（绑定值必须在安装者权限内）才拦得住越权安装。
+ */
+async function templateBindings(
+  ctx: SeedContext,
+  source: { id: string; currentDraftVersion?: number },
+  slots: { name: string; kind: string; nodeIds?: string[] }[],
+): Promise<{ slot: string; value: string }[]> {
+  if (!slots.length) return [];
+  const version = await api(
+    ctx.args.agent,
+    `/api/workflows/${encodeURIComponent(source.id)}/versions/${source.currentDraftVersion ?? 1}`,
+    { token: ctx.adminToken },
+  ) as { data?: { definition?: { nodes?: { id: string; type: string; config?: Record<string, unknown> }[] } } };
+  const nodes = version.data?.definition?.nodes ?? [];
+  // Agent 节点的多个 allowedTools 条目各成一个槽位，按出现顺序取。
+  const agentCursor = new Map<string, number>();
+  const bindings: { slot: string; value: string }[] = [];
+  for (const slot of slots) {
+    let value: string | undefined;
+    for (const nodeId of slot.nodeIds ?? []) {
+      const node = nodes.find((item) => item.id === nodeId);
+      if (!node) continue;
+      const config = node.config ?? {};
+      if (slot.kind === 'model' && typeof config.model === 'string') value = config.model;
+      if (slot.kind === 'knowledge' && typeof config.knowledgeScope === 'string') value = config.knowledgeScope;
+      if (slot.kind === 'tool') {
+        if (node.type === 'tool' && typeof config.serverId === 'string' && typeof config.tool === 'string') {
+          value = `${config.serverId}/${config.tool}`;
+        } else if (node.type === 'agent' && Array.isArray(config.allowedTools)) {
+          const index = agentCursor.get(node.id) ?? 0;
+          const entry = config.allowedTools[index];
+          if (typeof entry === 'string') value = entry;
+          agentCursor.set(node.id, index + 1);
+        }
+      }
+      if (value) break;
+    }
+    if (!value) throw new Error(`模板槽位 ${slot.name} 找不到对应资源`);
+    bindings.push({ slot: slot.name, value });
+  }
+  return bindings;
+}
+
 async function seedTemplates(ctx: SeedContext): Promise<void> {
   const report = ctx.report;
   console.log('\n▸ 工作流模板（含安装）');
-  const workflows = await api(ctx.args.agent, '/api/workflows?limit=100', { token: ctx.adminToken }) as { data: { id: string; name: string }[] };
-  const source = workflows.data?.find((workflow) => workflow.name === '演示·合同评审（已发布）');
-  if (!source) {
-    report.skipped += 1;
-    note(report, '缺少可作为模板来源的已发布工作流，跳过');
-    return;
-  }
+  const workflows = await api(ctx.args.agent, '/api/workflows?limit=100', { token: ctx.adminToken }) as { data: { id: string; name: string; currentDraftVersion?: number }[] };
   const templates = await api(ctx.args.agent, '/api/workflow-templates?limit=100', { token: ctx.adminToken }) as { data: { id: string; name: string }[] };
   const known = new Set((templates.data ?? []).map((template) => template.name));
+  const installedNames = new Set((workflows.data ?? []).map((workflow) => workflow.name));
 
-  if (known.has('演示模板·合同评审')) {
-    report.skipped += 1;
-    note(report, '「演示模板·合同评审」已存在，跳过');
-  } else if (ctx.args.dryRun) {
-    report.skipped += 1;
-    note(report, '[dry-run] 将创建模板「演示模板·合同评审」并安装');
-  } else {
-    const template = await api(ctx.args.agent, '/api/workflow-templates', {
-      method: 'POST',
-      token: ctx.adminToken,
-      body: {
-        name: '演示模板·合同评审',
-        description: '以「合同评审」工作流为源，可在别的租户/部门安装成副本。',
-        scope: 'tenant',
-        workflowId: source.id,
-      },
-    }) as { id?: string; data?: { id?: string } };
-    const templateId = template.id ?? template.data?.id;
-    if (!templateId) {
+  for (const plan of TEMPLATE_PLANS) {
+    const source = (workflows.data ?? []).find((workflow) => workflow.name === plan.source);
+    if (!source) {
       report.skipped += 1;
-      note(report, '模板创建失败（未返回 ID）');
-      return;
+      note(report, `缺少可作为模板来源的已发布工作流「${plan.source}」，跳过`);
+      continue;
     }
-    await api(ctx.args.agent, `/api/workflow-templates/${encodeURIComponent(templateId)}/publish`, {
-      method: 'POST',
-      token: ctx.adminToken,
-      body: {},
-    });
-    report.created += 1;
-    note(report, '创建并发布模板「演示模板·合同评审」');
 
-    if (!known.has('演示·合同评审（模板安装）')) {
-      await api(ctx.args.agent, `/api/workflow-templates/${encodeURIComponent(templateId)}/install`, {
+    let templateId = (templates.data ?? []).find((template) => template.name === plan.template)?.id;
+    if (!templateId) {
+      if (ctx.args.dryRun) {
+        report.skipped += 1;
+        note(report, `[dry-run] 将创建模板「${plan.template}」并安装`);
+        continue;
+      }
+      const template = await api(ctx.args.agent, '/api/workflow-templates', {
         method: 'POST',
         token: ctx.adminToken,
-        body: { bindings: [], name: '演示·合同评审（模板安装）' },
-      }).catch((err: unknown) => {
+        body: {
+          name: plan.template,
+          description: plan.description,
+          scope: 'tenant',
+          workflowId: source.id,
+        },
+      }) as { id?: string; data?: { id?: string } };
+      templateId = template.id ?? template.data?.id;
+      if (!templateId) {
         report.skipped += 1;
-        note(report, `模板安装跳过：${String(err).slice(0, 120)}`);
+        note(report, `模板「${plan.template}」创建失败（未返回 ID）`);
+        continue;
+      }
+      await api(ctx.args.agent, `/api/workflow-templates/${encodeURIComponent(templateId)}/publish`, {
+        method: 'POST',
+        token: ctx.adminToken,
+        body: {},
       });
       report.created += 1;
-      note(report, '安装模板 → 生成「演示·合同评审（模板安装）」草稿');
+      note(report, `创建并发布模板「${plan.template}」`);
+    } else {
+      report.skipped += 1;
+      note(report, `「${plan.template}」已存在，跳过`);
     }
+
+    if (installedNames.has(plan.installed)) {
+      report.skipped += 1;
+      note(report, `安装副本「${plan.installed}」已存在，跳过`);
+      continue;
+    }
+    if (ctx.args.dryRun) {
+      report.skipped += 1;
+      note(report, `[dry-run] 将安装模板「${plan.template}」→ 生成「${plan.installed}」`);
+      continue;
+    }
+
+    // 装副本：槽位按源工作流里**本来就在用的**资源绑定。
+    const published = await api(ctx.args.agent, `/api/workflow-templates/${encodeURIComponent(templateId)}`, { token: ctx.adminToken }) as { data?: { versions?: { resourceSlots?: { name: string; kind: string; nodeIds?: string[] }[] }[] } };
+    const slots = published.data?.versions?.find((item) => item.resourceSlots)?.resourceSlots ?? [];
+    const bindings = await templateBindings(ctx, source, slots);
+    await api(ctx.args.agent, `/api/workflow-templates/${encodeURIComponent(templateId)}/install`, {
+      method: 'POST',
+      token: ctx.adminToken,
+      body: { bindings, name: plan.installed },
+    }).catch((err: unknown) => {
+      report.skipped += 1;
+      note(report, `模板「${plan.template}」安装跳过：${String(err).slice(0, 140)}`);
+    });
+    report.created += 1;
+    note(report, `安装模板「${plan.template}」→ 生成「${plan.installed}」草稿（绑定 ${bindings.length} 个槽位）`);
   }
 }
 
