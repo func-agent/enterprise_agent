@@ -553,7 +553,7 @@ realm 导入是**严格反序列化**，任何未知字段（如 `description`�
    manifest digest 必然变化，但镜像内容（层）一模一样。所以要比 **RootFS 层指纹**。
 
 
-## 十一、AI 工作流编排（V1，分阶段实施中）
+## 十一、AI 工作流编排（V1 已完成，V2 Temporal 接入）
 
 > **方案书没有这个组件。** 方案 3.1 的 17 个组件里没有工作流编排引擎，
 > 3.2 明确排除 **Dify**（原话：「首期用 AgentScope ReAct，确有需求再外挂」）。
@@ -564,7 +564,7 @@ realm 导入是**严格反序列化**，任何未知字段（如 `description`�
 
 | 组件 | 优先级 | 方案要求 | 本项目实现 | 状态 |
 |---|---|---|---|---|
-| 工作流编排（自研，对应方案书 Dify 的位置） | V1 分阶段实施 | 方案 3.1/3.2 未列该组件 | `packages/workflow-core/`（领域逻辑与运行时）+ `platform-core` 双存储 + `packages/agent-core/src/workflow/`（真实节点、Redis、REST/SSE）+ `apps/webui/src/workflow/` 与 `components/workflow/`（React Flow 编辑器、节点配置表单、hash 路由）；D 已补只读 Agent、中断重放与平台/租户模板市场 | 🟡 A1 100 例；A2 SQLite/PG 各 40 例；A3 38 例；B 节点、接口、审批、恢复与真实 Redis/HTTP 回归；C 浏览器验收 94 项，另有前端纯函数与 SSE 重连回归 |
+| 工作流编排（自研，对应方案书 Dify 的位置） | V1 已完成；V2 接入 Temporal | 方案 3.1/3.2 未列该组件 | `packages/workflow-core/`（领域逻辑与单节点执行）+ `packages/workflow-worker/`（Temporal 持久执行）+ `platform-core` 双存储 + `packages/agent-core/src/workflow/`（真实节点、Redis 租约、REST/SSE）+ `apps/webui/src/workflow/` 与 `components/workflow/`（React Flow 编辑器、节点配置表单、hash 路由）。V2 增加触发器、错误边、检查点恢复、数据转换、受控 HTTP、循环/子流程、并行、会签、版本运营与 Mock 调试 | ✅ V1 全阶段；V2 真实 Temporal、PG/Redis 全量与浏览器回归 |
 
 **与被排除的 Dify 的差异**：
 
@@ -584,9 +584,8 @@ realm 导入是**严格反序列化**，任何未知字段（如 `description`�
 | 状态 | 组件 | 组件清单 |
 |---|---|---|
 | ✅ 真实组件实测 | 9 | Infinity（0.7.5 平台侧 + 0.6.5 RAGFlow 专用）、Keycloak、Langfuse、ClickHouse、TEI、**RAGFlow v0.22.1**、**DB-GPT 0.8.3**、**Envoy 1.31（出网代理）**、**Harbor 2.15.5（离线镜像仓）**（+ 重型栈自带的 PostgreSQL / Redis / MinIO / MySQL） |
-| ✅ 自研实现并有测试 | 7 | AgentScope Core/Service、Web UI、agentgateway、鉴权中间件、商业模型接入、存储抽象层、**DB-GPT 的 MCP Server 适配器**（平台侧集成） |
+| ✅ 自研实现并有测试 | 8 | AgentScope Core/Service、Web UI、agentgateway、鉴权中间件、商业模型接入、存储抽象层、DB-GPT 的 MCP Server 适配器、**Temporal 工作流编排** |
 | 🟡 接口等价的本地实现 | 1 | 平台侧 RAGFlow 工具层（平台侧 DB-GPT ChatBI 工具层已下沉到 DB-GPT 本体，仅保留为 fallback） |
-| 📦 仅编排交付 | 1 | AI 工作流编排（自研 `workflow-core` + `platform-core` 双存储 + `agent-core` 执行/API；**A1/A2/A3/B 已实现**，C 可视化与 D Agent/模板待做） |
 
 > 🟡 指的是**平台 MCP Hub 侧的等价工具层**（`knowledge.search` 等），并非组件本身是模拟的 ——
 > RAGFlow 与 DB-GPT 组件本体均已用**真实容器**拉起并跑通端到端功能。

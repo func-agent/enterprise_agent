@@ -32,7 +32,7 @@ vim .env          # 替换 CHANGE_ME_*，并按实际部署配置模型、OIDC �
 docker compose config --quiet
 
 # 4) 构建平台自研镜像
-docker compose build agentgateway agent-core mcp-hub webui
+docker compose build agentgateway agent-core workflow-worker mcp-hub webui
 
 # 5) DB-GPT 补丁镜像也需要在本机构建，compose 不会自动构建它
 docker build -t eapheavy/dbgpt:0.8.3-pg -f dbgpt/Dockerfile dbgpt
@@ -57,7 +57,9 @@ docker build -t eapheavy/dbgpt:0.8.3-pg -f dbgpt/Dockerfile dbgpt
 | Web 控制台（自研） | AgentScope Web UI 等价实现 | 5173 | 5173 | **唯一用户入口** |
 | Keycloak | Keycloak 26 | 8080 | 8081 | SSO/OIDC（容器内 8080，对外 8081） |
 | PostgreSQL | PostgreSQL 16 | 5432 | 5432 | 全平台元数据 |
-| Redis | Redis 7 | 6379 | 6379 | 会话 / 队列 / 缓存 |
+| Redis | Redis 7 | 6379 | 6379 | 会话 / 并发租约 / 缓存 |
+| Temporal | Temporal Server 1.32 | 7233 | 7233 | 工作流持久执行；使用 PostgreSQL |
+| Temporal UI | Temporal Web UI | 8080 | 8233 | 仅回环；默认命名空间 `default` |
 | MinIO | MinIO | 9000 / 9001 | 9000 / 9001 | API / 控制台；桶 `eap-audit` 开启版本化 |
 | ClickHouse | ClickHouse v3 | 8123 / 9000 | 8123 / 9000 | Langfuse 依赖 |
 | Langfuse | Langfuse v3 | 3000 | 3000 | Trace + 成本归因（唯一观测组件） |

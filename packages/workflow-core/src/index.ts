@@ -15,4 +15,6 @@ export * from './validate.js';
 export * from './state.js';
 export * from './topology.js';
 export * from './runtime.js';
+export * from './errors.js';
+export * from './template.js';
 export * from './concurrency.js';

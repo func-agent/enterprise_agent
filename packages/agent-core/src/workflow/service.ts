@@ -24,9 +24,8 @@ import {
   type WorkflowStartRequest,
 } from '@eap/workflow-core';
 import { GatewayRequestError, type GatewayClient } from '../gateway-client.js';
-import type { HitlManager } from '../hitl.js';
 import { assertUsableValidation } from './http.js';
-import { createWorkflowNodeHandlers, type WorkflowExecutionContext } from './nodes.js';
+import { createWorkflowNodeHandlers, type WorkflowApprovalPort, type WorkflowExecutionContext } from './nodes.js';
 
 const log = createLogger('agent:workflow');
 const ACTIVE_STATUSES: readonly WorkflowRunStatus[] = ['queued', 'running', 'waiting_approval'];
@@ -39,7 +38,7 @@ export interface RebuildableWorkflowConcurrencyPort extends WorkflowConcurrencyP
 export interface WorkflowServiceOptions {
   store: MetadataStore;
   gateway: GatewayClient;
-  hitl: HitlManager;
+  hitl: WorkflowApprovalPort;
   runtime?: WorkflowRuntime;
   concurrency?: WorkflowConcurrencyPort;
   /** 并发限额覆盖（见 7.5 R5）；平台上限不可突破，业务侧只能收紧。 */
@@ -81,9 +80,9 @@ export function workflowIdentitySnapshot(identity: Identity): Record<string, unk
 
 export class WorkflowService {
   readonly runtime: WorkflowRuntime;
-  private readonly store: MetadataStore;
-  private readonly gateway: GatewayClient;
-  private readonly concurrency: WorkflowConcurrencyPort;
+  protected readonly store: MetadataStore;
+  protected readonly gateway: GatewayClient;
+  protected readonly concurrency: WorkflowConcurrencyPort;
   private readonly waitingApprovalWarnMs: number;
   private readonly active = new Map<string, {
     tenantId: string;
@@ -158,6 +157,10 @@ export class WorkflowService {
       ...request,
       identitySnapshot: workflowIdentitySnapshot(identity),
       resources,
+      onLease: (lease, run) => {
+        this.captureLease(lease, run);
+        request.onLease?.(lease, run);
+      },
     });
     if (run.status === 'queued') this.drive(run, identity, accessToken, false, resources);
     return run;
@@ -205,6 +208,10 @@ export class WorkflowService {
    * - 权限要重新校验：恢复时点的角色、部门、密级可能已经变了；
    * - 有不确定写副作用时不能自动重放，必须人工确认外部系统状态。
    */
+  protected supportsCheckpointRecovery(): boolean {
+    return false;
+  }
+
   async replayInterruptedRun(
     tenantId: string,
     runId: string,
@@ -219,8 +226,8 @@ export class WorkflowService {
     if (source.initiatorId !== identity.userId) {
       throw new WorkflowRuntimeError('resume_identity_mismatch', '只能由原发起人携带最新令牌恢复运行');
     }
-    if (source.status !== 'interrupted') {
-      throw new WorkflowRuntimeError('invalid_run_state', `只有 interrupted 状态可以人工恢复，实际为 ${source.status}`);
+    if (source.status !== 'interrupted' && !(this.supportsCheckpointRecovery() && source.status === 'failed')) {
+      throw new WorkflowRuntimeError('invalid_run_state', `只有 failed 或 interrupted 状态可以人工恢复，实际为 ${source.status}`);
     }
     // 工作流被软删除时不能重放：不先查这一步，后面的写运行会因「工作流读不到」
     // 报成 `run_already_exists`（运行 ID 或幂等键已存在），把排障引向错误方向。
@@ -256,7 +263,7 @@ export class WorkflowService {
     const succeededWrites = steps.filter(
       (step) => step.status === 'succeeded' && writeNodeIds.has(step.nodeId),
     );
-    if (succeededWrites.length > 0) {
+    if (!this.supportsCheckpointRecovery() && succeededWrites.length > 0) {
       throw new WorkflowRuntimeError(
         'replay_write_already_succeeded',
         `该运行有 ${succeededWrites.length} 个已完成的写操作，重放会再次执行它们；`
@@ -297,6 +304,7 @@ export class WorkflowService {
       recoveredFrom: source.id,
       idempotencyKey: `recover:${source.id}:${attempt}`,
       resources,
+      onLease: (lease, run) => this.captureLease(lease, run),
     });
     if (run.status === 'queued') this.drive(run, identity, accessToken, false, resources);
     return { run, source };
@@ -389,7 +397,9 @@ export class WorkflowService {
     await this.active.get(`${tenantId}:${runId}`)?.promise;
   }
 
-  private drive(
+  protected captureLease(_lease: unknown, _run: WorkflowRunRecord): void {}
+
+  protected drive(
     run: WorkflowRunRecord,
     identity: Identity,
     accessToken: string,

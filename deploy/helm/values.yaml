@@ -84,6 +84,31 @@ supportLayer:
         memory: 2Gi
     persistence:
       enabled: true
+  temporal:
+    enabled: true
+    image:
+      repository: temporalio/auto-setup
+      tag: "1.32.3"
+    ui:
+      image:
+        repository: temporalio/ui
+        tag: "2.60.1"
+      service:
+        port: 8080
+    service:
+      port: 7233
+    namespace: default
+    # API Key：留空 = 明文连接。填了客户端会按 TLS 连接，
+    # 必须同时给 Temporal 服务端开 TLS + API Key 鉴权，否则连不上。
+    apiKey: ""
+    taskQueue: eap-workflows
+    resources:
+      requests:
+        cpu: "250m"
+        memory: 512Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
   minio:
     enabled: true
     image:
@@ -153,6 +178,8 @@ identityLayer:
       adminPassword: CHANGE_ME_keycloak_admin_password
       userAdminClientId: eap-gateway
       userAdminClientSecret: CHANGE_ME_gateway_user_admin_secret
+      serviceClientId: eap-agent
+      serviceClientSecret: CHANGE_ME_agent_client_secret
     realm:
       name: enterprise
       # realm JSON 由 chart 内的 configmap 模板提供，生产建议改为外部托管
@@ -163,6 +190,8 @@ identityLayer:
     publicUrl: "https://sso.example.com"
     webClientId: eap-webui
     webScope: "openid profile email"
+    # Keycloak 26.0 requested_subject 受控模拟，仅 eap-agent 服务账号持有该权限。
+    features: "token-exchange"
     ingress:
       enabled: false
       host: sso.example.com
@@ -320,11 +349,24 @@ appLayer:
       tag: "1.0.0"
     service:
       port: 8090
-    # 会话互斥与工作流启动中断标记均按单副本设计；Redis 只共享并发计数，不提供 Worker 所有权。
+    # API 副本数与工作流执行副本解耦；执行由独立 Temporal Worker 接管。
     replicaCount: 1
     pdb:
       enabled: false
       minAvailable: 1
+    resources:
+      requests:
+        cpu: "500m"
+        memory: 1Gi
+      limits:
+        cpu: "2"
+        memory: 2Gi
+  workflowWorker:
+    enabled: true
+    image:
+      repository: eap/workflow-worker
+      tag: "1.0.0"
+    replicaCount: 2
     resources:
       requests:
         cpu: "500m"

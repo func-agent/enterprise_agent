@@ -50,6 +50,8 @@ export interface WorkflowRecord {
   createdAt: string;
   updatedAt: string;
   deletedAt?: string;
+  /** 停用后保留定义与历史，但禁止新运行和触发器。 */
+  disabledAt?: string;
 }
 
 /**
@@ -136,6 +138,9 @@ export interface WorkflowRunRecord {
    * 便于事后追「这次执行是不是重跑出来的」。
    */
   recoveredFrom?: string;
+  /** 循环/子流程父运行及嵌套深度；普通运行为空 / 0。 */
+  parentRunId?: string;
+  depth?: number;
   createdAt: string;
   startedAt?: string;
   endedAt?: string;
@@ -183,6 +188,29 @@ export interface WorkflowStepRunRecord {
   missingRefs?: string[];
   startedAt?: string;
   endedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type WorkflowTriggerKind = 'schedule' | 'webhook';
+
+export interface WorkflowTriggerRecord {
+  id: string;
+  tenantId: string;
+  workflowId: string;
+  kind: WorkflowTriggerKind;
+  enabled: boolean;
+  config: Record<string, unknown>;
+  /**
+   * Webhook 的**验证材料**（入库）。
+   *
+   * - 新建触发器：`ed25519:<base64 SPKI>` —— 服务端只存**公钥**，
+   *   客户端持私钥签名 ⇒ 库泄露也伪造不了请求；
+   * - 存量触发器：十六进制的 HMAC 摘要（老口径，按前缀自动区分）。
+   */
+  verificationKey?: string;
+  temporalScheduleId?: string;
+  createdBy: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -927,6 +955,9 @@ export interface WorkflowStore {
     workflowAvailability?: WorkflowRunAvailability;
     /** 内部恢复流程按直接来源筛选，避免先截断整个工作流的运行列表再过滤。 */
     recoveredFrom?: string;
+    from?: string;
+    to?: string;
+    errorCode?: string;
   } & WorkflowListOptions): Promise<WorkflowRunRecord[]>;
   transitionWorkflowRun(
     tenantId: string,
@@ -1006,6 +1037,22 @@ export interface WorkflowStore {
     templateId: string,
     options?: WorkflowListOptions,
   ): Promise<WorkflowTemplateVersionRecord[]>;
+
+  upsertWorkflowTrigger(record: WorkflowTriggerRecord): Promise<boolean>;
+  getWorkflowTrigger(tenantId: string, id: string): Promise<WorkflowTriggerRecord | undefined>;
+  listWorkflowTriggers(tenantId: string, workflowId?: string): Promise<WorkflowTriggerRecord[]>;
+  deleteWorkflowTrigger(tenantId: string, id: string): Promise<boolean>;
+  claimWebhookReceipt(tenantId: string, triggerId: string, bodyHash: string, receivedAt: string): Promise<boolean>;
+  /**
+   * 撤回幂等回执 —— 启动运行**失败**时调用。
+   *
+   * 回执是「这个事件已经处理过」的凭据，先落库再启动运行的话：
+   * 启动失败 → 事件其实没跑 → 但回执已经在库里 → 发送方重试会被判成
+   * 「重复事件」直接 200 返回 → **事件被永久吞掉**。
+   * 失败时撤回回执，重试才能真正把事件跑起来。
+   */
+  releaseWebhookReceipt(tenantId: string, triggerId: string, bodyHash: string): Promise<boolean>;
+  setWorkflowDisabled(tenantId: string, id: string, disabledAt: string | undefined, actor?: WorkflowActor): Promise<boolean>;
 }
 
 export const SQLITE_WORKFLOW_SCHEMA = `
@@ -1014,7 +1061,7 @@ CREATE TABLE IF NOT EXISTS workflows (
   description TEXT, visibility TEXT NOT NULL CHECK (visibility IN ('private','department','tenant')),
   current_draft_version INTEGER, latest_published_version INTEGER,
   source_template_id TEXT, source_template_version INTEGER, source_checksum TEXT,
-  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, deleted_at TEXT, disabled_at TEXT
 );
 CREATE TABLE IF NOT EXISTS workflow_versions (
   workflow_id TEXT NOT NULL, version INTEGER NOT NULL CHECK (version > 0), tenant_id TEXT NOT NULL,
@@ -1036,7 +1083,7 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   error_code TEXT, error_message TEXT, created_at TEXT NOT NULL, started_at TEXT,
   ended_at TEXT, updated_at TEXT NOT NULL, expires_at TEXT,
   missing_refs TEXT,
-  recovered_from TEXT,
+  recovered_from TEXT, parent_run_id TEXT, depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0 AND depth <= 4),
   CHECK ((mode = 'debug' AND definition_snapshot IS NOT NULL) OR
          (mode = 'published' AND definition_snapshot IS NULL))
 );
@@ -1077,6 +1124,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_run_idempotency
 CREATE INDEX IF NOT EXISTS idx_workflow_steps_run_created ON workflow_step_runs(run_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_workflow_templates_scope_tenant_updated ON workflow_templates(scope, tenant_id, updated_at);
 CREATE INDEX IF NOT EXISTS idx_workflow_template_versions_template ON workflow_template_versions(template_id, version);
+CREATE TABLE IF NOT EXISTS workflow_triggers (
+  id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, workflow_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('schedule','webhook')), enabled INTEGER NOT NULL DEFAULT 0,
+  config_json TEXT NOT NULL, secret_hash TEXT, temporal_schedule_id TEXT,
+  created_by TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workflow_webhook_receipts (
+  tenant_id TEXT NOT NULL, trigger_id TEXT NOT NULL, body_hash TEXT NOT NULL, received_at TEXT NOT NULL,
+  PRIMARY KEY (tenant_id, trigger_id, body_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_triggers_tenant_workflow ON workflow_triggers(tenant_id, workflow_id);
 `;
 
 export const PG_WORKFLOW_SCHEMA = `
@@ -1085,7 +1143,7 @@ CREATE TABLE IF NOT EXISTS workflows (
   description TEXT, visibility TEXT NOT NULL CHECK (visibility IN ('private','department','tenant')),
   current_draft_version INTEGER, latest_published_version INTEGER,
   source_template_id TEXT, source_template_version INTEGER, source_checksum TEXT,
-  created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, deleted_at TIMESTAMPTZ
+  created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL, deleted_at TIMESTAMPTZ, disabled_at TIMESTAMPTZ
 );
 CREATE TABLE IF NOT EXISTS workflow_versions (
   workflow_id TEXT NOT NULL, version INTEGER NOT NULL CHECK (version > 0), tenant_id TEXT NOT NULL,
@@ -1107,7 +1165,7 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   error_code TEXT, error_message TEXT, created_at TIMESTAMPTZ NOT NULL, started_at TIMESTAMPTZ,
   ended_at TIMESTAMPTZ, updated_at TIMESTAMPTZ NOT NULL, expires_at TIMESTAMPTZ,
   missing_refs JSONB,
-  recovered_from TEXT,
+  recovered_from TEXT, parent_run_id TEXT, depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0 AND depth <= 4),
   CHECK ((mode = 'debug' AND definition_snapshot IS NOT NULL) OR
          (mode = 'published' AND definition_snapshot IS NULL))
 );
@@ -1148,6 +1206,17 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_workflow_run_idempotency
 CREATE INDEX IF NOT EXISTS idx_workflow_steps_run_created ON workflow_step_runs(run_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_workflow_templates_scope_tenant_updated ON workflow_templates(scope, tenant_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_workflow_template_versions_template ON workflow_template_versions(template_id, version);
+CREATE TABLE IF NOT EXISTS workflow_triggers (
+  id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, workflow_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('schedule','webhook')), enabled BOOLEAN NOT NULL DEFAULT FALSE,
+  config_json JSONB NOT NULL, secret_hash TEXT, temporal_schedule_id TEXT,
+  created_by TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL, updated_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS workflow_webhook_receipts (
+  tenant_id TEXT NOT NULL, trigger_id TEXT NOT NULL, body_hash TEXT NOT NULL, received_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (tenant_id, trigger_id, body_hash)
+);
+CREATE INDEX IF NOT EXISTS idx_workflow_triggers_tenant_workflow ON workflow_triggers(tenant_id, workflow_id);
 `;
 
 function parseJson(value: unknown): unknown {
@@ -1216,6 +1285,23 @@ export function mapWorkflowRow(row: any): WorkflowRecord {
     createdAt: iso(row.created_at, '工作流创建时间'),
     updatedAt: iso(row.updated_at, '工作流更新时间'),
     deletedAt: optionalIso(row.deleted_at, '工作流删除时间'),
+    disabledAt: optionalIso(row.disabled_at, '工作流停用时间'),
+  };
+}
+
+export function mapWorkflowTriggerRow(row: any): WorkflowTriggerRecord {
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    workflowId: row.workflow_id,
+    kind: row.kind,
+    enabled: bool(row.enabled),
+    config: (parseJson(row.config_json) ?? {}) as Record<string, unknown>,
+    verificationKey: row.secret_hash ?? undefined,
+    temporalScheduleId: row.temporal_schedule_id ?? undefined,
+    createdBy: row.created_by,
+    createdAt: iso(row.created_at, '触发器创建时间'),
+    updatedAt: iso(row.updated_at, '触发器更新时间'),
   };
 }
 
@@ -1258,6 +1344,8 @@ export function mapWorkflowRunRow(row: any): WorkflowRunRecord {
     errorMessage: row.error_message ?? undefined,
     missingRefs: parseStringArray(row.missing_refs),
     recoveredFrom: row.recovered_from ?? undefined,
+    parentRunId: row.parent_run_id ?? undefined,
+    depth: row.depth === null || row.depth === undefined ? 0 : Number(row.depth),
     createdAt: iso(row.created_at, '运行创建时间'),
     startedAt: optionalIso(row.started_at, '运行开始时间'),
     endedAt: optionalIso(row.ended_at, '运行结束时间'),

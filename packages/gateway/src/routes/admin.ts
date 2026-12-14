@@ -12,6 +12,8 @@ import {
   identityIsRestricted,
   identityMissingAttributes,
   identityRestrictionMessage,
+  approvalAssignmentOf,
+  canAccessAssignedApproval,
   type AuditEvent,
   uuid,
 } from '@eap/platform-core';
@@ -903,7 +905,7 @@ export function adminRoutes(ctx: AppContext): Router {
         ? (req.query.user_id as string | undefined)
         : identity.userId,
     });
-    res.json({ data: list });
+    res.json({ data: list.filter((approval) => canAccessAssignedApproval(identity, approval)) });
   }));
 
   router.post('/v1/admin/approvals/:id/decide', asyncHandler(async (req: Request, res: Response) => {
@@ -950,16 +952,60 @@ export function adminRoutes(ctx: AppContext): Router {
       });
       return;
     }
-    const transitioned = await ctx.store.transitionApproval(id, identity.tenantId, 'pending', {
-      status: decision as 'approved' | 'rejected',
-      decidedAt: new Date().toISOString(),
-      decidedBy: identity.userId,
-    });
+    const assignment = approvalAssignmentOf(approval);
+    if (!canAccessAssignedApproval(identity, approval)) {
+      res.status(403).json({ error: 'approval_not_assigned', message: '当前用户不在该审批任务的处理范围内' });
+      return;
+    }
+    const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim().slice(0, 2000) : '';
+    if (assignment?.commentRequired && !comment) {
+      res.status(400).json({ error: 'approval_comment_required', message: '该审批要求填写处理意见' });
+      return;
+    }
+    if (assignment?.dueAt && Date.parse(assignment.dueAt) <= Date.now()) {
+      await ctx.store.transitionApproval(id, identity.tenantId, 'pending', {
+        status: 'expired', decidedAt: new Date().toISOString(),
+      });
+      res.status(409).json({ error: 'approval_expired', message: '审批已超过处理时限' });
+      return;
+    }
+    const previousVotes = await ctx.store.listApprovalVotes(id);
+    if (previousVotes.some((vote) => vote.userId === identity.userId)) {
+      res.status(409).json({ error: 'approval_vote_duplicate', message: '当前用户已处理过该审批，不能重复计票' });
+      return;
+    }
+    const votes = [...previousVotes, {
+      userId: identity.userId,
+      decision: decision as 'approved' | 'rejected',
+      ...(comment ? { comment } : {}),
+      at: new Date().toISOString(),
+    }];
+    const approvedCount = new Set(votes.filter((vote) => vote.decision === 'approved').map((vote) => vote.userId)).size;
+    const required = assignment?.requiredApprovals ?? 1;
+    const finalStatus = decision === 'rejected' || approvedCount >= required ? decision : 'pending';
+    // 记票与状态迁移必须**同一事务**：分两步做时，迁移失败会留下一张
+    // 「接口说失败、票却已经生效」的票账（甚至把 rejected 的票留在 approved 的单子上）。
+    const { recorded, transitioned } = await ctx.store.recordApprovalVoteAndTransition(
+      identity.tenantId,
+      id,
+      'pending',
+      votes[votes.length - 1],
+      {
+        status: finalStatus as 'approved' | 'rejected' | 'pending',
+        ...(finalStatus === 'pending' ? {} : { decidedAt: new Date().toISOString(), decidedBy: identity.userId }),
+      },
+    );
+    if (!recorded) {
+      res.status(409).json({ error: 'approval_vote_duplicate', message: '当前用户已处理过该审批，不能重复计票' });
+      return;
+    }
     if (!transitioned) {
       res.status(409).json({ error: 'approval_already_decided', message: '审批单已被其他审批人处理' });
       return;
     }
-    await auditAdmin(req, `approval.${decision}`, { approvalId: id, tool: approval.tool });
+    await auditAdmin(req, `approval.${decision}`, {
+      approvalId: id, tool: approval.tool, approvedCount, required, finalStatus, commentProvided: Boolean(comment),
+    });
 
     // 普通知识库写操作：审批通过后才真正落库。工作流审批不在这里执行，
     // 必须留给工作流节点按原身份与参数经网关恢复，避免提前消费审批或双执行。

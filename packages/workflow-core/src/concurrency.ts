@@ -22,6 +22,8 @@ export interface WorkflowConcurrencyRequest {
 }
 
 export interface WorkflowConcurrencyLease {
+  /** 跨进程执行时传给最终释放者；不得写入日志。 */
+  readonly token?: string;
   release(): Promise<void> | void;
 }
 
@@ -96,6 +98,7 @@ export class InMemoryWorkflowConcurrencyPort implements WorkflowConcurrencyPort 
     this.leases.set(runKey, { tenant, user, workflow, token });
     let released = false;
     return {
+      token,
       release: () => {
         if (released) return;
         released = true;

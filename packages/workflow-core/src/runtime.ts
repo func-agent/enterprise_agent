@@ -31,38 +31,9 @@ import type {
 } from './types.js';
 import { getEffectiveOutputSchema, validateDefinition } from './validate.js';
 
-export type WorkflowSideEffect = 'none' | 'read' | 'write';
-
-export interface WorkflowNodeErrorOptions {
-  sideEffect: WorkflowSideEffect;
-  retryable?: boolean;
-  /** 请求是否已经发出。写请求发出后失败必须留下不确定副作用证据。 */
-  requestSent?: boolean;
-  /** 复合节点在抛出错误前已经发生的内部调用次数。 */
-  llmCalls?: number;
-  toolCalls?: number;
-  cause?: unknown;
-}
-
-export class WorkflowNodeError extends Error {
-  readonly code: string;
-  readonly sideEffect: WorkflowSideEffect;
-  readonly retryable: boolean;
-  readonly requestSent: boolean;
-  readonly llmCalls?: number;
-  readonly toolCalls?: number;
-
-  constructor(code: string, message: string, options: WorkflowNodeErrorOptions) {
-    super(message, { cause: options.cause });
-    this.name = 'WorkflowNodeError';
-    this.code = code;
-    this.sideEffect = options.sideEffect;
-    this.retryable = options.retryable === true;
-    this.requestSent = options.requestSent === true;
-    this.llmCalls = options.llmCalls;
-    this.toolCalls = options.toolCalls;
-  }
-}
+import { WorkflowNodeError } from './errors.js';
+import { normalizeMissingRefs, resolveTemplate } from './template.js';
+export { WorkflowNodeError, type WorkflowNodeErrorOptions, type WorkflowSideEffect } from './errors.js';
 
 export class WorkflowRuntimeError extends Error {
   readonly code: string;
@@ -158,9 +129,22 @@ export interface WorkflowStartRequest {
    * 这条字段把两者的因果关系串起来，便于事后追「这次执行是不是重跑出来的」。
    */
   recoveredFrom?: string;
+  parentRunId?: string;
+  depth?: number;
   resources?: WorkflowResourceScope;
   platformLimits?: Partial<WorkflowLimits>;
   expiresAt?: string;
+  /** Temporal 启动参数需要把租约持有者令牌交给 Worker；不会持久化到运行记录。 */
+  onLease?: (lease: WorkflowConcurrencyLease, run: WorkflowRunRecord) => void;
+  /**
+   * 复用父运行的并发租约（循环迭代 / 子流程用）。
+   *
+   * 每次迭代都单独申请租约的话，同一发起人的并发额度会被迭代次数吃光：
+   * `perUser` 默认只有 3 —— 父运行占 1，第三次迭代直接 `too_many_running_runs`，
+   * 也就是说**通过校验的循环配置跑不起来**。迭代不是独立的顶层运行，
+   * 不该各占一份额度。
+   */
+  reuseParentLease?: boolean;
 }
 
 export interface WorkflowExecuteOptions {
@@ -171,13 +155,13 @@ export interface WorkflowExecuteOptions {
   executionContext?: unknown;
 }
 
-interface RunProgress {
+export interface RunProgress {
   steps: number;
   llmCalls: number;
   toolCalls: number;
 }
 
-function restoreProgress(steps: WorkflowStepRunRecord[]): RunProgress {
+export function restoreProgress(steps: WorkflowStepRunRecord[]): RunProgress {
   return steps.reduce<RunProgress>((progress, step) => {
     if (step.status !== 'pending' && step.status !== 'skipped') progress.steps += 1;
     progress.llmCalls += step.llmCalls ?? 0;
@@ -198,14 +182,14 @@ function persistentState(
   };
 }
 
-interface NodeSuccessOutcome {
+export interface NodeSuccessOutcome {
   kind: 'success';
   step: WorkflowStepRunRecord;
   context: ConditionContext;
   branch?: BranchKind;
 }
 
-interface NodeWaitingOutcome {
+export interface NodeWaitingOutcome {
   kind: 'waiting_approval';
   step: WorkflowStepRunRecord;
 }
@@ -215,11 +199,14 @@ interface NodeFailureOutcome {
   step: WorkflowStepRunRecord;
   code: string;
   message: string;
+  /** 单次 Activity 失败后由 Temporal 决定是否重试或走 error 边。 */
+  retryable?: boolean;
+  repairable?: boolean;
 }
 
-type NodeOutcome = NodeSuccessOutcome | NodeWaitingOutcome | NodeFailureOutcome;
+export type NodeOutcome = NodeSuccessOutcome | NodeWaitingOutcome | NodeFailureOutcome;
 
-const RETRYABLE_NODE_TYPES = new Set<WorkflowNodeType>(['llm', 'knowledge', 'tool', 'agent']);
+const RETRYABLE_NODE_TYPES = new Set<WorkflowNodeType>(['llm', 'knowledge', 'tool', 'agent', 'http']);
 
 /**
  * 允许「输出不合规 → 带校验错误再问一次」修复回路的节点类型。
@@ -341,79 +328,7 @@ function assertUsableDefinition(
   assertPayloadLimit(input, '运行输入', STRUCTURE_LIMITS.maxRunStateBytes, 'state_limit_exceeded');
 }
 
-interface TemplateResolution {
-  value?: unknown;
-  missing?: boolean;
-  /** 本次解析中未能取到值的引用表达式（保持出现顺序，可能重复）。 */
-  missingRefs: string[];
-}
 
-/**
- * 解析配置模板。
- *
- * 按 R3，引用不到值等价于「字段不存在」：非必填字段直接省略，不补默认值。
- * 但缺失必须留痕 —— `missingRefs` 收集所有未能解析的引用表达式，
- * 由调用方写入步骤记录，避免运行结束后无从判断结果是否缺字段。
- *
- * 解析结果用 **null 原型对象** 承接：普通对象上的 `output['__proto__'] = v`
- * 会触发原型 setter，把配置里的 `__proto__` 键变成原型污染
- * （注入的属性会被下游读到，序列化后又看不见）。
- */
-function resolveTemplate(
-  value: unknown,
-  context: ConditionContext,
-  missingRefs: string[] = [],
-): TemplateResolution {
-  if (Array.isArray(value)) {
-    const output: unknown[] = [];
-    let dropped = 0;
-    for (const item of value) {
-      const resolved = resolveTemplate(item, context, missingRefs);
-      // 数组元素的引用缺失只丢**该元素**，其余元素照常保留：
-      // 「整个数组消失」会把「少一个元素」放大成「这个参数没了」，
-      // 对写工具的参数尤其危险 —— 下游拿不到列表可能整单跳过。
-      if (resolved.missing) {
-        dropped += 1;
-        continue;
-      }
-      output.push(resolved.value);
-    }
-    // 全部元素都缺失时仍按「字段缺失」处理：空数组与「没有这个参数」
-    // 对下游是两种不同语义，宁可让下游显式发现缺参数。
-    if (dropped > 0 && output.length === 0) return { missing: true, missingRefs };
-    return { value: output, missingRefs };
-  }
-  if (!isRecord(value)) return { value, missingRefs };
-  if (Object.prototype.hasOwnProperty.call(value, '$ref')) {
-    if (Object.keys(value).length !== 1 || typeof value.$ref !== 'string') {
-      throw new WorkflowNodeError('invalid_input', '引用对象只能包含字符串类型的 $ref 字段', {
-        sideEffect: 'none', requestSent: false,
-      });
-    }
-    const resolved = resolveRef(value.$ref, context);
-    if (!resolved.valid) {
-      throw new WorkflowNodeError('invalid_input', `引用格式非法：${value.$ref}`, {
-        sideEffect: 'none', requestSent: false,
-      });
-    }
-    if (!resolved.found) {
-      missingRefs.push(value.$ref);
-      return { missing: true, missingRefs };
-    }
-    return { value: resolved.value, missingRefs };
-  }
-  const output: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-  for (const [key, item] of Object.entries(value)) {
-    const resolved = resolveTemplate(item, context, missingRefs);
-    if (!resolved.missing) output[key] = resolved.value;
-  }
-  return { value: output, missingRefs };
-}
-
-/** 归一化缺失引用列表：去重并排序，保证落库内容稳定、可比对。 */
-function normalizeMissingRefs(refs: string[]): string[] {
-  return [...new Set(refs)].sort();
-}
 
 /**
  * 找出「声明为必填、却没能解析出来」的引用。
@@ -521,6 +436,8 @@ export class WorkflowRuntime {
   private readonly concurrency: WorkflowConcurrencyPort;
   private readonly concurrencyLimits: WorkflowConcurrencyLimits;
   private readonly leases = new Map<string, WorkflowConcurrencyLease>();
+  /** 复用父租约的运行（循环迭代 / 子流程）：结束时不释放额度。 */
+  private readonly reusedLeaseKeys = new Set<string>();
   private readonly approvalTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly starting = new Map<string, Promise<WorkflowRunRecord>>();
   private readonly active = new Map<string, AbortController>();
@@ -583,11 +500,20 @@ export class WorkflowRuntime {
   }
 
   private async startInternal(request: WorkflowStartRequest): Promise<WorkflowRunRecord> {
+    // 禁令要**递归**看：loop 的 body 是一张子图，body.debugMocks 同样能让
+    // 迭代节点跳过真实处理器、直接吐伪造输出（且不消耗任何额度）。
+    // 只看顶层的话，正式发布的工作流把 Mock 塞进循环体就能绕过这道闸门。
+    if (request.mode === 'published' && hasDebugMocks(request.definition)) {
+      throw new WorkflowRuntimeError('invalid_definition', '正式发布与运行不得携带 Mock 输出');
+    }
     if (!request.tenantId || !request.workflowId || !request.initiatorId || !request.definitionChecksum) {
       throw new WorkflowRuntimeError('invalid_run_request', '租户、工作流、发起人及定义校验和不能为空');
     }
     if (!Number.isInteger(request.workflowVersion) || request.workflowVersion <= 0) {
       throw new WorkflowRuntimeError('invalid_run_request', 'workflowVersion 必须是正整数');
+    }
+    if (request.depth !== undefined && (!Number.isInteger(request.depth) || request.depth < 0 || request.depth > 4)) {
+      throw new WorkflowRuntimeError('invalid_run_request', '子流程嵌套深度必须在 0–4 之间');
     }
     if (!isRecord(request.input)) {
       throw new WorkflowRuntimeError('invalid_input', '运行输入必须是对象');
@@ -625,6 +551,8 @@ export class WorkflowRuntime {
       traceId: this.createTraceId(),
       idempotencyKey: request.idempotencyKey,
       recoveredFrom: request.recoveredFrom,
+      parentRunId: request.parentRunId,
+      depth: request.depth ?? 0,
       lockVersion: 0,
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -649,7 +577,8 @@ export class WorkflowRuntime {
       'state_limit_exceeded',
     );
     const leaseKey = `${run.tenantId}:${run.id}`;
-    const lease = await this.concurrency.acquire({
+    // 复用父租约的子运行（循环迭代 / 子流程）：不额外占并发额度，也不负责释放。
+    const lease = request.reuseParentLease ? undefined : await this.concurrency.acquire({
       runId: run.id,
       tenantId: run.tenantId,
       userId: run.initiatorId,
@@ -662,10 +591,13 @@ export class WorkflowRuntime {
       );
       if (existing) return this.matchIdempotentRun(existing, request, inputJson!);
     }
-    if (!lease) {
+    if (!lease && !request.reuseParentLease) {
+      // 复用父租约的子运行本来就没有自己的租约 —— 不能把它当成「没抢到额度」。
       throw new WorkflowRuntimeError('too_many_running_runs', '租户、用户或工作流的并发运行数已达上限');
     }
-    this.leases.set(leaseKey, lease);
+    if (lease) this.leases.set(leaseKey, lease);
+    else if (request.reuseParentLease) this.reusedLeaseKeys.add(leaseKey);
+    if (lease) request.onLease?.(lease, run);
     let inserted: boolean;
     try {
       inserted = await this.store.insertWorkflowRun(run);
@@ -769,10 +701,17 @@ export class WorkflowRuntime {
   }
 
   private async releaseLease(key: string): Promise<void> {
+    if (this.reusedLeaseKeys.delete(key)) return;
     const lease = this.leases.get(key);
     this.leases.delete(key);
-    if (lease) await lease.release();
-    else await this.concurrency.release?.(key);
+    if (lease) {
+      await lease.release();
+      return;
+    }
+    // 租约不在本进程：**由并发端口自己判断能不能放** ——
+    // 内存端口认本实例的租约；Redis 端口只认「重建继承来的令牌」
+    // （`inheritedTokens`），没有令牌就拒绝 —— 不会误释放别人的租约。
+    await this.concurrency.release?.(key);
   }
 
   private matchIdempotentRun(
@@ -1183,6 +1122,8 @@ export class WorkflowRuntime {
     controller: AbortController;
     resuming: boolean;
     executionContext?: unknown;
+    /** Temporal 还要重试时，临时失败不落 failed；最终失败由 failTemporalStep 收口。 */
+    deferFailurePersistence?: boolean;
   }): Promise<NodeOutcome> {
     const { run, node, definition, context, limits, progress, deadline, controller, resuming } = args;
     let step = args.step;
@@ -1191,6 +1132,17 @@ export class WorkflowRuntime {
       message: string,
       sideEffectUnknown = step.sideEffectUnknown,
     ): Promise<NodeFailureOutcome> => {
+      if (args.deferFailurePersistence && !sideEffectUnknown) {
+        step = {
+          ...step,
+          status: 'running',
+          errorCode: code,
+          errorMessage: message,
+          updatedAt: iso(this.now()),
+        };
+        await this.persistExecutionStep(run, args.steps, step);
+        return { kind: 'failed', step, code, message };
+      }
       assertStepTransition(step.status, 'failed');
       step = {
         ...step,
@@ -1523,7 +1475,15 @@ export class WorkflowRuntime {
           )
           || repairRetry
         );
-        if (!retry) return finishFailure(error.code, error.message, sideEffectUnknown);
+        if (!retry) {
+          const failed = await finishFailure(error.code, error.message, sideEffectUnknown);
+          return {
+            ...failed,
+            retryable: RETRYABLE_NODE_TYPES.has(node.type) && error.retryable
+              && error.sideEffect === 'read' && !sideEffectUnknown,
+            repairable: error.code === 'invalid_output' && error.retryable && !sideEffectUnknown,
+          };
+        }
         if (repairRetry) repairAttempts += 1;
         else transientRetries += 1;
         step = {
@@ -1557,6 +1517,141 @@ export class WorkflowRuntime {
    * 立即重打最容易把刚恢复的下游再次打垮：429/5xx 的恢复窗口通常在秒级，
    * 零等待重试几乎必然全部落进同一个窗口，反而把故障放大。
    */
+  /** Temporal Activity 的单节点入口；调度、重试与并行不由旧 Worker 决定。 */
+  async executeNodeForActivity(args: {
+    run: WorkflowRunRecord;
+    node: WorkflowNode;
+    step: WorkflowStepRunRecord;
+    steps: Map<string, WorkflowStepRunRecord>;
+    definition: WorkflowDefinition;
+    context: ConditionContext;
+    limits: ReturnType<typeof resolveLimits>;
+    progress: RunProgress;
+    deadline: number;
+    controller: AbortController;
+    resuming: boolean;
+    executionContext?: unknown;
+    deferFailurePersistence?: boolean;
+  }): Promise<NodeOutcome> {
+    return this.executeNode(args);
+  }
+
+  async definitionForTemporalRun(run: WorkflowRunRecord): Promise<WorkflowDefinition> {
+    return this.definitionForRun(run);
+  }
+
+  async waitTemporalRun(tenantId: string, runId: string): Promise<WorkflowRunRecord> {
+    const run = await this.store.getWorkflowRun(tenantId, runId);
+    if (!run) throw new WorkflowRuntimeError('run_not_found', '运行不存在');
+    if (run.status !== 'running') return run;
+    const updated = await this.store.transitionWorkflowRun(tenantId, runId, 'running', run.lockVersion, {
+      status: 'waiting_approval', updatedAt: iso(this.now()),
+    });
+    if (!updated) throw new WorkflowRuntimeError('run_transition_conflict', '运行已被其他执行者推进');
+    return updated;
+  }
+
+  async beginTemporalRun(tenantId: string, runId: string): Promise<WorkflowRunRecord> {
+    const run = await this.store.getWorkflowRun(tenantId, runId);
+    if (!run) throw new WorkflowRuntimeError('run_not_found', '运行不存在');
+    if (run.status === 'queued' || run.status === 'waiting_approval') {
+      const updated = await this.store.transitionWorkflowRun(tenantId, runId, run.status, run.lockVersion, {
+        status: 'running', startedAt: run.startedAt ?? iso(this.now()), updatedAt: iso(this.now()),
+      });
+      if (!updated) throw new WorkflowRuntimeError('run_transition_conflict', '运行已被其他执行者推进');
+      return updated;
+    }
+    return run;
+  }
+
+  async failTemporalStep(
+    tenantId: string,
+    runId: string,
+    nodeId: string,
+    code: string,
+    message: string,
+  ): Promise<WorkflowStepRunRecord> {
+    const step = await this.store.getWorkflowStepRun(tenantId, runId, nodeId);
+    if (!step) throw new WorkflowRuntimeError('step_not_found', `节点 ${nodeId} 没有运行记录`);
+    if (step.status === 'failed') return step;
+    assertStepTransition(step.status, 'failed');
+    const failed = {
+      ...step, status: 'failed' as const, errorCode: code, errorMessage: message,
+      endedAt: iso(this.now()), updatedAt: iso(this.now()),
+    };
+    await this.persistStep(tenantId, failed);
+    return failed;
+  }
+
+  async completeTemporalStep(
+    tenantId: string,
+    runId: string,
+    nodeId: string,
+    output: Record<string, unknown>,
+  ): Promise<WorkflowStepRunRecord> {
+    let step = await this.store.getWorkflowStepRun(tenantId, runId, nodeId);
+    if (!step) throw new WorkflowRuntimeError('step_not_found', `节点 ${nodeId} 没有运行记录`);
+    if (step.status === 'succeeded') return step;
+    const now = iso(this.now());
+    if (step.status === 'pending') {
+      step = { ...step, status: 'running', startedAt: step.startedAt ?? now, updatedAt: now };
+      await this.persistStep(tenantId, step);
+    }
+    assertStepTransition(step.status, 'succeeded');
+    const completed = { ...step, status: 'succeeded' as const, output, endedAt: now, updatedAt: now };
+    await this.persistStep(tenantId, completed);
+    return completed;
+  }
+
+  async skipTemporalStep(tenantId: string, runId: string, nodeId: string): Promise<WorkflowStepRunRecord> {
+    const step = await this.store.getWorkflowStepRun(tenantId, runId, nodeId);
+    if (!step) throw new WorkflowRuntimeError('step_not_found', `节点 ${nodeId} 没有运行记录`);
+    if (step.status === 'skipped') return step;
+    assertStepTransition(step.status, 'skipped');
+    const skipped = {
+      ...step, status: 'skipped' as const, endedAt: iso(this.now()), updatedAt: iso(this.now()),
+    };
+    await this.persistStep(tenantId, skipped);
+    return skipped;
+  }
+
+  async finishTemporalRun(
+    tenantId: string,
+    runId: string,
+    target: 'succeeded' | 'failed',
+    options: { code?: string; message?: string; concurrencyToken?: string } = {},
+  ): Promise<WorkflowRunRecord> {
+    let run = await this.store.getWorkflowRun(tenantId, runId);
+    if (!run) throw new WorkflowRuntimeError('run_not_found', '运行不存在');
+    const key = `${tenantId}:${runId}`;
+    try {
+      if (!isTerminalRunStatus(run.status)) {
+        if (run.status === 'waiting_approval' && target === 'succeeded') run = await this.beginTemporalRun(tenantId, runId);
+        if (!canTransitionRun(run.status, target)) {
+          throw new WorkflowRuntimeError('run_transition_conflict', `无法从 ${run.status} 转换为 ${target}`);
+        }
+        run = await this.transitionToTerminal(run, target, {
+          errorCode: options.code,
+          errorMessage: options.message,
+          endedAt: iso(this.now()),
+          missingRefs: await this.collectMissingRefs(tenantId, runId),
+        });
+      }
+      if (target === 'failed') {
+        await this.closeTerminalSteps(run, options.code ?? 'run_failed', options.message ?? '运行失败');
+      }
+      return run;
+    } finally {
+      // 复用父租约的运行（循环迭代 / 子流程）不释放额度 ——
+      // 否则会**误释放父运行的租约**（同一个 key 语义），或拿不到令牌释放失败。
+      if (!this.reusedLeaseKeys.delete(key)) {
+        const lease = this.leases.get(key);
+        if (lease) await this.releaseLease(key);
+        else await this.concurrency.release?.(key, options.concurrencyToken);
+      }
+    }
+  }
+
   private retryBackoff(attempt: number): number {
     const base = this.retryDelayMs * 2 ** Math.max(0, attempt - 1);
     const jitter = Math.floor(Math.random() * Math.max(1, this.retryDelayMs));
@@ -1677,4 +1772,23 @@ export class WorkflowRuntime {
       }
     }
   }
+}
+
+/**
+ * 定义里（**含 loop 的 body 子图**）是否藏了 Mock 输出。
+ *
+ * 递归的理由见调用点：循环体是独立子图，它带的 Mock 一样能顶掉真实执行。
+ */
+function hasDebugMocks(definition: unknown): boolean {
+  if (!definition || typeof definition !== 'object' || Array.isArray(definition)) return false;
+  const record = definition as { debugMocks?: unknown; nodes?: unknown };
+  if (record.debugMocks !== undefined) return true;
+  if (!Array.isArray(record.nodes)) return false;
+  return record.nodes.some((node) => {
+    if (!node || typeof node !== 'object' || Array.isArray(node)) return false;
+    const config = (node as { config?: unknown }).config;
+    if (!config || typeof config !== 'object' || Array.isArray(config)) return false;
+    const body = (config as { body?: unknown }).body;
+    return body !== undefined && hasDebugMocks(body);
+  });
 }

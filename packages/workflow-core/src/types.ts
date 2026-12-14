@@ -14,6 +14,10 @@ export type WorkflowNodeType =
   | 'condition'
   | 'agent'
   | 'approval'
+  | 'transform'
+  | 'http'
+  | 'loop'
+  | 'subflow'
   | 'output';
 
 /**
@@ -22,7 +26,7 @@ export type WorkflowNodeType =
  * 条件节点用 `true / false`，人工审核节点用 `approved / rejected`；
  * 两套取值互不通用，由 `NODE_BRANCH_VALUES` 统一登记。
  */
-export type BranchKind = 'true' | 'false' | 'approved' | 'rejected';
+export type BranchKind = 'true' | 'false' | 'approved' | 'rejected' | 'error';
 
 /**
  * 各节点类型允许的分支取值。
@@ -37,8 +41,16 @@ export type BranchKind = 'true' | 'false' | 'approved' | 'rejected';
 export const NODE_BRANCH_VALUES: Partial<Record<WorkflowNodeType, readonly BranchKind[]>> = Object.assign(
   Object.create(null) as Partial<Record<WorkflowNodeType, readonly BranchKind[]>>,
   {
-    condition: ['true', 'false'],
-    approval: ['approved', 'rejected'],
+    llm: ['error'],
+    knowledge: ['error'],
+    tool: ['error'],
+    condition: ['true', 'false', 'error'],
+    agent: ['error'],
+    approval: ['approved', 'rejected', 'error'],
+    transform: ['error'],
+    http: ['error'],
+    loop: ['error'],
+    subflow: ['error'],
   },
 );
 
@@ -61,6 +73,10 @@ export const SUPPORTED_NODE_IMPLEMENTATIONS: Readonly<Record<WorkflowNodeType, r
     condition: [1],
     agent: [1],
     approval: [1],
+    transform: [1],
+    http: [1],
+    loop: [1],
+    subflow: [1],
   },
 );
 
@@ -230,6 +246,13 @@ export interface WorkflowDefinition {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   limits?: Partial<WorkflowLimits>;
+  /** 默认 sequential 保持 V1；parallel 仅并发调度无数据依赖的节点。 */
+  execution?: {
+    mode?: 'sequential' | 'parallel';
+    maxParallelism?: number;
+  };
+  /** 仅调试快照：按节点 ID 模拟输出，正式版本不得携带。 */
+  debugMocks?: Record<string, Record<string, unknown>>;
 }
 
 /** 工作流可见范围。 */

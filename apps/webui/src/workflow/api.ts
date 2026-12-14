@@ -19,6 +19,7 @@ import type {
   WorkflowTemplateSummary,
   WorkflowTemplateVersion,
   WorkflowVersion,
+  WorkflowRunMetrics,
 } from './types';
 
 /** 列表分页 —— 工作流与运行列表共用同一形状。 */
@@ -115,6 +116,50 @@ export async function getVersion(id: string, version: number, signal?: AbortSign
   );
 }
 
+export async function listVersions(
+  id: string,
+  options: { limit?: number; cursor?: string } = {},
+): Promise<WorkflowListPage<WorkflowVersion>> {
+  const query = new URLSearchParams();
+  if (options.limit) query.set('limit', String(options.limit));
+  if (options.cursor) query.set('cursor', options.cursor);
+  const payload = await request<{ data: WorkflowVersion[]; nextCursor?: string }>(
+    AGENT_URL,
+    `/api/workflows/${encodeURIComponent(id)}/versions${query.toString() ? `?${query}` : ''}`,
+  );
+  return { items: payload.data ?? [], nextCursor: payload.nextCursor };
+}
+
+export async function copyVersion(id: string, version: number): Promise<WorkflowVersion> {
+  return unwrap<WorkflowVersion>(
+    await request(AGENT_URL, `/api/workflows/${encodeURIComponent(id)}/versions/${version}/copy`, { method: 'POST' }),
+  );
+}
+
+export async function exportWorkflowDefinition(id: string, version: number): Promise<WorkflowDefinition> {
+  return request<WorkflowDefinition>(
+    AGENT_URL,
+    `/api/workflows/${encodeURIComponent(id)}/export?version=${version}`,
+  );
+}
+
+export async function importWorkflowDefinition(input: {
+  definition: WorkflowDefinition;
+  visibility?: string;
+  deptId?: string;
+  description?: string;
+}): Promise<WorkflowSummary> {
+  return unwrap<WorkflowSummary>(
+    await request(AGENT_URL, '/api/workflows/import', { method: 'POST', body: input }),
+  );
+}
+
+export async function setWorkflowDisabled(id: string, disabled: boolean): Promise<WorkflowSummary> {
+  return unwrap<WorkflowSummary>(
+    await request(AGENT_URL, `/api/workflows/${encodeURIComponent(id)}/${disabled ? 'disable' : 'enable'}`, { method: 'POST' }),
+  );
+}
+
 /** 校验定义（可传草稿外的定义做即时校验）。 */
 export async function validateDefinition(
   id: string,
@@ -160,6 +205,7 @@ export interface RunStartOptions {
   input?: Record<string, unknown>;
   /** 调试运行可指定只执行到某个节点。 */
   nodeId?: string;
+  mockOutputs?: Record<string, Record<string, unknown>>;
   idempotencyKey?: string;
 }
 
@@ -170,6 +216,7 @@ export async function startDebugRun(id: string, options: RunStartOptions = {}): 
       body: {
         input: options.input ?? {},
         ...(options.nodeId ? { nodeId: options.nodeId } : {}),
+        ...(options.mockOutputs ? { mockOutputs: options.mockOutputs } : {}),
         ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
       },
     }),
@@ -204,6 +251,10 @@ export interface RunListOptions {
   workflowId?: string;
   status?: WorkflowRunStatus;
   workflowAvailability?: 'active' | 'unavailable';
+  initiatorId?: string;
+  from?: string;
+  to?: string;
+  errorCode?: string;
 }
 
 /** 运行列表 —— 支持按工作流、运行状态与工作流可用性过滤。 */
@@ -217,6 +268,10 @@ export async function listRuns(
   if (options.workflowId) query.set('workflowId', options.workflowId);
   if (options.status) query.set('status', options.status);
   if (options.workflowAvailability) query.set('workflowAvailability', options.workflowAvailability);
+  if (options.initiatorId) query.set('initiatorId', options.initiatorId);
+  if (options.from) query.set('from', options.from);
+  if (options.to) query.set('to', options.to);
+  if (options.errorCode) query.set('errorCode', options.errorCode);
   const suffix = query.toString() ? `?${query.toString()}` : '';
   const payload = await request<{ data: WorkflowRun[]; nextCursor?: string }>(
     AGENT_URL,
@@ -581,4 +636,10 @@ async function readToken(): Promise<string | null> {
   } catch {
     return null;
   }
+}
+
+export async function getRunMetrics(workflowId?: string): Promise<WorkflowRunMetrics> {
+  const suffix = workflowId ? `?workflowId=${encodeURIComponent(workflowId)}` : '';
+  const payload = await request<{ data: WorkflowRunMetrics }>(AGENT_URL, `/api/workflow-runs/metrics${suffix}`);
+  return payload.data;
 }

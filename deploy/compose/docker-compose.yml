@@ -117,6 +117,51 @@ services:
     mem_limit: ${REDIS_MEM_LIMIT:-1g}
     cpus: ${REDIS_CPUS:-0.5}
 
+  temporal:
+    <<: *common
+    image: ${TEMPORAL_IMAGE:-temporalio/auto-setup:1.32.3}
+    container_name: eap-temporal
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB: postgres12
+      DB_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER:-eap}
+      POSTGRES_PWD: ${POSTGRES_PASSWORD:-CHANGE_ME_postgres_password}
+      POSTGRES_SEEDS: postgres
+    ports:
+      - "127.0.0.1:${TEMPORAL_PORT:-7233}:7233"
+    networks:
+      - eap_support
+      - eap_ops
+    healthcheck:
+      test: ["CMD-SHELL", "temporal operator cluster health | grep -q SERVING"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 30s
+    mem_limit: ${TEMPORAL_MEM_LIMIT:-1g}
+    cpus: ${TEMPORAL_CPUS:-0.5}
+
+  temporal-ui:
+    <<: *common
+    image: ${TEMPORAL_UI_IMAGE:-temporalio/ui:2.60.1}
+    container_name: eap-temporal-ui
+    depends_on:
+      temporal:
+        condition: service_healthy
+    environment:
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_UI_PORT: "8080"
+    ports:
+      - "127.0.0.1:${TEMPORAL_UI_PORT:-8233}:8080"
+    networks:
+      - eap_support
+      - eap_ops
+    mem_limit: ${TEMPORAL_UI_MEM_LIMIT:-256m}
+    cpus: ${TEMPORAL_UI_CPUS:-0.25}
+
   minio:
     <<: *common
     image: ${MINIO_IMAGE:-quay.io/minio/minio:RELEASE.2025-04-22T22-12-26Z}
@@ -422,6 +467,8 @@ services:
       KC_PROXY_HEADERS: "xforwarded"
       KC_HEALTH_ENABLED: "true"
       KC_METRICS_ENABLED: "true"
+      # Keycloak 26.0 的 requested_subject 受控模拟；生产仅授予 eap-agent 服务账号。
+      KC_FEATURES: ${KEYCLOAK_FEATURES:-token-exchange}
       # 公网 Web 控制台入口。realm-eap.json 的 redirect URI / webOrigin 用
       # ${EAP_PUBLIC_WEB_ORIGIN} 占位，导入时由本变量替换。
       # 注意：变量缺失时 Keycloak 会把占位符原样写入且不告警，
@@ -796,6 +843,10 @@ services:
     depends_on:
       agentgateway:
         condition: service_healthy
+      temporal:
+        condition: service_healthy
+      workflow-worker:
+        condition: service_started
     environment:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       EAP_ENVIRONMENT: ${EAP_ENVIRONMENT:-local}
@@ -831,11 +882,18 @@ services:
       PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-120000}
       PG_INIT_QUERY_TIMEOUT_MS: ${PG_INIT_QUERY_TIMEOUT_MS:-130000}
       PG_INIT_TIMEOUT_MS: ${PG_INIT_TIMEOUT_MS:-180000}
-      CACHE_KIND: ${CACHE_KIND:-memory}
+      CACHE_KIND: ${CACHE_KIND:-redis}
       REDIS_URL: redis://:${REDIS_PASSWORD:-CHANGE_ME_redis_password}@redis:6379
       REDIS_CONNECT_TIMEOUT_MS: ${REDIS_CONNECT_TIMEOUT_MS:-5000}
       REDIS_INIT_TIMEOUT_MS: ${REDIS_INIT_TIMEOUT_MS:-25000}
       REDIS_MAX_CONNECT_RETRIES: ${REDIS_MAX_CONNECT_RETRIES:-3}
+      # 出网必须经 Envoy 唯一出口（9.3）：工作流的 http 节点也要出网，
+      # 不配代理 = 绕过唯一出口 —— 生产形态由 assertEgressProxyConfigured 拒绝启动。
+      EGRESS_PROXY_URL: ${EGRESS_PROXY_URL:-http://envoy:15000}
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-eap-workflows}
+      TEMPORAL_API_KEY: ${TEMPORAL_API_KEY:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://langfuse-web:3000/api/public/otel}
       OTEL_SERVICE_NAME: agent-core
       TZ: ${TZ:-Asia/Shanghai}
@@ -855,6 +913,65 @@ services:
       start_period: 20s
     mem_limit: ${AGENT_MEM_LIMIT:-1g}
     cpus: ${AGENT_CPUS:-1.0}
+
+  workflow-worker:
+    <<: *common
+    build:
+      context: ../..
+      dockerfile: deploy/docker/workflow-worker.Dockerfile
+      args:
+        NODE_VERSION: ${NODE_VERSION:-22}
+    image: ${WORKFLOW_WORKER_IMAGE:-eap/workflow-worker:1.0.0}
+    container_name: eap-workflow-worker
+    init: true
+    depends_on:
+      agentgateway:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+    environment:
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      EAP_ENVIRONMENT: ${EAP_ENVIRONMENT:-local}
+      EAP_DATA_DIR: /app/data
+      STORE_KIND: ${STORE_KIND:-metadata}
+      STORE_SQLITE_PATH: /app/data/platform.db
+      POSTGRES_URL: postgres://${POSTGRES_USER:-eap}:${POSTGRES_PASSWORD:-CHANGE_ME_postgres_password}@postgres:5432/${POSTGRES_DB:-eap}
+      PG_CONNECT_TIMEOUT_MS: ${PG_CONNECT_TIMEOUT_MS:-5000}
+      PG_STATEMENT_TIMEOUT_MS: ${PG_STATEMENT_TIMEOUT_MS:-120000}
+      PG_INIT_QUERY_TIMEOUT_MS: ${PG_INIT_QUERY_TIMEOUT_MS:-130000}
+      PG_INIT_TIMEOUT_MS: ${PG_INIT_TIMEOUT_MS:-180000}
+      CACHE_KIND: ${CACHE_KIND:-redis}
+      REDIS_URL: redis://:${REDIS_PASSWORD:-CHANGE_ME_redis_password}@redis:6379
+      REDIS_CONNECT_TIMEOUT_MS: ${REDIS_CONNECT_TIMEOUT_MS:-5000}
+      REDIS_INIT_TIMEOUT_MS: ${REDIS_INIT_TIMEOUT_MS:-25000}
+      REDIS_MAX_CONNECT_RETRIES: ${REDIS_MAX_CONNECT_RETRIES:-3}
+      GATEWAY_API_ROOT: http://agentgateway:8080
+      GATEWAY_OPENAI_BASE_URL: http://agentgateway:8080/v1
+      # 出网必须经 Envoy 唯一出口（9.3）：工作流的 http 节点也要出网，
+      # 不配代理 = 绕过唯一出口 —— 生产形态由 assertEgressProxyConfigured 拒绝启动。
+      EGRESS_PROXY_URL: ${EGRESS_PROXY_URL:-http://envoy:15000}
+      TEMPORAL_ADDRESS: temporal:7233
+      TEMPORAL_NAMESPACE: ${TEMPORAL_NAMESPACE:-default}
+      TEMPORAL_TASK_QUEUE: ${TEMPORAL_TASK_QUEUE:-eap-workflows}
+      TEMPORAL_API_KEY: ${TEMPORAL_API_KEY:-}
+      KEYCLOAK_BASE_URL: http://keycloak:8080
+      KEYCLOAK_REALM: ${KEYCLOAK_REALM:-enterprise}
+      KEYCLOAK_SERVICE_CLIENT_ID: ${KEYCLOAK_SERVICE_CLIENT_ID:-eap-agent}
+      KEYCLOAK_SERVICE_CLIENT_SECRET: ${KEYCLOAK_SERVICE_CLIENT_SECRET:-CHANGE_ME_service_client_secret}
+      AUTH_DEV_MODE: ${AUTH_DEV_MODE:-false}
+      AUTH_SINGLE_TENANT_MODE: ${AUTH_SINGLE_TENANT_MODE:-true}
+      AUTH_DEFAULT_TENANT_ID: ${AUTH_DEFAULT_TENANT_ID:-t-default}
+      WORKFLOW_NODE_TIMEOUT_MS: ${WORKFLOW_NODE_TIMEOUT_MS:-60000}
+      WORKFLOW_MAX_REPAIRS: ${WORKFLOW_MAX_REPAIRS:-1}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - platform-data:/app/data
+    networks:
+      - eap_app
+      - eap_support
+      - eap_ops
+    mem_limit: ${WORKFLOW_WORKER_MEM_LIMIT:-1g}
+    cpus: ${WORKFLOW_WORKER_CPUS:-1.0}
 
   mcp-hub:
     <<: *common

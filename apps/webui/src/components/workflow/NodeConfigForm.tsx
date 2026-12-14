@@ -583,6 +583,41 @@ function InputSchemaEditor({
   );
 }
 
+function JsonDefinitionEditor({
+  value,
+  onChange,
+}: {
+  value: unknown;
+  onChange: (value: unknown) => void;
+}) {
+  const [text, setText] = useState(JSON.stringify(value ?? {}, null, 2));
+  const [error, setError] = useState('');
+  useEffect(() => {
+    setText(JSON.stringify(value ?? {}, null, 2));
+  }, [value]);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <Textarea
+        className="min-h-48 font-mono text-xs"
+        value={text}
+        onChange={(event) => setText(event.target.value)}
+        onBlur={() => {
+          try {
+            const parsed = JSON.parse(text) as unknown;
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('必须是 JSON 对象');
+            onChange(parsed);
+            setError('');
+          } catch (err) {
+            setError(err instanceof Error ? err.message : String(err));
+          }
+        }}
+      />
+      {error ? <p className="text-destructive text-xs">子图 JSON 无法应用：{error}</p> : null}
+      <p className="text-muted-foreground text-xs">包含独立开始、输出节点与 nodes / edges；失焦后校验并应用。</p>
+    </div>
+  );
+}
+
 export interface NodeConfigFormProps {
   node: WorkflowNode;
   definition: WorkflowDefinition;
@@ -905,6 +940,210 @@ export function NodeConfigForm({
                 placeholder="展示给审批人的摘要"
               />
             </Section>
+            <Section title="处理人角色（逗号分隔，可选）">
+              <Input
+                value={Array.isArray(config.assigneeRoles) ? config.assigneeRoles.join(',') : ''}
+                placeholder="manager, platform-admin"
+                onChange={(event) => patch({ assigneeRoles: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })}
+              />
+            </Section>
+            <Section title="指定用户 ID（逗号分隔，可选）">
+              <Input
+                value={Array.isArray(config.assigneeUserIds) ? config.assigneeUserIds.join(',') : ''}
+                placeholder="留空则沿用平台审批角色"
+                onChange={(event) => patch({ assigneeUserIds: event.target.value.split(',').map((item) => item.trim()).filter(Boolean) })}
+              />
+            </Section>
+            <div className="grid grid-cols-2 gap-2">
+              <Section title="通过方式">
+                <Select
+                  aria-label="通过方式"
+                  value={typeof config.mode === 'string' ? config.mode : 'any'}
+                  onChange={(event) => patch({ mode: event.target.value })}
+                >
+                  <option value="any">或签：一人通过即可</option>
+                  <option value="all">会签：达到人数才通过</option>
+                </Select>
+              </Section>
+              <Section title="要求通过人数">
+                <Input
+                  type="number" min={1} max={100}
+                  value={typeof config.requiredApprovals === 'number' ? config.requiredApprovals : ''}
+                  placeholder={config.mode === 'all' ? '指定用户人数' : '1'}
+                  onChange={(event) => patch({ requiredApprovals: event.target.value === '' ? undefined : Math.max(1, Math.trunc(Number(event.target.value) || 1)) })}
+                />
+              </Section>
+            </div>
+            <Section title="处理时限（分钟，可选）">
+              <Input
+                type="number" min={1} max={43200}
+                value={typeof config.dueInMinutes === 'number' ? config.dueInMinutes : ''}
+                placeholder="例如 1440（1 天）"
+                onChange={(event) => patch({ dueInMinutes: event.target.value === '' ? undefined : Math.max(1, Math.trunc(Number(event.target.value) || 1)) })}
+              />
+            </Section>
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox" className="accent-primary size-4"
+                checked={config.commentRequired === true}
+                onChange={(event) => patch({ commentRequired: event.target.checked })}
+              />
+              处理审批时必须填写意见
+            </label>
+          </>
+        );
+      case 'transform':
+        return (
+          <>
+            <Section title="转换方式">
+              <Select
+                aria-label="转换方式"
+                value={typeof config.operation === 'string' ? config.operation : 'map'}
+                onChange={(event) => patch({ operation: event.target.value })}
+              >
+                <option value="map">字段映射</option>
+                <option value="template">文本模板</option>
+                <option value="merge">对象合并</option>
+                <option value="pick">字段提取</option>
+                <option value="json">JSON 序列化</option>
+              </Select>
+            </Section>
+            {config.operation === 'template' ? (
+              <Section title="文本模板">
+                <PromptEditor value={config.template} refs={refs} onChange={(next) => patch({ template: next })} />
+              </Section>
+            ) : null}
+            {config.operation === 'merge' ? (
+              <Section title="待合并对象数组">
+                <ArgsEditor value={config.inputs} onChange={(next) => patch({ inputs: next })} />
+              </Section>
+            ) : null}
+            {config.operation === 'pick' ? (
+              <>
+                <Section title="来源对象">
+                  <TemplateEditor value={config.input} refs={refs} onChange={(next) => patch({ input: next })} />
+                </Section>
+                <Section title="字段名（逗号分隔）">
+                  <Input
+                    value={Array.isArray(config.keys) ? config.keys.join(',') : ''}
+                    onChange={(event) => patch({ keys: event.target.value.split(',').map((key) => key.trim()).filter(Boolean) })}
+                  />
+                </Section>
+              </>
+            ) : null}
+            {config.operation === 'json' ? (
+              <Section title="序列化输入">
+                <TemplateEditor value={config.input} refs={refs} onChange={(next) => patch({ input: next })} />
+              </Section>
+            ) : null}
+            {config.operation === 'map' || config.operation === undefined ? (
+              <Section title="字段映射">
+                <FieldMapEditor value={(config.fields ?? {}) as Record<string, unknown>} refs={refs} onChange={(next) => patch({ fields: next })} />
+              </Section>
+            ) : null}
+          </>
+        );
+      case 'http':
+        return (
+          <>
+            <Section title="请求方法与地址">
+              <div className="grid grid-cols-[120px_1fr] gap-2">
+                <Select
+                  aria-label="HTTP 方法"
+                  value={typeof config.method === 'string' ? config.method : 'GET'}
+                  onChange={(event) => patch({ method: event.target.value })}
+                >
+                  <option value="GET">GET</option>
+                  <option value="POST">POST</option>
+                  <option value="PUT">PUT</option>
+                  <option value="PATCH">PATCH</option>
+                  <option value="DELETE">DELETE</option>
+                </Select>
+                <Input
+                  aria-label="HTTPS 地址"
+                  value={typeof config.url === 'string' ? config.url : ''}
+                  placeholder="https://api.example.com/path"
+                  onChange={(event) => patch({ url: event.target.value })}
+                />
+              </div>
+              <p className="text-muted-foreground text-xs">仅允许部署侧白名单中的 HTTPS 主机，不跟随重定向。</p>
+            </Section>
+            <Section title="请求头">
+              <ArgsEditor value={config.headers} onChange={(next) => patch({ headers: next })} />
+            </Section>
+            <Section title="请求体">
+              <ArgsEditor value={config.body} onChange={(next) => patch({ body: next })} />
+            </Section>
+            <Section title="凭证引用（可选）">
+              <Input
+                value={typeof config.secretRef === 'string' ? config.secretRef : ''}
+                placeholder="例如 ERP_TOKEN"
+                onChange={(event) => patch({ secretRef: event.target.value || undefined })}
+              />
+              <p className="text-muted-foreground text-xs">只引用服务端 WORKFLOW_HTTP_SECRET_* 变量名，不在流程中保存密钥。</p>
+            </Section>
+          </>
+        );
+      case 'loop':
+        return (
+          <>
+            <Section title="待处理数组">
+              <TemplateEditor value={config.items} refs={refs} onChange={(next) => patch({ items: next })} />
+            </Section>
+            <div className="grid grid-cols-2 gap-2">
+              <Section title="最大次数">
+                <Input
+                  type="number" min={1} max={100}
+                  value={typeof config.maxIterations === 'number' ? config.maxIterations : 20}
+                  onChange={(event) => patch({ maxIterations: Math.max(1, Math.min(100, Math.trunc(Number(event.target.value) || 1))) })}
+                />
+              </Section>
+              <Section title="并行度">
+                <Input
+                  type="number" min={1} max={10}
+                  value={typeof config.concurrency === 'number' ? config.concurrency : 1}
+                  onChange={(event) => patch({ concurrency: Math.max(1, Math.min(10, Math.trunc(Number(event.target.value) || 1))) })}
+                />
+              </Section>
+            </div>
+            <Section title="逐项输入映射">
+              <ArgsEditor value={config.input} onChange={(next) => patch({ input: next })} />
+              <p className="text-muted-foreground text-xs">每次迭代还会自动注入 item 与 index。</p>
+            </Section>
+            <Section title="内嵌子图">
+              <JsonDefinitionEditor value={config.body} onChange={(next) => patch({ body: next })} />
+            </Section>
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox" className="accent-primary size-4"
+                checked={config.continueOnError === true}
+                onChange={(event) => patch({ continueOnError: event.target.checked })}
+              />
+              单项失败后继续处理其它元素
+            </label>
+          </>
+        );
+      case 'subflow':
+        return (
+          <>
+            <Section title="目标工作流 ID">
+              <Input
+                value={typeof config.workflowId === 'string' ? config.workflowId : ''}
+                placeholder="已发布工作流的 ID"
+                onChange={(event) => patch({ workflowId: event.target.value })}
+              />
+            </Section>
+            <Section title="固定发布版本">
+              <Input
+                type="number" min={1}
+                value={typeof config.version === 'number' ? config.version : 1}
+                onChange={(event) => patch({ version: Math.max(1, Math.trunc(Number(event.target.value) || 1)) })}
+              />
+              <p className="text-muted-foreground text-xs">禁止递归；执行时按原运行者重新校验目标版本与资源权限。</p>
+            </Section>
+            <Section title="输入映射">
+              <ArgsEditor value={config.input} onChange={(next) => patch({ input: next })} />
+            </Section>
           </>
         );
       case 'output':
@@ -949,6 +1188,59 @@ export function NodeConfigForm({
         </div>
       </Section>
       {renderByType()}
+      <Section title="失败与重试">
+        <Select
+          aria-label="失败处理"
+          value={typeof config.onError === 'string' ? config.onError : 'fail'}
+          onChange={(event) => patch({ onError: event.target.value })}
+        >
+          <option value="fail">终止运行（也可单独连接 error 边）</option>
+          <option value="continue">记录失败后继续成功路径</option>
+        </Select>
+        <div className="grid grid-cols-2 gap-2">
+          <Input
+            aria-label="只读节点重试次数"
+            type="number" min={0} max={10}
+            value={typeof config.maxRetries === 'number' ? config.maxRetries : ''}
+            placeholder="默认 2"
+            onChange={(event) => patch({ maxRetries: event.target.value === '' ? undefined : Math.max(0, Math.trunc(Number(event.target.value) || 0)) })}
+          />
+          <Input
+            aria-label="重试退避毫秒"
+            type="number" min={0} max={60000}
+            value={typeof config.retryDelayMs === 'number' ? config.retryDelayMs : ''}
+            placeholder="默认 1000"
+            onChange={(event) => patch({ retryDelayMs: event.target.value === '' ? undefined : Math.max(0, Math.trunc(Number(event.target.value) || 0)) })}
+          />
+        </div>
+      </Section>
+      <Section title="运行方式">
+        <Select
+          aria-label="运行方式"
+          value={definition.execution?.mode ?? 'sequential'}
+          onChange={(event) => onChangeDefinition({
+            ...definition,
+            execution: { ...definition.execution, mode: event.target.value as 'sequential' | 'parallel' },
+          })}
+        >
+          <option value="sequential">按拓扑顺序逐个执行</option>
+          <option value="parallel">无依赖节点并行执行</option>
+        </Select>
+        {definition.execution?.mode === 'parallel' ? (
+          <Input
+            aria-label="最大并行度"
+            type="number" min={1} max={10}
+            value={definition.execution.maxParallelism ?? 5}
+            onChange={(event) => onChangeDefinition({
+              ...definition,
+              execution: {
+                ...definition.execution,
+                maxParallelism: Math.max(1, Math.min(10, Math.trunc(Number(event.target.value) || 1))),
+              },
+            })}
+          />
+        ) : null}
+      </Section>
     </div>
   );
 }

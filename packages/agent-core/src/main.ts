@@ -5,6 +5,7 @@
  */
 import express, { type Request, type Response } from 'express';
 import {
+  assertEgressProxyConfigured,
   asyncHandler,
   config,
   corsMiddleware,
@@ -24,12 +25,13 @@ import { hasSessionAccess } from './session-auth.js';
 import { sessionRoutes } from './session-routes.js';
 import { SessionConflictError, SessionLifecycle } from './session-lifecycle.js';
 import { agentErrorHandler } from './error-handler.js';
-import { WorkflowService } from './workflow/service.js';
+import { TemporalWorkflowService } from './workflow/temporal-service.js';
 import { RedisWorkflowConcurrencyPort } from './workflow/redis-concurrency.js';
 import { workflowRoutes, workflowRunRoutes } from './workflow/routes.js';
 import { workflowTemplateRoutes } from './workflow/template-routes.js';
 import { runRoutes } from './workflow/run-routes.js';
 import { WorkflowEventBroker } from './workflow/events.js';
+import { workflowTriggerRoutes, workflowWebhookRoutes } from './workflow/trigger-routes.js';
 
 const log = createLogger('agent:main');
 
@@ -62,7 +64,10 @@ async function main() {
         maxConnectRetries: config.cache.redisMaxConnectRetries,
       })
     : undefined;
-  const workflows = new WorkflowService({
+  if (config.cache.kind !== 'redis') {
+    throw new Error('Temporal 工作流要求 CACHE_KIND=redis，不能在 API 与 Worker 之间使用进程内租约');
+  }
+  const workflows = new TemporalWorkflowService({
     store,
     gateway,
     hitl,
@@ -83,6 +88,9 @@ async function main() {
   const app = express();
   app.disable('x-powered-by');
   app.use(corsMiddleware);
+  app.use('/api/workflow-hooks', express.raw({ type: 'application/json', limit: '64kb' }), workflowWebhookRoutes({
+    store, service: workflows,
+  }));
   app.use(express.json({ limit: config.security.maxBodyBytes }));
 
   app.get('/healthz', (_req, res) => {
@@ -107,6 +115,7 @@ async function main() {
   app.use('/api/workflow-runs', runRoutes({ store, service: workflows, events: workflowEvents }));
   /** 模板市场 —— 平台 / 租户模板的浏览、发布与安装 */
   app.use('/api/workflow-templates', workflowTemplateRoutes({ store, service: workflows }));
+  app.use('/api/workflow-triggers', workflowTriggerRoutes({ store, service: workflows }));
 
   /** 会话列表、历史与删除 */
   app.use('/api/sessions', sessionRoutes(store, lifecycle));
@@ -190,6 +199,9 @@ async function main() {
   /** 未捕获异常兜底 —— 异步路由的 rejected promise 必须有出口 */
   app.use(agentErrorHandler);
 
+  // 出网唯一出口守卫（与网关同口径）：生产形态漏配 EGRESS_PROXY_URL 就拒绝启动 ——
+  // 工作流的 http 节点也要出网，绕过代理就等于绕过唯一出口。
+  assertEgressProxyConfigured();
   app.listen(config.agent.port, config.agent.host, () => {
     log.info('agent-core 已启动', {
       url: `http://${config.agent.host}:${config.agent.port}`,

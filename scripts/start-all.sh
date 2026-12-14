@@ -31,8 +31,9 @@ start() {
 # 匹配不上 → 旧进程活下来继续占端口 → 新进程端口冲突直接退出 → 脚本却报「启动成功」，
 # 结果跑的还是旧代码。这是「改了后端包没生效」的经典坑。
 STACK_ENTRY_PATTERNS=(
-  "packages/(gateway|agent-core|mcp-hub)/src/main\.ts"
+  "packages/(gateway|agent-core|mcp-hub|workflow-worker)/src/main\.ts"
   "scripts/loopback-bridge\.ts"
+  "temporal server start-dev"
   "vite preview --config apps/webui"
 )
 
@@ -145,6 +146,57 @@ wait_service() {
   return 1
 }
 
+wait_process() {
+  local name="$1" tries="${2:-20}"
+  local pidfile="data/logs/${name}.pid" pid i
+  pid=$(cat "$pidfile" 2>/dev/null || true)
+  for i in $(seq 1 "$tries"); do
+    if process_alive "$pid"; then
+      sleep 2
+      process_alive "$pid" && return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+ensure_temporal() {
+  local name="eap-temporal" network
+  if port_open "${TEMPORAL_PORT:-7233}"; then return 0; fi
+  if [ -x .cache/temporal/temporal ]; then
+    start temporal .cache/temporal/temporal server start-dev \
+      --ip 127.0.0.1 --port "${TEMPORAL_PORT:-7233}" \
+      --ui-port "${TEMPORAL_UI_PORT:-8233}" --db-filename data/temporal.db \
+      --sqlite-pragma busy_timeout=10000
+  else
+  command -v docker >/dev/null 2>&1 || { echo "缺少 Temporal：未安装 Docker，且开发 CLI 未下载" >&2; return 1; }
+  if docker inspect "$name" >/dev/null 2>&1; then
+    docker start "$name" >/dev/null
+  else
+    network=$(docker inspect eap-postgres --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' 2>/dev/null | awk '/_ops$/{print; exit}')
+    if [ -z "$network" ]; then
+      echo "无法确定 PostgreSQL 所在 Docker 网络，Temporal 未启动" >&2
+      return 1
+    fi
+    : "${POSTGRES_PASSWORD:?启动 Temporal 需要 POSTGRES_PASSWORD}"
+    docker run -d --name "$name" --network "$network" \
+      -p "127.0.0.1:${TEMPORAL_PORT:-7233}:7233" \
+      -e DB=postgres12 -e DB_PORT=5432 \
+      -e POSTGRES_USER="${POSTGRES_USER:-eap}" \
+      -e POSTGRES_PWD="$POSTGRES_PASSWORD" \
+      -e POSTGRES_SEEDS=eap-postgres \
+      "${TEMPORAL_IMAGE:-temporalio/auto-setup:1.32.3}" >/dev/null
+  fi
+  fi
+  local i
+  for i in $(seq 1 60); do
+    if port_open "${TEMPORAL_PORT:-7233}"; then return 0; fi
+    sleep 1
+  done
+  echo "Temporal(:${TEMPORAL_PORT:-7233}) 未就绪，请查看 docker logs $name" >&2
+  return 1
+}
+
 case "${1:-start}" in
   stop)
     stop_all
@@ -174,6 +226,8 @@ case "${1:-start}" in
     start mcp-hub   npx tsx packages/mcp-hub/src/main.ts
     sleep 2
     start gateway   npx tsx packages/gateway/src/main.ts
+    ensure_temporal || exit 1
+    start workflow-worker npx tsx packages/workflow-worker/src/main.ts
     start agent-core npx tsx packages/agent-core/src/main.ts
     # 单一前端 —— 仅在已构建产物存在时启动
     if [ -f dist/webui/index.html ]; then
@@ -189,6 +243,9 @@ case "${1:-start}" in
     FAILED=""
     if ! wait_service gateway "${GATEWAY_PORT:-8080}" 20 "http://127.0.0.1:${GATEWAY_PORT:-8080}/healthz"; then
       FAILED="${FAILED} agentgateway(:${GATEWAY_PORT:-8080})"
+    fi
+    if ! wait_process workflow-worker 20; then
+      FAILED="${FAILED} workflow-worker"
     fi
     if ! wait_service agent-core "${AGENT_PORT:-8090}" 20 "http://127.0.0.1:${AGENT_PORT:-8090}/healthz"; then
       FAILED="${FAILED} agent-core(:${AGENT_PORT:-8090})"
@@ -218,6 +275,7 @@ case "${1:-start}" in
     echo "──────────────────────────────────────────────"
     echo " agentgateway  http://127.0.0.1:${GATEWAY_PORT:-8080}"
     echo " agent-core    http://127.0.0.1:${AGENT_PORT:-8090}"
+    echo " Temporal      ${TEMPORAL_ADDRESS:-127.0.0.1:7233} (${TEMPORAL_NAMESPACE:-default}/${TEMPORAL_TASK_QUEUE:-eap-workflows})"
     echo " Web 控制台    http://127.0.0.1:${WEBUI_PORT:-5173}"
     echo " MCP knowledge http://127.0.0.1:${MCP_KNOWLEDGE_PORT:-8091}/mcp"
     echo " MCP chatbi    http://127.0.0.1:${MCP_CHATBI_PORT:-8092}/mcp"

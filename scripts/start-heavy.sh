@@ -220,6 +220,12 @@ case "${1:-start}" in
     case " $SERVICES " in
       *" keycloak "*)
         ensure_keycloak_admin || exit 1
+        # 工作流无人值守续跑需要 eap-agent 服务账号带 impersonation 角色。
+        # 授权只写在 realm 导入 JSON 里 —— **存量 realm 不会被重新导入**，
+        # 所以升级后必须显式补一次，否则定时/触发的运行换不到原发起人令牌。
+        # 失败不阻塞启动：没跑触发器的环境可以先起来。
+        python3 "$ROOT/scripts/keycloak-admin.py" ensure-workflow-delegation || \
+          echo "警告：工作流用户委托（impersonation）授权未补齐，定时/触发的运行会失败" >&2
         ;;
     esac
     compose ps

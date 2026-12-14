@@ -16,6 +16,7 @@ import type {
   ProviderCredential,
   ProviderDefinition,
   ApprovalIdentityScope,
+  WorkflowApprovalVote,
 } from '../types.js';
 import type { EvidenceRecord } from '../evidence.js';
 import { config } from '../config.js';
@@ -47,6 +48,7 @@ import {
   mapWorkflowStepRunRow,
   mapWorkflowTemplateRow,
   mapWorkflowTemplateVersionRow,
+  mapWorkflowTriggerRow,
   mapWorkflowVersionRow,
   normalizeTimestamp,
   parseWorkflowCursor,
@@ -66,6 +68,7 @@ import {
   type WorkflowStore,
   type WorkflowTemplateRecord,
   type WorkflowTemplateVersionRecord,
+  type WorkflowTriggerRecord,
   type WorkflowVersionRecord,
   type WorkflowVisibility,
 } from './workflow.js';
@@ -369,6 +372,22 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   ): Promise<boolean>;
   getApproval(id: string): Promise<ApprovalRequest | undefined>;
   listApprovals(filter: { tenantId?: string; status?: string; userId?: string }): Promise<ApprovalRequest[]>;
+  appendApprovalVote(tenantId: string, approvalId: string, vote: WorkflowApprovalVote): Promise<boolean>;
+  /**
+   * 记票 + 状态迁移**同一事务**。
+   *
+   * 分两步做会留下「接口说失败、票却已生效」的状态：先记票再迁移，迁移失败时
+   * 票已经在库里（可能把审批从 approved 改成 rejected 的票账留在 approved 的单子上）。
+   * 这里要么都成，要么都不成。
+   */
+  recordApprovalVoteAndTransition(
+    tenantId: string,
+    id: string,
+    fromStatus: ApprovalRequest['status'],
+    vote: WorkflowApprovalVote,
+    patch: Partial<ApprovalRequest>,
+  ): Promise<{ recorded: boolean; transitioned: boolean }>;
+  listApprovalVotes(approvalId: string): Promise<WorkflowApprovalVote[]>;
 
   // 审计
   appendAudit(e: AuditEvent): Promise<void>;
@@ -531,6 +550,12 @@ CREATE TABLE IF NOT EXISTS approvals (
   trace_id TEXT NOT NULL, tool TEXT NOT NULL, args TEXT NOT NULL, reason TEXT NOT NULL,
   status TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT, decided_by TEXT
 );
+CREATE TABLE IF NOT EXISTS approval_votes (
+  approval_id TEXT NOT NULL, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  decision TEXT NOT NULL CHECK (decision IN ('approved','rejected')), comment TEXT, at TEXT NOT NULL,
+  PRIMARY KEY (approval_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_approval_votes_tenant_approval ON approval_votes(tenant_id, approval_id);
 CREATE TABLE IF NOT EXISTS audit_events (
   id TEXT PRIMARY KEY, ts TEXT NOT NULL, kind TEXT NOT NULL, tenant_id TEXT NOT NULL,
   user_id TEXT NOT NULL, role TEXT, dept_id TEXT, app_id TEXT, session_id TEXT, trace_id TEXT NOT NULL,
@@ -637,6 +662,9 @@ export class SqliteMetadataStore implements MetadataStore {
     this.addColumnIfMissing('workflows', 'source_template_id', 'TEXT');
     this.addColumnIfMissing('workflows', 'source_template_version', 'INTEGER');
     this.addColumnIfMissing('workflows', 'source_checksum', 'TEXT');
+    this.addColumnIfMissing('workflows', 'disabled_at', 'TEXT');
+    this.addColumnIfMissing('workflow_runs', 'parent_run_id', 'TEXT');
+    this.addColumnIfMissing('workflow_runs', 'depth', 'INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0 AND depth <= 4)');
   }
 
   /**
@@ -931,9 +959,44 @@ export class SqliteMetadataStore implements MetadataStore {
     if (!cur || cur.tenantId !== tenantId || cur.status !== fromStatus) return false;
     const m = { ...cur, ...patch };
     const result = this.db
-      .prepare('UPDATE approvals SET status=?, decided_at=?, decided_by=? WHERE id=? AND tenant_id=? AND status=?')
-      .run(m.status, m.decidedAt ?? null, m.decidedBy ?? null, id, tenantId, fromStatus);
+      .prepare('UPDATE approvals SET status=?, decided_at=?, decided_by=?, args=? WHERE id=? AND tenant_id=? AND status=?')
+      .run(m.status, m.decidedAt ?? null, m.decidedBy ?? null, packApprovalArgs(m), id, tenantId, fromStatus);
     return result.changes === 1;
+  }
+
+  async appendApprovalVote(tenantId: string, approvalId: string, vote: WorkflowApprovalVote): Promise<boolean> {
+    const result = this.db.prepare(
+      'INSERT OR IGNORE INTO approval_votes (approval_id,tenant_id,user_id,decision,comment,at) VALUES (?,?,?,?,?,?)',
+    ).run(approvalId, tenantId, vote.userId, vote.decision, vote.comment ?? null, vote.at);
+    return result.changes === 1;
+  }
+
+  async recordApprovalVoteAndTransition(
+    tenantId: string,
+    id: string,
+    fromStatus: ApprovalRequest['status'],
+    vote: WorkflowApprovalVote,
+    patch: Partial<ApprovalRequest>,
+  ): Promise<{ recorded: boolean; transitioned: boolean }> {
+    const cur = await this.getApproval(id);
+    if (!cur || cur.tenantId !== tenantId) return { recorded: false, transitioned: false };
+    const m = { ...cur, ...patch };
+    const run = this.db.transaction(() => {
+      const inserted = this.db.prepare(
+        'INSERT OR IGNORE INTO approval_votes (approval_id,tenant_id,user_id,decision,comment,at) VALUES (?,?,?,?,?,?)',
+      ).run(id, tenantId, vote.userId, vote.decision, vote.comment ?? null, vote.at);
+      if (inserted.changes !== 1) return { recorded: false, transitioned: false };
+      const updated = this.db.prepare(
+        'UPDATE approvals SET status=?, decided_at=?, decided_by=?, args=? WHERE id=? AND tenant_id=? AND status=?',
+      ).run(m.status, m.decidedAt ?? null, m.decidedBy ?? null, packApprovalArgs(m), id, tenantId, fromStatus);
+      return { recorded: true, transitioned: updated.changes === 1 };
+    });
+    return run();
+  }
+
+  async listApprovalVotes(approvalId: string): Promise<WorkflowApprovalVote[]> {
+    const rows = this.db.prepare('SELECT user_id,decision,comment,at FROM approval_votes WHERE approval_id=? ORDER BY at,user_id').all(approvalId) as any[];
+    return rows.map((row) => ({ userId: row.user_id, decision: row.decision, comment: row.comment ?? undefined, at: row.at }));
   }
 
   async getApproval(id: string): Promise<ApprovalRequest | undefined> {
@@ -955,6 +1018,7 @@ export class SqliteMetadataStore implements MetadataStore {
       createdAt: r.created_at,
       decidedAt: r.decided_at ?? undefined,
       decidedBy: r.decided_by ?? undefined,
+      votes: await this.listApprovalVotes(id),
     };
   }
 
@@ -1517,8 +1581,8 @@ export class SqliteMetadataStore implements MetadataStore {
     const result = this.db.prepare(
       `INSERT INTO workflow_runs (id,tenant_id,workflow_id,workflow_version,initiator_id,identity_snapshot,
          input_json,mode,status,definition_snapshot,definition_checksum,trace_id,idempotency_key,lock_version,
-         error_code,error_message,created_at,started_at,ended_at,updated_at,expires_at,missing_refs,recovered_from)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+         error_code,error_message,created_at,started_at,ended_at,updated_at,expires_at,missing_refs,recovered_from,parent_run_id,depth)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
     ).run(
       record.id, record.tenantId, record.workflowId, record.workflowVersion, record.initiatorId,
       requireJsonField(record.identitySnapshot, '身份快照'), requireJsonField(record.input, '运行输入'), record.mode, record.status,
@@ -1530,7 +1594,7 @@ export class SqliteMetadataStore implements MetadataStore {
       normalizeTimestamp(record.updatedAt),
       record.expiresAt === undefined ? null : normalizeTimestamp(record.expiresAt),
       record.missingRefs === undefined ? null : requireJsonField(record.missingRefs, '运行缺失引用'),
-      record.recoveredFrom ?? null,
+      record.recoveredFrom ?? null, record.parentRunId ?? null, record.depth ?? 0,
     );
     return result.changes === 1;
   }
@@ -1567,6 +1631,9 @@ export class SqliteMetadataStore implements MetadataStore {
     status?: WorkflowRunStatus;
     workflowAvailability?: WorkflowRunAvailability;
     recoveredFrom?: string;
+    from?: string;
+    to?: string;
+    errorCode?: string;
     limit?: number;
     cursor?: string;
   }): Promise<WorkflowRunRecord[]> {
@@ -1580,6 +1647,9 @@ export class SqliteMetadataStore implements MetadataStore {
       where.push(filter.workflowAvailability === 'active' ? active : `NOT ${active}`);
     }
     if (filter.recoveredFrom) { where.push('r.recovered_from=?'); args.push(filter.recoveredFrom); }
+    if (filter.from) { where.push('r.created_at>=?'); args.push(filter.from); }
+    if (filter.to) { where.push('r.created_at<=?'); args.push(filter.to); }
+    if (filter.errorCode) { where.push('r.error_code=?'); args.push(filter.errorCode); }
     // 运行可见范围判定在 SQL 层完成（R6）。
     where.push(...buildWorkflowRunVisibilityWhere({ actor: filter.actor }, (value) => {
       args.push(value);
@@ -2076,6 +2146,66 @@ export class SqliteMetadataStore implements MetadataStore {
     this.db
       .prepare('UPDATE auth_epochs SET fingerprint=?, updated_at=? WHERE tenant_id=? AND user_id=?')
       .run(fingerprint, new Date().toISOString(), tenantId, userId);
+  }
+
+  async upsertWorkflowTrigger(record: WorkflowTriggerRecord): Promise<boolean> {
+    const workflow = await this.getWorkflow(record.tenantId, record.workflowId);
+    if (!workflow || workflow.deletedAt) return false;
+    const result = this.db.prepare(
+      `INSERT INTO workflow_triggers
+        (id,tenant_id,workflow_id,kind,enabled,config_json,secret_hash,temporal_schedule_id,created_by,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,enabled=excluded.enabled,
+         config_json=excluded.config_json,secret_hash=excluded.secret_hash,
+         temporal_schedule_id=excluded.temporal_schedule_id,updated_at=excluded.updated_at
+       WHERE workflow_triggers.tenant_id=?`,
+    ).run(
+      record.id, record.tenantId, record.workflowId, record.kind, record.enabled ? 1 : 0,
+      requireJsonField(record.config, '触发器配置'), record.verificationKey ?? null,
+      record.temporalScheduleId ?? null, record.createdBy,
+      normalizeTimestamp(record.createdAt), normalizeTimestamp(record.updatedAt), record.tenantId,
+    );
+    return result.changes === 1;
+  }
+
+  async getWorkflowTrigger(tenantId: string, id: string): Promise<WorkflowTriggerRecord | undefined> {
+    const row = this.db.prepare('SELECT * FROM workflow_triggers WHERE id=? AND tenant_id=?').get(id, tenantId);
+    return row ? mapWorkflowTriggerRow(row) : undefined;
+  }
+
+  async releaseWebhookReceipt(tenantId: string, triggerId: string, bodyHash: string): Promise<boolean> {
+    const result = this.db.prepare(
+      'DELETE FROM workflow_webhook_receipts WHERE tenant_id=? AND trigger_id=? AND body_hash=?',
+    ).run(tenantId, triggerId, bodyHash);
+    return result.changes === 1;
+  }
+
+  async listWorkflowTriggers(tenantId: string, workflowId?: string): Promise<WorkflowTriggerRecord[]> {
+    const rows = this.db.prepare(
+      `SELECT * FROM workflow_triggers WHERE tenant_id=?
+       ${workflowId ? 'AND workflow_id=?' : ''} ORDER BY created_at,id`,
+    ).all(...(workflowId ? [tenantId, workflowId] : [tenantId]));
+    return rows.map(mapWorkflowTriggerRow);
+  }
+
+  async deleteWorkflowTrigger(tenantId: string, id: string): Promise<boolean> {
+    return this.db.prepare('DELETE FROM workflow_triggers WHERE id=? AND tenant_id=?').run(id, tenantId).changes === 1;
+  }
+
+  async claimWebhookReceipt(tenantId: string, triggerId: string, bodyHash: string, receivedAt: string): Promise<boolean> {
+    const result = this.db.prepare(
+      'INSERT OR IGNORE INTO workflow_webhook_receipts (tenant_id,trigger_id,body_hash,received_at) VALUES (?,?,?,?)',
+    ).run(tenantId, triggerId, bodyHash, normalizeTimestamp(receivedAt));
+    return result.changes === 1;
+  }
+
+  async setWorkflowDisabled(tenantId: string, id: string, disabledAt: string | undefined, actor?: WorkflowActor): Promise<boolean> {
+    const workflow = await this.getWorkflow(tenantId, id);
+    if (!workflow || !canManageWorkflow(workflow, actor)) return false;
+    const result = this.db.prepare('UPDATE workflows SET disabled_at=?,updated_at=? WHERE id=? AND tenant_id=?').run(
+      disabledAt ?? null, new Date().toISOString(), id, tenantId,
+    );
+    return result.changes === 1;
   }
 
   async listAuthEpochs(): Promise<AuthEpochRecord[]> {

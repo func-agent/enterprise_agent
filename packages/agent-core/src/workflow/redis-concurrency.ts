@@ -207,7 +207,7 @@ export class RedisWorkflowConcurrencyPort implements RebuildableWorkflowConcurre
 
   constructor(private readonly client: RedisWorkflowClient, options: RedisWorkflowConcurrencyOptions = {}) {
     this.prefix = options.prefix ?? 'eap:wf:concurrent';
-    this.leaseTtlMs = positive(options.leaseTtlMs, 7_200_000);
+    this.leaseTtlMs = positive(options.leaseTtlMs, PLATFORM_LIMIT_CAPS.timeoutMs + 300_000);
     this.lockMs = positive(options.lockMs, 60_000);
     this.retryMs = positive(options.retryMs, 30_000);
     this.now = options.now ?? Date.now;
@@ -299,6 +299,7 @@ export class RedisWorkflowConcurrencyPort implements RebuildableWorkflowConcurre
       if (result === 1) {
         let released = false;
         return {
+          token,
           release: async () => {
             if (released) return;
             released = true;

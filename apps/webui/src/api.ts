@@ -450,11 +450,12 @@ export async function decideApproval(
   id: string,
   decision: 'approved' | 'rejected',
   signal?: AbortSignal,
+  comment?: string,
 ): Promise<Approval> {
   const payload = await request<{ data: Approval }>(
     GATEWAY_URL,
     `/v1/admin/approvals/${encodeURIComponent(id)}/decide`,
-    { method: 'POST', body: { decision }, signal },
+    { method: 'POST', body: { decision, ...(comment ? { comment } : {}) }, signal },
   );
   return payload.data;
 }

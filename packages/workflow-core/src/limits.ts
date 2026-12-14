@@ -12,8 +12,8 @@ export const DEFAULT_LIMITS: WorkflowLimits = {
   maxSteps: 50,
   maxLlmCalls: 10,
   maxToolCalls: 10,
-  timeoutMs: 900_000,
-  approvalTimeoutMs: 300_000,
+  timeoutMs: 86_400_000,
+  approvalTimeoutMs: 86_400_000,
 };
 
 /** 平台硬上限 —— 业务用户提交的限额不得突破这些值。 */
@@ -21,8 +21,8 @@ export const PLATFORM_LIMIT_CAPS: WorkflowLimits = {
   maxSteps: 200,
   maxLlmCalls: 50,
   maxToolCalls: 50,
-  timeoutMs: 3_600_000,
-  approvalTimeoutMs: 900_000,
+  timeoutMs: 2_592_000_000,
+  approvalTimeoutMs: 2_592_000_000,
 };
 
 /**

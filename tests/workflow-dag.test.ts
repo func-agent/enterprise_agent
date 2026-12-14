@@ -754,7 +754,7 @@ describe('A1 复核修复回归', () => {
   });
 
   it('平台上限只覆盖部分项时超限提交仍被拒绝', () => {
-    const definition = { ...baseDefinition(), limits: { timeoutMs: 9_999_999 } };
+    const definition = { ...baseDefinition(), limits: { timeoutMs: 2_592_000_001 } };
     const result = validateDefinition(definition, { platformLimits: { maxSteps: 10 } });
     expect(codes(result.issues)).toContain('limit_exceeded');
   });

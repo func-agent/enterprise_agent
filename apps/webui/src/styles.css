@@ -88,7 +88,7 @@
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
   /*
-   * 工作流节点类型强调色 —— 画布节点按类型着色，八个节点类型对应八个令牌。
+   * 工作流节点类型强调色 —— 画布节点按类型着色，每种节点类型对应一个令牌。
    * 放在令牌层而不是组件里写 Tailwind 色阶（border-emerald-400 之类），
    * 画布配色就并入了平台配色体系，不再是一套自成体系的取色。
    */
@@ -100,6 +100,10 @@
   --color-node-agent: var(--node-agent);
   --color-node-approval: var(--node-approval);
   --color-node-output: var(--node-output);
+  --color-node-transform: var(--node-transform);
+  --color-node-http: var(--node-http);
+  --color-node-loop: var(--node-loop);
+  --color-node-subflow: var(--node-subflow);
 }
 
 :root {
@@ -181,6 +185,10 @@
   --node-agent: oklch(0.633 0.188 275);
   --node-approval: oklch(0.758 0.159 56);
   --node-output: oklch(0.711 0.035 257);
+  --node-transform: oklch(0.749 0.141 188);
+  --node-http: oklch(0.694 0.132 214);
+  --node-loop: oklch(0.733 0.145 328);
+  --node-subflow: oklch(0.694 0.12 110);
 }
 
 /* 暗色令牌由 ThemeToggle 在根节点切换；index.html 会在加载 React 前恢复选择。 */
@@ -245,6 +253,10 @@
   --node-agent: oklch(0.72 0.16 275);
   --node-approval: oklch(0.8 0.13 56);
   --node-output: oklch(0.72 0.03 257);
+  --node-transform: oklch(0.8 0.12 188);
+  --node-http: oklch(0.76 0.12 214);
+  --node-loop: oklch(0.79 0.13 328);
+  --node-subflow: oklch(0.76 0.11 110);
 }
 
 html,

@@ -304,6 +304,14 @@ export interface Approval {
   createdAt: string;
   decidedAt?: string;
   decidedBy?: string;
+  /**
+   * 审批票（会签/或签）。
+   *
+   * 少了这个字段，`approvalVotesOf()` 只能回落到 V1 的 `args.votes` ——
+   * 新版记票表里的票前端看不见，**已投过票的人按钮仍然可点**，
+   * 点下去只能吃服务端 409「不能重复计票」。
+   */
+  votes?: { userId: string; decision: 'approved' | 'rejected'; comment?: string; at: string }[];
 }
 
 /** 平台级用量 */

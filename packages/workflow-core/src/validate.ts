@@ -40,6 +40,7 @@ const textEncoder = new TextEncoder();
 
 /** 工具标识格式：`serverId/tool`。 */
 const TOOL_REF_PATTERN = /^[A-Za-z0-9._:-]+\/[A-Za-z0-9._:-]+$/;
+const COMMON_CONFIG_KEYS = ['timeoutMs', 'maxRetries', 'retryDelayMs', 'onError'];
 
 const CONFIG_KEYS: Record<WorkflowNodeType, readonly string[]> = Object.assign(
   Object.create(null) as Record<WorkflowNodeType, readonly string[]>,
@@ -50,7 +51,14 @@ const CONFIG_KEYS: Record<WorkflowNodeType, readonly string[]> = Object.assign(
     tool: ['serverId', 'tool', 'args', 'timeoutMs'],
     condition: ['condition', 'timeoutMs'],
     agent: ['model', 'instruction', 'maxIterations', 'allowedTools', 'timeoutMs'],
-    approval: ['title', 'description', 'summary', 'timeoutMs'],
+    approval: [
+      'title', 'description', 'summary', 'assigneeUserIds', 'assigneeRoles', 'mode',
+      'requiredApprovals', 'commentRequired', 'dueInMinutes', 'timeoutMs',
+    ],
+    transform: ['operation', 'fields', 'template', 'inputs', 'input', 'keys', 'timeoutMs'],
+    http: ['url', 'method', 'headers', 'body', 'secretRef', 'timeoutMs'],
+    loop: ['items', 'input', 'body', 'maxIterations', 'concurrency', 'continueOnError', 'timeoutMs'],
+    subflow: ['workflowId', 'version', 'input', 'timeoutMs'],
     output: ['fields', 'timeoutMs'],
   },
 );
@@ -83,6 +91,25 @@ export const BUILTIN_OUTPUT_PROPERTIES: Partial<Record<WorkflowNodeType, Record<
       structured: {},
       reason: {},
       traceId: { type: 'string' },
+    },
+    http: {
+      status: { type: 'integer', minimum: 100 },
+      ok: { type: 'boolean' },
+      contentType: { type: 'string' },
+      body: {},
+    },
+    transform: {
+      text: { type: 'string' },
+    },
+    loop: {
+      items: { type: 'array' },
+      errors: { type: 'array' },
+    },
+    approval: {
+      approved: { type: 'boolean' },
+      approvalId: { type: 'string' },
+      decidedBy: { type: 'string' },
+      decidedAt: { type: 'string' },
     },
     agent: {
       content: { type: 'string' },
@@ -305,6 +332,7 @@ function validateNodeConfig(
   definition: WorkflowDefinition,
   issues: ValidationIssue[],
   allowTemplateSlots = false,
+  depth = 0,
 ): void {
   const rawConfig = node.config === undefined ? {} : node.config;
   const config = isRecord(rawConfig) ? rawConfig : {};
@@ -317,7 +345,7 @@ function validateNodeConfig(
 
   for (const key of Object.keys(config)) {
     const allowedKeys = ownEntry(CONFIG_KEYS, node.type);
-    if (allowedKeys && !allowedKeys.includes(key)) {
+    if (allowedKeys && !allowedKeys.includes(key) && !COMMON_CONFIG_KEYS.includes(key)) {
       issues.push(issue('invalid_config', `不支持的节点配置字段 ${key}`, {
         nodeId: node.id,
         path: `nodes.${node.id}.config.${key}`,
@@ -593,8 +621,135 @@ function validateNodeConfig(
     }
   }
 
+  if (node.type === 'approval') {
+    for (const key of ['assigneeUserIds', 'assigneeRoles'] as const) {
+      const value = config[key];
+      if (value !== undefined && (!Array.isArray(value) || value.some((item) => typeof item !== 'string' || !item.trim()))) {
+        issues.push(issue('invalid_config', `${key} 必须是非空字符串数组`, {
+          nodeId: node.id, path: `nodes.${node.id}.config.${key}`,
+        }));
+      }
+    }
+    if (config.mode !== undefined && config.mode !== 'any' && config.mode !== 'all') {
+      issues.push(issue('invalid_config', '审批 mode 只支持 any / all', {
+        nodeId: node.id, path: `nodes.${node.id}.config.mode`,
+      }));
+    }
+    // 会签（all）的两个硬约束，保存时就挡住：
+    //   · 必须具名指派 —— 只有角色时「要几个人」无从得知，会签会静默退化成或签；
+    //   · 不能混角色 —— 角色参与可达集合但不参与计数，同角色的人能顶替具名审批人。
+    if (config.mode === 'all') {
+      const userIds = Array.isArray(config.assigneeUserIds)
+        ? config.assigneeUserIds.filter((item): item is string => typeof item === 'string')
+        : [];
+      const roles = Array.isArray(config.assigneeRoles)
+        ? config.assigneeRoles.filter((item): item is string => typeof item === 'string')
+        : [];
+      const explicit = typeof config.requiredApprovals === 'number' && Number.isInteger(config.requiredApprovals);
+      if (userIds.length === 0 && !explicit) {
+        issues.push(issue('invalid_config',
+          '会签审批必须配置 assigneeUserIds（或显式 requiredApprovals）：只给角色无法确定需要几个人',
+          { nodeId: node.id, path: `nodes.${node.id}.config.assigneeUserIds` }));
+      }
+      if (roles.length > 0) {
+        issues.push(issue('invalid_config',
+          '会签审批不能混用 assigneeRoles：角色不参与计票，混用会让同角色的人顶替具名审批人',
+          { nodeId: node.id, path: `nodes.${node.id}.config.assigneeRoles` }));
+      }
+      if (explicit && userIds.length > 0 && (config.requiredApprovals as number) > userIds.length) {
+        issues.push(issue('invalid_config',
+          `requiredApprovals（${config.requiredApprovals as number}）不能超过具名审批人数（${userIds.length}），否则永远凑不齐`,
+          { nodeId: node.id, path: `nodes.${node.id}.config.requiredApprovals` }));
+      }
+    }
+    if (config.requiredApprovals !== undefined
+      && (typeof config.requiredApprovals !== 'number' || !Number.isInteger(config.requiredApprovals)
+        || config.requiredApprovals < 1 || config.requiredApprovals > 100)) {
+      issues.push(issue('invalid_config', 'requiredApprovals 必须是 1–100 的整数', {
+        nodeId: node.id, path: `nodes.${node.id}.config.requiredApprovals`,
+      }));
+    }
+    if (config.commentRequired !== undefined && typeof config.commentRequired !== 'boolean') {
+      issues.push(issue('invalid_config', 'commentRequired 必须是布尔值', {
+        nodeId: node.id, path: `nodes.${node.id}.config.commentRequired`,
+      }));
+    }
+    if (config.dueInMinutes !== undefined
+      && (typeof config.dueInMinutes !== 'number' || !Number.isInteger(config.dueInMinutes)
+        || config.dueInMinutes < 1 || config.dueInMinutes > 43200)) {
+      issues.push(issue('invalid_config', 'dueInMinutes 必须在 1–43200 之间', {
+        nodeId: node.id, path: `nodes.${node.id}.config.dueInMinutes`,
+      }));
+    }
+  }
+  if (node.type === 'loop') {
+    if (config.items === undefined) {
+      issues.push(issue('missing_config', '循环节点必须配置 items', { nodeId: node.id, path: `nodes.${node.id}.config.items` }));
+    }
+    if (!isRecord(config.body)) {
+      issues.push(issue('missing_config', '循环节点必须配置 body 子图', { nodeId: node.id, path: `nodes.${node.id}.config.body` }));
+    } else {
+      const nested = validateDefinition(config.body as unknown as WorkflowDefinition, {}, depth + 1);
+      for (const nestedIssue of nested.issues) {
+        issues.push({ ...nestedIssue, nodeId: node.id, path: `nodes.${node.id}.config.body${nestedIssue.path ? `.${nestedIssue.path}` : ''}` });
+      }
+    }
+    if (config.maxIterations !== undefined
+      && (typeof config.maxIterations !== 'number' || !Number.isInteger(config.maxIterations)
+        || config.maxIterations < 1 || config.maxIterations > 100)) {
+      issues.push(issue('invalid_config', 'maxIterations 必须在 1–100 之间', {
+        nodeId: node.id, path: `nodes.${node.id}.config.maxIterations`,
+      }));
+    }
+    if (config.concurrency !== undefined
+      && (typeof config.concurrency !== 'number' || !Number.isInteger(config.concurrency)
+        || config.concurrency < 1 || config.concurrency > 10)) {
+      issues.push(issue('invalid_config', 'concurrency 必须在 1–10 之间', {
+        nodeId: node.id, path: `nodes.${node.id}.config.concurrency`,
+      }));
+    }
+    if (config.continueOnError !== undefined && typeof config.continueOnError !== 'boolean') {
+      issues.push(issue('invalid_config', 'continueOnError 必须是布尔值', {
+        nodeId: node.id, path: `nodes.${node.id}.config.continueOnError`,
+      }));
+    }
+  }
+  if (node.type === 'subflow') {
+    if (typeof config.workflowId !== 'string' || !config.workflowId) {
+      issues.push(issue('missing_config', '子流程必须配置 workflowId', {
+        nodeId: node.id, path: `nodes.${node.id}.config.workflowId`,
+      }));
+    }
+    if (typeof config.version !== 'number' || !Number.isInteger(config.version) || config.version <= 0) {
+      issues.push(issue('invalid_config', '子流程必须固定一个正整数发布版本', {
+        nodeId: node.id, path: `nodes.${node.id}.config.version`,
+      }));
+    }
+    if (config.input !== undefined && !isRecord(config.input)) {
+      issues.push(issue('invalid_config', '子流程 input 必须是对象', {
+        nodeId: node.id, path: `nodes.${node.id}.config.input`,
+      }));
+    }
+  }
+
+  if (config.onError !== undefined && config.onError !== 'fail'
+    && config.onError !== 'continue' && config.onError !== 'branch') {
+    issues.push(issue('invalid_config', 'onError 只支持 fail / continue / branch', {
+      nodeId: node.id, path: `nodes.${node.id}.config.onError`,
+    }));
+  }
+  for (const key of ['maxRetries', 'retryDelayMs'] as const) {
+    const value = config[key];
+    if (value !== undefined && (typeof value !== 'number' || !Number.isInteger(value) || value < 0)) {
+      issues.push(issue('invalid_config', `${key} 必须是非负整数`, {
+        nodeId: node.id, path: `nodes.${node.id}.config.${key}`,
+      }));
+    }
+  }
+
   for (const [key, value] of Object.entries(config)) {
     if (node.type === 'condition' && key === 'condition') continue;
+    if (node.type === 'loop' && key === 'body') continue;
     // 工具节点整棵参数树都禁止覆盖 __ctx。
     validateConfigValue(value, `nodes.${node.id}.config.${key}`, node.id, issues, 0, node.type === 'tool');
   }
@@ -805,6 +960,13 @@ function inputFields(definition: WorkflowDefinition): Set<string> {
 
 function builtInOutputSchema(node: WorkflowNode, definition: WorkflowDefinition): JsonSchema | undefined {
   if (node.type === 'input') return definition.inputSchema;
+  if (node.type === 'transform' && isRecord(node.config)
+    && (node.config.operation === undefined || node.config.operation === 'map') && isRecord(node.config.fields)) {
+    return {
+      type: 'object',
+      properties: Object.fromEntries(Object.keys(node.config.fields).map((key) => [key, {}])),
+    };
+  }
   const properties = ownEntry(BUILTIN_OUTPUT_PROPERTIES, node.type);
   return properties ? { type: 'object', properties } : undefined;
 }
@@ -921,9 +1083,13 @@ function resourceCheckStatus(rawNodes: unknown[], ctx: ValidationContext): Resou
 export function validateDefinition(
   definition: WorkflowDefinition,
   ctx: ValidationContext = {},
+  depth = 0,
 ): ValidationResult {
   const issues: ValidationIssue[] = [];
   const resourceCheck = uncheckedResourceCheck();
+  if (depth > 4) {
+    return { ok: false, issues: [issue('nested_workflow_depth_exceeded', '嵌套工作流最多允许 4 层')], resourceCheck };
+  }
   if (!isRecord(definition)) {
     return {
       ok: false,
@@ -946,6 +1112,30 @@ export function validateDefinition(
     }));
   }
   validateLimits(rawDefinition.limits, ctx, issues);
+  if (isRecord(rawDefinition.execution)) {
+    const execution = rawDefinition.execution;
+    if (execution.mode !== undefined && execution.mode !== 'sequential' && execution.mode !== 'parallel') {
+      issues.push(issue('invalid_definition', 'execution.mode 只支持 sequential / parallel', { path: 'execution.mode' }));
+    }
+    const parallelism = execution.maxParallelism;
+    if (parallelism !== undefined
+      && (typeof parallelism !== 'number' || !Number.isInteger(parallelism) || parallelism < 1 || parallelism > 10)) {
+      issues.push(issue('invalid_definition', 'execution.maxParallelism 必须是 1–10 的整数', {
+        path: 'execution.maxParallelism',
+      }));
+    }
+  } else if (rawDefinition.execution !== undefined) {
+    issues.push(issue('invalid_definition', 'execution 必须是对象', { path: 'execution' }));
+  }
+  if (rawDefinition.debugMocks !== undefined) {
+    if (!isRecord(rawDefinition.debugMocks)) {
+      issues.push(issue('invalid_definition', 'debugMocks 必须是按节点 ID 索引的对象', { path: 'debugMocks' }));
+    } else {
+      for (const [nodeId, output] of Object.entries(rawDefinition.debugMocks)) {
+        if (!isRecord(output)) issues.push(issue('invalid_definition', `节点 ${nodeId} 的 Mock 输出必须是对象`, { path: `debugMocks.${nodeId}` }));
+      }
+    }
+  }
 
   const rawNodes = Array.isArray(rawDefinition.nodes) ? rawDefinition.nodes : [];
   const rawEdges = Array.isArray(rawDefinition.edges) ? rawDefinition.edges : [];
@@ -1022,7 +1212,7 @@ export function validateDefinition(
       }));
     }
     validateRequiredRefs(node, issues);
-    validateNodeConfig(node, definition, issues, ctx.allowTemplateSlots === true);
+    validateNodeConfig(node, definition, issues, ctx.allowTemplateSlots === true, depth);
   }
 
   // 带分支标记的出边按「源节点」归集：
@@ -1059,16 +1249,17 @@ export function validateDefinition(
     if (!byId.has(edge.target)) issues.push(issue('dangling_edge', `边的终点不存在：${edge.target}`, { edgeId: id }));
     if (edge.source === edge.target) issues.push(issue('self_loop', `不允许自环：${id}`, { edgeId: id }));
 
-    // 分支取值按「源节点类型」判定：条件节点只允许 true/false，
-    // 人工审核节点只允许 approved/rejected，其它节点类型不允许带 branch。
+    // 普通节点用无标记边表示成功路径、error 边表示失败路径；
+    // 条件与审批节点一旦使用分支，所有出边都必须显式标记。
     const allowedBranches = sourceNode ? ownEntry(NODE_BRANCH_VALUES, sourceNode.type) : undefined;
-    // 线性审核流程：该审核节点没有任何带分支标记的出边，按普通节点处理，不做分支校验。
-    const isLinearApproval = sourceNode?.type === 'approval' && !labelledSources.has(edge.source);
+    const linearAllowed = sourceNode?.type !== 'condition' && sourceNode?.type !== 'approval'
+      || !labelledSources.has(edge.source);
     if (!allowedBranches) {
       if (edge.branch !== undefined) {
         issues.push(issue('invalid_branch', '该节点类型的边不允许携带 branch', { edgeId: id, path: `edges.${id}.branch` }));
       }
-    } else if (!isLinearApproval && (edge.branch === undefined || !allowedBranches.includes(edge.branch))) {
+    } else if ((edge.branch === undefined && !linearAllowed)
+      || (edge.branch !== undefined && !allowedBranches.includes(edge.branch))) {
       issues.push(issue(
         'invalid_branch',
         `分支取值非法：${String(edge.branch)}（${sourceNode?.type} 节点只允许 ${allowedBranches.join(' / ')}）`,
@@ -1111,7 +1302,27 @@ export function validateDefinition(
     if (node.type !== 'condition') continue;
     const branches = new Set(edges.filter((edge) => edge.source === node.id).map((edge) => edge.branch));
     if (!branches.has('true') || !branches.has('false')) {
-      issues.push(issue('missing_branch', `条件节点必须同时有 true 与 false 出口：${node.id}`, { nodeId: node.id }));
+      issues.push(issue('missing_branch', '条件节点必须同时有 true 与 false 出口：' + node.id, { nodeId: node.id }));
+    }
+  }
+
+  // onError 与 error 出边必须对得上：
+  //   · 声明了 error 出边却不写 onError='branch' → 那条边永远不会被选中（静默不可达）；
+  //   · 写了 onError='branch' 却没有 error 出边 → 失败时无处可去，只能失败。
+  // 两条都在**保存前**挡住，别等运行时才发现「配置写了却不生效」。
+  for (const node of nodes) {
+    const config = isRecord(node.config) ? node.config : {};
+    const hasErrorEdge = edges.some((edge) => edge.source === node.id && edge.branch === 'error');
+    const onError = config.onError;
+    if (hasErrorEdge && onError !== 'branch') {
+      issues.push(issue('invalid_config',
+        `节点声明了 error 出口，必须同时设置 onError='branch'，否则该出口不会生效：${node.id}`,
+        { nodeId: node.id, path: `nodes.${node.id}.config.onError` }));
+    }
+    if (onError === 'branch' && !hasErrorEdge) {
+      issues.push(issue('invalid_config',
+        `onError='branch' 要求该节点至少有一条 branch='error' 的出边：${node.id}`,
+        { nodeId: node.id, path: `nodes.${node.id}.config.onError` }));
     }
   }
 
@@ -1126,6 +1337,7 @@ export function validateDefinition(
     for (const [key, value] of Object.entries(config)) {
       // 条件 AST 有自己的逻辑深度上限与独立收集器，不走通用遍历。
       if (node.type === 'condition' && key === 'condition') continue;
+      if (node.type === 'loop' && key === 'body') continue;
       for (const ref of collectRefs(value as TemplatedValue)) refs.add(ref);
     }
     if (node.type === 'condition') {
@@ -1206,5 +1418,18 @@ export function validateDefinition(
     }
   }
 
-  return { ok: issues.length === 0, issues, resourceCheck: resourceCheckStatus(rawNodes, ctx) };
+  const resourceNodes = (nodes: unknown[], level = 0, seen = new Set<object>()): unknown[] => {
+    const output: unknown[] = [];
+    for (const node of nodes) {
+      if (!isRecord(node) || seen.has(node)) continue;
+      seen.add(node);
+      output.push(node);
+      if (level < 4 && isRecord(node.config) && isRecord(node.config.body)
+        && Array.isArray(node.config.body.nodes)) {
+        output.push(...resourceNodes(node.config.body.nodes, level + 1, seen));
+      }
+    }
+    return output;
+  };
+  return { ok: issues.length === 0, issues, resourceCheck: resourceCheckStatus(resourceNodes(rawNodes), ctx) };
 }

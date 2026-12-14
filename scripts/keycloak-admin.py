@@ -14,6 +14,8 @@ Keycloak realm 管理工具 —— 宿主侧直连 Admin REST API。
   keycloak-admin.py token                     # 打印管理令牌
   keycloak-admin.py ensure-admin              # 幂等创建永久管理员并清理临时引导管理员
   keycloak-admin.py ensure-user-admin <realm> # 配置网关用户管理面最小权限（view/manage-users）
+  keycloak-admin.py ensure-workflow-delegation <realm>
+                                               # 配置 Temporal 续跑所需的 eap-agent 模拟权限
   keycloak-admin.py scopes <realm>            # 列出 realm 的 client scope
   keycloak-admin.py client-scopes <realm>     # 导出 realm 的 client scope 定义
   keycloak-admin.py restore-builtin <realm> <scope.json>
@@ -533,6 +535,26 @@ def ensure_user_admin_access(token: str, realm: str) -> None:
     print("网关用户管理服务账号已就绪：eap-gateway / view-users + manage-users + view-realm（只读角色目录）")
 
 
+def ensure_workflow_delegation(token: str, realm: str) -> None:
+    """为 Temporal 无人值守续跑配置 eap-agent 的 requested_subject 权限。"""
+    agent_uuid = client_by_id(token, realm, "eap-agent")
+    _, service_user, _ = _request(
+        "GET", f"/admin/realms/{realm}/clients/{agent_uuid}/service-account-user", token
+    )
+    realm_management_uuid = client_by_id(token, realm, "realm-management")
+    _, role, _ = _request(
+        "GET", f"/admin/realms/{realm}/clients/{realm_management_uuid}/roles/impersonation", token
+    )
+    path = (
+        f"/admin/realms/{realm}/users/{service_user['id']}"
+        f"/role-mappings/clients/{realm_management_uuid}"
+    )
+    _, existing, _ = _request("GET", path, token)
+    if not any(item.get("name") == "impersonation" for item in existing):
+        _request("POST", path, token, [role])
+    print("Temporal 用户委托已就绪：eap-agent / impersonation（仅该服务账号可模拟用户）")
+
+
 def sync_platform_realm_role(token: str, realm: str, uid: str, role_name: str) -> None:
     """角色授权以 realm role 为准，自定义 role 属性只保留兼容映射。"""
     if role_name not in VALID_ROLES:
@@ -985,6 +1007,11 @@ def main(argv: list[str]) -> int:
     if cmd == "ensure-user-admin":
         realm = argv[1] if len(argv) > 1 else REALM
         ensure_user_admin_access(token, realm)
+        return 0
+
+    if cmd == "ensure-workflow-delegation":
+        realm = argv[1] if len(argv) > 1 else REALM
+        ensure_workflow_delegation(token, realm)
         return 0
 
     if cmd == "scopes":

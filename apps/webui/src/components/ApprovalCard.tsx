@@ -10,6 +10,7 @@ import { formatDateTime, prettyJson } from '../format';
 import { canDecideApproval } from '../permissions';
 import { Badge, EmptyState, ErrorNotice, JsonBlock, Loading } from './ui';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
+import { Textarea } from './ui/input';
 import { cn } from '../lib/utils';
 import { errorMessage, fetchAuditTrace, type AuditTrace } from '../api';
 import { displayUserName, useUserNames } from '../useUserNames';
@@ -158,11 +159,14 @@ export function ApprovalCard({
    */
   userNames: ReadonlyMap<string, string>;
   busy?: boolean;
-  onDecide: (id: string, decision: 'approved' | 'rejected') => void;
+  onDecide: (id: string, decision: 'approved' | 'rejected', comment?: string) => void;
 }) {
   const pending = approval.status === 'pending';
   const canDecide = canDecideApproval(identity, approval);
   const [traceId, setTraceId] = useState<string | null>(null);
+  const [comment, setComment] = useState('');
+  const assignment = approval.args.assignment as { commentRequired?: boolean } | undefined;
+  const commentRequired = assignment?.commentRequired === true;
 
   return (
     <article
@@ -231,23 +235,34 @@ export function ApprovalCard({
 
       {pending ? (
         canDecide ? (
-          <footer className="flex items-center gap-2">
+          <footer className="flex flex-col gap-3">
+            <label className="text-muted-foreground flex flex-col gap-1.5 text-xs font-medium">
+              审批意见{commentRequired ? '（必填）' : '（可选）'}
+              <Textarea
+                value={comment}
+                onChange={(event) => setComment(event.target.value)}
+                placeholder="写明通过或驳回依据"
+                disabled={busy}
+              />
+            </label>
+            <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={busy}
-              onClick={() => onDecide(approval.id, 'approved')}
+              disabled={busy || (commentRequired && !comment.trim())}
+              onClick={() => onDecide(approval.id, 'approved', comment.trim())}
               className="bg-primary text-primary-foreground hover:bg-primary/90 rounded-md px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
             >
               批准
             </button>
             <button
               type="button"
-              disabled={busy}
-              onClick={() => onDecide(approval.id, 'rejected')}
+              disabled={busy || (commentRequired && !comment.trim())}
+              onClick={() => onDecide(approval.id, 'rejected', comment.trim())}
               className="border-destructive/40 text-destructive hover:bg-destructive/10 rounded-md border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
             >
               驳回
             </button>
+            </div>
           </footer>
         ) : (
           <footer className="text-muted-foreground text-xs">等待其他审批人处理</footer>

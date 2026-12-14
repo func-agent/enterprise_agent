@@ -184,6 +184,25 @@ export class SqliteMigrationDriver implements MigrationDriver {
     }
   }
 
+  /**
+   * 执行一条迁移语句；对「列已存在」的 ADD COLUMN **幂等跳过**。
+   *
+   * 为什么需要：运行时的 live DDL 会先把**新库**的表按最新结构建好
+   * （`CREATE TABLE IF NOT EXISTS` 带全部列），随后迁移器再跑同一份迁移时，
+   * `ALTER TABLE ... ADD COLUMN` 会因为「duplicate column name」直接失败 ——
+   * 迁移就永远接不上线。加列重复执行本来就是空操作，跳过是安全的；
+   * 其它错误照旧抛出。
+   */
+  private execIdempotent(statement: string): void {
+    try {
+      this.db.exec(statement);
+    } catch (error) {
+      const text = String((error as { message?: string })?.message ?? error);
+      if (/^\s*ALTER\s+TABLE\b/i.test(statement) && /duplicate column name/i.test(text)) return;
+      throw error;
+    }
+  }
+
   async runBatch(plan: MigrationPlan, options: { appliedBy: string }): Promise<void> {
     if (!this.inLock) {
       throw new Error('SqliteMigrationDriver.runBatch 必须在 withLock 内调用');
@@ -209,7 +228,7 @@ export class SqliteMigrationDriver implements MigrationDriver {
       const migrationStarted = Date.now();
       try {
         for (const statement of splitSqlStatements(definition.scripts.sqlite)) {
-          this.db.exec(statement);
+          this.execIdempotent(statement);
         }
         // SQLite 的 DDL 可以在事务里，所以「不能进事务的语句」在这里也照样在事务内执行。
         for (const statement of definition.nonTransactional?.sqlite ?? []) {

@@ -1,0 +1,427 @@
+import { CancellationScope, condition, defineSignal, executeChild, proxyActivities, setHandler, sleep } from '@temporalio/workflow';
+import { topologicalOrder } from '@eap/workflow-core/topology';
+import { evaluateCondition } from '@eap/workflow-core/condition';
+import { validateValue } from '@eap/workflow-core/schema';
+import { getEffectiveOutputSchema } from '@eap/workflow-core/validate';
+import type { BranchKind, ConditionContext, WorkflowDefinition, WorkflowNode } from '@eap/workflow-core/types';
+import { resolveLimits } from '@eap/workflow-core/limits';
+import { resolveTemplate } from '@eap/workflow-core/template';
+import type { WorkflowActivities } from './activities.js';
+import type { ApprovalView, NodeActivityResult, NodeFailureResult, TemporalRunArgs, TriggeredRunArgs } from './contracts.js';
+
+const control = proxyActivities<Omit<WorkflowActivities, 'execute'>>({
+  startToCloseTimeout: '30 seconds',
+  retry: { maximumAttempts: 5, initialInterval: '1 second', backoffCoefficient: 2 },
+});
+const nodes = proxyActivities<Pick<WorkflowActivities, 'execute'>>({
+  startToCloseTimeout: '1 hour',
+  heartbeatTimeout: '15 seconds',
+  retry: { maximumAttempts: 1 },
+});
+
+export const resumeWorkflow = defineSignal<[string]>('resumeWorkflow');
+
+/**
+ * 审批等待的**轮询间隔（先快后慢）**。
+ *
+ * 要同时满足两件事：
+ *   · 审批决定后的恢复延迟可接受 —— 刚发起的审批通常几秒内就有结论；
+ *   · **Temporal 事件历史不被打爆** —— 每轮至少产生 1 个 Timer + 1 个 Activity 任务，
+ *     默认审批等待 24 小时、平台上限 30 天，固定间隔越小历史增长越快。
+ *
+ * 前 6 次用 2/2/5/5/10/10 秒（恢复延迟基本在 5 秒内），之后固定 30 秒。
+ * 24 小时 ≈ 2.9 千轮 ≈ 1.5 万个事件，离 5 万事件上限还有很大余量。
+ */
+const APPROVAL_POLL_INTERVALS_MS = [2_000, 2_000, 5_000, 5_000, 10_000, 10_000] as const;
+const APPROVAL_POLL_INTERVAL_MAX_MS = 30_000;
+
+/** 第 n 次轮询的间隔。 */
+function approvalPollIntervalMs(index: number): number {
+  return APPROVAL_POLL_INTERVALS_MS[index] ?? APPROVAL_POLL_INTERVAL_MAX_MS;
+}
+
+class WorkflowRunFailure extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+    this.name = 'WorkflowRunFailure';
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function selectOutgoing(
+  definition: WorkflowDefinition,
+  nodeId: string,
+  succeeded: boolean,
+  branch: BranchKind | undefined,
+  selected: Map<string, boolean>,
+): void {
+  for (const edge of definition.edges.filter((item) => item.source === nodeId)) {
+    selected.set(edge.id, succeeded && edge.branch !== 'error' && (branch === undefined || edge.branch === branch));
+  }
+}
+
+function selectError(definition: WorkflowDefinition, nodeId: string, selected: Map<string, boolean>): boolean {
+  let found = false;
+  for (const edge of definition.edges.filter((item) => item.source === nodeId)) {
+    const enabled = edge.branch === 'error';
+    selected.set(edge.id, enabled);
+    if (enabled) found = true;
+  }
+  return found;
+}
+
+export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<string, unknown>> {
+  let resumeVersion = 0;
+  setHandler(resumeWorkflow, () => {
+    resumeVersion += 1;
+  });
+  let finalCode = 'temporal_workflow_failed';
+  let finalMessage = 'Temporal 工作流执行失败';
+  try {
+    const loaded = await control.load(args);
+    await control.begin(args);
+    const definition = loaded.definition;
+    const ordered = topologicalOrder(definition.nodes, definition.edges);
+    if (!ordered) throw new WorkflowRunFailure('invalid_dag', '工作流拓扑无效');
+    const selected = new Map<string, boolean>();
+    let context: ConditionContext = { input: loaded.run.input as Record<string, unknown>, nodes: {} };
+    const stepById = new Map(loaded.steps.map((step) => [step.nodeId, step]));
+    const outputs: Record<string, unknown> = {};
+    const recoveredSteps = loaded.run.recoveredFrom
+      ? await control.restoreRecoveredSteps({ ...args, sourceRunId: loaded.run.recoveredFrom })
+      : [];
+    const recoveredById = new Map(recoveredSteps.map((step) => [step.nodeId, step]));
+
+    /**
+     * 节点失败后的走向 —— 由 `onError` 决定（见设计文档 §3）：
+     *   · `fail`（默认）→ 运行失败；
+     *   · `continue` → 走普通出边继续；
+     *   · `branch` → **只**走 `branch:'error'` 的出边（没有 error 出边 → 运行失败）。
+     *
+     * 以前是「只要有 error 出边就走 error 边」，`onError` 形同虚设 ——
+     * 声明了错误分支却不生效，比不声明更坑。现在口径与设计文档、校验层完全一致。
+     */
+    const failAndSelect = async (node: WorkflowNode, code: string, message: string): Promise<boolean> => {
+      const failedStep = await control.failStep({ ...args, nodeId: node.id, code, message });
+      stepById.set(node.id, failedStep);
+      const onError = isRecord(node.config) ? node.config.onError : undefined;
+      if (onError === 'branch') {
+        return selectError(definition, node.id, selected);
+      }
+      if (onError === 'continue') {
+        selectOutgoing(definition, node.id, true, undefined, selected);
+        return true;
+      }
+      return false;
+    };
+
+    const completeComposite = async (node: WorkflowNode, output: Record<string, unknown>): Promise<void> => {
+      const completed = await control.completeCompositeStep({ ...args, nodeId: node.id, output });
+      stepById.set(node.id, completed);
+      context = { ...context, nodes: { ...context.nodes, [node.id]: { output } } };
+      selectOutgoing(definition, node.id, true, undefined, selected);
+    };
+
+    const runLoop = async (node: WorkflowNode): Promise<void> => {
+      // body 是**子图**，它的 $ref（input.item / input.index / nodes.<body 内节点>.output.*）
+      // 要在**迭代自己的上下文**里解析，不能拿父运行的 context 解析 ——
+      // 父 context 里没有 item/index，resolveTemplate 会把取不到的键**整个丢掉**，
+      // 循环就会「成功」但每轮输出恒为空。
+      const rawConfig = isRecord(node.config) ? node.config : {};
+      const { body: rawBody, ...loopConfig } = rawConfig;
+      const config = resolveTemplate(loopConfig, context).value;
+      const body = isRecord(rawBody) ? rawBody : undefined;
+      if (!isRecord(config) || !Array.isArray(config.items) || !body) {
+        throw new WorkflowRunFailure('invalid_input', `循环节点 ${node.id} 的 items/body 解析结果不合法`);
+      }
+      const maxIterations = typeof config.maxIterations === 'number' ? Math.min(100, config.maxIterations) : 20;
+      if (config.items.length > maxIterations) {
+        throw new WorkflowRunFailure('loop_limit_exceeded', `循环节点 ${node.id} 超过 ${maxIterations} 次上限`);
+      }
+      const bodyDefinition = body as unknown as WorkflowDefinition;
+      const sharedInput = isRecord(config.input) ? config.input : {};
+      const results: unknown[] = [];
+      const errors: unknown[] = [];
+      const concurrency = typeof config.concurrency === 'number' ? Math.max(1, Math.min(10, config.concurrency)) : 1;
+      for (let start = 0; start < config.items.length; start += concurrency) {
+        const batch = config.items.slice(start, start + concurrency);
+        await Promise.all(batch.map(async (item, offset) => {
+          const index = start + offset;
+          try {
+            const iteration = await control.createLoopIteration({
+              ...args,
+              nodeId: node.id,
+              index,
+              definition: bodyDefinition,
+              input: { ...sharedInput, item, index },
+            });
+            const output = await executeChild(eapWorkflowRun, {
+              workflowId: `eap-run-${iteration.runId}`,
+              args: [iteration],
+            });
+            results[index] = output;
+          } catch (error) {
+            if (!config.continueOnError) throw error;
+            errors.push({ index, error: error instanceof Error ? error.message : String(error) });
+          }
+        }));
+      }
+      await completeComposite(node, { items: results, errors });
+    };
+
+    const runSubflow = async (node: WorkflowNode): Promise<void> => {
+      const config = resolveTemplate(node.config ?? {}, context).value;
+      if (!isRecord(config) || typeof config.workflowId !== 'string' || typeof config.version !== 'number') {
+        throw new WorkflowRunFailure('invalid_input', `子流程节点 ${node.id} 的目标与版本不合法`);
+      }
+      const child = await control.createSubflowRun({
+        ...args,
+        nodeId: node.id,
+        targetWorkflowId: config.workflowId,
+        version: config.version,
+        input: isRecord(config.input) ? config.input : {},
+      });
+      const output = await executeChild(eapWorkflowRun, {
+        workflowId: `eap-run-${child.runId}`,
+        args: [child],
+      });
+      await completeComposite(node, output);
+    };
+
+    const runNode = async (node: WorkflowNode, reservedLlmCalls = 0, reservedToolCalls = 0): Promise<void> => {
+      const mock = loaded.definition.debugMocks?.[node.id];
+      if (mock !== undefined) {
+        const errors = validateValue(mock, getEffectiveOutputSchema(node, definition), `debugMocks.${node.id}`);
+        if (errors.length > 0) {
+          if (!await failAndSelect(node, 'invalid_mock_output', errors.join('；'))) {
+            throw new WorkflowRunFailure('invalid_mock_output', errors.join('；'));
+          }
+        } else {
+          await completeComposite(node, mock);
+        }
+        return;
+      }
+      if (node.type === 'loop') {
+        try {
+          await runLoop(node);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (!await failAndSelect(node, 'loop_failed', message)) throw error;
+        }
+        return;
+      }
+      if (node.type === 'subflow') {
+        try {
+          await runSubflow(node);
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          if (!await failAndSelect(node, 'subflow_failed', message)) throw error;
+        }
+        return;
+      }
+      const config = isRecord(node.config) ? node.config : {};
+      const maxRetries = typeof config.maxRetries === 'number'
+        ? Math.max(0, Math.min(10, Math.floor(config.maxRetries)))
+        : 2;
+      let retries = 0;
+      let outcome: NodeActivityResult;
+      for (;;) {
+        outcome = await nodes.execute({
+          ...args, nodeId: node.id, retry: retries > 0, reservedLlmCalls, reservedToolCalls,
+        });
+        if (outcome.kind === 'waiting_approval') {
+          const approvalId = outcome.step.approvalId;
+          if (!approvalId) throw new WorkflowRunFailure('invalid_node_result', `节点 ${node.id} 缺少审批单 ID`);
+          const waitingSince = Date.now();
+          const approvalTimeout = resolveLimits(definition.limits).approvalTimeoutMs;
+          let pollIndex = 0;
+          let decided: ApprovalView | undefined;
+          for (;;) {
+            // 先查一次再等：审批已经定了就别再等一个轮询周期。
+            let approval: ApprovalView | undefined;
+            try {
+              approval = await control.getApproval({ ...args, approvalId });
+            } catch (error) {
+              // 查询审批状态偶发失败（DB 抖动）不该杀掉一个正在等待的运行：
+              // 按「仍在等待」处理，下一轮再查。
+              // workflow 代码里不能用平台 logger（非确定性）；用 console 走 SDK 的工作流日志。
+              console.warn('查询审批状态失败，继续等待', { runId: args.runId, nodeId: node.id, error: String(error) });
+              approval = undefined;
+            }
+            if (approval && approval.status !== 'pending') {
+              decided = approval;
+              break;
+            }
+            if (Date.now() - waitingSince >= approvalTimeout) {
+              outcome = {
+                kind: 'failed', step: outcome.step, code: 'approval_timeout', message: '审批等待超时',
+              };
+              break;
+            }
+            // `condition(fn, timeout)` 超时后 resolve(false)，**不留孤儿 timer**。
+            // 原来用 `Promise.race([condition(...), sleep(2000)])`：race 的输家 timer
+            // 不会被取消，每轮漏一个 2 秒 Timer 事件 —— 审批默认等待已被改成 24 小时，
+            // 就是 4 万多个 Timer 事件，Temporal 事件历史（5 万上限）会被打爆，
+            // 服务端终止工作流，而业务运行永远停在 waiting_approval（没人收口）。
+            //
+            // 间隔**先快后慢**：刚发起的审批通常几秒内就有结论（延迟低），
+            // 长时间挂着的审批越查越稀（历史省），两头都不吃亏。
+            const observedVersion = resumeVersion;
+            await condition(() => resumeVersion > observedVersion, approvalPollIntervalMs(pollIndex));
+            pollIndex += 1;
+            break;
+          }
+          if (decided) {
+            if (decided.status === 'expired' || decided.status === 'cancelled') {
+              outcome = {
+                kind: 'failed', step: outcome.step,
+                code: decided.status === 'expired' ? 'approval_timeout' : 'run_cancelled',
+                message: decided.status === 'expired' ? '审批已过期' : '审批已取消',
+              };
+            } else {
+              outcome = await nodes.execute({ ...args, nodeId: node.id, resuming: true });
+            }
+          }
+        }
+        if (outcome.kind !== 'failed' || !outcome.retryable || outcome.step.sideEffectUnknown || retries >= maxRetries) break;
+        retries += 1;
+        const retryDelay = typeof config.retryDelayMs === 'number'
+          ? Math.max(0, Math.min(60_000, Math.floor(config.retryDelayMs)))
+          : 1000;
+        await sleep(Math.min(60_000, retryDelay * 2 ** Math.max(0, retries - 1)));
+      }
+      if (outcome.kind === 'success') {
+        // **合并**而不是整体替换：并行批次里各 Activity 从各自的库快照构造 context，
+        // 整体替换会把兄弟节点的输出丢掉（后写的那份不含先写的那份）。
+        context = {
+          ...context,
+          ...outcome.context,
+          nodes: { ...context.nodes, ...(outcome.context?.nodes ?? {}) },
+        };
+        stepById.set(node.id, outcome.step);
+        if (node.type === 'output') Object.assign(outputs, outcome.step.output);
+        selectOutgoing(definition, node.id, true, outcome.branch, selected);
+        return;
+      }
+      if (outcome.kind === 'waiting_approval') {
+        throw new WorkflowRunFailure('invalid_node_result', `节点 ${node.id} 审批等待未能收敛`);
+      }
+      const failure: NodeFailureResult = outcome;
+      const failedStep = await control.failStep({
+        ...args, nodeId: node.id, code: failure.code, message: failure.message,
+      });
+      stepById.set(node.id, failedStep);
+      const onError = config.onError;
+      if (onError === 'branch') {
+        if (selectError(definition, node.id, selected)) return;
+        throw new WorkflowRunFailure(failure.code, failure.message);
+      }
+      if (onError === 'continue') {
+        selectOutgoing(definition, node.id, true, undefined, selected);
+        return;
+      }
+      throw new WorkflowRunFailure(failure.code, failure.message);
+    };
+
+    const pending = new Set(ordered.map((node) => node.id));
+    const parallel = definition.execution?.mode === 'parallel';
+    const maxParallelism = Math.max(1, Math.min(10, definition.execution?.maxParallelism ?? 5));
+    while (pending.size > 0) {
+      const ready = ordered.filter((node) => {
+        if (!pending.has(node.id)) return false;
+        const incoming = definition.edges.filter((edge) => edge.target === node.id);
+        return incoming.every((edge) => {
+          const status = stepById.get(edge.source)?.status;
+          return status === 'succeeded' || status === 'failed' || status === 'skipped';
+        });
+      });
+      if (ready.length === 0) throw new WorkflowRunFailure('invalid_dag', '工作流存在无法收敛的节点');
+      const batch = parallel ? ready.slice(0, maxParallelism) : ready.slice(0, 1);
+      // 在途预留量：**只算本批次还没执行的节点**，不再叠加历史用量。
+      // 历史用量由 Activity 侧从库里已完成的步骤统计（restoreProgress）得出，
+      // 两边都加一次会把额度算成 2 倍 —— 默认 maxLlmCalls=10 实际只跑得动 5 次。
+      const llmReservationOf = (node: WorkflowNode): number => node.type === 'llm' ? 1
+        : node.type === 'agent' ? Number((node.config as Record<string, unknown> | undefined)?.maxIterations ?? 5) : 0;
+      const toolReservationOf = (node: WorkflowNode): number => node.type === 'tool' || node.type === 'knowledge' ? 1
+        : node.type === 'agent' ? Number((node.config as Record<string, unknown> | undefined)?.maxIterations ?? 5) : 0;
+      const batchLlmReservation = batch.reduce((sum, node) => sum + llmReservationOf(node), 0);
+      const batchToolReservation = batch.reduce((sum, node) => sum + toolReservationOf(node), 0);
+      await Promise.all(batch.map(async (node) => {
+        const ownLlmReservation = batchLlmReservation;
+        const ownToolReservation = batchToolReservation;
+        const recovered = recoveredById.get(node.id);
+        if (recovered?.status === 'succeeded' || recovered?.status === 'skipped') {
+          stepById.set(node.id, recovered);
+          if (recovered.status === 'skipped') {
+            selectOutgoing(definition, node.id, false, undefined, selected);
+            pending.delete(node.id);
+            return;
+          }
+          const output = (recovered.output ?? {}) as Record<string, unknown>;
+          context = { ...context, nodes: { ...context.nodes, [node.id]: { output } } };
+          let branch: BranchKind | undefined;
+          if (node.type === 'condition') {
+            const expression = isRecord(node.config) ? node.config.condition : undefined;
+            const evaluation = evaluateCondition(expression as never, context);
+            if (evaluation.issues.length > 0) {
+              throw new WorkflowRunFailure('condition_evaluation', evaluation.issues.map((issue) => issue.message).join('；'));
+            }
+            branch = evaluation.value ? 'true' : 'false';
+          } else if (node.type === 'approval' && definition.edges.some((edge) => edge.source === node.id && edge.branch)) {
+            branch = output.approved === true ? 'approved' : 'rejected';
+          }
+          if (node.type === 'output') Object.assign(outputs, output);
+          selectOutgoing(definition, node.id, true, branch, selected);
+          pending.delete(node.id);
+          return;
+        }
+        const incoming = definition.edges.filter((edge) => edge.target === node.id);
+        const selectedNode = node.type === 'input' || incoming.some((edge) => selected.get(edge.id) === true);
+        if (!selectedNode) {
+          const skipped = await control.skip({ ...args, nodeId: node.id });
+          stepById.set(node.id, skipped);
+          selectOutgoing(definition, node.id, false, undefined, selected);
+          pending.delete(node.id);
+          return;
+        }
+        await runNode(node, ownLlmReservation, ownToolReservation);
+        pending.delete(node.id);
+      }));
+    }
+    await control.finish({ ...args, target: 'succeeded' });
+    return outputs;
+  } catch (error) {
+    if (error instanceof WorkflowRunFailure) {
+      finalCode = error.code;
+      finalMessage = error.message;
+    } else {
+      finalMessage = error instanceof Error ? error.message : String(error);
+      if (finalMessage.toLowerCase().includes('cancel')) finalCode = 'run_cancelled';
+    }
+    // 收尾必须**不可被取消打断**：
+    // 取消时 Temporal 会把取消异常抛进工作流，如果收尾 Activity 跟着被取消，
+    // 并发租约就没人释放了 —— 额度一直被占到租约 TTL（现在 30 天）为止。
+    // 租约令牌只在 Worker 手里（经 Temporal 参数传下来），所以必须由这里释放。
+    await CancellationScope.nonCancellable(async () => {
+      await control.finish({
+        ...args, target: 'failed', code: finalCode, message: finalMessage.slice(0, 2000),
+      });
+    });
+    throw error;
+  }
+}
+
+
+export async function eapTriggeredRun(args: TriggeredRunArgs): Promise<Record<string, unknown>> {
+  const run = await control.createTriggeredRun({
+    ...args,
+    eventId: args.eventId === 'scheduled' ? String(Date.now()) : args.eventId,
+  });
+  return executeChild(eapWorkflowRun, {
+    workflowId: `eap-run-${run.runId}`,
+    args: [run],
+  });
+}

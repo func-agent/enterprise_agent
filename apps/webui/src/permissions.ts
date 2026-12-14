@@ -10,6 +10,8 @@ import {
   ADMIN_ROLES,
   APPROVER_ROLES,
   missingIdentityAttributes as missingIdentityAttributesOf,
+  approvalVotesOf,
+  canAccessAssignedApproval,
 } from '@eap/platform-core/types';
 import type { Approval, Identity } from './types';
 
@@ -55,9 +57,20 @@ export function canApproveRequests(identity: Identity): boolean {
 }
 
 export function canDecideApproval(identity: Identity, approval: Approval): boolean {
+  const platformIdentity = {
+    ...identity,
+    tenantId: identity.tenant_id,
+    userId: identity.user_id,
+    deptId: identity.dept_id,
+    claims: {},
+    scopes: [identity.role],
+    sensitivity: identity.sensitivity as 'public' | 'internal' | 'confidential',
+  };
   return (
     approval.status === 'pending' &&
     canApproveRequests(identity) &&
-    approval.userId !== identity.user_id
+    approval.userId !== identity.user_id &&
+    canAccessAssignedApproval(platformIdentity, approval) &&
+    !approvalVotesOf(approval).some((vote) => vote.userId === identity.user_id)
   );
 }

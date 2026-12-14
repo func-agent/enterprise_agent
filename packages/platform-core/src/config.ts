@@ -560,6 +560,16 @@ export const config = {
     retryDelayMs: positiveInt('WORKFLOW_RETRY_DELAY_MS', 1_000),
     /** 结构化输出校验失败后的修复次数（0–2）：把校验错误带回模型再问几次。 */
     maxRepairs: Math.min(2, Math.max(0, positiveInt('WORKFLOW_MAX_REPAIRS', 1))),
+    /** 工作流 HTTP 节点允许访问的主机；默认空 = 全部拒绝。 */
+    httpAllowedHosts: list('WORKFLOW_HTTP_ALLOWED_HOSTS', []),
+  },
+
+  temporal: {
+    address: env('TEMPORAL_ADDRESS', '127.0.0.1:7233'),
+    namespace: env('TEMPORAL_NAMESPACE', 'default'),
+    taskQueue: env('TEMPORAL_TASK_QUEUE', 'eap-workflows'),
+    apiKey: env('TEMPORAL_API_KEY', ''),
+    connectTimeoutMs: positiveInt('TEMPORAL_CONNECT_TIMEOUT_MS', 10_000),
   },
 
   webui: {

@@ -1,0 +1,75 @@
+# AI 工作流 V2 设计：Temporal 持久执行与业务编排
+
+> 分支：`feat/workflow-v2`。执行底座经用户确认为 **Temporal 全量替换**；无人值守身份采用 Keycloak `requested_subject` 受控模拟换取短期凭证。V1 定义、版本、权限、审批和审计保持兼容。
+
+## 1. 边界
+
+- Agent Core 保留 REST/SSE、定义校验、资源授权和运行查询，不再启动旧进程内 Worker。
+- 新 `workflow-worker` 注册 Temporal Workflow 与 Activity；多个副本只消费同一 Task Queue，不自行选举或分片。
+- Temporal 负责持久队列、节点调度、重试、定时器、审批唤醒、取消、子流程和崩溃重放。
+- 默认运行与单次审批等待均为 24 小时，平台上限 30 天；单节点超时仍默认 60 秒、上限 1 小时，避免把跨天等待误当成一次外部调用挂死。
+- `workflow_runs / workflow_step_runs` 继续作为控制台与审计投影，不再承担进程内调度锁。Temporal Event History 是执行历史，业务库是查询视图。
+- 模型、知识和工具仍只经 agentgateway；Keycloak 权限变化在每次续跑时重新生效。运行记录和 Temporal 参数均不保存用户旧 Token、服务 Secret 或 Webhook 明文密钥。
+
+## 2. 单节点 Activity
+
+复用 V1 的引用解析、输入输出 Schema、额度、副作用留痕、审批参数绑定和节点处理器。每次 Activity 只推进一个节点的一次调用：
+
+1. 读取不可变运行与定义快照，恢复已完成节点输出。
+2. 用 `requested_subject` 和服务客户端凭证换取原发起人的新短期 Token。
+3. 重新解析资源白名单，拒绝已撤权或属性不完整身份。
+4. 持久化节点输入与 running 状态，再调用处理器。
+5. 持久化输出、错误或 `side_effect_unknown`。写节点一旦结果不明，Temporal 自动重试不得越过这道门。
+
+Activity 的业务失败返回结构化结果；是否重试、走失败边或终止由 Temporal Workflow 决定，避免旧运行时与 Temporal 双重退避。
+
+## 3. 主 Workflow 与恢复
+
+`eapWorkflowRun` 以 `eap-run-<runId>` 为 Temporal Workflow ID。启动接口先创建运行与 pending 步骤，再启动 Temporal；重复幂等键返回同一运行。
+
+- 默认按稳定拓扑顺序执行，显式开启并行时才并发调度就绪节点。
+- 节点可声明重试与 `onError=fail|continue|branch`；`branch` 只选择 `error` 出边。
+- 审批等待由 Temporal Timer 和审批查询 Activity 驱动，批准后自动续跑；手动恢复只是额外 Signal，不是唯一出口。
+- 取消通过 Temporal Cancellation 传播；业务库先按现有状态机收口，历史不可改写。
+- Worker 崩溃后由 Temporal 重放，已成功节点不重复执行。人工恢复可携带已完成输出从失败点继续；已成功写操作不得重放。
+- 子流程使用 Child Workflow 并固定版本；禁止递归，深度、输入输出和运行额度由父流程约束。
+
+## 4. 新节点与触发器
+
+新增节点：
+
+| 节点 | 约束 |
+|---|---|
+| `transform` | 固定映射、文本模板、对象/数组操作；不执行任意脚本 |
+| `http` | 仅 HTTPS、部署侧主机白名单、凭证引用、响应大小与 Schema 限制；不经过网关的第三方数据也记录审计与 Trace |
+| `loop` | 有界数组迭代，限制次数与并发，输出逐元素结果；不形成无限 DAG 环 |
+| `subflow` | 固定工作流版本与输入映射，禁止递归，Child Workflow 执行 |
+
+触发器分手动、Temporal Schedule 和 Webhook。Webhook 使用独立随机密钥、SHA-256 摘要存储、HMAC 签名、时间窗、幂等键与访问日志；定时启停与工作流发布状态一致。
+
+## 5. 人工任务与版本运营
+
+审批节点可声明用户/角色/部门、或签/会签、意见必填和到期时间。服务端在审批列表和决定接口执行同一授权，前端隐藏按钮不是边界。不会给整个工作流永久审批背书。
+
+版本能力包含历史列表、定义差异、复制旧版为新草稿、停用/启用、JSON 导入导出。回滚必须生成新草稿并重新审核，不改写已发布版本。
+
+## 6. 调试与观测
+
+- 调试运行可提供上游 Mock 输出，只执行目标节点，不触发其它真实节点。
+- 测试样例可保存和回放；默认不写正式业务工具。
+- 运行列表补状态、发起人、时间与错误过滤；聚合成功率、耗时、模型成本和审批等待。
+- 失败与超时先记录日志和审计，再复用现有通知工具发送告警，不新增旁路。
+
+## 7. 部署
+
+新增 Temporal Server（PostgreSQL 持久化）、Temporal UI（仅回环）和 `workflow-worker`。Compose 与 Helm 使用相同地址、Namespace、Task Queue 与凭证来源。本地开发可由脚本启动 Temporal dev server；生产不使用 dev server。
+
+Keycloak 26.0 的 `requested_subject` 属于旧版 Token Exchange 能力，服务账号必须单独授予模拟权限。升级 Keycloak 时迁移到受支持的委托机制，不能退化为保存长期用户 Token。
+
+## 8. 验收
+
+- 单元与契约：新旧定义、错误边、循环边界、子流程深度、Webhook 重放、审批分配、版本回滚和运行过滤。
+- Temporal 真实环境：Worker 重启重放、审批跨定时器等待、取消、并行、子流程、幂等启动和失败点恢复。
+- 双存储：新增字段与触发器记录在 SQLite/PostgreSQL 同构。
+- 浏览器：搭建、调试、发布、定时启停、版本差异、运行筛选与审批续跑。
+- 标准门禁：构建、类型检查、全量测试、Compose 配置、Helm 渲染和交付记录。

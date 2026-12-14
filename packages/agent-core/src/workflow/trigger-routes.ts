@@ -1,0 +1,263 @@
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { generateWebhookKeyPair, isAsymmetricVerificationKey, verifyWebhookPayload } from './webhook-signature.js';
+import { Router, type Request, type Response } from 'express';
+import {
+  asyncHandler,
+  canManageWorkflow,
+  uuid,
+  type Identity,
+  type MetadataStore,
+  type WorkflowTriggerRecord,
+} from '@eap/platform-core';
+import { requireIdentity } from '@eap/auth-middleware';
+import {
+  WorkflowHttpError,
+  recordWorkflowAudit,
+  requireObject,
+  workflowMutationGuard,
+} from './http.js';
+import { workflowActor, workflowIdentitySnapshot } from './service.js';
+import type { TemporalWorkflowService as TemporalService } from './temporal-service.js';
+
+interface TriggerRouteOptions {
+  store: MetadataStore;
+  service: TemporalService;
+}
+
+function text(value: unknown, field: string, required = true): string {
+  if (value === undefined && !required) return '';
+  if (typeof value !== 'string' || (required && !value.trim())) {
+    throw new WorkflowHttpError(400, 'invalid_request', `${field} 必须是非空字符串`);
+  }
+  return value.trim();
+}
+
+function workflowForTrigger(store: MetadataStore, identity: Identity, id: string) {
+  return store.getWorkflow(identity.tenantId, id, workflowActor(identity)).then((workflow) => {
+    if (!workflow || !canManageWorkflow(workflow, workflowActor(identity))) {
+      throw new WorkflowHttpError(404, 'workflow_not_found', '工作流不存在或无权管理');
+    }
+    return workflow;
+  });
+}
+
+function triggerSummary(record: WorkflowTriggerRecord): Record<string, unknown> {
+  const config = { ...record.config };
+  delete config.identitySnapshot;
+  return {
+    id: record.id,
+    workflowId: record.workflowId,
+    kind: record.kind,
+    enabled: record.enabled,
+    config,
+    temporalScheduleId: record.temporalScheduleId,
+    createdBy: record.createdBy,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+async function loadTrigger(options: TriggerRouteOptions, identity: Identity, id: string): Promise<WorkflowTriggerRecord> {
+  const record = await options.store.getWorkflowTrigger(identity.tenantId, id);
+  if (!record) throw new WorkflowHttpError(404, 'trigger_not_found', '触发器不存在');
+  await workflowForTrigger(options.store, identity, record.workflowId);
+  return record;
+}
+
+export function workflowTriggerRoutes(options: TriggerRouteOptions): Router {
+  const { store, service } = options;
+  const router = Router();
+  router.use(workflowMutationGuard);
+
+  router.get('/', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const workflowId = typeof req.query.workflowId === 'string' ? req.query.workflowId : undefined;
+    const records = await store.listWorkflowTriggers(identity.tenantId, workflowId);
+    const allowed = [];
+    for (const record of records) {
+      try {
+        await workflowForTrigger(store, identity, record.workflowId);
+        allowed.push(triggerSummary(record));
+      } catch {
+        // 无权限的工作流及其触发器一并隐藏。
+      }
+    }
+    res.json({ data: allowed });
+  }));
+
+  router.post('/', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const body = requireObject(req.body);
+    const workflowId = text(body.workflowId, 'workflowId');
+    await workflowForTrigger(store, identity, workflowId);
+    const kind = text(body.kind, 'kind');
+    if (kind !== 'schedule' && kind !== 'webhook') {
+      throw new WorkflowHttpError(400, 'invalid_request', '触发器类型只支持 schedule / webhook');
+    }
+    const config = requireObject(body.config ?? {}, 'config ');
+    const enabled = body.enabled === true;
+    if (kind === 'schedule') {
+      const cron = text(config.cron, 'config.cron');
+      if (cron.trim().split(/\s+/).length < 5) {
+        throw new WorkflowHttpError(400, 'invalid_request', 'cron 表达式不完整');
+      }
+      text(config.timezone ?? 'UTC', 'config.timezone');
+    }
+    const now = new Date().toISOString();
+    // 非对称密钥对：**私钥只发给客户端一次**，服务端只存公钥 ——
+    // 库里只有公钥，数据库/备份泄露也伪造不了 webhook 请求。
+    const keyPair = kind === 'webhook' ? generateWebhookKeyPair() : undefined;
+    const record: WorkflowTriggerRecord = {
+      id: uuid(),
+      tenantId: identity.tenantId,
+      workflowId,
+      kind,
+      enabled,
+      config: { ...config, identitySnapshot: workflowIdentitySnapshot(identity) },
+      verificationKey: keyPair?.publicKey,
+      temporalScheduleId: kind === 'schedule' ? `eap-trigger-${uuid()}` : undefined,
+      createdBy: identity.userId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    if (!await store.upsertWorkflowTrigger(record)) {
+      throw new WorkflowHttpError(409, 'trigger_write_rejected', '触发器写入失败');
+    }
+    try {
+      await service.syncTrigger(record);
+    } catch (error) {
+      await store.upsertWorkflowTrigger({ ...record, enabled: false });
+      throw error;
+    }
+    await recordWorkflowAudit(store, identity, 'workflow.trigger.create', {
+      triggerId: record.id, workflowId, kind, enabled,
+    });
+    res.status(201).json({
+      data: {
+        ...triggerSummary(record),
+        // `secret` 是**私钥**（base64 PKCS#8）：调用方用它对 `${timestamp}.${body}` 做 Ed25519 签名。
+        ...(kind === 'webhook' ? { secret: keyPair?.privateKey, webhookPath: `/api/workflow-hooks/${record.id}` } : {}),
+      },
+    });
+  }));
+
+  const setEnabled = async (req: Request, res: Response, enabled: boolean) => {
+    const identity = requireIdentity(req);
+    const record = await loadTrigger(options, identity, String(req.params.id));
+    const next = { ...record, enabled, updatedAt: new Date().toISOString() };
+    await options.service.syncTrigger(next);
+    if (!await options.store.upsertWorkflowTrigger(next)) {
+      throw new WorkflowHttpError(409, 'trigger_write_rejected', '触发器状态更新失败');
+    }
+    await recordWorkflowAudit(options.store, identity, enabled ? 'workflow.trigger.enable' : 'workflow.trigger.disable', {
+      triggerId: record.id, workflowId: record.workflowId,
+    });
+    res.json({ data: triggerSummary(next) });
+  };
+  router.post('/:id/enable', asyncHandler((req, res) => setEnabled(req, res, true)));
+  router.post('/:id/disable', asyncHandler((req, res) => setEnabled(req, res, false)));
+
+  router.post('/:id/rotate-secret', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const record = await loadTrigger(options, identity, String(req.params.id));
+    if (record.kind !== 'webhook') throw new WorkflowHttpError(409, 'invalid_trigger_kind', '只有 Webhook 可以轮换密钥');
+    // 轮换 = 换一对新密钥：旧私钥立刻失效，库里换存新公钥。
+    const keyPair = generateWebhookKeyPair();
+    const next = { ...record, verificationKey: keyPair.publicKey, updatedAt: new Date().toISOString() };
+    if (!await options.store.upsertWorkflowTrigger(next)) {
+      throw new WorkflowHttpError(409, 'trigger_write_rejected', '密钥轮换失败');
+    }
+    await recordWorkflowAudit(options.store, identity, 'workflow.trigger.rotate_secret', {
+      triggerId: record.id, workflowId: record.workflowId,
+    });
+    res.json({ data: { ...triggerSummary(next), secret: keyPair.privateKey } });
+  }));
+
+  router.delete('/:id', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const record = await loadTrigger(options, identity, String(req.params.id));
+    await options.service.removeTrigger(record);
+    if (!await options.store.deleteWorkflowTrigger(identity.tenantId, record.id)) {
+      throw new WorkflowHttpError(409, 'trigger_delete_rejected', '触发器删除失败');
+    }
+    await recordWorkflowAudit(options.store, identity, 'workflow.trigger.delete', {
+      triggerId: record.id, workflowId: record.workflowId,
+    });
+    res.status(204).end();
+  }));
+
+  return router;
+}
+
+export function workflowWebhookRoutes(options: TriggerRouteOptions): Router {
+  const router = Router();
+  router.post('/:id', asyncHandler(async (req: Request, res: Response) => {
+    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from(JSON.stringify(req.body ?? {}));
+    const id = String(req.params.id);
+    const record = await findWebhookTrigger(options.store, id);
+    if (!record || record.kind !== 'webhook' || !record.enabled || !record.verificationKey) {
+      throw new WorkflowHttpError(404, 'webhook_not_found', 'Webhook 不存在或已停用');
+    }
+    const workflow = await options.store.getWorkflow(record.tenantId, record.workflowId);
+    if (!workflow || workflow.disabledAt) throw new WorkflowHttpError(409, 'workflow_disabled', '工作流已停用');
+    const timestamp = text(req.headers['x-eap-timestamp'], 'x-eap-timestamp');
+    const timestampSeconds = Number(timestamp);
+    if (!Number.isFinite(timestampSeconds) || Math.abs(Date.now() / 1000 - timestampSeconds) > 300) {
+      throw new WorkflowHttpError(401, 'webhook_timestamp_expired', 'Webhook 时间戳无效或超出时间窗');
+    }
+    const signature = text(req.headers['x-eap-signature'], 'x-eap-signature').replace(/^sha256=/, '');
+    const payload = Buffer.concat([Buffer.from(`${timestamp}.`, 'utf8'), raw]);
+    if (isAsymmetricVerificationKey(record.verificationKey)) {
+      // 新口径：Ed25519 验签（服务端只存公钥，库泄露伪造不了）。
+      if (!verifyWebhookPayload(record.verificationKey, payload.toString('utf8'), signature)) {
+        throw new WorkflowHttpError(401, 'webhook_signature_invalid', 'Webhook 签名不正确');
+      }
+    } else {
+      // 存量触发器：老的 HMAC(摘要) 口径，保持兼容（轮换密钥后自动升级为非对称）。
+      const expected = createHmac('sha256', Buffer.from(record.verificationKey, 'hex'))
+        .update(`${timestamp}.`).update(raw).digest('hex');
+      const actualBuffer = Buffer.from(signature, 'hex');
+      const expectedBuffer = Buffer.from(expected, 'hex');
+      if (actualBuffer.length !== expectedBuffer.length || !timingSafeEqual(actualBuffer, expectedBuffer)) {
+        throw new WorkflowHttpError(401, 'webhook_signature_invalid', 'Webhook 签名不正确');
+      }
+    }
+    const input = JSON.parse(raw.toString('utf8') || '{}') as Record<string, unknown>;
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new WorkflowHttpError(400, 'invalid_request', 'Webhook 正文必须是 JSON 对象');
+    }
+    const eventId = createHash('sha256').update(raw).digest('hex');
+    if (!await options.store.claimWebhookReceipt(record.tenantId, record.id, eventId, new Date().toISOString())) {
+      res.status(200).json({ data: { accepted: true, duplicate: true, eventId } });
+      return;
+    }
+    try {
+      await options.service.startTrigger(record, input, eventId);
+    } catch (error) {
+      // 启动失败 → 撤回幂等回执：不然发送方重试会被判成「重复事件」直接 200 返回，
+      // 事件就被永久吞掉了（回执说处理过，运行其实没起来）。
+      await options.store.releaseWebhookReceipt(record.tenantId, record.id, eventId).catch(() => undefined);
+      throw error;
+    }
+    await recordWorkflowAudit(options.store, {
+      tenantId: record.tenantId,
+      userId: `webhook-${record.id}`,
+      role: 'service-account',
+      deptId: '',
+      sensitivity: 'internal',
+      scopes: ['workflow-webhook'],
+      claims: { service_account: true },
+    }, 'workflow.trigger.webhook', { triggerId: record.id, workflowId: record.workflowId, eventId });
+    res.status(202).json({ data: { accepted: true, duplicate: false, eventId } });
+  }));
+  return router;
+}
+
+async function findWebhookTrigger(store: MetadataStore, id: string): Promise<WorkflowTriggerRecord | undefined> {
+  const tenants = await store.listTenants();
+  for (const tenant of tenants) {
+    const record = await store.getWorkflowTrigger(tenant.id, id);
+    if (record) return record;
+  }
+  return undefined;
+}

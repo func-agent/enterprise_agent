@@ -5,7 +5,7 @@
  * 本组件同时是三个视图的容器，因此放在 pages/ 下由 App.tsx 懒加载一次。
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Inbox, LayoutTemplate, Plus, RefreshCw, Trash2, Workflow as WorkflowIcon } from 'lucide-react';
+import { Inbox, LayoutTemplate, Plus, RefreshCw, Trash2, Upload, Workflow as WorkflowIcon } from 'lucide-react';
 import { ApiError, errorMessage } from '../api';
 import type { Identity } from '../types';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
@@ -15,10 +15,13 @@ import { identityDepartmentIds } from '../workflow/departments';
 import { Badge, CursorPagination, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel, Segmented } from '../components/ui';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
+import { Select } from '../components/ui/select';
 import {
   createWorkflow,
   deleteWorkflow,
   getWorkflow,
+  getRunMetrics,
+  importWorkflowDefinition,
   listReviewQueue,
   listRuns,
   listWorkflows,
@@ -27,6 +30,7 @@ import { navigateWorkflow, useWorkflowRoute } from '../workflow/router';
 import type {
   WorkflowReviewQueueItem,
   WorkflowRun,
+  WorkflowRunMetrics,
   WorkflowSummary,
   WorkflowVisibility,
 } from '../workflow/types';
@@ -117,6 +121,10 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
   const [mineOnly, setMineOnly] = useState(false);
   const [activeTab, setActiveTab] = useState<'workflows' | 'runs'>('workflows');
   const [runAvailability, setRunAvailability] = useState<'active' | 'unavailable' | 'all'>('active');
+  const [runStatus, setRunStatus] = useState('');
+  const [runFilters, setRunFilters] = useState({ initiatorId: '', errorCode: '', from: '', to: '' });
+  const [appliedRunFilters, setAppliedRunFilters] = useState(runFilters);
+  const [metrics, setMetrics] = useState<WorkflowRunMetrics | null>(null);
   const [workflowPage, setWorkflowPage] = useState(1);
   const [workflowPageSize, setWorkflowPageSize] = useState(10);
   const [workflowCursors, setWorkflowCursors] = useState<(string | undefined)[]>([undefined]);
@@ -126,6 +134,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
   const [runCursors, setRunCursors] = useState<(string | undefined)[]>([undefined]);
   const [runNextCursor, setRunNextCursor] = useState<string | undefined>(undefined);
   const [creating, setCreating] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
   /** 待审队列 —— 只对管理员有意义（非管理员连接口都是 403）。 */
   const [queue, setQueue] = useState<WorkflowReviewQueueItem[]>([]);
   /** 下一页游标 —— 服务端按（送审时间, 工作流 id）倒序给游标，没有页码。 */
@@ -149,7 +158,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
     setLoading(true);
     setError(null);
     try {
-      const [workflowResult, runResult] = await Promise.all([
+      const [workflowResult, runResult, metricsResult] = await Promise.all([
         listWorkflows({
           limit: workflowPageSize,
           cursor: workflowCursor,
@@ -159,8 +168,12 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
           limit: runPageSize,
           cursor: runCursor,
           ...(runAvailability === 'all' ? {} : { workflowAvailability: runAvailability }),
+          ...(runStatus ? { status: runStatus as never } : {}),
+          ...Object.fromEntries(Object.entries(appliedRunFilters).filter(([, value]) => value)),
         }, signal),
+        getRunMetrics(),
       ]);
+      setMetrics(metricsResult);
       setWorkflows(workflowResult.items);
       setWorkflowNextCursor(workflowResult.nextCursor);
       setWorkflowCursors((previous) => [
@@ -245,6 +258,8 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
     runPageSize,
     runCursor,
     runAvailability,
+    runStatus,
+    appliedRunFilters,
     isAdmin,
     onUnauthorized,
   ]);
@@ -331,12 +346,34 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
               <LayoutTemplate className="size-4" aria-hidden="true" />
               模板市场
             </button>
-            {!restricted ? (
-              <button type="button" className="btn btn-primary" onClick={() => setCreating(true)}>
-                <Plus className="size-4" aria-hidden="true" />
-                新建工作流
-              </button>
-            ) : null}
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => importInputRef.current?.click()}
+              disabled={restricted}
+            >
+              <Upload className="size-4" aria-hidden="true" />导入
+            </button>
+            <input
+              ref={importInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = '';
+                if (!file) return;
+                void file.text().then(async (content) => {
+                  const definition = JSON.parse(content);
+                  await importWorkflowDefinition({ definition, visibility: 'private' });
+                  await load();
+                }).catch((err) => setError(errorMessage(err)));
+              }}
+            />
+            <button type="button" className="btn btn-primary" onClick={() => setCreating(true)} disabled={restricted}>
+              <Plus className="size-4" aria-hidden="true" />
+              新建工作流
+            </button>
           </>
         }
       />
@@ -565,23 +602,78 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
         <Panel
           title="最近运行"
           extra={
-            <Segmented
-              items={[
-                { key: 'active', label: '现存工作流' },
-                { key: 'unavailable', label: '历史运行' },
-                { key: 'all', label: '全部' },
-              ]}
-              value={runAvailability}
-              onChange={(key) => {
-                setRunAvailability(key);
-                setRuns([]);
-                setRunPage(1);
-                setRunCursors([undefined]);
-                setRunNextCursor(undefined);
-              }}
-            />
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                aria-label="运行状态"
+                className="w-36"
+                value={runStatus}
+                onChange={(event) => {
+                  setRunStatus(event.target.value);
+                  setRunPage(1);
+                  setRunCursors([undefined]);
+                }}
+              >
+                <option value="">全部状态</option>
+                <option value="queued">排队中</option>
+                <option value="running">运行中</option>
+                <option value="waiting_approval">等待审批</option>
+                <option value="succeeded">成功</option>
+                <option value="failed">失败</option>
+                <option value="cancelled">已取消</option>
+                <option value="interrupted">已中断</option>
+              </Select>
+              <Segmented
+                items={[
+                  { key: 'active', label: '现存工作流' },
+                  { key: 'unavailable', label: '历史运行' },
+                  { key: 'all', label: '全部' },
+                ]}
+                value={runAvailability}
+                onChange={(key) => {
+                  setRunAvailability(key);
+                  setRuns([]);
+                  setRunPage(1);
+                  setRunCursors([undefined]);
+                  setRunNextCursor(undefined);
+                }}
+              />
+            </div>
           }
         >
+          {metrics ? (
+            <div className="text-muted-foreground mb-3 flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              <span>最近 {metrics.window} 条</span>
+              <span>成功率 {(metrics.successRate * 100).toFixed(1)}%</span>
+              <span>平均耗时 {(metrics.averageDurationMs / 1000).toFixed(1)} 秒</span>
+              <span>等待审批 {metrics.waitingApprovals}</span>
+              <span>成本 ${metrics.costUsd.toFixed(6)}</span>
+            </div>
+          ) : null}
+          <details className="mb-3 text-xs">
+            <summary className="text-muted-foreground cursor-pointer">更多筛选（发起人、错误码、时间）</summary>
+            <form
+              className="mt-2 flex flex-wrap items-end gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                setAppliedRunFilters(runFilters);
+                setRunPage(1);
+                setRunCursors([undefined]);
+              }}
+            >
+              <Input aria-label="发起人 ID" className="w-44" placeholder="发起人 ID" value={runFilters.initiatorId} onChange={(event) => setRunFilters({ ...runFilters, initiatorId: event.target.value })} />
+              <Input aria-label="错误码" className="w-44" placeholder="错误码" value={runFilters.errorCode} onChange={(event) => setRunFilters({ ...runFilters, errorCode: event.target.value })} />
+              <Input aria-label="开始时间" className="w-56" placeholder="开始时间（ISO）" value={runFilters.from} onChange={(event) => setRunFilters({ ...runFilters, from: event.target.value })} />
+              <Input aria-label="结束时间" className="w-56" placeholder="结束时间（ISO）" value={runFilters.to} onChange={(event) => setRunFilters({ ...runFilters, to: event.target.value })} />
+              <button type="submit" className="btn btn-ghost btn-sm">应用</button>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
+                const empty = { initiatorId: '', errorCode: '', from: '', to: '' };
+                setRunFilters(empty);
+                setAppliedRunFilters(empty);
+                setRunPage(1);
+                setRunCursors([undefined]);
+              }}>重置</button>
+            </form>
+          </details>
           {loading && runs.length === 0 ? (
             <Loading text="正在加载运行记录…" />
           ) : runs.length === 0 ? (

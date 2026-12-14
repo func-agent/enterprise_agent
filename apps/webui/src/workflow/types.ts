@@ -50,6 +50,7 @@ export interface WorkflowNode {
   config?: Record<string, TemplatedValue>;
   inputSchema?: JsonSchema;
   outputSchema?: JsonSchema;
+  requiredRefs?: string[];
 }
 
 export interface WorkflowEdge {
@@ -75,6 +76,11 @@ export interface WorkflowDefinition {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
   limits?: Partial<WorkflowLimits>;
+  execution?: {
+    mode?: 'sequential' | 'parallel';
+    maxParallelism?: number;
+  };
+  debugMocks?: Record<string, Record<string, unknown>>;
 }
 
 export type WorkflowVisibility = 'private' | 'department' | 'tenant';
@@ -114,6 +120,7 @@ export interface WorkflowSummary {
   sourceChecksum?: string;
   createdAt: string;
   updatedAt: string;
+  disabledAt?: string;
 }
 
 /**
@@ -175,6 +182,8 @@ export interface WorkflowRun {
   missingRefs?: string[];
   /** 本次运行重放自哪条被中断的运行（人工恢复）。 */
   recoveredFrom?: string;
+  parentRunId?: string;
+  depth?: number;
   createdAt: string;
   startedAt?: string;
   endedAt?: string;
@@ -286,4 +295,14 @@ export interface DefinitionValidation {
 export interface WorkflowRunEvent {
   type: 'snapshot' | 'run_status' | 'step_status' | 'approval_pending' | 'approval_decided' | 'error' | 'done';
   data: Record<string, unknown>;
+}
+
+export interface WorkflowRunMetrics {
+  window: number;
+  statusCounts: Record<string, number>;
+  successRate: number;
+  averageDurationMs: number;
+  waitingApprovals: number;
+  errorCounts: Record<string, number>;
+  costUsd: number;
 }

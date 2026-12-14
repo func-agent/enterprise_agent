@@ -20,6 +20,7 @@ import {
 } from '../gateway-client.js';
 import type { HitlManager } from '../hitl.js';
 import { restrictedWriteReason } from '../hitl.js';
+import { httpNode, transformNode } from './builtin-nodes.js';
 
 export interface WorkflowExecutionContext {
   identity: Identity;
@@ -747,6 +748,19 @@ export function createWorkflowNodeHandlers(
         const summary = typeof context.config.summary === 'string'
           ? context.config.summary.slice(0, 2000)
           : JSON.stringify(context.config.summary ?? '').slice(0, 2000);
+        const dueInMinutes = typeof context.config.dueInMinutes === 'number' ? context.config.dueInMinutes : undefined;
+        const assignment = {
+          userIds: Array.isArray(context.config.assigneeUserIds) ? context.config.assigneeUserIds : [],
+          roles: Array.isArray(context.config.assigneeRoles) ? context.config.assigneeRoles : [],
+          mode: context.config.mode === 'all' ? 'all' : 'any',
+          requiredApprovals: typeof context.config.requiredApprovals === 'number'
+            ? context.config.requiredApprovals
+            : undefined,
+          commentRequired: context.config.commentRequired === true,
+          dueAt: dueInMinutes ? new Date(Date.now() + dueInMinutes * 60_000).toISOString() : undefined,
+        };
+        const hasAssignment = assignment.userIds.length > 0 || assignment.roles.length > 0
+          || assignment.requiredApprovals !== undefined || assignment.commentRequired || assignment.dueAt;
         const approval = await hitl.request({
           identity: execution.identity,
           sessionId: context.run.id,
@@ -758,6 +772,7 @@ export function createWorkflowNodeHandlers(
             summary,
             resourceType: 'workflow',
             resourceId: `${context.run.id}:${context.node.id}`,
+            ...(hasAssignment ? { assignment } : {}),
           },
           reason: String(context.config.description ?? context.config.title ?? '工作流人工审核').slice(0, 1000),
         });
@@ -784,6 +799,9 @@ export function createWorkflowNodeHandlers(
         },
       };
     },
+
+    'transform:1': transformNode,
+    'http:1': httpNode,
 
     'output:1': (context) => {
       const fields = context.config.fields ?? {};

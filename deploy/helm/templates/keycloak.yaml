@@ -22,14 +22,18 @@ spec:
 ---
 {{- if not .Values.identityLayer.keycloak.realm.externalSecret }}
 apiVersion: v1
-kind: ConfigMap
+# 用 Secret 而不是 ConfigMap：内置 realm 里带着 eap-agent 服务账号的**真实**密钥
+# （`.Values.identityLayer.keycloak.auth.serviceClientSecret`），ConfigMap 的读权限
+# 通常比 Secret 宽得多 —— 放 ConfigMap 等于把密钥发给所有能读 ConfigMap 的账号。
+kind: Secret
+type: Opaque
 metadata:
   name: {{ include "eap.fullname" . }}-keycloak-realm
   namespace: {{ include "eap.ns.support" . }}
   labels:
     {{- include "eap.labels" . | nindent 4 }}
     app.kubernetes.io/component: keycloak
-data:
+stringData:
   # —— realm 占位内容：生产建议由企业统一身份治理流程维护（见 7.1）
   realm-{{ .Values.identityLayer.keycloak.realm.name }}.json: |
     {
@@ -63,13 +67,19 @@ data:
           "name": "AgentScope Service",
           "enabled": true,
           "publicClient": false,
-          "secret": "CHANGE_ME_agent_client_secret",
+          "secret": "{{ .Values.identityLayer.keycloak.auth.serviceClientSecret }}",
           "serviceAccountsEnabled": true,
           "directAccessGrantsEnabled": true,
           "standardFlowEnabled": false
         }
       ],
       "users": [
+        {
+          "username": "service-account-eap-agent",
+          "enabled": true,
+          "serviceAccountClientId": "eap-agent",
+          "clientRoles": { "realm-management": ["impersonation"] }
+        },
         {
           "username": "eap-admin",
           "email": "eap-admin@example.com",
@@ -135,6 +145,8 @@ spec:
               value: "true"
             - name: KC_METRICS_ENABLED
               value: "true"
+            - name: KC_FEATURES
+              value: {{ .Values.identityLayer.keycloak.features | quote }}
             - name: TZ
               value: {{ .Values.global.tz | quote }}
           livenessProbe:
@@ -168,8 +180,8 @@ spec:
             secretName: {{ .Values.identityLayer.keycloak.realm.externalSecret }}
         {{- else }}
         - name: realm
-          configMap:
-            name: {{ include "eap.fullname" . }}-keycloak-realm
+          secret:
+            secretName: {{ include "eap.fullname" . }}-keycloak-realm
         {{- end }}
         - name: data
           emptyDir: {}

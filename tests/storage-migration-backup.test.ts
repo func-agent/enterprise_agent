@@ -588,7 +588,7 @@ describe('真实备份 + 恢复演练 · SQLite', () => {
       });
 
       // —— **接管**而不是**执行**。
-      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations']);
 
       // —— 脚本没跑 ⇒ **结构一点没变**（只多了一张版本记录表）。
       const after = introspectSqliteSchema(db);
@@ -671,13 +671,13 @@ describe('真实备份 + 恢复演练 · SQLite', () => {
 
       // —— 版本记录**跟着备份一起活过来了** → 不该重新接管、更不该重跑。
       expect(result.adopted).toEqual([]);
-      expect(result.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
+      expect(result.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations']);
       expect(result.applied).toEqual([]);
 
       const rows = db.prepare('SELECT count(*) AS total FROM schema_migrations').get() as {
         total: number;
       };
-      expect(Number(rows.total)).toBe(3);
+      expect(Number(rows.total)).toBe(4);
     } finally {
       db.close();
     }
@@ -920,7 +920,7 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
         appliedBy: 'backup-drill',
       });
 
-      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations']);
 
       const after = await introspectPostgresSchema(pool, 'public');
       expect(Object.keys(after.tables)).toEqual(Object.keys(before.tables));
@@ -1001,12 +1001,12 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
       });
 
       expect(result.adopted).toEqual([]);
-      expect(result.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash']);
+      expect(result.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations']);
       expect(result.applied).toEqual([]);
 
       const rows = await pool.query('SELECT count(*)::int AS total FROM schema_migrations');
       // 每个迁移一行 —— 当前有 3 个迁移（0001 基线 / 0002 资料空间 / 0003 回收站）。
-      expect(Number(rows.rows[0]?.total)).toBe(3);
+      expect(Number(rows.rows[0]?.total)).toBe(4);
     } finally {
       await pool.end();
     }

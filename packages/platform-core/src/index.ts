@@ -25,3 +25,5 @@ export * from './auth/service-token.js';
 export * from './http/async-handler.js';
 export * from './http/cors.js';
 export * from './cache.js';
+
+export * from './egress.js';

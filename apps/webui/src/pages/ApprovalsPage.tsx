@@ -74,10 +74,10 @@ export function ApprovalsPage({
     void load();
   }, [load]);
 
-  const decide = async (id: string, decision: 'approved' | 'rejected'): Promise<void> => {
+  const decide = async (id: string, decision: 'approved' | 'rejected', comment?: string): Promise<void> => {
     setDeciding(id);
     try {
-      await decideApproval(id, decision);
+      await decideApproval(id, decision, undefined, comment);
       toast.push(decision === 'approved' ? '已批准' : '已驳回', 'success');
       await load();
     } catch (err) {
@@ -128,7 +128,7 @@ export function ApprovalsPage({
                   identity={identity}
                   userNames={userNames}
                   busy={deciding === approval.id}
-                  onDecide={(id, decision) => void decide(id, decision)}
+                  onDecide={(id, decision, comment) => void decide(id, decision, comment)}
                 />
               ))}
             </div>

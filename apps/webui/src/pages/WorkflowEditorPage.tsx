@@ -24,6 +24,7 @@ import { Input, Textarea } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import { useToast } from '../components/Toast';
 import { WorkflowCanvas } from '../components/workflow/WorkflowCanvas';
+import { VersionHistoryPanel } from '../components/workflow/VersionHistoryPanel';
 import { NodeConfigForm } from '../components/workflow/NodeConfigForm';
 import {
   allowsBranch,
@@ -755,7 +756,7 @@ export function WorkflowEditorPage({
   }, [busy, dirty, workflowId, onUnauthorized, toast]);
 
   const startDebug = useCallback(
-    async (input: Record<string, unknown>, nodeId?: string): Promise<void> => {
+    async (input: Record<string, unknown>, nodeId?: string, mockOutputs?: Record<string, Record<string, unknown>>): Promise<void> => {
       if (!definition || busy) return;
       setBusy('debug');
       setError(null);
@@ -782,7 +783,7 @@ export function WorkflowEditorPage({
             currentDraftVersion: version.version,
           } : current,
         );
-        const run = await startDebugRun(workflowId, { input, ...(nodeId ? { nodeId } : {}) });
+        const run = await startDebugRun(workflowId, { input, ...(nodeId ? { nodeId } : {}), ...(mockOutputs ? { mockOutputs } : {}) });
         toast.push('调试运行已启动', 'success');
         navigateWorkflow({ kind: 'run', workflowId, runId: run.id });
       } catch (err) {
@@ -1079,6 +1080,15 @@ export function WorkflowEditorPage({
             </section>
           ) : null}
 
+          <VersionHistoryPanel
+            workflowId={workflowId}
+            currentDefinition={definition}
+            disabled={summary?.disabledAt !== undefined}
+            canEdit={canEdit}
+            onCopied={() => window.location.reload()}
+            onDisabledChange={() => window.location.reload()}
+          />
+
           {selectedNode ? (
             <section>
               <div className="mb-3 flex items-center gap-2">
@@ -1092,7 +1102,8 @@ export function WorkflowEditorPage({
                       schema={inputProperties}
                       required={inputRequired}
                       busy={busy !== null}
-                      onRun={(input) => void startDebug(input, selectedNode.id)}
+                      onRun={(input, mockOutputs) => void startDebug(input, selectedNode.id, mockOutputs)}
+                      mockNodeId={selectedNode.id}
                     />
                   ) : null}
                   {canEdit ? (
@@ -1300,6 +1311,7 @@ function RunInputButton({
   required,
   busy,
   onRun,
+  mockNodeId,
 }: {
   mode: 'debug' | 'published';
   label?: string;
@@ -1307,11 +1319,13 @@ function RunInputButton({
   schema: Record<string, JsonSchema>;
   required: string[];
   busy: boolean;
-  onRun: (input: Record<string, unknown>) => void;
+  onRun: (input: Record<string, unknown>, mockOutputs?: Record<string, Record<string, unknown>>) => void;
+  mockNodeId?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
   const [inputError, setInputError] = useState<string | null>(null);
+  const [mockText, setMockText] = useState('');
 
   const toggle = (): void => {
     setInputError(null);
@@ -1386,8 +1400,22 @@ function RunInputButton({
         return;
       }
     }
+    let mockOutputs: Record<string, Record<string, unknown>> | undefined;
+    if (mockNodeId && mockText.trim()) {
+      try {
+        const parsed = JSON.parse(mockText) as unknown;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Mock 必须是按节点 ID 索引的 JSON 对象');
+        for (const output of Object.values(parsed)) {
+          if (!output || typeof output !== 'object' || Array.isArray(output)) throw new Error('每个节点的 Mock 输出都必须是对象');
+        }
+        mockOutputs = parsed as Record<string, Record<string, unknown>>;
+      } catch (error) {
+        setInputError(error instanceof Error ? error.message : String(error));
+        return;
+      }
+    }
     setInputError(null);
-    onRun(input);
+    onRun(input, mockOutputs);
     setOpen(false);
   };
 
@@ -1467,6 +1495,18 @@ function RunInputButton({
               })}
             </div>
           )}
+          {mockNodeId ? (
+            <label className="mt-2 flex flex-col gap-1 text-xs">
+              <span className="text-muted-foreground">Mock 输出（按节点 ID 的 JSON 对象，可选）</span>
+              <Textarea
+                className="min-h-20 px-2 py-1 font-mono"
+                value={mockText}
+                placeholder={`{"${mockNodeId}":{"text":"模拟结果"}}`}
+                onChange={(event) => setMockText(event.target.value)}
+              />
+              <span className="text-muted-foreground">同时模拟目标节点与上游即可隔离调试，不调用真实模型或工具。</span>
+            </label>
+          ) : null}
           {inputError ? <p className="text-destructive mt-2 text-xs">{inputError}</p> : null}
           <div className="mt-3 flex justify-end gap-2">
             <button type="button" className="btn btn-ghost btn-sm" onClick={toggle}>

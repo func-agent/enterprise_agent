@@ -447,6 +447,76 @@ export interface ApprovalRequest {
   identityScope?: ApprovalIdentityScope;
   /** 创建审批时的撤权状态；执行前必须仍与权威源一致。旧审批缺失时仅在从未撤权的情况下兼容。 */
   authorizationEpoch?: AuthEpochState;
+  /** 独立投票记录；不参与审批参数规范化比对。 */
+  votes?: WorkflowApprovalVote[];
+}
+
+export interface WorkflowApprovalVote {
+  userId: string;
+  decision: 'approved' | 'rejected';
+  comment?: string;
+  at: string;
+}
+
+export function approvalAssignmentOf(approval: Pick<ApprovalRequest, 'args'>): {
+  userIds: string[];
+  roles: string[];
+  mode: 'any' | 'all';
+  requiredApprovals: number;
+  commentRequired: boolean;
+  dueAt?: string;
+} | undefined {
+  const raw = approval.args.assignment;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  const userIds = Array.isArray(value.userIds) ? value.userIds.filter((id): id is string => typeof id === 'string') : [];
+  const roles = Array.isArray(value.roles) ? value.roles.filter((role): role is string => typeof role === 'string') : [];
+  const mode = value.mode === 'all' ? 'all' : 'any';
+  // 会签（all）必须**具名指派**：
+  // 只有角色时，「要几个人」无从得知，静默按 1 票通过 = 会签变或签。
+  // 角色指派在会签模式下**不参与**：可达集合与计数集合必须一致，
+  // 否则同角色的人能把具名审批人顶掉（u1 + 同事一票就够 required=2）。
+  const effectiveUserIds = mode === 'all' ? userIds : userIds;
+  const effectiveRoles = mode === 'all' ? [] : roles;
+  const configured = typeof value.requiredApprovals === 'number' && Number.isInteger(value.requiredApprovals)
+    ? Math.max(1, value.requiredApprovals)
+    : mode === 'all' && effectiveUserIds.length > 0 ? effectiveUserIds.length : 1;
+  return {
+    userIds: effectiveUserIds,
+    roles: effectiveRoles,
+    mode,
+    requiredApprovals: configured,
+    commentRequired: value.commentRequired === true,
+    dueAt: typeof value.dueAt === 'string' ? value.dueAt : undefined,
+  };
+}
+
+export function canAccessAssignedApproval(identity: Identity, approval: Pick<ApprovalRequest, 'args'>): boolean {
+  const assignment = approvalAssignmentOf(approval);
+  if (!assignment) return true;
+  if (assignment.userIds.length === 0 && assignment.roles.length === 0) return true;
+  // 会签模式只看具名指派（角色不参与）—— 与 approvalAssignmentOf 的口径一致，
+  // 不会出现「能投票的人不在计数集合里」这种顶替。
+  if (assignment.mode === 'all') return assignment.userIds.includes(identity.userId);
+  return assignment.userIds.includes(identity.userId) || assignment.roles.includes(identity.role)
+    || assignment.roles.some((role) => identity.scopes.includes(role));
+}
+
+export function approvalVotesOf(approval: Pick<ApprovalRequest, 'args'> & Pick<ApprovalRequest, 'votes'>): WorkflowApprovalVote[] {
+  if (approval.votes) return approval.votes;
+  const votes = approval.args.votes;
+  if (!Array.isArray(votes)) return [];
+  return votes.filter((vote): vote is WorkflowApprovalVote => Boolean(vote)
+    && typeof vote === 'object' && !Array.isArray(vote)
+    && typeof (vote as WorkflowApprovalVote).userId === 'string'
+    && ['approved', 'rejected'].includes((vote as WorkflowApprovalVote).decision)
+    && typeof (vote as WorkflowApprovalVote).at === 'string');
+}
+
+export function approvalVoteCount(approval: Pick<ApprovalRequest, 'args'>): number {
+  return new Set(approvalVotesOf(approval)
+    .filter((vote) => vote.decision === 'approved')
+    .map((vote) => vote.userId)).size;
 }
 
 export const LIBRARY_SPACES = ['personal', 'team'] as const;

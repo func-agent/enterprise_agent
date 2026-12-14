@@ -15,6 +15,7 @@ import type {
   Tenant,
   TraceRecord,
   VirtualModel,
+  WorkflowApprovalVote,
 } from '../types.js';
 import { evidenceCutoffIso, type EvidenceRecord } from '../evidence.js';
 import { sensitivitiesUpTo, type KnowledgeDocScope } from '../knowledge.js';
@@ -57,6 +58,7 @@ import {
   mapWorkflowStepRunRow,
   mapWorkflowTemplateRow,
   mapWorkflowTemplateVersionRow,
+  mapWorkflowTriggerRow,
   mapWorkflowVersionRow,
   normalizeTimestamp,
   parseWorkflowCursor,
@@ -75,6 +77,7 @@ import {
   type WorkflowStepRunRecord,
   type WorkflowTemplateRecord,
   type WorkflowTemplateVersionRecord,
+  type WorkflowTriggerRecord,
   type WorkflowVersionRecord,
   type WorkflowVisibility,
 } from './workflow.js';
@@ -148,6 +151,12 @@ CREATE TABLE IF NOT EXISTS approvals (
   status TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   decided_at TIMESTAMPTZ, decided_by TEXT
 );
+CREATE TABLE IF NOT EXISTS approval_votes (
+  approval_id TEXT NOT NULL, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL,
+  decision TEXT NOT NULL CHECK (decision IN ('approved','rejected')), comment TEXT, at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (approval_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_approval_votes_tenant_approval ON approval_votes(tenant_id, approval_id);
 CREATE TABLE IF NOT EXISTS audit_events (
   id TEXT PRIMARY KEY, ts TIMESTAMPTZ NOT NULL DEFAULT now(), kind TEXT NOT NULL,
   tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, role TEXT, dept_id TEXT, app_id TEXT,
@@ -318,6 +327,9 @@ export class PgMetadataStore implements MetadataStore {
         await addColumn('workflows', 'source_template_id', 'TEXT');
         await addColumn('workflows', 'source_template_version', 'INTEGER');
         await addColumn('workflows', 'source_checksum', 'TEXT');
+        await addColumn('workflows', 'disabled_at', 'TIMESTAMPTZ');
+        await addColumn('workflow_runs', 'parent_run_id', 'TEXT');
+        await addColumn('workflow_runs', 'depth', 'INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0 AND depth <= 4)');
         stage = 'library_trash_schema';
         await this.library.init(query);
         stage = 'COMMIT';
@@ -655,10 +667,71 @@ export class PgMetadataStore implements MetadataStore {
     if (!cur || cur.tenantId !== tenantId || cur.status !== fromStatus) return false;
     const m = { ...cur, ...patch };
     const result = await this.pool.query(
-      'UPDATE approvals SET status=$4, decided_at=$5, decided_by=$6 WHERE id=$1 AND tenant_id=$2 AND status=$3',
-      [id, tenantId, fromStatus, m.status, m.decidedAt ?? null, m.decidedBy ?? null],
+      'UPDATE approvals SET status=$4, decided_at=$5, decided_by=$6, args=$7 WHERE id=$1 AND tenant_id=$2 AND status=$3',
+      [id, tenantId, fromStatus, m.status, m.decidedAt ?? null, m.decidedBy ?? null, packApprovalArgs(m)],
     );
     return result.rowCount === 1;
+  }
+
+  async appendApprovalVote(tenantId: string, approvalId: string, vote: WorkflowApprovalVote): Promise<boolean> {
+    const result = await this.pool.query(
+      `INSERT INTO approval_votes (approval_id,tenant_id,user_id,decision,comment,at)
+       VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (approval_id,user_id) DO NOTHING`,
+      [approvalId, tenantId, vote.userId, vote.decision, vote.comment ?? null, vote.at],
+    );
+    return result.rowCount === 1;
+  }
+
+  async recordApprovalVoteAndTransition(
+    tenantId: string,
+    id: string,
+    fromStatus: ApprovalRequest['status'],
+    vote: WorkflowApprovalVote,
+    patch: Partial<ApprovalRequest>,
+  ): Promise<{ recorded: boolean; transitioned: boolean }> {
+    const cur = await this.getApproval(id);
+    if (!cur || cur.tenantId !== tenantId) return { recorded: false, transitioned: false };
+    const m = { ...cur, ...patch };
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const inserted = await client.query(
+        `INSERT INTO approval_votes (approval_id,tenant_id,user_id,decision,comment,at)
+         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (approval_id,user_id) DO NOTHING`,
+        [id, tenantId, vote.userId, vote.decision, vote.comment ?? null, vote.at],
+      );
+      if (inserted.rowCount !== 1) {
+        await client.query('ROLLBACK');
+        return { recorded: false, transitioned: false };
+      }
+      const updated = await client.query(
+        'UPDATE approvals SET status=$4, decided_at=$5, decided_by=$6, args=$7 WHERE id=$1 AND tenant_id=$2 AND status=$3',
+        [id, tenantId, fromStatus, m.status, m.decidedAt ?? null, m.decidedBy ?? null, packApprovalArgs(m)],
+      );
+      if (updated.rowCount !== 1) {
+        // 状态没迁成 → 票也不该留：回滚，避免「接口说失败、票却生效」。
+        await client.query('ROLLBACK');
+        return { recorded: true, transitioned: false };
+      }
+      await client.query('COMMIT');
+      return { recorded: true, transitioned: true };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listApprovalVotes(approvalId: string): Promise<WorkflowApprovalVote[]> {
+    const result = await this.pool.query(
+      'SELECT user_id,decision,comment,at FROM approval_votes WHERE approval_id=$1 ORDER BY at,user_id',
+      [approvalId],
+    );
+    return result.rows.map((row) => ({
+      userId: row.user_id, decision: row.decision, comment: row.comment ?? undefined,
+      at: new Date(row.at).toISOString(),
+    }));
   }
 
   async getApproval(id: string): Promise<ApprovalRequest | undefined> {
@@ -681,6 +754,7 @@ export class PgMetadataStore implements MetadataStore {
       createdAt: new Date(row.created_at).toISOString(),
       decidedAt: row.decided_at ? new Date(row.decided_at).toISOString() : undefined,
       decidedBy: row.decided_by ?? undefined,
+      votes: await this.listApprovalVotes(id),
     };
   }
 
@@ -1259,8 +1333,8 @@ export class PgMetadataStore implements MetadataStore {
     const result = await this.pool.query(
       `INSERT INTO workflow_runs (id,tenant_id,workflow_id,workflow_version,initiator_id,identity_snapshot,
          input_json,mode,status,definition_snapshot,definition_checksum,trace_id,idempotency_key,lock_version,
-         error_code,error_message,created_at,started_at,ended_at,updated_at,expires_at,missing_refs,recovered_from)
-       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23)
+         error_code,error_message,created_at,started_at,ended_at,updated_at,expires_at,missing_refs,recovered_from,parent_run_id,depth)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7::jsonb,$8,$9,$10::jsonb,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,$24,$25)
        ON CONFLICT DO NOTHING`,
       [record.id, record.tenantId, record.workflowId, record.workflowVersion, record.initiatorId,
        requireJsonField(record.identitySnapshot, '身份快照'), requireJsonField(record.input, '运行输入'), record.mode, record.status,
@@ -1272,7 +1346,7 @@ export class PgMetadataStore implements MetadataStore {
        normalizeTimestamp(record.updatedAt),
        record.expiresAt === undefined ? null : normalizeTimestamp(record.expiresAt),
        record.missingRefs === undefined ? null : requireJsonField(record.missingRefs, '运行缺失引用'),
-       record.recoveredFrom ?? null],
+       record.recoveredFrom ?? null, record.parentRunId ?? null, record.depth ?? 0],
     );
     return result.rowCount === 1;
   }
@@ -1313,6 +1387,9 @@ export class PgMetadataStore implements MetadataStore {
     status?: WorkflowRunStatus;
     workflowAvailability?: WorkflowRunAvailability;
     recoveredFrom?: string;
+    from?: string;
+    to?: string;
+    errorCode?: string;
     limit?: number;
     cursor?: string;
   }): Promise<WorkflowRunRecord[]> {
@@ -1326,6 +1403,9 @@ export class PgMetadataStore implements MetadataStore {
       where.push(filter.workflowAvailability === 'active' ? active : `NOT ${active}`);
     }
     if (filter.recoveredFrom) { args.push(filter.recoveredFrom); where.push(`r.recovered_from=$${args.length}`); }
+    if (filter.from) { args.push(filter.from); where.push(`r.created_at>=$${args.length}::timestamptz`); }
+    if (filter.to) { args.push(filter.to); where.push(`r.created_at<=$${args.length}::timestamptz`); }
+    if (filter.errorCode) { args.push(filter.errorCode); where.push(`r.error_code=$${args.length}`); }
     // 运行可见范围判定在 SQL 层完成（R6）。
     where.push(...buildWorkflowRunVisibilityWhere({ actor: filter.actor }, (value) => {
       args.push(value);
@@ -1809,6 +1889,73 @@ export class PgMetadataStore implements MetadataStore {
       'UPDATE auth_epochs SET fingerprint=$1, updated_at=$2 WHERE tenant_id=$3 AND user_id=$4',
       [fingerprint, new Date().toISOString(), tenantId, userId],
     );
+  }
+
+  async upsertWorkflowTrigger(record: WorkflowTriggerRecord): Promise<boolean> {
+    const workflow = await this.getWorkflow(record.tenantId, record.workflowId);
+    if (!workflow || workflow.deletedAt) return false;
+    const result = await this.pool.query(
+      `INSERT INTO workflow_triggers
+        (id,tenant_id,workflow_id,kind,enabled,config_json,secret_hash,temporal_schedule_id,created_by,created_at,updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10,$11)
+       ON CONFLICT(id) DO UPDATE SET kind=excluded.kind,enabled=excluded.enabled,
+         config_json=excluded.config_json,secret_hash=excluded.secret_hash,
+         temporal_schedule_id=excluded.temporal_schedule_id,updated_at=excluded.updated_at
+       WHERE workflow_triggers.tenant_id=$2`,
+      [
+        record.id, record.tenantId, record.workflowId, record.kind, record.enabled,
+        requireJsonField(record.config, '触发器配置'), record.verificationKey ?? null,
+        record.temporalScheduleId ?? null, record.createdBy,
+        normalizeTimestamp(record.createdAt), normalizeTimestamp(record.updatedAt),
+      ],
+    );
+    return result.rowCount === 1;
+  }
+
+  async getWorkflowTrigger(tenantId: string, id: string): Promise<WorkflowTriggerRecord | undefined> {
+    const result = await this.pool.query('SELECT * FROM workflow_triggers WHERE id=$1 AND tenant_id=$2', [id, tenantId]);
+    return result.rows.length ? mapWorkflowTriggerRow(result.rows[0]) : undefined;
+  }
+
+  async listWorkflowTriggers(tenantId: string, workflowId?: string): Promise<WorkflowTriggerRecord[]> {
+    const result = await this.pool.query(
+      `SELECT * FROM workflow_triggers WHERE tenant_id=$1
+       ${workflowId ? 'AND workflow_id=$2' : ''} ORDER BY created_at,id`,
+      workflowId ? [tenantId, workflowId] : [tenantId],
+    );
+    return result.rows.map(mapWorkflowTriggerRow);
+  }
+
+  async deleteWorkflowTrigger(tenantId: string, id: string): Promise<boolean> {
+    const result = await this.pool.query('DELETE FROM workflow_triggers WHERE id=$1 AND tenant_id=$2', [id, tenantId]);
+    return result.rowCount === 1;
+  }
+
+  async claimWebhookReceipt(tenantId: string, triggerId: string, bodyHash: string, receivedAt: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `INSERT INTO workflow_webhook_receipts (tenant_id,trigger_id,body_hash,received_at)
+       VALUES ($1,$2,$3,$4) ON CONFLICT (tenant_id,trigger_id,body_hash) DO NOTHING`,
+      [tenantId, triggerId, bodyHash, normalizeTimestamp(receivedAt)],
+    );
+    return result.rowCount === 1;
+  }
+
+  async releaseWebhookReceipt(tenantId: string, triggerId: string, bodyHash: string): Promise<boolean> {
+    const result = await this.pool.query(
+      'DELETE FROM workflow_webhook_receipts WHERE tenant_id=$1 AND trigger_id=$2 AND body_hash=$3',
+      [tenantId, triggerId, bodyHash],
+    );
+    return result.rowCount === 1;
+  }
+
+  async setWorkflowDisabled(tenantId: string, id: string, disabledAt: string | undefined, actor?: WorkflowActor): Promise<boolean> {
+    const workflow = await this.getWorkflow(tenantId, id);
+    if (!workflow || !canManageWorkflow(workflow, actor)) return false;
+    const result = await this.pool.query(
+      'UPDATE workflows SET disabled_at=$1,updated_at=$2 WHERE id=$3 AND tenant_id=$4',
+      [disabledAt ?? null, new Date().toISOString(), id, tenantId],
+    );
+    return result.rowCount === 1;
   }
 
   async listAuthEpochs(): Promise<AuthEpochRecord[]> {

@@ -1,0 +1,183 @@
+{{- if .Values.supportLayer.temporal.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "eap.fullname" . }}-temporal
+  namespace: {{ include "eap.ns.support" . }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: temporal
+  ports:
+    - name: grpc
+      port: {{ .Values.supportLayer.temporal.service.port }}
+      targetPort: grpc
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "eap.fullname" . }}-temporal
+  namespace: {{ include "eap.ns.support" . }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: temporal
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: temporal
+    spec:
+      {{- include "eap.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: temporal
+          image: {{ include "eap.image" (dict "root" . "repository" .Values.supportLayer.temporal.image.repository "tag" .Values.supportLayer.temporal.image.tag) }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: DB
+              value: postgres12
+            - name: DB_PORT
+              value: "5432"
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "eap.fullname" .)) }}
+                  key: postgres-username
+            - name: POSTGRES_PWD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "eap.fullname" .)) }}
+                  key: postgres-password
+            - name: POSTGRES_SEEDS
+              value: {{ include "eap.fullname" . }}-postgres
+          ports:
+            - name: grpc
+              containerPort: {{ .Values.supportLayer.temporal.service.port }}
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "temporal operator cluster health | grep -q SERVING"]
+            initialDelaySeconds: 30
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.supportLayer.temporal.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "eap.fullname" . }}-temporal-ui
+  namespace: {{ include "eap.ns.support" . }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: temporal-ui
+  ports:
+    - name: http
+      port: {{ .Values.supportLayer.temporal.ui.service.port }}
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "eap.fullname" . }}-temporal-ui
+  namespace: {{ include "eap.ns.support" . }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: temporal-ui
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: temporal-ui
+    spec:
+      {{- include "eap.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: temporal-ui
+          image: {{ include "eap.image" (dict "root" . "repository" .Values.supportLayer.temporal.ui.image.repository "tag" .Values.supportLayer.temporal.ui.image.tag) }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: TEMPORAL_ADDRESS
+              value: {{ printf "%s-temporal:%v" (include "eap.fullname" .) .Values.supportLayer.temporal.service.port | quote }}
+            - name: TEMPORAL_UI_PORT
+              value: "8080"
+          ports:
+            - name: http
+              containerPort: 8080
+{{- end }}
+
+{{- if .Values.appLayer.workflowWorker.enabled }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "eap.fullname" . }}-workflow-worker
+  namespace: {{ include "eap.ns.app" . }}
+spec:
+  replicas: {{ .Values.appLayer.workflowWorker.replicaCount }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/component: workflow-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/component: workflow-worker
+    spec:
+      {{- include "eap.imagePullSecrets" . | nindent 6 }}
+      containers:
+        - name: workflow-worker
+          image: {{ include "eap.image" (dict "root" . "repository" .Values.appLayer.workflowWorker.image.repository "tag" .Values.appLayer.workflowWorker.image.tag) }}
+          imagePullPolicy: IfNotPresent
+          env:
+            {{- include "eap.appEnv" . | nindent 12 }}
+            - name: EAP_DATA_DIR
+              value: "/app/data"
+            - name: GATEWAY_API_ROOT
+              value: {{ printf "http://%s-agentgateway.%s.svc:%v" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.gatewayLayer.gateway.service.port | quote }}
+            - name: GATEWAY_OPENAI_BASE_URL
+              value: {{ printf "http://%s-agentgateway.%s.svc:%v/v1" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.gatewayLayer.gateway.service.port | quote }}
+            # —— 出网代理：唯一出口（见 8.3 / 9.3）—— worker 里的 http 节点也要出网
+            - name: EGRESS_PROXY_URL
+              value: {{ printf "http://%s-envoy.%s.svc:%v" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.securityLayer.envoy.service.httpPort | quote }}
+            - name: TEMPORAL_ADDRESS
+              value: {{ printf "%s-temporal.%s.svc:%v" (include "eap.fullname" .) (include "eap.ns.support" .) .Values.supportLayer.temporal.service.port | quote }}
+            - name: TEMPORAL_NAMESPACE
+              value: {{ .Values.supportLayer.temporal.namespace | quote }}
+            - name: TEMPORAL_TASK_QUEUE
+              value: {{ .Values.supportLayer.temporal.taskQueue | quote }}
+            - name: TEMPORAL_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "eap.fullname" .)) }}
+                  key: temporal-api-key
+                  optional: true
+            - name: KEYCLOAK_BASE_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "eap.fullname" . }}-platform-config
+                  key: KEYCLOAK_BASE_URL
+            - name: KEYCLOAK_REALM
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "eap.fullname" . }}-platform-config
+                  key: KEYCLOAK_REALM
+            - name: KEYCLOAK_SERVICE_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "eap.fullname" .)) }}
+                  key: keycloak-service-client-id
+            - name: KEYCLOAK_SERVICE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "eap.fullname" .)) }}
+                  key: keycloak-service-client-secret
+            - name: AUTH_DEV_MODE
+              value: "false"
+          resources:
+            {{- toYaml .Values.appLayer.workflowWorker.resources | nindent 12 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}
+{{- end }}

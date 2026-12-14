@@ -9,7 +9,7 @@
 | 模块 | 主要内容 |
 |---|---|
 | Agent 对话 | ReAct 工具编排、流式输出、历史会话、会话级模型切换和流式取消 |
-| AI 工作流 | React Flow 编辑器、草稿审核与发布、按节点调试、运行时间线、中断重放和模板市场 |
+| AI 工作流 | Temporal 持久执行、React Flow 编辑器、定时与 Webhook 触发、失败恢复、循环/子流程、并行、版本管理和模板市场 |
 | 模型与厂商 | OpenAI / Anthropic 兼容厂商接入、账号池、虚拟模型、权重分流、故障转移和缺省模型保护 |
 | 知识库 | Infinity 混合检索、TEI 嵌入、租户/部门/密级过滤、文档写删审批和行内详情 |
 | 资料空间 | 个人/团队目录树、文件上传与新建、链接、预览编辑、下载与回收站、分页与容量统计，文本资料可加入工作任务 |
@@ -23,7 +23,7 @@
 | 层次 | 选型 |
 |---|---|
 | Agent | 自研 TypeScript ReAct、Toolkit、Middleware |
-| 工作流 | 自研 DAG 运行时、Agent Core Worker、React Flow |
+| 工作流 | Temporal、自研 DAG 节点与 Activity、React Flow |
 | 控制台 | React 19、Vite 6、assistant-ui、AG-UI |
 | 网关 | Express、OpenAI 兼容接口、CEL 策略 |
 | 身份 | Keycloak 26、OIDC 授权码 + PKCE、JWKS |
@@ -48,7 +48,7 @@
 
 ### 轻量开发
 
-默认使用开发令牌、SQLite、内存缓存和本地文件存储。
+默认使用开发令牌、SQLite、Redis（执行租约）和本地文件存储。启动脚本会同时拉起 Temporal 与 `workflow-worker`；Temporal 可用 Docker，也支持 `.cache/temporal/temporal` 官方开发 CLI。
 
 ```bash
 cp .env.example .env
@@ -108,6 +108,7 @@ npm run build
 | Web 控制台 | `http://127.0.0.1:5173` |
 | 模型、知识库与管理 API | `http://127.0.0.1:8080` |
 | Agent、会话与工作流 API | `http://127.0.0.1:8090` |
+| Temporal 本地管理界面 | `http://127.0.0.1:8233` |
 | MCP knowledge / chatbi / business | 8091 / 8092 / 8093 端口的 `/mcp` |
 | DB-GPT MCP 适配器 | `http://127.0.0.1:8097/mcp` |
 
@@ -252,7 +253,7 @@ node scripts/shot-console-workflows.mjs
 React / assistant-ui 控制台
           │ OIDC + PKCE / AG-UI
           ▼
-Agent Core（ReAct / HITL / 工作流 Worker）
+Agent Core（ReAct / HITL / 工作流 API）+ 独立 Temporal Worker
           │ Bearer 身份上下文
           ▼
 agentgateway（路由 / 预算 / 策略 / 护栏 / 审计）
@@ -270,6 +271,7 @@ packages/
   auth-middleware/     JWT/OIDC、服务账号与身份上下文
   gateway/             模型路由、预算、MCP 治理、策略、护栏、审计
   agent-core/          ReAct、HITL、AG-UI、工作流适配与 REST/SSE
+  workflow-worker/     Temporal Workflow、节点 Activity、审批唤醒与子流程
   workflow-core/       DAG、校验、状态机、运行时与并发端口
   mcp-hub/             知识、ChatBI、业务工具与检索适配器
 apps/webui/            React 控制台
@@ -313,7 +315,7 @@ node scripts/verify-console-user-admin.mjs
 | 范围 | 状态 |
 |---|---|
 | AgentScope | 使用自研实现，Middleware 不是官方完整运行时 |
-| 工作流 | Agent Core 仍为单副本 Worker；多副本执行、定时调度和跨天无人值守需要独立的持久化执行底座 |
+| 工作流 | 已接入 Temporal 持久执行；本地使用开发服务器，Compose / Helm 的生产集群、多副本与故障切换仍需真实环境验收 |
 | RAGFlow | 组件可独立使用，文档尚未自动同步到平台知识库 |
 | OA / ERP | 业务 MCP 使用模拟数据和写入，未接入真实业务系统 |
 | ChatBI | 使用演示数据源，企业数据源与权限需另行接入 |
@@ -335,6 +337,7 @@ node scripts/verify-console-user-admin.mjs
 
 - [总体架构](docs/architecture.md)
 - [AI 工作流设计](docs/workflow-v1-design.md)
+- [工作流 V2：Temporal 持久执行与业务编排](docs/workflow-v2-design.md)
 - [API](docs/api.md)
 - [组件映射](docs/component-mapping.md)
 - [AgentScope 对照](docs/agentscope-comparison.md)

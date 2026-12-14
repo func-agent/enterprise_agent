@@ -1044,6 +1044,11 @@
       "username": "service-account-eap-agent",
       "enabled": true,
       "serviceAccountClientId": "eap-agent",
+      "clientRoles": {
+        "realm-management": [
+          "impersonation"
+        ]
+      },
       "attributes": {
         "role": [
           "employee"
