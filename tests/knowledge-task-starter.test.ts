@@ -1,23 +1,24 @@
 /**
- * 聊天首页「查找企业知识」示例提问的**判据守卫**。
+ * 聊天首页示例提问（task starter）的**判据守卫**。
  *
  * ## 要守什么
  *
- * 知识检索的**可见范围按部门 + 密级过滤**（见 `platform-core` 的
- * `knowledgeDocScope`：可见 = 文档 deptId ∈ 我的部门 ∪ {all}，且密级 ≤ 本人 clearance）。
- * 所以「同一句提问」在不同身份下能检索到的文档**根本不是同一批**：
+ * 示例提问是用户进站后看到的第一批可点的东西，**点一下就等于替用户发了一句话**。
+ * 所以它的写法有两个硬要求：
  *
- * - `eap-ops`（dept-general / internal）看得到《员工年假管理制度》；
- * - `eap-demo`（dept-finance / internal）看不到它 —— 它只看得到费用报销类制度。
+ * 1. **不得把题目写死成只有部分身份能命中的东西。**
+ *    知识检索的可见范围按**部门 + 密级**过滤（见 `platform-core` 的
+ *    `knowledgeDocScope`：可见 = 文档 deptId ∈ 我的部门 ∪ {all}，且密级 ≤ 本人 clearance）。
+ *    同一句提问在不同身份下能检索到的文档**根本不是同一批**：
+ *    - `eap-ops`（dept-general / internal）看得到《员工年假管理制度》；
+ *    - `eap-demo`（dept-finance / internal）看不到它 —— 它只看得到费用报销类制度。
+ *    一旦写死《员工年假管理制度》，对看不到那篇文档的身份就变成死路：
+ *    助手检索不到 → 只能空转或改口，示例引导反而演示了「查不到」。
  *
- * 示例提问一旦把题目写死成某一篇文档，对**看不到那篇文档的身份**就变成死路：
- * 助手检索不到 → 只能空转或改口，示例引导反而演示了「查不到」。
- *
- * 因此这里守两条：
- *
- * 1. 示例提问**不得出现任何一篇已播种知识文档的标题**（题目与具体文档解耦）；
- * 2. 示例提问必须**先让助手列出自己看得见的文档**再检索
- *    （命中哪几篇由当前身份的知识库决定）。
+ * 2. **卡面承诺什么，提示词就得覆盖什么。**
+ *    「起草工作内容」卡面写的是「生成总结、说明或分析初稿」，提示词却只干一件事
+ *    （写周报）—— 交付物被写死成单一场景，点一次只能拿到周报，
+ *    用户想写说明或分析还得重打一遍。
  *
  * ## 反向验证
  *
@@ -47,18 +48,37 @@ const SEEDED_TITLES = [
   ...titlesInBlock('scripts/seed-demo-data.ts', 'KNOWLEDGE_DOCS'),
 ];
 
-/** 取出「查找企业知识」这张示例提问卡片发出的提示词。 */
-function starterPrompt(): string {
+type Starter = { title: string; description: string; prompt: string };
+
+/** 取出全部示例提问卡片（标题 / 卡面说明 / 提示词）。 */
+function starters(): Starter[] {
   const source = read('apps/webui/src/components/assistant-ui/thread.tsx');
-  const start = source.indexOf("title: '查找企业知识'");
-  if (start < 0) throw new Error('thread.tsx 里找不到「查找企业知识」示例卡片');
-  const block = source.slice(start, source.indexOf('},', start));
-  const match = block.match(/prompt:\s*([\s\S]*?),\s*\n/);
-  if (!match) throw new Error('「查找企业知识」卡片没有 prompt');
-  return match[1]
-    .replace(/\s*\/\/.*$/gm, '')
-    .replace(/'/g, '')
-    .trim();
+  const start = source.indexOf('const TASK_STARTERS');
+  if (start < 0) throw new Error('thread.tsx 里找不到 TASK_STARTERS');
+  const end = source.indexOf('\n];', start);
+  const block = source.slice(start, end < 0 ? undefined : end);
+  const items: Starter[] = [];
+  for (const match of block.matchAll(/title:\s*'([^']+)',\s*\n\s*description:\s*'([^']+)',\s*\n([\s\S]*?)icon:/g)) {
+    const promptMatch = match[3].match(/prompt:\s*([\s\S]*?),\s*\n/);
+    if (!promptMatch) throw new Error(`「${match[1]}」卡片没有 prompt`);
+    items.push({
+      title: match[1],
+      description: match[2],
+      prompt: promptMatch[1]
+        .replace(/\s*\/\/.*$/gm, '')
+        .replace(/'/g, '')
+        .replace(/\s+/g, ' ')
+        .trim(),
+    });
+  }
+  return items;
+}
+
+/** 「查找企业知识」这张卡发出的提示词。 */
+function starterPrompt(): string {
+  const found = starters().find((starter) => starter.title === '查找企业知识');
+  if (!found) throw new Error('找不到「查找企业知识」示例卡片');
+  return found.prompt;
 }
 
 /** 判据：提示词是否绑死了具体文档 / 是否要求先列可见文档。 */
@@ -96,6 +116,25 @@ function knowledgePlaceholders(): string[] {
   return [...source.matchAll(/placeholder="([^"]+)"/g)].map((match) => match[1]);
 }
 
+/** 卡面承诺的体裁（总结 / 说明 / 分析）—— 卡面写了，提示词就得覆盖。 */
+const GENRES = ['总结', '说明', '分析'];
+
+/** 判据：提示词是否把交付物写死成单一场景（周报 / 本周 / 上月 …）。 */
+function singleScenarioViolations(prompt: string): string[] {
+  const problems: string[] = [];
+  for (const word of ['周报', '本周', '上周', '月度', '日报']) {
+    if (prompt.includes(word)) problems.push(`把交付物写死成单一场景「${word}」`);
+  }
+  return problems;
+}
+
+/** 判据：卡面承诺了哪些体裁，提示词却没覆盖哪些。 */
+function genreViolations(description: string, prompt: string): string[] {
+  return GENRES.filter((genre) => description.includes(genre) && !prompt.includes(genre)).map(
+    (genre) => `卡面承诺了「${genre}」，提示词没覆盖`,
+  );
+}
+
 describe('聊天示例提问：查找企业知识', () => {
   it('已播种的知识文档标题都读到了（判据本身要能工作）', () => {
     expect(SEEDED_TITLES.length).toBeGreaterThan(5);
@@ -111,6 +150,39 @@ describe('聊天示例提问：查找企业知识', () => {
     expect(violations(oldPrompt)).toContain('写死了文档标题「员工年假管理制度」');
     expect(violations(oldPrompt)).toContain('出现了具体制度主题词「年假」');
     expect(violations(oldPrompt).length).toBeGreaterThanOrEqual(2);
+  });
+});
+
+describe('聊天示例提问：卡面承诺的体裁必须都被覆盖', () => {
+  it('示例卡片都读到了（判据本身要能工作）', () => {
+    const titles = starters().map((starter) => starter.title);
+    expect(titles).toEqual(['查找企业知识', '了解业务工具', '起草工作内容']);
+  });
+
+  it('卡面写了哪些体裁，提示词就得覆盖哪些', () => {
+    for (const starter of starters()) {
+      expect(
+        genreViolations(starter.description, starter.prompt),
+        `「${starter.title}」卡面承诺了体裁，提示词却没覆盖：${starter.prompt}`,
+      ).toEqual([]);
+    }
+  });
+
+  it('起草类提示词不得把交付物写死成单一场景', () => {
+    for (const starter of starters()) {
+      expect(singleScenarioViolations(starter.prompt)).toEqual([]);
+    }
+  });
+
+  it('反向验证：只写周报的旧提示词必须被判红', () => {
+    const oldPrompt = '请起草一份本周工作总结模板，包含重点工作、问题与下周计划。';
+    expect(singleScenarioViolations(oldPrompt)).toContain('把交付物写死成单一场景「本周」');
+    // 卡面承诺「总结、说明或分析」，旧提示词只覆盖了「总结」——
+    // 「说明」「分析」两个体裁掉在地上，同样判红。
+    expect(genreViolations('生成总结、说明或分析初稿', oldPrompt)).toEqual([
+      '卡面承诺了「说明」，提示词没覆盖',
+      '卡面承诺了「分析」，提示词没覆盖',
+    ]);
   });
 });
 
