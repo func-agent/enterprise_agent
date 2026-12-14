@@ -11,9 +11,9 @@
  * 这样页面上的数据彼此对得上（审批中心里有单、审计里有事件）。
  *
  * 用法：
- *   npx tsx scripts/seed-demo-data.mts
- *   npx tsx scripts/seed-demo-data.mts --only users,knowledge
- *   npx tsx scripts/seed-demo-data.mts --dry-run
+ *   npx tsx scripts/seed-demo-data.ts
+ *   npx tsx scripts/seed-demo-data.ts --only users,knowledge
+ *   npx tsx scripts/seed-demo-data.ts --dry-run
  *
  * 环境变量（都有默认值，按需覆盖）：
  *   SEED_GATEWAY_URL / SEED_AGENT_URL / SEED_KEYCLOAK_URL / SEED_REALM / SEED_CLIENT_ID
@@ -58,7 +58,7 @@ function parseArgs(argv: string[]): Args {
     else if (flag === '--only') { args.only = new Set((value ?? '').split(',').map((v) => v.trim()).filter(Boolean)); i += 1; }
     else if (flag === '--dry-run') { args.dryRun = true; }
     else if (flag === '--help' || flag === '-h') {
-      console.log('用法：npx tsx scripts/seed-demo-data.mts [--only users,knowledge,library,workflows,templates,sessions] [--dry-run]');
+      console.log('用法：npx tsx scripts/seed-demo-data.ts [--only users,knowledge,library,workflows,templates,sessions] [--dry-run]');
       process.exit(0);
     }
   }
@@ -373,6 +373,9 @@ function workflowDefinition(reviewTitle: string, summary: string): unknown {
   return {
     // schemaVersion 管定义结构、implVersion 管单节点执行语义 —— 两者都要给。
     schemaVersion: 1,
+    // 审批等待时限拉到平台上限（15 分钟）：演示里的「运行挂起」要能真的挂着，
+    // 默认 5 分钟一到就变成 approval_timeout 失败态，挂起演示就没了。
+    limits: { timeoutMs: 3_600_000, approvalTimeoutMs: 900_000 },
     nodes: [
       { id: 'start', type: 'input', implVersion: 1, config: { fields: [] } },
       {
@@ -397,17 +400,208 @@ type WorkflowPlan = {
   name: string;
   description: string;
   visibility: 'private' | 'department' | 'tenant';
-  reviewTitle: string;
-  summary: string;
+  /** 简单流程的人工审核节点标题（复杂流程用 definition 自己带）。 */
+  reviewTitle?: string;
+  summary?: string;
   /** 归属部门（省略 = 用创建者自己的部门）。 */
   deptId?: string;
   /** 作者：demo = 普通员工（只能走评审发布）；admin = 管理员（可走直接发布）。 */
   author?: 'demo' | 'admin';
   /** 发布路径：review = 评审通过即发布；direct = 作者直接发布。 */
   publish?: 'review' | 'direct';
+  /** 复杂流程直接给定义；简单流程用 reviewTitle/summary 现搭。 */
+  definition?: unknown;
+  /**
+   * 每次运行用的输入；多项 = 多次运行（同一流程跑出不同分支/不同结果）。
+   * 省略时用 `{ title: 流程名, amount: 1200 }` 这一份默认输入。
+   */
+  inputs?: Record<string, unknown>[];
   /** 走到哪一步：draft / in_review / rejected / published / running / completed */
   stage: 'draft' | 'in_review' | 'rejected' | 'published' | 'running' | 'completed';
 };
+
+/**
+ * 复杂工作流定义 —— 覆盖知识检索、条件分支、工具节点、多级审批与 Agent。
+ *
+ * 关键点：
+ * - **分支用边上的 `branch` 标记**表达（条件节点 true/false，审核节点 approved/rejected）；
+ *   审核节点一旦带分支标记，就必须同时给出两条分支，且要返回布尔型 `output.approved`。
+ * - **引用只有两种**：`input.<字段>` 与 `nodes.<节点>.output.<字段>`（受限引用）。
+ * - 条件节点的输出没有内置字段，审核节点也没有 —— 要让下游引用就得自己声明 `outputSchema`。
+ */
+
+/** 合同评审：知识检索 → 金额条件分流 → 超阈值加一道法务会签。 */
+function contractReviewDefinition(): unknown {
+  return {
+    schemaVersion: 1,
+    // 输入节点的表单字段必须在顶层 inputSchema 里声明 —— 否则保存时
+    // 就报「输入表单字段未在 inputSchema 中声明」。
+    inputSchema: {
+      type: 'object',
+      properties: { title: { type: 'string' }, amount: { type: 'number' } },
+      required: ['title', 'amount'],
+    },
+    nodes: [
+      { id: 'start', type: 'input', implVersion: 1, config: { fields: ['title', 'amount'] } },
+      { id: 'search', type: 'knowledge', implVersion: 1, config: { query: { $ref: 'input.title' }, topK: 3 } },
+      { id: 'gate', type: 'condition', implVersion: 1, config: { condition: { left: { $ref: 'input.amount' }, operator: 'gt', right: 100000 } } },
+      // 超阈值才走会签：小额合同直接落到输出节点。
+      {
+        id: 'legal',
+        type: 'approval',
+        implVersion: 1,
+        outputSchema: { type: 'object', properties: { approved: { type: 'boolean' }, approvalId: { type: 'string' } } },
+        config: { title: '法务会签', description: '金额超阈值，需要法务确认', summary: '合同金额超过 10 万，请法务会签。' },
+      },
+      { id: 'done', type: 'output', implVersion: 1, config: { fields: { 结论: '评审完成', 金额: { $ref: 'input.amount' }, 检索摘要: { $ref: 'nodes.search.output.text' } } } },
+    ],
+    edges: [
+      { id: 'e-start-search', source: 'start', target: 'search' },
+      { id: 'e-search-gate', source: 'search', target: 'gate' },
+      { id: 'e-gate-legal', source: 'gate', target: 'legal', branch: 'true' },
+      { id: 'e-legal-done', source: 'legal', target: 'done' },
+      { id: 'e-gate-done', source: 'gate', target: 'done', branch: 'false' },
+    ],
+  };
+}
+
+/** 费用报销全流程：写工具（自带审批）→ 主管审核 → 输出工具结果。 */
+function expenseFlowDefinition(): unknown {
+  return {
+    schemaVersion: 1,
+    inputSchema: {
+      type: 'object',
+      properties: { title: { type: 'string' }, amount: { type: 'number' } },
+      required: ['title', 'amount'],
+    },
+    nodes: [
+      { id: 'start', type: 'input', implVersion: 1, config: { fields: ['title', 'amount'] } },
+      {
+        id: 'submit',
+        type: 'tool',
+        implVersion: 1,
+        // 写工具的关键参数不能缺：显式声明必填引用，取不到值就直接失败，
+        // 而不是把残缺参数照样提交给外部系统。
+        requiredRefs: ['input.title', 'input.amount'],
+        config: {
+          serverId: 'business',
+          tool: 'business.write.submit_expense',
+          args: { title: { $ref: 'input.title' }, amount: { $ref: 'input.amount' } },
+        },
+      },
+      {
+        id: 'lead',
+        type: 'approval',
+        implVersion: 1,
+        outputSchema: { type: 'object', properties: { approved: { type: 'boolean' }, approvalId: { type: 'string' } } },
+        config: { title: '主管审批报销单', description: '核对金额与事由', summary: '报销单已生成，请审批。' },
+      },
+      { id: 'done', type: 'output', implVersion: 1, config: { fields: { 结果: { $ref: 'nodes.submit.output.content' }, 通过: { $ref: 'nodes.lead.output.approved' } } } },
+    ],
+    edges: [
+      { id: 'e-start-submit', source: 'start', target: 'submit' },
+      { id: 'e-submit-lead', source: 'submit', target: 'lead' },
+      { id: 'e-lead-done', source: 'lead', target: 'done' },
+    ],
+  };
+}
+
+/** 知识问答：检索 → 模型作答 → 输出。 */
+function knowledgeQaDefinition(): unknown {
+  return {
+    schemaVersion: 1,
+    inputSchema: {
+      type: 'object',
+      properties: { question: { type: 'string' } },
+      required: ['question'],
+    },
+    nodes: [
+      { id: 'start', type: 'input', implVersion: 1, config: { fields: ['question'] } },
+      { id: 'search', type: 'knowledge', implVersion: 1, config: { query: { $ref: 'input.question' }, topK: 5 } },
+      {
+        id: 'ask',
+        type: 'llm',
+        implVersion: 1,
+        config: {
+          model: 'smart-model',
+          systemPrompt: '你是企业制度助手。只依据检索到的资料回答；资料不足就明说不知道。',
+          userPrompt: [{ $ref: 'nodes.search.output.text' }],
+          maxOutputTokens: 512,
+        },
+      },
+      { id: 'done', type: 'output', implVersion: 1, config: { fields: { 回答: { $ref: 'nodes.ask.output.text' } } } },
+    ],
+    edges: [
+      { id: 'e-start-search', source: 'start', target: 'search' },
+      { id: 'e-search-ask', source: 'search', target: 'ask' },
+      { id: 'e-ask-done', source: 'ask', target: 'done' },
+    ],
+  };
+}
+
+/** 多级审批：部门主管 → 财务复核 → 输出。 */
+function multiApprovalDefinition(): unknown {
+  const approval = (id: string, title: string, summary: string) => ({
+    id,
+    type: 'approval',
+    implVersion: 1,
+    outputSchema: { type: 'object', properties: { approved: { type: 'boolean' }, approvalId: { type: 'string' } } },
+    config: { title, description: '请确认后继续', summary },
+  });
+  return {
+    schemaVersion: 1,
+    inputSchema: {
+      type: 'object',
+      properties: { title: { type: 'string' } },
+      required: ['title'],
+    },
+    nodes: [
+      { id: 'start', type: 'input', implVersion: 1, config: { fields: ['title'] } },
+      approval('lead', '部门主管审批', '先由部门主管确认事项。'),
+      approval('finance', '财务复核', '再由财务复核金额与预算。'),
+      { id: 'done', type: 'output', implVersion: 1, config: { fields: { 结论: { $ref: 'nodes.finance.output.approved' } } } },
+    ],
+    edges: [
+      { id: 'e-start-lead', source: 'start', target: 'lead' },
+      { id: 'e-lead-finance', source: 'lead', target: 'finance' },
+      { id: 'e-finance-done', source: 'finance', target: 'done' },
+    ],
+  };
+}
+
+/** Agent 自主处理：只允许调用只读工具。 */
+function agentWorkerDefinition(): unknown {
+  return {
+    schemaVersion: 1,
+    inputSchema: {
+      type: 'object',
+      properties: { task: { type: 'string' } },
+      required: ['task'],
+    },
+    nodes: [
+      { id: 'start', type: 'input', implVersion: 1, config: { fields: ['task'] } },
+      {
+        id: 'worker',
+        type: 'agent',
+        implVersion: 1,
+        config: {
+          model: 'smart-model',
+          instruction: '请查询当前待办事项，按紧急程度给出结论与建议。最多调用一次查询工具，拿到结果后必须直接给出最终结论，不要重复查询。',
+          maxIterations: 5,
+          // allowedTools 用 serverId/tool 格式，与服务端资源口径一致 ——
+          // 工具名本身已经带服务前缀（business.query_todo），所以这里是
+          // business/business.query_todo。
+          allowedTools: ['business/business.query_todo'],
+        },
+      },
+      { id: 'done', type: 'output', implVersion: 1, config: { fields: { 结论: { $ref: 'nodes.worker.output.content' } } } },
+    ],
+    edges: [
+      { id: 'e-start-worker', source: 'start', target: 'worker' },
+      { id: 'e-worker-done', source: 'worker', target: 'done' },
+    ],
+  };
+}
 
 const WORKFLOWS: WorkflowPlan[] = [
   { name: '演示·合同评审（草稿）', description: '走「人工审核」节点；当前停在草稿，等你补充槽位。', visibility: 'private', reviewTitle: '合同评审确认', summary: '请确认合同要素是否完整。', stage: 'draft' },
@@ -416,214 +610,439 @@ const WORKFLOWS: WorkflowPlan[] = [
   { name: '演示·合同评审（已发布）', description: '管理员直接发布，未运行，展示 published 态。', visibility: 'tenant', reviewTitle: '合同评审确认', summary: '请确认合同要素是否完整。', stage: 'published', author: 'admin', publish: 'direct' },
   { name: '演示·费用报销（运行挂起）', description: '已发布并运行，停在人工审核节点等待处理。', visibility: 'department', reviewTitle: '费用报销审批', summary: '金额与事由如下，请审批。', stage: 'running' },
   { name: '演示·预算追加（运行完成）', description: '已发布、已运行、审批通过并跑完，展示 completed 态。', visibility: 'tenant', reviewTitle: '预算追加审批', summary: '超支原因与压缩方案。', stage: 'completed' },
+
+  // —— 复杂流程：知识检索 / 条件分支 / 工具节点 / 多级审批 / Agent ——
+  {
+    name: '演示·合同评审（知识检索 + 条件分支）',
+    description: '检索合同要点 → 按金额条件分流 → 两条出口。不依赖模型，可直接跑。',
+    visibility: 'tenant',
+    definition: contractReviewDefinition(),
+    // 三份输入 = 三次运行：一次 25 万走「法务会签」，两次小额跳过会签，
+    // 两个分支出口在运行历史里都能看到。
+    inputs: [
+      { title: '2026 年度云资源采购框架合同', amount: 250000 },
+      { title: '2026 年度办公耗材采购合同', amount: 80000 },
+      { title: '2026 年度会议室设备采购合同', amount: 1200 },
+    ],
+    stage: 'completed',
+  },
+  {
+    name: '演示·费用报销全流程（写工具 + 主管审核）',
+    description: '调用受治理的写工具（自带审批）→ 主管审核 → 输出工具结果。两个审批点。',
+    visibility: 'tenant',
+    definition: expenseFlowDefinition(),
+    inputs: [{ title: '客户现场差旅报销', amount: 8600 }],
+    stage: 'completed',
+  },
+  {
+    name: '演示·知识问答（检索 + 模型作答）',
+    description: '检索企业知识库 → 模型依据检索结果作答 → 输出。需要模型凭证。',
+    visibility: 'tenant',
+    definition: knowledgeQaDefinition(),
+    // 两个问题 = 两次模型作答，知识问答页有两条可翻的运行记录。
+    inputs: [
+      { question: '公司差旅住宿标准是多少？超标了怎么办？' },
+      { question: '保密等级有哪些？申请机密资料要走什么流程？' },
+    ],
+    stage: 'completed',
+  },
+  {
+    name: '演示·多级审批（主管 → 财务）',
+    description: '两级人工审核串联，演示一次运行里产生两张审批单。',
+    visibility: 'tenant',
+    definition: multiApprovalDefinition(),
+    inputs: [{ title: '2026 年度部门预算追加' }],
+    stage: 'completed',
+  },
+  {
+    name: '演示·Agent 自主处理（只读工具）',
+    description: 'Agent 自主循环，只允许调用只读工具；需要模型凭证。',
+    visibility: 'tenant',
+    definition: agentWorkerDefinition(),
+    inputs: [{ task: '看看我当前有哪些待办，并按紧急程度给建议' }],
+    stage: 'completed',
+  },
 ];
 
 async function seedWorkflows(ctx: SeedContext): Promise<void> {
   const report = ctx.report;
   console.log('\n▸ 工作流（草稿 / 评审中 / 驳回 / 已发布 / 运行挂起 / 运行完成）');
-  const listed = await api(ctx.args.agent, '/api/workflows?limit=100', { token: ctx.adminToken }) as { data: { id: string; name: string }[] };
+  const listed = await api(ctx.args.agent, '/api/workflows?limit=100', { token: ctx.adminToken }) as { data: { id: string; name: string; currentDraftVersion?: number }[] };
 
-  // —— 第一步：按**目标状态**逐个比对，决定哪些要重建。
+  // —— 第一步：按**目标状态**分三类。
+  //
   // 早期失败运行会留下「结构合法但流程没走完」的工作流（定义少了 approval 节点、
   // 版本停在 draft 却以为在评审中）—— 只看「有没有这个名字」会把半成品当成已完成。
-  const stale: { plan: WorkflowPlan; existing: { id: string; name: string } }[] = [];
+  //
+  // 「定义没问题、只是运行掉线」必须与「定义有问题」分开处理：
+  // 挂起的运行等到审批超时会变成 failed，这时只需要补一次运行，
+  // 不该把整个工作流删了重建 —— 重建会换工作流 ID，演示时已经打开的页面会指向一个不存在的流程。
+  type PlanItem = { plan: WorkflowPlan; existing?: { id: string; name: string; currentDraftVersion?: number } };
+  const toCreate: PlanItem[] = [];
+  const toRun: PlanItem[] = [];
   for (const plan of WORKFLOWS) {
     const existing = (listed.data ?? []).find((workflow) => workflow.name === plan.name);
     if (!existing) {
-      stale.push({ plan, existing: { id: '', name: plan.name } });
+      toCreate.push({ plan });
       continue;
     }
-    if (await stateMismatches(ctx, existing, plan)) stale.push({ plan, existing });
+    if (await definitionMismatches(ctx, existing, plan)) {
+      toCreate.push({ plan, existing });
+      continue;
+    }
+    if (plan.stage === 'running' || plan.stage === 'completed') {
+      toRun.push({ plan, existing });
+      continue;
+    }
+    report.skipped += 1;
+    note(report, `「${plan.name}」已是目标状态（${plan.stage}），跳过`);
   }
 
   // —— 第二步：重建前先取消这些工作流上**陈旧的非终态运行**。
   // 并发上限是每用户 3（WORKFLOW_CONCURRENCY_PER_USER），挂起的运行会占额度。
-  for (const { existing } of stale) {
-    if (!existing.id) continue;
-    const runs = await api(ctx.args.agent, `/api/workflow-runs?workflowId=${encodeURIComponent(existing.id)}&limit=10`, { token: ctx.demoToken }) as { data?: { id: string; status: string }[] };
-    for (const run of runs.data ?? []) {
-      if (run.status === 'waiting_approval' || run.status === 'running' || run.status === 'queued') {
-        if (!ctx.args.dryRun) {
-          await api(ctx.args.agent, `/api/workflow-runs/${encodeURIComponent(run.id)}/cancel`, { method: 'POST', token: ctx.demoToken, body: {} }).catch(() => undefined);
-        }
-        note(report, `取消「${existing.name}」的陈旧运行 ${run.id.slice(0, 8)}（${run.status}）`);
-      }
-    }
+  for (const { existing } of toCreate) {
+    if (!existing?.id) continue;
+    await cancelStaleRuns(ctx, existing.id, existing.name);
   }
 
-  // —— 第三步：逐个建（或重建）。
-  for (const { plan, existing } of stale) {
-    if (existing.id) {
+  // —— 第三步：新建或重建。
+  for (const { plan, existing } of toCreate) {
+    if (existing?.id) {
       if (!ctx.args.dryRun) {
         await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(existing.id)}`, { method: 'DELETE', token: ctx.adminToken });
       }
-      note(report, `「${plan.name}」状态不符，删除重建`);
+      note(report, `「${plan.name}」定义或状态不符，删除重建`);
     }
     if (ctx.args.dryRun) {
       report.skipped += 1;
       note(report, `[dry-run] 将创建工作流「${plan.name}」（${plan.stage}）`);
       continue;
     }
-    // 作者决定身份：demo = 普通员工（只能走评审），admin = 管理员（可直接发布）
-    const authorToken = plan.author === 'admin' ? ctx.adminToken : ctx.demoToken;
-    const created = await api(ctx.args.agent, '/api/workflows', {
+    await createWorkflow(ctx, plan);
+  }
+
+  // —— 第四步：定义没问题的，只补运行。
+  for (const { plan, existing } of toRun) {
+    if (existing) await refreshRuns(ctx, plan, existing);
+  }
+}
+
+/** 新建一个工作流：建 → 写草稿 → 校验 → 发布（评审或直发）→ 跑。 */
+async function createWorkflow(ctx: SeedContext, plan: WorkflowPlan): Promise<void> {
+  const report = ctx.report;
+  // 作者决定身份：demo = 普通员工（只能走评审），admin = 管理员（可直接发布）
+  const authorToken = plan.author === 'admin' ? ctx.adminToken : ctx.demoToken;
+  const created = await api(ctx.args.agent, '/api/workflows', {
+    method: 'POST',
+    token: authorToken,
+    body: { name: plan.name, description: plan.description, visibility: plan.visibility, deptId: plan.deptId ?? ctx.demoDeptId },
+  }) as { id?: string; data?: { id?: string } };
+  const id = created.id ?? created.data?.id;
+  if (!id) {
+    report.skipped += 1;
+    note(report, `「${plan.name}」创建失败（未返回 ID）`);
+    return;
+  }
+  const definition = plannedDefinition(plan);
+  await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(id)}/draft`, {
+    method: 'PUT',
+    token: authorToken,
+    body: { definition, name: plan.name, description: plan.description, visibility: plan.visibility, deptId: plan.deptId ?? ctx.demoDeptId },
+  });
+  await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(id)}/validate`, {
+    method: 'POST',
+    token: authorToken,
+    body: { definition },
+  });
+
+  if (plan.stage === 'draft') {
+    report.created += 1;
+    note(report, `「${plan.name}」= 草稿`);
+    return;
+  }
+
+  if (plan.publish === 'direct') {
+    // 作者直接发布（只有管理员能发自己的草稿）—— 不经过评审。
+    await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(id)}/publish`, {
       method: 'POST',
       token: authorToken,
-      body: { name: plan.name, description: plan.description, visibility: plan.visibility, deptId: plan.deptId ?? ctx.demoDeptId },
-    }) as { id?: string; data?: { id?: string } };
-    const id = created.id ?? created.data?.id;
-    if (!id) {
-      report.skipped += 1;
-      note(report, `「${plan.name}」创建失败（未返回 ID）`);
-      continue;
-    }
-    const definition = workflowDefinition(plan.reviewTitle, plan.summary);
-    await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(id)}/draft`, {
-      method: 'PUT',
-      token: authorToken,
-      body: { definition, name: plan.name, description: plan.description, visibility: plan.visibility, deptId: plan.deptId ?? ctx.demoDeptId },
-    });
-    await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(id)}/validate`, {
-      method: 'POST',
-      token: authorToken,
-      body: { definition },
-    });
-
-    if (plan.stage === 'draft') {
-      report.created += 1;
-      note(report, `「${plan.name}」= 草稿`);
-      continue;
-    }
-
-    if (plan.publish === 'direct') {
-      // 作者直接发布（只有管理员能发自己的草稿）—— 不经过评审。
-      await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(id)}/publish`, {
-        method: 'POST',
-        token: authorToken,
-        body: {},
-      });
-      report.created += 1;
-      note(report, `「${plan.name}」= 已发布（作者直接发布）`);
-      continue;
-    }
-
-    await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(id)}/submit-review`, {
-      method: 'POST',
-      token: ctx.demoToken,
       body: {},
     });
-    if (plan.stage === 'in_review') {
-      report.created += 1;
-      note(report, `「${plan.name}」= 评审中`);
-      continue;
-    }
+    report.created += 1;
+    note(report, `「${plan.name}」= 已发布（作者直接发布）`);
+    return;
+  }
 
-    const decision = plan.stage === 'rejected' ? 'rejected' : 'approved';
-    await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(id)}/review`, {
-      method: 'POST',
-      token: ctx.adminToken,
-      body: { decision, comment: plan.stage === 'rejected' ? '演示数据播种：驳回以展示 rejected 态' : '演示数据播种：通过' },
+  await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(id)}/submit-review`, {
+    method: 'POST',
+    token: ctx.demoToken,
+    body: {},
+  });
+  if (plan.stage === 'in_review') {
+    report.created += 1;
+    note(report, `「${plan.name}」= 评审中`);
+    return;
+  }
+
+  const decision = plan.stage === 'rejected' ? 'rejected' : 'approved';
+  await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(id)}/review`, {
+    method: 'POST',
+    token: ctx.adminToken,
+    body: { decision, comment: plan.stage === 'rejected' ? '演示数据播种：驳回以展示 rejected 态' : '演示数据播种：通过' },
+  });
+  if (plan.stage === 'rejected') {
+    report.created += 1;
+    note(report, `「${plan.name}」= 评审驳回`);
+    return;
+  }
+
+  // 评审通过即发布（服务端在 review 里直接 publishWorkflowVersion）—— 不再多调一次 publish。
+  if (plan.stage === 'published') {
+    report.created += 1;
+    note(report, `「${plan.name}」= 已发布`);
+    return;
+  }
+
+  await runWorkflow(ctx, plan, id, plan.inputs ?? [{ title: plan.name, amount: 1200 }]);
+}
+
+/**
+ * 定义没问题的流程，只补运行：
+ * - running：挂起的运行等到审批超时后会变成 failed，这时再挂一次；
+ * - completed：成功次数不够计划次数时补跑。
+ */
+async function refreshRuns(
+  ctx: SeedContext,
+  plan: WorkflowPlan,
+  existing: { id: string; name: string },
+): Promise<void> {
+  const report = ctx.report;
+  const runs = await listRuns(ctx, existing.id);
+  const inputs = plan.inputs ?? [{ title: plan.name, amount: 1200 }];
+
+  if (plan.stage === 'running') {
+    if (runs.some((run) => run.status === 'waiting_approval')) {
+      report.skipped += 1;
+      note(report, `「${plan.name}」已有挂起的运行，跳过`);
+      return;
+    }
+    await runWorkflow(ctx, plan, existing.id, [inputs[0]]);
+    return;
+  }
+
+  const expected = inputs.length;
+  const succeeded = runs.filter((run) => run.status === 'succeeded').length;
+  if (succeeded >= expected) {
+    report.skipped += 1;
+    note(report, `「${plan.name}」已有 ${succeeded} 次成功运行，跳过`);
+    return;
+  }
+  // 反复失败过就不再叠运行：演示数据不该无限堆积失败记录。
+  if (runs.length >= expected + 2) {
+    report.skipped += 1;
+    note(report, `「${plan.name}」运行未成功过（${runs.length} 次），不再重试`);
+    return;
+  }
+  await runWorkflow(ctx, plan, existing.id, inputs.slice(succeeded));
+}
+
+/** 按计划跑这个工作流：挂起（running）或一路跑到终态（completed）。 */
+async function runWorkflow(
+  ctx: SeedContext,
+  plan: WorkflowPlan,
+  workflowId: string,
+  inputs: Record<string, unknown>[],
+): Promise<void> {
+  const report = ctx.report;
+  if (plan.stage === 'running') {
+    // 停在人工审核节点：等运行真的进入 waiting_approval 再收手，
+    // 让界面上的「运行挂起」是真的挂着，而不是「刚好还没开始跑」。
+    const runId = await startRun(ctx, workflowId, inputs[0]).catch((err: unknown) => {
+      note(report, `启动运行失败：${String(err).slice(0, 160)}`);
+      return '';
     });
-    if (plan.stage === 'rejected') {
-      report.created += 1;
-      note(report, `「${plan.name}」= 评审驳回`);
-      continue;
-    }
-
-    // 评审通过即发布（服务端在 review 里直接 publishWorkflowVersion）—— 不再多调一次 publish。
-    if (plan.stage === 'published') {
-      report.created += 1;
-      note(report, `「${plan.name}」= 已发布`);
-      continue;
-    }
-
-    // running / completed：跑一次，命中人工审核节点
-    const run = await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(id)}/runs`, {
-      method: 'POST',
-      token: ctx.demoToken,
-      body: { input: { title: plan.name, amount: 1200 } },
-    }) as { id?: string; data?: { id?: string } };
-    const runId = run.id ?? run.data?.id;
     if (!runId) {
       report.skipped += 1;
-      note(report, `「${plan.name}」已发布但启动运行失败`);
-      continue;
+      return;
     }
-    if (plan.stage === 'running') {
-      report.created += 1;
-      note(report, `「${plan.name}」= 运行挂起（等待人工审核）`);
-      continue;
-    }
+    const outcome = await driveRun(ctx, runId, { stopAtApproval: true });
+    report.created += 1;
+    note(report, `「${plan.name}」= 运行挂起（${outcome.status}）`);
+    return;
+  }
 
-    // completed：等这次运行产生的审批单出现，通过后**以发起人身份**恢复运行。
-    const approval = await waitForApproval(ctx, runId);
-    if (approval) {
+  // completed：每次输入跑一遍，逐张批准审批单，直到运行走到终态。
+  let approvals = 0;
+  let failed = 0;
+  for (const input of inputs) {
+    const runId = await startRun(ctx, workflowId, input).catch((err: unknown) => {
+      note(report, `启动运行失败：${String(err).slice(0, 160)}`);
+      return '';
+    });
+    if (!runId) {
+      failed += 1;
+      continue;
+    }
+    const outcome = await driveRun(ctx, runId, { stopAtApproval: false });
+    approvals += outcome.approvals;
+    if (outcome.status !== 'succeeded') failed += 1;
+    note(report, `「${plan.name}」运行 ${runId.slice(0, 8)} → ${outcome.status}（审批 ${outcome.approvals} 张）`);
+  }
+  report.created += 1;
+  if (failed > 0) {
+    note(report, `「${plan.name}」= 有 ${failed} 次运行未成功（见上方明细）`);
+  } else {
+    note(report, `「${plan.name}」= 运行完成（${inputs.length} 次运行，${approvals} 张审批单）`);
+  }
+}
+
+/** 取消某个工作流上陈旧的非终态运行（挂起的运行会占并发额度）。 */
+async function cancelStaleRuns(ctx: SeedContext, workflowId: string, workflowName: string): Promise<void> {
+  const runs = await listRuns(ctx, workflowId);
+  for (const run of runs) {
+    if (run.status !== 'waiting_approval' && run.status !== 'running' && run.status !== 'queued') continue;
+    if (!ctx.args.dryRun) {
+      await api(ctx.args.agent, `/api/workflow-runs/${encodeURIComponent(run.id)}/cancel`, { method: 'POST', token: ctx.demoToken, body: {} }).catch(() => undefined);
+    }
+    note(ctx.report, `取消「${workflowName}」的陈旧运行 ${run.id.slice(0, 8)}（${run.status}）`);
+  }
+}
+
+/** 列出某个工作流的运行。 */
+async function listRuns(
+  ctx: SeedContext,
+  workflowId: string,
+): Promise<{ id: string; status: string }[]> {
+  const runs = await api(ctx.args.agent, `/api/workflow-runs?workflowId=${encodeURIComponent(workflowId)}&limit=20`, { token: ctx.adminToken }) as { data?: { id: string; status: string }[] };
+  return runs.data ?? [];
+}
+
+/** 计划里的工作流定义（复杂流程自带，简单流程现搭）。 */
+function plannedDefinition(plan: WorkflowPlan): unknown {
+  return plan.definition ?? workflowDefinition(plan.reviewTitle ?? '人工审核', plan.summary ?? '');
+}
+
+/** 键序无关的 JSON 规范化（与服务端 checksum 口径一致）。 */
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
+  if (typeof value === 'number') return Number.isFinite(value) ? JSON.stringify(value) : 'null';
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.entries(value as Record<string, unknown>)
+      .filter(([, item]) => item !== undefined)
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`)
+      .join(',')}}`;
+  }
+  return 'null';
+}
+
+/** 运行的终态 —— 到了这里就不再往前推进了。 */
+const TERMINAL_RUN_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'interrupted']);
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+/** 启动一次运行，返回运行 ID。 */
+async function startRun(
+  ctx: SeedContext,
+  workflowId: string,
+  input: Record<string, unknown>,
+): Promise<string> {
+  const created = await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(workflowId)}/runs`, {
+    method: 'POST',
+    token: ctx.demoToken,
+    body: { input },
+  }) as { id?: string; data?: { id?: string } };
+  const runId = created.id ?? created.data?.id;
+  if (!runId) throw new Error(`启动运行失败：未返回运行 ID（工作流 ${workflowId}）`);
+  return runId;
+}
+
+/**
+ * 把一次运行推到终态：遇到审批单就自动批准，再**以发起人身份**恢复运行。
+ *
+ * 一次运行可能产生**多张**审批单 —— 写工具节点自带确认、人工审核节点还能串联 ——
+ * 所以这里必须循环：批完一张，等运行再挂起，再批下一张。
+ * 只批一张就收工会把「多级审批」留在半路（运行永远停在 waiting_approval）。
+ */
+async function driveRun(
+  ctx: SeedContext,
+  runId: string,
+  options: { stopAtApproval?: boolean } = {},
+): Promise<{ status: string; approvals: number }> {
+  const decided = new Set<string>();
+  let approvals = 0;
+  let status = 'queued';
+  const deadline = Date.now() + 180_000;
+  while (Date.now() < deadline) {
+    const run = await api(ctx.args.agent, `/api/workflow-runs/${encodeURIComponent(runId)}`, { token: ctx.demoToken }) as { data?: { status?: string } };
+    status = run.data?.status ?? status;
+    if (TERMINAL_RUN_STATUSES.has(status)) break;
+    if (status === 'waiting_approval') {
+      if (options.stopAtApproval) break;
+      const approval = await findPendingApproval(ctx, runId, decided);
+      if (!approval) {
+        // 审批单还没落库（或刚被批掉还没恢复）—— 等一下再看。
+        await sleep(400);
+        continue;
+      }
+      decided.add(approval.id);
       await api(ctx.args.gateway, `/v1/admin/approvals/${encodeURIComponent(approval.id)}/decide`, {
         method: 'POST',
         token: ctx.platformAdminToken,
         body: { decision: 'approved', comment: '演示数据播种：自动通过' },
       });
+      approvals += 1;
+      // 恢复必须由**原发起人**发起：别人代跑等于绕过「不用审批人令牌代跑」。
       await api(ctx.args.agent, `/api/workflow-runs/${encodeURIComponent(runId)}/resume`, {
         method: 'POST',
         token: ctx.demoToken,
         body: {},
-      }).catch((err: unknown) => {
-        note(report, `恢复运行失败：${String(err).slice(0, 160)}`);
       });
-    } else {
-      note(report, `「${plan.name}」没等到审批单，运行仍在挂起`);
+      continue;
     }
-    report.created += 1;
-    note(report, `「${plan.name}」= 运行完成（审批已通过）`);
+    await sleep(400);
   }
+  return { status, approvals };
 }
 
-/** 轮询等某次运行产生的待审批单（运行异步执行，审批单不会立刻出现）。 */
-async function waitForApproval(
+/** 找出这次运行产生的待审批单（sessionId = 运行 ID）。 */
+async function findPendingApproval(
   ctx: SeedContext,
   runId: string,
-  attempts = 20,
-  intervalMs = 500,
+  exclude: Set<string>,
 ): Promise<{ id: string } | undefined> {
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const approvals = await api(ctx.args.gateway, '/v1/admin/approvals?status=pending&limit=50', { token: ctx.platformAdminToken }) as { data: { id: string; sessionId?: string }[] };
-    // 工作流的人工审核单：sessionId = 运行 ID（agent-core 用 context.run.id 落单）
-    const found = (approvals.data ?? []).find((item) => item.sessionId === runId);
-    if (found) return found;
-    await new Promise((resolve) => setTimeout(resolve, intervalMs));
-  }
-  return undefined;
+  const approvals = await api(ctx.args.gateway, '/v1/admin/approvals?status=pending&limit=50', { token: ctx.platformAdminToken }) as { data: { id: string; sessionId?: string }[] };
+  // 工作流的审批单：sessionId = 运行 ID（agent-core 用 context.run.id 落单）
+  return (approvals.data ?? []).find((item) => item.sessionId === runId && !exclude.has(item.id));
 }
 
 /**
- * 已有工作流的**状态**是否与计划的目标状态不符。
+ * 已有工作流的**定义与状态**是否与计划的目标不符。
  *
  * 早期失败运行会留下「结构合法但流程没走完」的工作流（例如定义少了
  * approval 节点，版本停在 draft 却以为在评审中）—— 只看「有没有这个名字」
  * 会把这些半成品当成已完成，所以要按**目标状态**逐项比对。
+ *
+ * 定义按**内容**比（键序无关的规范化 JSON），不只看节点数：
+ * 改了提示词、加了必填引用这类改动，节点数不变但流程已经不是同一个了。
  */
-async function stateMismatches(
+async function definitionMismatches(
   ctx: SeedContext,
   workflow: { id: string; currentDraftVersion?: number },
-  plan: { stage: string },
+  plan: { stage: string; name: string; definition?: unknown; reviewTitle?: string; summary?: string },
 ): Promise<boolean> {
   try {
-    const version = await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(workflow.id)}/versions/${workflow.currentDraftVersion ?? 1}`, { token: ctx.adminToken }) as { data?: { status?: string; definition?: { nodes?: unknown[] } } };
+    const version = await api(ctx.args.agent, `/api/workflows/${encodeURIComponent(workflow.id)}/versions/${workflow.currentDraftVersion ?? 1}`, { token: ctx.adminToken }) as { data?: { status?: string; definition?: unknown } };
     const status = version.data?.status;
-    const nodeCount = version.data?.definition?.nodes?.length ?? 0;
     const expectedVersionStatus: Record<string, string> = {
       draft: 'draft', in_review: 'in_review', rejected: 'rejected', published: 'published', running: 'published', completed: 'published',
     };
     if (status !== expectedVersionStatus[plan.stage]) return true;
-    // 定义必须带人工审核节点，否则跑不出 HITL 的演示过程
-    if (nodeCount < 3) return true;
-    if (plan.stage === 'running' || plan.stage === 'completed') {
-      const runs = await api(ctx.args.agent, `/api/workflow-runs?workflowId=${encodeURIComponent(workflow.id)}&limit=5`, { token: ctx.adminToken }) as { data?: { status: string }[] };
-      const list = runs.data ?? [];
-      if (list.length === 0) return true;
-      if (plan.stage === 'running' && !list.some((run) => run.status === 'waiting_approval')) return true;
-      if (plan.stage === 'completed' && !list.some((run) => run.status === 'succeeded')) return true;
-    }
+    // 服务端存的是「定义 + name」（见 agent-core 的 definition()），
+    // 比对时要把 name 补上，否则每次都判成不一致（无限重建）。
+    const planned = { ...(plannedDefinition(plan as WorkflowPlan) as Record<string, unknown>), name: plan.name };
+    if (canonicalJson(version.data?.definition) !== canonicalJson(planned)) return true;
     return false;
   } catch {
     return true;
