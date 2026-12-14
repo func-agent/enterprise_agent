@@ -65,6 +65,8 @@ npm run build
 npx tsx scripts/issue-token.ts admin t-default dept-general internal
 
 # 播种演示数据（用户/知识库/资料空间/工作流/模板/工作任务，走真实审批流）
+# 工作流覆盖草稿/评审中/驳回/已发布/运行挂起/运行完成，外加知识检索+条件分支、
+# 写工具+主管审核、检索+模型作答、多级审批、Agent 自主处理五类复杂流程
 npx tsx scripts/seed-demo-data.ts
 
 curl -s http://127.0.0.1:8080/v1/chat/completions \

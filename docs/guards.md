@@ -262,7 +262,7 @@
 | `scripts/e2e-check.sh`（`npm run e2e`） | 9 个板块、43 项断言：服务存活、鉴权中间件（401/403 越权）、**真实模型调用**、MCP 工具治理、护栏（注入 / PII / 涉密不出网）、ChatBI Text2SQL、Agent ReAct、审计与 Trace、预算、metrics | 断言用 `grep -qF` 匹配响应子串，**子串一改就误报**；**依赖真实模型**（`smart-model`）→ 当前环境 10 项失败；不覆盖 UI | **33 通过 / 10 失败**（基线 31/10；新增的 2 条是存储后端一致性断言，都通过。10 项失败中 7 项源于模型无凭证（R-01），3 项源于 ChatBI Text2SQL 通路 400（R-04）） | ❌ —— 无变异用例；且它不在 CI，失败不挡合入 |
 | `scripts/verify-console-approvals.mjs` | 审批链路浏览器验收（21 处断言）：OIDC 登录、对话触发审批单、只读员工无批准/驳回按钮、列表分页、临时数据清理 | 需全栈 + 模型；**失败时无法区分「权限错」与「模型不可用」** | 3/6（R-01） | ❌ |
 | `scripts/verify-console-stream.mjs` | 流式对话浏览器验收（20 处断言） | 同上 | 3/4（R-01） | ❌ |
-| `scripts/verify-console-workflows.mjs` | 工作流页浏览器验收（149 处断言） | 不覆盖工作流的**真实执行**（只覆盖 UI 与接口） | 148/148 通过 | ❌ |
+| `scripts/verify-console-workflows.mjs` | 工作流页浏览器验收（153 处断言） | 不覆盖工作流的**真实执行**（只覆盖 UI 与接口）；其中「运行记录内容可滚动」断言依赖库里运行条数（≥9 条才成立，见 `docs/ui-consistency-fixes.md` 第二十节） | 153/153 通过 | ❌ |
 | `scripts/verify-console-knowledge.mjs` | 知识库页浏览器验收（28 处断言） | 不覆盖文档**写入**的部门/密级判定 | 26/26 通过 | ❌ |
 | `scripts/verify-console-login.mjs` | 登录流程浏览器验收（23 处断言） | 不覆盖 IdP 侧的真实异常流 | 21/21 通过 | ❌ |
 | `scripts/verify-console-management-pages.mjs` | 管理页布局与权限浏览器验收（30 处断言） | 只验布局与可达性，不验数据正确性 | 全通过 | ❌ |
