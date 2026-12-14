@@ -64,6 +64,9 @@ npm run build
 ```bash
 npx tsx scripts/issue-token.ts admin t-default dept-general internal
 
+# 播种演示数据（用户/知识库/资料空间/工作流/模板/工作任务，走真实审批流）
+npx tsx scripts/seed-demo-data.ts
+
 curl -s http://127.0.0.1:8080/v1/chat/completions \
   -H "content-type: application/json" \
   -H "Authorization: Bearer <TOKEN>" \
