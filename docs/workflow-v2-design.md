@@ -29,13 +29,14 @@ Activity 的业务失败返回结构化结果；是否重试、走失败边或�
 
 - 默认按稳定拓扑顺序执行，显式开启并行时才并发调度就绪节点。
 - 节点可声明重试与 `onError=fail|continue|branch`；`branch` 只选择 `error` 出边。`continue` 仅适用于非分支节点，条件与分支审批节点失败时终止，不能同时放开互斥分支。
-- 审批等待由 Temporal Timer 和审批查询 Activity 驱动，批准后自动续跑；并行流程可同时挂起多个审批节点。网关按 `approvalId` 通知 agent-core 发 Signal，调用者必须已记票，轮询保留为兜底。审批超时/过期按节点 `onError` 处理，默认关闭为失败运行并将审批单置为 `expired`，不能把失败步骤留在一个 `succeeded` 运行里。只要仍有任一等待审批步骤，运行投影就保持 `waiting_approval`，普通并行 Activity 不得把它提前改回 `running`。
+- 审批等待由 Temporal Timer 和审批查询 Activity 驱动，批准后自动续跑；并行流程可同时挂起多个审批节点。网关按 `approvalId` 通知 agent-core 发 Signal，调用者必须已记票，轮询保留为兜底。轮询间隔按「剩余时间 ÷ 剩余轮次」摊开，轮次由**事件预算**（3 万，单工作流历史上限 5 万）反推：固定间隔 + 平台允许的 30 天审批时限会打到 4 万以上事件，服务端终止工作流（不执行 catch）会让运行永远停在 `waiting_approval`。该口径通过 `patched('v2-approval-poll-budget')` 版本化。审批超时/过期按节点 `onError` 处理，默认关闭为失败运行并将审批单置为 `expired`，不能把失败步骤留在一个 `succeeded` 运行里。只要仍有任一等待审批步骤，运行投影就保持 `waiting_approval`，普通并行 Activity 不得把它提前改回 `running`。
 - 取消通过 Temporal Cancellation 传播；业务库先按现有状态机收口，历史不可改写。
 - 业务失败在数据库收尾后抛出 `ApplicationFailure`，让 Temporal Workflow Execution 本身进入 `FAILED`；普通 `Error` 只会造成 Workflow Task 失败并反复重试。取消继续抛出 `CancelledFailure`，保留 Temporal 取消语义。`ChildWorkflowFailure` 收口时展开其 `cause`，子流程的 `run_timeout` 等业务错误码不能退化成 `temporal_workflow_failed`。
-- Worker 崩溃后由 Temporal 重放，已成功节点不重复执行。`failed` / `interrupted` 可由原发起人创建检查点恢复运行，复用已成功与已跳过节点；任一步骤存在 `side_effect_unknown` 都在创建新运行前拒绝，不能用人工确认绕过。
+- Worker 崩溃后由 Temporal 重放，已成功节点不重复执行。`failed` / `interrupted` 可由原发起人创建检查点恢复运行，复用已成功与已跳过节点；任一步骤存在 `side_effect_unknown` 都在创建新运行前拒绝，不能用人工确认绕过。恢复继承源运行的**剩余**期限（源运行已到期则按定义自己的时限重开一段，超时是恢复的典型场景，不拒绝恢复）。「结果不明的写」沿 `parentRunId` 链查找，子运行列表必须翻页取全，超过上限按「查不到」处理，不放行恢复。
 - 子流程使用 Child Workflow 并固定版本；禁止递归，深度、输入输出和运行额度由父流程约束。循环迭代与子流程复用父租约，不额外占用户并发额度。
 - 运行创建时固化 `expiresAt`。循环迭代与子流程继承父运行截止时间，并与自身 `timeoutMs` 取早；审批挂起也使用运行剩余时限。期限检查通过 `patched('v2-run-deadline')` 版本化。
-- agent-core 定时对账陈旧的非终态投影。Temporal 已关闭或不存在时，先释放租约，再复用统一终态收口关闭等待步骤与审批单；无令牌历史运行或释放被拒会在收口后立即重建 Redis 计数。扫描在数据库侧按 `updatedAt` 过滤并跨轮保存游标，租户与状态轮转；单轮默认最多查询 200 条，但不能让后续运行饥饿。Temporal 查询失败按仍在运行处理，避免误收口。
+- Worker 必须设置 `shutdownGraceTime`（节点超时量级，30s~2min）：SDK 默认是 0，发版时收到 SIGTERM 立刻取消在途 Activity，在途写节点被打成「结果不明」，该运行再也无法按检查点恢复。部署侧（K8s `terminationGracePeriodSeconds`、Compose `stop_grace_period`）必须大于它。
+- agent-core 定时对账陈旧的非终态投影。Temporal 已关闭或不存在时，先释放租约，再复用统一终态收口关闭等待步骤与审批单；无令牌历史运行或释放被拒会在收口后立即重建 Redis 计数。扫描在数据库侧按 `updatedAt` 过滤并跨轮保存游标，租户与状态轮转；单轮默认最多查询 200 条，但不能让后续运行饥饿。游标页（往老处扫）与「最新一页」（兜底发现新迁入的陈旧运行）**都要扫**：用最新一页替换游标页会让游标被误判成「已扫完」而清空，陈旧运行超过两轮预算后第三页以后永远扫不到（运行永远停在 running，租约占到 TTL）。Temporal 查询失败按仍在运行处理，避免误收口。
 
 ## 4. 新节点与触发器
 
