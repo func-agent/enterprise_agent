@@ -166,6 +166,9 @@ for index = 5, #ARGV do
       if decoded and type(old) == 'table' and old.token then
         data.token = old.token
       end
+      -- **没有令牌的运行不占并发额度**：复用父租约的子运行（循环迭代 / 子流程）本就不占；
+      -- 租约已释放的运行也不该再占（否则重建会造出谁也释放不了的幽灵租约）。
+      if data.token then
       local counters = {
         prefix .. ':tenant:' .. data.tenant,
         prefix .. ':user:' .. data.tenant .. ':' .. data.user,
@@ -179,6 +182,7 @@ for index = 5, #ARGV do
       redis.call('ZADD', KEYS[1], expires, data.runKey)
       count = count + 1
       table.insert(rebuilt, { runKey = data.runKey, token = data.token })
+      end
   end
 end
 return cjson.encode(rebuilt)`;

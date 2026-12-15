@@ -337,10 +337,12 @@ export abstract class WorkflowService {
             limit: 200,
             cursor,
           });
-          // 只有**自己持有租约**的运行才占并发额度：
-          // 复用父租约的子运行（循环迭代 / 子流程）不占额度、也不会释放租约，
-          // 把它算进去会让重建后的计数长期偏高 → 一直少放行一个并发。
-          output.push(...page.filter((run) => Boolean(run.concurrencyToken)));
+          // 传**全部**在途运行，由重建脚本按「运行记录里有没有租约令牌」决定是否计数：
+          //   · 有令牌 = 真的持有租约 → 计数并按令牌重建标记（Redis 重启后标记丢了也能重建出可释放的租约）；
+          //   · 无令牌 = 不占额度（复用父租约的子运行）或租约已释放 → 不计数。
+          // 全量传入还有一个好处：脚本能知道这些运行「存在」，
+          // 不会在「刚拿到租约、令牌还没落库」的窗口里把它的标记当成陈旧标记清掉。
+          output.push(...page);
           const last = page.at(-1);
           cursor = last ? formatWorkflowCursor(last.createdAt, last.id) : undefined;
         } while (cursor);

@@ -554,6 +554,29 @@ export class WorkflowRuntime {
       'state_limit_exceeded',
     );
     const leaseKey = `${run.tenantId}:${run.id}`;
+    // —— 顺序：**先落运行行，再抢租约** ——
+    //
+    // 以前是「先抢租约、后落运行行」，中间那个窗口里：
+    //   · 并发重建按运行表重建租约时，这条运行还不在表里 → 它的租约被当成
+    //     「陈旧标记」清掉 → 计数偏低 → 并发上限被突破，而且**永久**少放行一个；
+    //   · 对账按运行表找孤儿时同理，这条运行会「凭空消失」。
+    // 先落行就没有这个窗口：运行在表里、租约还没拿到时，重建按「持有租约」过滤
+    // 本来就会跳过它（它还没租约），拿到租约后两边一致。
+    let inserted: boolean;
+    try {
+      inserted = await this.store.insertWorkflowRun(run);
+    } catch (error) {
+      throw error;
+    }
+    if (!inserted) {
+      if (request.idempotencyKey) {
+        const existing = await this.store.getWorkflowRunByIdempotencyKey(
+          request.tenantId, request.workflowId, request.initiatorId, request.idempotencyKey,
+        );
+        if (existing) return this.matchIdempotentRun(existing, request, inputJson!);
+      }
+      throw new WorkflowRuntimeError('run_already_exists', '运行 ID 或幂等键已存在');
+    }
     // 复用父租约的子运行（循环迭代 / 子流程）：不额外占并发额度，也不负责释放。
     const lease = request.reuseParentLease ? undefined : await this.concurrency.acquire({
       runId: run.id,
@@ -562,26 +585,18 @@ export class WorkflowRuntime {
       workflowId: run.workflowId,
       limits: this.concurrencyLimits,
     });
-    if (!lease && request.idempotencyKey) {
-      const existing = await this.store.getWorkflowRunByIdempotencyKey(
-        request.tenantId, request.workflowId, request.initiatorId, request.idempotencyKey,
-      );
-      if (existing) return this.matchIdempotentRun(existing, request, inputJson!);
-    }
     if (!lease && !request.reuseParentLease) {
-      // 复用父租约的子运行本来就没有自己的租约 —— 不能把它当成「没抢到额度」。
+      // 额度不够：刚落的运行行不能留在 queued（那是给对账看的僵尸）→ 直接收成 failed。
+      await this.store.transitionWorkflowRun(run.tenantId, run.id, 'queued', 0, {
+        status: 'failed', errorCode: 'too_many_running_runs',
+        errorMessage: '租户、用户或工作流的并发运行数已达上限',
+        endedAt: iso(this.now()), updatedAt: iso(this.now()),
+      }).catch(() => undefined);
       throw new WorkflowRuntimeError('too_many_running_runs', '租户、用户或工作流的并发运行数已达上限');
     }
     if (lease) this.leases.set(leaseKey, lease);
     else if (request.reuseParentLease) this.reusedLeaseKeys.add(leaseKey);
     if (lease) request.onLease?.(lease, run);
-    let inserted: boolean;
-    try {
-      inserted = await this.store.insertWorkflowRun(run);
-    } catch (error) {
-      await this.releaseLease(leaseKey);
-      throw error;
-    }
     if (inserted && lease) {
       // 租约令牌落库：**别的副本**（取消、对账收尾、Worker 侧）要靠它释放这次租约。
       // 落库失败时必须收口运行并释放本地租约，否则 API 报错后会留下 queued 僵尸和 30 天额度占用。
@@ -601,17 +616,6 @@ export class WorkflowRuntime {
         throw error;
       }
     }
-    if (!inserted) {
-      await this.releaseLease(leaseKey);
-      if (request.idempotencyKey) {
-        const existing = await this.store.getWorkflowRunByIdempotencyKey(
-          request.tenantId, request.workflowId, request.initiatorId, request.idempotencyKey,
-        );
-        if (existing) return this.matchIdempotentRun(existing, request, inputJson!);
-      }
-      throw new WorkflowRuntimeError('run_already_exists', '运行 ID 或幂等键已存在');
-    }
-
     try {
       for (const step of pendingSteps) {
         if (!await this.store.upsertWorkflowStepRun(request.tenantId, step)) {

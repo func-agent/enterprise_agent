@@ -483,11 +483,13 @@ async function main() {
     });
     created.push(deadlineParent.id);
     const deadlineStarted = await api(`/api/workflows/${deadlineParent.id}/debug-runs`, 'POST', admin, { input: {} });
+    // 等待窗口放宽：这套用例的判定依赖**子审批在父运行总时限前挂起**，
+    // 机器负载高时（并行跑全量测试）子工作流启动会慢，窗口太窄会偶发判红。
     await waitSteps(deadlineStarted.id, admin, (steps) => (
       steps.some((step) => step.nodeId === 'prepare' && step.status === 'succeeded')
-    ), 12000);
+    ), 30000);
     let waitingDeadlineChildId = '';
-    for (let index = 0; index < 60 && !waitingDeadlineChildId; index += 1) {
+    for (let index = 0; index < 150 && !waitingDeadlineChildId; index += 1) {
       const childRuns = await api(`/api/workflow-runs?workflowId=${encodeURIComponent(deadlineChild.id)}&limit=20`, 'GET', admin);
       const child = childRuns.find((run) => run.parentRunId === deadlineStarted.id);
       if (child) {

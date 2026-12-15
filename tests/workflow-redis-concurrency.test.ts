@@ -18,12 +18,20 @@ function request(runId: string, overrides: Partial<WorkflowConcurrencyRequest['l
   };
 }
 
-function run(runId: string): WorkflowRunRecord {
+/**
+ * 重建清单里的一条运行。
+ *
+ * `concurrencyToken` = 「它真的持有租约」的凭据（存在运行记录里）：
+ * 并发重建只给**有令牌**的运行计数 —— 复用父租约的子运行不占额度，
+ * 租约已释放的运行也不该再占（否则重建会造出谁也释放不了的幽灵租约）。
+ */
+function run(runId: string, options: { holdsLease?: boolean } = {}): WorkflowRunRecord {
   const now = new Date().toISOString();
   return {
     id: runId, tenantId: 't-1', workflowId: 'wf-1', workflowVersion: 1, initiatorId: 'u-1',
     identitySnapshot: {}, input: {}, mode: 'published', status: 'queued', definitionChecksum: 'checksum',
     traceId: `trace-${runId}`, lockVersion: 0, createdAt: now, updatedAt: now,
+    concurrencyToken: options.holdsLease === false ? undefined : `token-${runId}`,
   };
 }
 
@@ -63,6 +71,10 @@ suite('B 阶段 Redis 并发端口（真实 Redis）', () => {
     const stale = await port.acquire(request('stale-run'));
     expect(stale).toBeDefined();
     expect(await port.rebuild(async () => [run('active-1'), run('active-2')])).toBe(2);
+    // 没有令牌的运行（复用父租约的子运行 / 租约已释放）不占并发额度。
+    expect(await port.rebuild(async () => [
+      run('active-1'), run('active-2'), run('no-token', { holdsLease: false }),
+    ])).toBe(2);
     await stale!.release();
     expect(await port.acquire(request('active-1'))).toBeUndefined();
     expect(await port.acquire(request('new-run', { perUser: 2 }))).toBeUndefined();
