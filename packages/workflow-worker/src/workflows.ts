@@ -1,4 +1,4 @@
-import { ApplicationFailure, CancellationScope, CancelledFailure, condition, defineSignal, executeChild, proxyActivities, setHandler, sleep } from '@temporalio/workflow';
+import { ApplicationFailure, CancellationScope, CancelledFailure, ChildWorkflowFailure, condition, defineSignal, executeChild, patched, proxyActivities, setHandler, sleep } from '@temporalio/workflow';
 import { topologicalOrder } from '@eap/workflow-core/topology';
 import { evaluateCondition } from '@eap/workflow-core/condition';
 import { validateValue } from '@eap/workflow-core/schema';
@@ -38,6 +38,10 @@ const APPROVAL_POLL_INTERVAL_MAX_MS = 30_000;
 /** 第 n 次轮询的间隔。 */
 function approvalPollIntervalMs(index: number): number {
   return APPROVAL_POLL_INTERVALS_MS[index] ?? APPROVAL_POLL_INTERVAL_MAX_MS;
+}
+
+export function workflowSettlementFailure(error: unknown): unknown {
+  return error instanceof ChildWorkflowFailure && error.cause ? error.cause : error;
 }
 
 function workflowRunFailure(code: string, message: string): ApplicationFailure {
@@ -94,6 +98,11 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
     const loaded = await control.load(args);
     await control.begin(args);
     const definition = loaded.definition;
+    const enforceRunDeadline = patched('v2-run-deadline');
+    const runLimits = resolveLimits(definition.limits);
+    const runDeadline = loaded.run.expiresAt
+      ? Date.parse(loaded.run.expiresAt)
+      : Date.parse(loaded.run.createdAt) + runLimits.timeoutMs;
     const ordered = topologicalOrder(definition.nodes, definition.edges);
     if (!ordered) throw workflowRunFailure('invalid_dag', '工作流拓扑无效');
     const selected = new Map<string, boolean>();
@@ -162,6 +171,9 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
       const errors: unknown[] = [];
       const concurrency = typeof config.concurrency === 'number' ? Math.max(1, Math.min(10, config.concurrency)) : 1;
       for (let start = 0; start < config.items.length; start += concurrency) {
+        if (enforceRunDeadline && Date.now() >= runDeadline) {
+          throw workflowRunFailure('run_timeout', '运行总时限已耗尽');
+        }
         const batch = config.items.slice(start, start + concurrency);
         await Promise.all(batch.map(async (item, offset) => {
           const index = start + offset;
@@ -236,7 +248,12 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
           await runLoop(node);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          if (!await failAndSelect(node, 'loop_failed', message)) throw error;
+          // 步骤级也要带**业务错误码**：写死 loop_failed 会把子运行真正的失败原因
+          // （如 insufficient_balance）丢掉，排障只看到一句通用文案。
+          const failure = workflowSettlementFailure(error);
+          const failureCode = failure instanceof ApplicationFailure && failure.type ? failure.type : 'loop_failed';
+          const failureMessage = failure instanceof Error ? failure.message : message;
+          if (!await failAndSelect(node, failureCode, failureMessage)) throw error;
         }
         return true;
       }
@@ -245,7 +262,10 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
           await runSubflow(node);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          if (!await failAndSelect(node, 'subflow_failed', message)) throw error;
+          const failure = workflowSettlementFailure(error);
+          const failureCode = failure instanceof ApplicationFailure && failure.type ? failure.type : 'subflow_failed';
+          const failureMessage = failure instanceof Error ? failure.message : message;
+          if (!await failAndSelect(node, failureCode, failureMessage)) throw error;
         }
         return true;
       }
@@ -264,7 +284,8 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
           if (!approvalId) throw workflowRunFailure('invalid_node_result', `节点 ${node.id} 缺少审批单 ID`);
           // **挂起**这个节点：它不占批次，别的并行分支继续推进。
           // 等审批的决定由主循环统一处理（waitParkedApprovals）。
-          const deadline = Date.now() + resolveLimits(definition.limits).approvalTimeoutMs;
+          const approvalDeadline = Date.now() + runLimits.approvalTimeoutMs;
+          const deadline = enforceRunDeadline ? Math.min(approvalDeadline, runDeadline) : approvalDeadline;
           parked.set(node.id, { nodeId: node.id, approvalId, deadline });
           return false;
         }
@@ -364,8 +385,13 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
           if (Number.isFinite(dueAt)) info.deadline = Math.min(info.deadline, dueAt);
         }
         if (approval.status === 'pending') {
-          if (Date.now() >= info.deadline) {
-            await failParkedApproval(info, 'approval_timeout', '审批等待超时');
+          const runExpired = enforceRunDeadline && Date.now() >= runDeadline;
+          if (runExpired || Date.now() >= info.deadline) {
+            await failParkedApproval(
+              info,
+              runExpired ? 'run_timeout' : 'approval_timeout',
+              runExpired ? '运行总时限已耗尽' : '审批等待超时',
+            );
           }
           continue;
         }
@@ -387,6 +413,9 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
     };
 
     while (pending.size > 0) {
+      if (enforceRunDeadline && Date.now() >= runDeadline) {
+        throw workflowRunFailure('run_timeout', '运行总时限已耗尽');
+      }
       const ready = ordered.filter((node) => {
         if (!pending.has(node.id)) return false;
         if (parked.has(node.id)) return false;   // 挂在审批上的节点不参与调度
@@ -449,19 +478,23 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
         if (done) pending.delete(node.id);
       }));
     }
+    if (enforceRunDeadline && Date.now() >= runDeadline) {
+      throw workflowRunFailure('run_timeout', '运行总时限已耗尽');
+    }
     await control.finish({ ...args, target: 'succeeded' });
     return outputs;
   } catch (error) {
-    if (error instanceof ApplicationFailure && error.type) {
-      finalCode = error.type;
-      finalMessage = error.message;
+    const failure = workflowSettlementFailure(error);
+    if (failure instanceof ApplicationFailure && failure.type) {
+      finalCode = failure.type;
+      finalMessage = failure.message;
     } else {
-      finalMessage = error instanceof Error ? error.message : String(error);
+      finalMessage = failure instanceof Error ? failure.message : String(failure);
       if (finalMessage.toLowerCase().includes('cancel')) finalCode = 'run_cancelled';
     }
-    const propagated = error instanceof ApplicationFailure || error instanceof CancelledFailure
-      ? error
-      : ApplicationFailure.fromError(error, { type: finalCode, nonRetryable: true });
+    const propagated = failure instanceof ApplicationFailure || failure instanceof CancelledFailure
+      ? failure
+      : ApplicationFailure.fromError(failure, { type: finalCode, nonRetryable: true });
     // 收尾必须**不可被取消打断**：
     // 取消时 Temporal 会把取消异常抛进工作流，如果收尾 Activity 跟着被取消，
     // 并发租约就没人释放了 —— 额度一直被占到租约 TTL（现在 30 天）为止。

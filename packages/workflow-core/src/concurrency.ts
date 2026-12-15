@@ -65,7 +65,7 @@ export function resolveConcurrencyLimits(
   return { perTenant: pick('perTenant'), perUser: pick('perUser'), perWorkflow: pick('perWorkflow') };
 }
 
-/** V1 单进程默认实现；多进程或 Redis 重建由部署宿主替换端口。 */
+/** 单进程开发与测试实现；Temporal 生产部署必须注入 Redis 端口。 */
 export class InMemoryWorkflowConcurrencyPort implements WorkflowConcurrencyPort {
   private readonly counts = new Map<string, number>();
   /**

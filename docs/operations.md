@@ -1086,14 +1086,14 @@ access token 里，并验证邮箱关联、刷新、登出和离职撤权。
 
 ### 多副本部署必须用共享缓存（`CACHE_KIND=redis`）
 
-`CACHE_KIND` 默认 `memory`，此时缓存与工作流并发计数都只存在于**单个进程内存**里。
+`CACHE_KIND` 默认 `memory`，此时**网关的缓存**只存在于单个进程内存里。
 **2 副本及以上必须显式设 `CACHE_KIND=redis`**，否则：
 
-- 网关的 QPS 计数各副本互不可见 —— 全局限流实际放行 N 倍；
-- agent-core 不挂分布式并发端口，回退到进程内计数
-  （`packages/agent-core/src/main.ts` 按 `config.cache.kind` 决定是否注入
-  `RedisWorkflowConcurrencyPort`；`WorkflowService` 在缺省时用 `InMemoryWorkflowConcurrencyPort`），
-  同一租户可同时跑出 N 倍运行数，并发上限形同虚设。
+- 网关的 QPS 计数各副本互不可见 —— 全局限流实际放行 N 倍。
+
+工作流侧（Temporal 底座）**只支持 redis**：agent-core 与 workflow-worker 启动时
+强制校验 `CACHE_KIND=redis`，配成 memory 会**直接启动失败** —— 跨进程的并发租约
+不能放在进程内，否则 API 与 Worker 各算各的额度。
 
 审批单与运行记录由 `MetadataStore` 持久化，不经过 Redis；多副本能否共享这些数据取决于
 `STORE_KIND` 与数据库 / 数据卷配置，而不是 `CACHE_KIND`。
@@ -1103,7 +1103,7 @@ access token 里，并验证邮箱关联、刷新、登出和离职撤权。
 | 形态 | 默认值 | 是否需要改 |
 |---|---|---|
 | Helm（`deploy/helm/templates/_helpers.tpl` 的 `eap.appEnv`） | 固定 `redis` | 不用改 |
-| 基础 Compose（`deploy/compose/docker-compose.yml`） | `memory` | 副本 ≥2 时必须在 `deploy/compose/.env` 里显式写 `CACHE_KIND=redis` |
+| 基础 Compose（`deploy/compose/docker-compose.yml`） | `redis` | 不用改（`deploy/compose/.env.example` 已同步为 redis） |
 | 本机脚本（`scripts/start-all.sh`） | 随 `.env` | 同上 |
 
 改完**不要只看环境变量**，用 `GET /healthz` 的 `eap.cache.configured` 确认实际生效值是 `redis`
@@ -1171,31 +1171,30 @@ PostgreSQL 的 statement/query 预算只作用于 schema 初始化，**不是运
 对应故障注入测试为 `tests/startup-dependencies.test.ts`；无真实 PG 时仅跳过其中的服务端锁等待用例，
 TCP 无回包、Redis 重连与降级恢复测试不依赖外部服务。
 
-### 9.4.0 工作流并发与恢复（AI 工作流 V1 阶段 B）
+### 9.4.0 Temporal 工作流并发、对账与恢复
 
 | 变量 | 默认 | 说明 |
 |---|---:|---|
 | `WORKFLOW_CONCURRENCY_PER_TENANT` | 20 | 单租户同时在跑的运行数（`queued` / `running` / `waiting_approval` 都计入） |
 | `WORKFLOW_CONCURRENCY_PER_USER` | 3 | 单用户同时在跑的运行数 |
 | `WORKFLOW_CONCURRENCY_PER_WORKFLOW` | 5 | 单工作流同时在跑的运行数 |
-| `WORKFLOW_WAITING_APPROVAL_WARN_MS` | 900000 | 启动巡检里「等待审批超过多久要告警」 |
+| `WORKFLOW_APPROVAL_NOTIFY_TIMEOUT_MS` | 2000 | 审批决定后的内部唤醒请求超时；失败由 Temporal Timer/轮询兜底 |
+| `WORKFLOW_RECONCILE_INTERVAL_MS` | 30000 | 数据库投影与 Temporal 执行状态的对账间隔 |
+| `WORKFLOW_RECONCILE_STALE_MS` | 60000 | 非终态运行多久未更新才进入对账 |
+| `WORKFLOW_RECONCILE_MAX_PER_ROUND` | 200 | 单轮 Temporal 状态查询上限；游标跨轮保存，不会跳过更老运行 |
 | `WORKFLOW_NODE_TIMEOUT_MS` | 60000 | 节点超时（毫秒）。节点 `config.timeoutMs` 可单独覆盖，上限 3600000 |
-| `WORKFLOW_MAX_RETRIES` | 2 | 只读节点的重试次数（0–2） |
-| `WORKFLOW_RETRY_DELAY_MS` | 1000 | 重试退避基数（毫秒），指数增长 + 抖动，退避计入运行总时限 |
 | `WORKFLOW_MAX_REPAIRS` | 1 | 结构化输出校验失败后的重问次数（0–2） |
 
-节点超时原先写死 60 秒，带思考预算的推理型模型经常超时 —— 换模型必须改代码发版。
-现在改为部署期旋钮，节点可用 `config.timeoutMs` 单独覆盖；实际生效取
-`config.timeoutMs`、`nodeTimeoutMs`（运行级）、运行剩余时限三者中的最小值。
+节点超时实际取 `config.timeoutMs`、部署默认值和运行剩余时限的最小值。普通只读重试由
+Temporal Workflow 根据节点 `config.maxRetries` / `config.retryDelayMs` 执行，不再提供 V1 的全局
+`WORKFLOW_MAX_RETRIES` / `WORKFLOW_RETRY_DELAY_MS`。
 
-- 三个限额都受平台天花板约束，**配置只能收紧，不能抬高**；超出上限的运行直接拒绝
-  （`too_many_running_runs`），V1 不排队。
-- `CACHE_KIND=redis` 时并发计数走 Redis（Lua 脚本原子计数），并按运行表在启动时重建；
-  Redis **连不上时 agent-core 直接启动失败**并由编排系统重启 —— 不做静默降级，
-  降级成进程内计数等于让并发上限失效。
-- 租约释放必须出示持有者令牌：拿不出令牌的按运行键释放一律拒绝，防止其他副本提前释放他人额度。
-- 服务重启时：遗留 `running` 置为 `interrupted`，`waiting_approval` 只恢复审批超时计时
-  （不自动重放任何外部调用），并在启动日志里打出中断与久等运行的告警。
+- 三个并发限额都受平台天花板约束，**配置只能收紧，不能抬高**；超限直接拒绝 `too_many_running_runs`。
+- agent-core 与 workflow-worker 都要求 `CACHE_KIND=redis`。Redis 连不上时启动失败，不降级为进程内计数。
+- 租约释放必须出示持有者令牌。对账遇到无令牌历史运行或释放被拒时，先收口投影，再按运行表重建 Redis 计数。
+- 服务重启不会把 Temporal 在途运行批量置为 `interrupted`。Temporal 负责重放；对账只处理执行已关闭或不存在、
+  但数据库仍是非终态的漂移记录。
+- 审批续跑不使用 `/resume`。失败或中断运行通过 `/recover` 创建检查点恢复运行，结果不明的写始终拒绝恢复。
 
 ### 9.4.1 身份相关必配项（生产）
 

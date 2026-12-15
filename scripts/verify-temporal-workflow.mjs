@@ -54,7 +54,7 @@ async function waitRun(id, accessToken, expected, timeoutMs = 90000) {
   throw new Error(`运行 ${id} 等待 ${expected.join('/')} 超时`);
 }
 
-async function waitSteps(id, accessToken, predicate, timeoutMs = 30000) {
+async function waitSteps(id, accessToken, predicate, timeoutMs = 90000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const steps = await api(`/api/workflow-runs/${id}/steps`, 'GET', accessToken);
@@ -75,7 +75,7 @@ async function waitTriggeredRun(workflowId, accessToken, question, timeoutMs = 3
   throw new Error('触发工作流已受理，但未在时限内创建业务运行');
 }
 
-async function waitTemporalExecutionStatus(runId, expected, timeoutMs = 10000) {
+async function waitTemporalExecutionStatus(runId, expected, timeoutMs = 30000) {
   const apiKey = process.env.TEMPORAL_API_KEY || undefined;
   const connection = await Connection.connect({
     address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
@@ -426,14 +426,108 @@ async function main() {
     await api(`/v1/admin/approvals/${firstApproval.id}/decide`, 'POST', ops, { decision: 'approved' }, GATEWAY);
     const afterFirst = await waitSteps(parallelApprovalRun.id, admin, (steps) => (
       steps.some((step) => step.nodeId === 'review-a' && step.status === 'succeeded')
-    ), 10000);
-    check('第一张审批决定即唤醒，第二张仍保持等待', afterFirst.find((step) => step.nodeId === 'review-b')?.status === 'waiting_approval');
+    ), 30000);
+    const afterFirstRun = await api(`/api/workflow-runs/${parallelApprovalRun.id}`, 'GET', admin);
+    check('第一张审批决定即唤醒，第二张仍保持等待', afterFirst.find((step) => step.nodeId === 'review-b')?.status === 'waiting_approval'
+      && afterFirstRun.status === 'waiting_approval');
     await api(`/v1/admin/approvals/${secondApproval.id}/decide`, 'POST', manager, { decision: 'approved' }, GATEWAY);
     await waitRun(parallelApprovalRun.id, admin, ['succeeded']);
     const approvalOutput = (await api(`/api/workflow-runs/${parallelApprovalRun.id}/steps`, 'GET', admin))
       .find((step) => step.nodeId === 'done')?.output;
     check('两张并行审批分别续跑后正确合流', approvalOutput?.first === true
       && approvalOutput?.second === true && approvalOutput?.side === 'not-blocked');
+
+    const deadlineChild = await api('/api/workflows', 'POST', admin, {
+      name: `Temporal 总时限子流程-${suffix}`,
+      visibility: 'private',
+      definition: {
+        schemaVersion: 1,
+        name: '长审批子流程',
+        limits: { timeoutMs: 120000, approvalTimeoutMs: 120000 },
+        nodes: [
+          { id: 'start', type: 'input', implVersion: 1, config: { fields: [] } },
+          { id: 'review', type: 'approval', implVersion: 1, config: {
+            title: '继承父截止时间的审批', assigneeUserIds: [opsUserId],
+          } },
+          { id: 'done', type: 'output', implVersion: 1, config: { fields: { ok: true } } },
+        ],
+        edges: [
+          { id: 'e1', source: 'start', target: 'review' },
+          { id: 'e2', source: 'review', target: 'done' },
+        ],
+      },
+    });
+    created.push(deadlineChild.id);
+    await api(`/api/workflows/${deadlineChild.id}/publish`, 'POST', admin, { version: 1 });
+    const deadlineParent = await api('/api/workflows', 'POST', admin, {
+      name: `Temporal 总时限父流程-${suffix}`,
+      visibility: 'private',
+      definition: {
+        schemaVersion: 1,
+        name: '短总时限父流程',
+        limits: { timeoutMs: 45000, approvalTimeoutMs: 45000 },
+        nodes: [
+          { id: 'start', type: 'input', implVersion: 1, config: { fields: [] } },
+          { id: 'prepare', type: 'transform', implVersion: 1, config: { operation: 'template', template: 'checkpoint-kept' } },
+          { id: 'child', type: 'subflow', implVersion: 1, config: {
+            workflowId: deadlineChild.id, version: 1, input: {},
+          } },
+          { id: 'done', type: 'output', implVersion: 1, config: { fields: { ok: true } } },
+        ],
+        edges: [
+          { id: 'e1', source: 'start', target: 'prepare' },
+          { id: 'e2', source: 'prepare', target: 'child' },
+          { id: 'e3', source: 'child', target: 'done' },
+        ],
+      },
+    });
+    created.push(deadlineParent.id);
+    const deadlineStarted = await api(`/api/workflows/${deadlineParent.id}/debug-runs`, 'POST', admin, { input: {} });
+    await waitSteps(deadlineStarted.id, admin, (steps) => (
+      steps.some((step) => step.nodeId === 'prepare' && step.status === 'succeeded')
+    ), 12000);
+    let waitingDeadlineChildId = '';
+    for (let index = 0; index < 60 && !waitingDeadlineChildId; index += 1) {
+      const childRuns = await api(`/api/workflow-runs?workflowId=${encodeURIComponent(deadlineChild.id)}&limit=20`, 'GET', admin);
+      const child = childRuns.find((run) => run.parentRunId === deadlineStarted.id);
+      if (child) {
+        const childSteps = await api(`/api/workflow-runs/${child.id}/steps`, 'GET', admin);
+        if (childSteps.some((step) => step.nodeId === 'review' && step.status === 'waiting_approval')) {
+          waitingDeadlineChildId = child.id;
+          break;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    if (!waitingDeadlineChildId) throw new Error('子审批未在父运行总时限前实际挂起，无法验证审批收口');
+    const deadlineRun = await waitRun(deadlineStarted.id, admin, ['failed'], 80000);
+    check('子流程继承父运行总截止时间，不等待自身 120 秒审批超时', deadlineRun.errorCode === 'run_timeout', deadlineRun.errorCode);
+    let deadlineChildRun;
+    for (let index = 0; index < 30; index += 1) {
+      const childRuns = await api(`/api/workflow-runs?workflowId=${encodeURIComponent(deadlineChild.id)}&limit=20`, 'GET', admin);
+      deadlineChildRun = childRuns.find((run) => run.parentRunId === deadlineRun.id && run.status === 'failed');
+      if (deadlineChildRun) break;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    check('子运行与父运行都按 run_timeout 收口', deadlineChildRun?.status === 'failed'
+      && deadlineChildRun?.errorCode === 'run_timeout', deadlineChildRun?.errorCode);
+    const deadlineApprovals = await api('/v1/admin/approvals', 'GET', ops, undefined, GATEWAY);
+    check('总时限到达后子流程审批单同步过期', deadlineApprovals.find((item) => item.sessionId === deadlineChildRun?.id)?.status === 'expired');
+
+    const checkpointStarted = await api(`/api/workflow-runs/${deadlineRun.id}/recover`, 'POST', admin, {});
+    check('失败运行可创建检查点恢复运行', checkpointStarted.recoveredFrom === deadlineRun.id);
+    const checkpointRun = await waitRun(checkpointStarted.id, admin, ['failed'], 80000);
+    const [sourceCheckpointSteps, restoredCheckpointSteps] = await Promise.all([
+      api(`/api/workflow-runs/${deadlineRun.id}/steps`, 'GET', admin),
+      api(`/api/workflow-runs/${checkpointRun.id}/steps`, 'GET', admin),
+    ]);
+    const sourcePrepare = sourceCheckpointSteps.find((step) => step.nodeId === 'prepare');
+    const restoredPrepare = restoredCheckpointSteps.find((step) => step.nodeId === 'prepare');
+    check('检查点恢复复用成功节点输出且不重放', checkpointRun.errorCode === 'run_timeout'
+      && restoredPrepare?.status === 'succeeded'
+      && restoredPrepare?.output?.text === 'checkpoint-kept'
+      && restoredPrepare?.startedAt === sourcePrepare?.startedAt
+      && restoredPrepare?.endedAt === sourcePrepare?.endedAt);
 
     const metrics = await api('/api/workflow-runs/metrics', 'GET', admin);
     check('运行概览返回成功率、耗时和成本窗口', metrics.window > 0 && metrics.successRate >= 0 && metrics.averageDurationMs >= 0);

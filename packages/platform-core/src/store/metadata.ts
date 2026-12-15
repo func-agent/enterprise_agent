@@ -315,6 +315,14 @@ export function unpackApprovalArgs(raw: unknown): {
   return { args: obj };
 }
 
+export type ApprovalAssignmentUpdateResult =
+  | { ok: true }
+  | {
+      ok: false;
+      reason: 'not_found' | 'not_pending' | 'assignment_missing' | 'not_all_mode'
+        | 'already_assigned' | 'assignee_is_applicant';
+    };
+
 export interface MetadataStore extends WorkflowStore, LibraryStore {
   /**
    * **实际**在跑的存储引擎。
@@ -364,7 +372,7 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
 
   // HITL 审批
   createApproval(a: ApprovalRequest): Promise<void>;
-  updateApproval(id: string, patch: Partial<ApprovalRequest>): Promise<void>;
+  assignApprovalUsers(tenantId: string, id: string, userIds: string[]): Promise<ApprovalAssignmentUpdateResult>;
   transitionApproval(
     id: string,
     tenantId: string,
@@ -940,14 +948,37 @@ export class SqliteMetadataStore implements MetadataStore {
       .run(a.id, a.tenantId, a.userId, a.sessionId, a.traceId, a.tool, packApprovalArgs(a), a.reason, a.status, a.createdAt, a.decidedAt ?? null, a.decidedBy ?? null);
   }
 
-  async updateApproval(id: string, patch: Partial<ApprovalRequest>): Promise<void> {
-    const cur = await this.getApproval(id);
-    if (!cur) return;
-    const m = { ...cur, ...patch };
-    this.db
-      // args 也要能改：补派具名审批人就是改审批单里的指派配置（存 JSON）。
-      .prepare('UPDATE approvals SET status=?, decided_at=?, decided_by=?, args=? WHERE id=?')
-      .run(m.status, m.decidedAt ?? null, m.decidedBy ?? null, packApprovalArgs(m), id);
+  async assignApprovalUsers(
+    tenantId: string,
+    id: string,
+    userIds: string[],
+  ): Promise<ApprovalAssignmentUpdateResult> {
+    return this.db.transaction((): ApprovalAssignmentUpdateResult => {
+      const row = this.db.prepare('SELECT * FROM approvals WHERE id=? AND tenant_id=?').get(id, tenantId) as any;
+      if (!row) return { ok: false, reason: 'not_found' };
+      if (row.status !== 'pending') return { ok: false, reason: 'not_pending' };
+      const unpacked = unpackApprovalArgs(row.args);
+      const assignment = approvalAssignmentOf(unpacked);
+      if (!assignment) return { ok: false, reason: 'assignment_missing' };
+      if (assignment.mode !== 'all') return { ok: false, reason: 'not_all_mode' };
+      if (assignment.userIds.length > 0) return { ok: false, reason: 'already_assigned' };
+      const assigned = [...new Set(userIds)];
+      if (row.user_id && assigned.includes(row.user_id)) return { ok: false, reason: 'assignee_is_applicant' };
+      const rawAssignment = unpacked.args.assignment as Record<string, unknown>;
+      const args = {
+        ...unpacked.args,
+        assignment: { ...rawAssignment, userIds: assigned },
+      };
+      this.db.prepare('UPDATE approvals SET args=? WHERE id=? AND tenant_id=? AND status=?').run(
+        packApprovalArgs({
+          args,
+          identityScope: unpacked.identityScope,
+          authorizationEpoch: unpacked.authorizationEpoch,
+        }),
+        id, tenantId, 'pending',
+      );
+      return { ok: true };
+    })();
   }
 
   async transitionApproval(
@@ -959,9 +990,11 @@ export class SqliteMetadataStore implements MetadataStore {
     const cur = await this.getApproval(id);
     if (!cur || cur.tenantId !== tenantId || cur.status !== fromStatus) return false;
     const m = { ...cur, ...patch };
+    // **只改状态三列，不重写 args**：args 里是指派配置（补派会写它），
+    // 这里若是无锁的读-改-写整行，并发补派的结果会被旧快照覆盖掉。
     const result = this.db
-      .prepare('UPDATE approvals SET status=?, decided_at=?, decided_by=?, args=? WHERE id=? AND tenant_id=? AND status=?')
-      .run(m.status, m.decidedAt ?? null, m.decidedBy ?? null, packApprovalArgs(m), id, tenantId, fromStatus);
+      .prepare('UPDATE approvals SET status=?, decided_at=?, decided_by=? WHERE id=? AND tenant_id=? AND status=?')
+      .run(m.status, m.decidedAt ?? null, m.decidedBy ?? null, id, tenantId, fromStatus);
     return result.changes === 1;
   }
 
@@ -1660,6 +1693,8 @@ export class SqliteMetadataStore implements MetadataStore {
     from?: string;
     to?: string;
     errorCode?: string;
+    updatedBefore?: string;
+    parentRunId?: string;
     limit?: number;
     cursor?: string;
   }): Promise<WorkflowRunRecord[]> {
@@ -1673,9 +1708,11 @@ export class SqliteMetadataStore implements MetadataStore {
       where.push(filter.workflowAvailability === 'active' ? active : `NOT ${active}`);
     }
     if (filter.recoveredFrom) { where.push('r.recovered_from=?'); args.push(filter.recoveredFrom); }
+    if (filter.parentRunId) { where.push('r.parent_run_id=?'); args.push(filter.parentRunId); }
     if (filter.from) { where.push('r.created_at>=?'); args.push(filter.from); }
     if (filter.to) { where.push('r.created_at<=?'); args.push(filter.to); }
     if (filter.errorCode) { where.push('r.error_code=?'); args.push(filter.errorCode); }
+    if (filter.updatedBefore) { where.push('r.updated_at<?'); args.push(filter.updatedBefore); }
     // 运行可见范围判定在 SQL 层完成（R6）。
     where.push(...buildWorkflowRunVisibilityWhere({ actor: filter.actor }, (value) => {
       args.push(value);

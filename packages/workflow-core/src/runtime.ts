@@ -17,7 +17,6 @@ import { DEFAULT_NODE_TIMEOUT_MS, MAX_NODE_TIMEOUT_MS, STRUCTURE_LIMITS, resolve
 import { resolveRef } from './refs.js';
 import { validateValue } from './schema.js';
 import { assertRunTransition, assertStepTransition, canTransitionRun } from './state.js';
-import { topologicalOrder } from './topology.js';
 import type {
   BranchKind,
   ConditionContext,
@@ -100,9 +99,6 @@ export interface WorkflowRuntimeOptions {
   now?: () => number;
   createRunId?: () => string;
   createTraceId?: () => string;
-  /** 只读调用的额外重试次数，0–2，默认 2；写调用始终为 0。 */
-  maxRetries?: number;
-  retryDelayMs?: number;
   /** 结构化输出校验失败后的修复次数，0–2，默认 1（再问模型一次）。 */
   maxRepairs?: number;
   nodeTimeoutMs?: number;
@@ -122,12 +118,7 @@ export interface WorkflowStartRequest {
   definition: WorkflowDefinition;
   definitionChecksum: string;
   idempotencyKey?: string;
-  /**
-   * 本次运行重放自哪条被中断的运行（人工恢复）。
-   *
-   * 中断是终态、不重开（见 8.3 安全恢复）：恢复的做法是新建一条运行，
-   * 这条字段把两者的因果关系串起来，便于事后追「这次执行是不是重跑出来的」。
-   */
+  /** 本次运行的恢复来源；旧运行保持终态，成功节点作为检查点复用。 */
   recoveredFrom?: string;
   parentRunId?: string;
   depth?: number;
@@ -145,14 +136,6 @@ export interface WorkflowStartRequest {
    * 不该各占一份额度。
    */
   reuseParentLease?: boolean;
-}
-
-export interface WorkflowExecuteOptions {
-  resources?: WorkflowResourceScope;
-  platformLimits?: Partial<WorkflowLimits>;
-  signal?: AbortSignal;
-  /** 部署宿主的内存执行上下文，例如最新身份与访问令牌。 */
-  executionContext?: unknown;
 }
 
 export interface RunProgress {
@@ -429,8 +412,6 @@ export class WorkflowRuntime {
   private readonly now: () => number;
   private readonly createRunId: () => string;
   private readonly createTraceId: () => string;
-  private readonly maxRetries: number;
-  private readonly retryDelayMs: number;
   private readonly maxRepairs: number;
   private readonly nodeTimeoutMs: number;
   private readonly concurrency: WorkflowConcurrencyPort;
@@ -438,9 +419,7 @@ export class WorkflowRuntime {
   private readonly leases = new Map<string, WorkflowConcurrencyLease>();
   /** 复用父租约的运行（循环迭代 / 子流程）：结束时不释放额度。 */
   private readonly reusedLeaseKeys = new Set<string>();
-  private readonly approvalTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly starting = new Map<string, Promise<WorkflowRunRecord>>();
-  private readonly active = new Map<string, AbortController>();
 
   constructor(options: WorkflowRuntimeOptions) {
     this.store = options.store;
@@ -448,13 +427,6 @@ export class WorkflowRuntime {
     this.now = options.now ?? Date.now;
     this.createRunId = options.createRunId ?? (() => globalThis.crypto.randomUUID());
     this.createTraceId = options.createTraceId ?? (() => globalThis.crypto.randomUUID());
-    const maxRetries = typeof options.maxRetries === 'number' && Number.isFinite(options.maxRetries)
-      ? options.maxRetries
-      : 2;
-    // 重试默认退避 1 秒：零等待重打最容易把刚恢复的下游再次打垮。
-    const retryDelayMs = typeof options.retryDelayMs === 'number' && Number.isFinite(options.retryDelayMs)
-      ? options.retryDelayMs
-      : 1_000;
     // 结构化输出的修复回路：默认允许一次「带校验错误再问模型」。
     const maxRepairs = typeof options.maxRepairs === 'number' && Number.isFinite(options.maxRepairs)
       ? options.maxRepairs
@@ -462,8 +434,6 @@ export class WorkflowRuntime {
     const nodeTimeoutMs = typeof options.nodeTimeoutMs === 'number' && Number.isFinite(options.nodeTimeoutMs) && options.nodeTimeoutMs > 0
       ? options.nodeTimeoutMs
       : DEFAULT_NODE_TIMEOUT_MS;
-    this.maxRetries = Math.max(0, Math.min(2, Math.floor(maxRetries)));
-    this.retryDelayMs = Math.max(0, Math.floor(retryDelayMs));
     this.maxRepairs = Math.max(0, Math.min(2, Math.floor(maxRepairs)));
     this.nodeTimeoutMs = Math.max(1, Math.min(MAX_NODE_TIMEOUT_MS, Math.floor(nodeTimeoutMs)));
     this.concurrency = options.concurrency ?? new InMemoryWorkflowConcurrencyPort();
@@ -535,7 +505,14 @@ export class WorkflowRuntime {
       if (existing) return this.matchIdempotentRun(existing, request, inputJson!);
     }
 
-    const timestamp = iso(this.now());
+    const createdAtMs = this.now();
+    const parentDeadline = request.expiresAt === undefined ? Number.POSITIVE_INFINITY : Date.parse(request.expiresAt);
+    if (Number.isNaN(parentDeadline)) {
+      throw new WorkflowRuntimeError('invalid_run_request', 'expiresAt 必须是合法 ISO 时间');
+    }
+    const ownDeadline = createdAtMs + resolveLimits(request.definition.limits, request.platformLimits).timeoutMs;
+    const timestamp = iso(createdAtMs);
+    const expiresAt = iso(Math.min(parentDeadline, ownDeadline));
     const run: WorkflowRunRecord = {
       id: this.createRunId(),
       tenantId: request.tenantId,
@@ -556,7 +533,7 @@ export class WorkflowRuntime {
       lockVersion: 0,
       createdAt: timestamp,
       updatedAt: timestamp,
-      expiresAt: request.expiresAt,
+      expiresAt,
     };
     const pendingSteps: WorkflowStepRunRecord[] = request.definition.nodes.map((node) => ({
       id: `${run.id}:${node.id}`,
@@ -655,37 +632,6 @@ export class WorkflowRuntime {
     return lease ? { ...run, concurrencyToken: lease.token } : run;
   }
 
-  async execute(tenantId: string, runId: string, options: WorkflowExecuteOptions = {}): Promise<WorkflowRunRecord> {
-    return this.runActive(tenantId, runId, options, false);
-  }
-
-  async resume(tenantId: string, runId: string, options: WorkflowExecuteOptions = {}): Promise<WorkflowRunRecord> {
-    return this.runActive(tenantId, runId, options, true);
-  }
-
-  /** 进程重启后只恢复审批超时计时，不重放任何节点或外部调用。 */
-  async restoreWaiting(tenantId: string, runId: string): Promise<boolean> {
-    const run = await this.store.getWorkflowRun(tenantId, runId);
-    if (!run || run.status !== 'waiting_approval') return false;
-    const definition = await this.definitionForRun(run);
-    const limits = resolveLimits(definition.limits);
-    const startedAt = Date.parse(run.startedAt ?? run.createdAt);
-    if (!Number.isFinite(startedAt)) throw new WorkflowRuntimeError('invalid_run_state', '运行开始时间非法');
-    const steps = await this.store.listWorkflowStepRuns(tenantId, runId, { limit: STRUCTURE_LIMITS.maxNodes });
-    const waiting = steps.filter((step) => step.status === 'waiting_approval');
-    if (waiting.length !== 1) {
-      throw new WorkflowRuntimeError('invalid_step_state', '等待审批的运行必须恰好有一个等待中的节点');
-    }
-    this.scheduleApprovalTimeout(run, waiting[0], limits, startedAt + limits.timeoutMs);
-    return true;
-  }
-
-  /** 释放进程内定时器；持久化运行状态由部署宿主按恢复策略处理。 */
-  dispose(): void {
-    for (const timer of this.approvalTimers.values()) clearTimeout(timer);
-    this.approvalTimers.clear();
-  }
-
   async cancel(tenantId: string, runId: string): Promise<WorkflowRunRecord> {
     return this.stop(tenantId, runId, 'cancelled');
   }
@@ -717,18 +663,15 @@ export class WorkflowRuntime {
     return this.settleFailure(run, code, message);
   }
 
-  private clearApprovalTimer(key: string): void {
-    const timer = this.approvalTimers.get(key);
-    if (timer) clearTimeout(timer);
-    this.approvalTimers.delete(key);
-  }
-
   private async releaseLease(key: string): Promise<void> {
     if (this.reusedLeaseKeys.delete(key)) return;
     const lease = this.leases.get(key);
     this.leases.delete(key);
     if (lease) {
       await lease.release();
+      // 租约没了，库里那份「持有者令牌」也要清 —— 否则并发重建会按运行表
+      // 把它当成还在持租约，重新造出一个谁也释放不了的幽灵租约（额度锁到 TTL）。
+      await this.clearPersistedLeaseToken(key);
       return;
     }
     // 租约不在本进程：**用运行记录里持久化的令牌释放**。
@@ -736,6 +679,15 @@ export class WorkflowRuntime {
     // Redis 端口按令牌校验，没有令牌一律拒绝（等于没释放），额度一直被占到 TTL（30 天）。
     const token = await this.persistedLeaseToken(key);
     await this.concurrency.release?.(key, token);
+  }
+
+  /** 清掉运行记录里的租约令牌（租约已释放，运行可能还没落终态）。 */
+  private async clearPersistedLeaseToken(key: string): Promise<void> {
+    const separator = key.indexOf(':');
+    if (separator <= 0) return;
+    const tenantId = key.slice(0, separator);
+    const runId = key.slice(separator + 1);
+    await this.store.setWorkflowRunConcurrencyToken(tenantId, runId, undefined).catch(() => undefined);
   }
 
   /** 从运行记录里取持久化的租约令牌（键是 `tenantId:runId`）。 */
@@ -766,7 +718,7 @@ export class WorkflowRuntime {
       (existing.recoveredFrom ?? '') !== (request.recoveredFrom ?? '') ||
       existingInput !== inputJson
     ) {
-      throw new WorkflowRuntimeError('idempotency_conflict', '相同幂等键不能复用于不同定义、版本、模式、重放来源或输入');
+      throw new WorkflowRuntimeError('idempotency_conflict', '相同幂等键不能复用于不同定义、版本、模式、恢复来源或输入');
     }
     return existing;
   }
@@ -843,228 +795,6 @@ export class WorkflowRuntime {
     return version.definition as WorkflowDefinition;
   }
 
-  private async runActive(
-    tenantId: string,
-    runId: string,
-    options: WorkflowExecuteOptions,
-    resuming: boolean,
-  ): Promise<WorkflowRunRecord> {
-    const key = `${tenantId}:${runId}`;
-    if (this.active.has(key)) {
-      throw new WorkflowRuntimeError('run_already_active', '该运行已在当前进程中执行');
-    }
-    if (resuming) this.clearApprovalTimer(key);
-    const controller = new AbortController();
-    this.active.set(key, controller);
-    const externalAbort = () => controller.abort(new WorkflowRuntimeError('run_cancelled', '运行已取消'));
-    if (options.signal?.aborted) externalAbort();
-    else options.signal?.addEventListener('abort', externalAbort, { once: true });
-    let ownedRun: WorkflowRunRecord | undefined;
-    try {
-      let run = await this.store.getWorkflowRun(tenantId, runId);
-      if (!run) throw new WorkflowRuntimeError('run_not_found', '运行不存在');
-      const expected = resuming ? 'waiting_approval' : 'queued';
-      if (run.status !== expected) {
-        throw new WorkflowRuntimeError('invalid_run_state', `${resuming ? '恢复' : '启动'}要求状态为 ${expected}，实际为 ${run.status}`);
-      }
-      run = await this.transition(run, 'running', {
-        startedAt: run.startedAt ?? iso(this.now()),
-        errorCode: null,
-        errorMessage: null,
-        endedAt: null,
-      });
-      ownedRun = run;
-      if (controller.signal.aborted) {
-        return await this.settleFailure(run, 'run_cancelled', '运行已取消');
-      }
-
-      const definition = await this.definitionForRun(run);
-      if (!isRecord(run.input)) throw new WorkflowRuntimeError('invalid_input', '运行输入必须是对象');
-      assertUsableDefinition(definition, run.input, {
-        resources: options.resources,
-        platformLimits: options.platformLimits,
-      });
-      const limits = resolveLimits(definition.limits, options.platformLimits);
-      const startedAt = Date.parse(run.startedAt ?? run.createdAt);
-      if (!Number.isFinite(startedAt)) throw new WorkflowRuntimeError('invalid_run_state', '运行开始时间非法');
-      const deadline = startedAt + limits.timeoutMs;
-      const order = topologicalOrder(definition.nodes, definition.edges);
-      if (!order) throw new WorkflowRuntimeError('invalid_definition', '工作流无法形成稳定拓扑顺序');
-      const storedSteps = await this.store.listWorkflowStepRuns(tenantId, runId, { limit: STRUCTURE_LIMITS.maxNodes });
-      const steps = new Map(storedSteps.map((step) => [step.nodeId, step]));
-      if (steps.size !== definition.nodes.length) {
-        throw new WorkflowRuntimeError('missing_pending_steps', '运行的 pending 步骤不完整，禁止产生外部副作用');
-      }
-      if ([...steps.values()].some((step) => step.sideEffectUnknown)) {
-        const code = 'side_effect_unknown';
-        const message = '存在结果不明的写操作，禁止自动恢复或重放';
-        const current = [...steps.values()].find((step) => step.sideEffectUnknown)!;
-        if (current.status !== 'failed') {
-          const failed = { ...current, status: 'failed' as const, errorCode: code, errorMessage: message,
-            endedAt: iso(this.now()), updatedAt: iso(this.now()) };
-          await this.store.upsertWorkflowStepRun(tenantId, failed);
-        }
-        return await this.settleFailure(run, code, message);
-      }
-
-      let context: ConditionContext = { input: run.input, nodes: {} };
-      const selectedEdges = new Map<string, boolean>();
-      const progress = restoreProgress([...steps.values()]);
-      for (const node of order) {
-        const step = steps.get(node.id);
-        if (!step) throw new WorkflowRuntimeError('missing_pending_steps', `缺少节点 ${node.id} 的步骤记录`);
-        if (step.status === 'succeeded') {
-          if (!isRecord(step.output)) {
-            throw new WorkflowRuntimeError('invalid_step_state', `已完成节点 ${node.id} 缺少对象输出`);
-          }
-          context.nodes![node.id] = { output: step.output };
-          const branch = node.type === 'condition'
-            ? this.conditionBranch(node, context)
-            : node.type === 'approval'
-              ? this.approvalBranch(definition, node, step.output)
-              : undefined;
-          this.selectOutgoing(definition, node.id, true, branch, selectedEdges);
-          continue;
-        }
-        if (step.status === 'skipped') {
-          this.selectOutgoing(definition, node.id, false, undefined, selectedEdges);
-          continue;
-        }
-        if (step.status === 'failed' || (step.status === 'running' && !resuming) ||
-            (step.status === 'waiting_approval' && !resuming)) {
-          throw new WorkflowRuntimeError('invalid_step_state', `节点 ${node.id} 的状态 ${step.status} 无法继续执行`);
-        }
-        const incoming = definition.edges.filter((edge) => edge.target === node.id);
-        const selected = node.type === 'input' || incoming.some((edge) => selectedEdges.get(edge.id) === true);
-        if (!selected) {
-          if (step.status !== 'pending') {
-            throw new WorkflowRuntimeError('invalid_step_state', `非 pending 节点 ${node.id} 不能被跳过`);
-          }
-          assertStepTransition(step.status, 'skipped');
-          const skipped: WorkflowStepRunRecord = {
-            ...step, status: 'skipped', endedAt: iso(this.now()), updatedAt: iso(this.now()),
-          };
-          await this.persistStep(tenantId, skipped);
-          steps.set(node.id, skipped);
-          this.selectOutgoing(definition, node.id, false, undefined, selectedEdges);
-          continue;
-        }
-
-        const outcome = await this.executeNode({
-          run, node, step, definition, context, limits, progress, steps,
-          deadline, controller, resuming: resuming && step.status === 'waiting_approval',
-          executionContext: options.executionContext,
-        });
-        steps.set(node.id, outcome.step);
-        if (outcome.kind === 'failed') {
-          return await this.settleFailure(run, outcome.code, outcome.message);
-        }
-        if (outcome.kind === 'waiting_approval') {
-          run = await this.transition(run, 'waiting_approval');
-          ownedRun = run;
-          this.scheduleApprovalTimeout(run, outcome.step, limits, deadline);
-          return run;
-        }
-        context = outcome.context;
-        this.selectOutgoing(definition, node.id, true, outcome.branch, selectedEdges);
-      }
-      run = await this.transitionToTerminal(run, 'succeeded', {
-        endedAt: iso(this.now()),
-        missingRefs: await this.collectMissingRefs(tenantId, runId),
-      });
-      ownedRun = run;
-      this.clearApprovalTimer(key);
-      await this.releaseLease(key);
-      return run;
-    } catch (error) {
-      // 并发取消 / 中断：取消方与执行器会同时推进运行状态，
-      // 此时以数据库中的最终状态为准 —— 返回最终运行记录，而不是抛转换冲突。
-      if (isTransitionConflict(error)) {
-        const latest = await this.store.getWorkflowRun(tenantId, runId);
-        if (latest && isTerminalRunStatus(latest.status)) {
-          this.clearApprovalTimer(key);
-          await this.releaseLease(key);
-          return latest;
-        }
-        throw error;
-      }
-      if (!ownedRun || (error instanceof WorkflowRuntimeError &&
-          ['run_not_found', 'invalid_run_state', 'run_already_active'].includes(error.code))) {
-        // 运行已不存在或已是终态时，不再占用并发额度。
-        // run_already_active 例外：那次执行还在跑，租约不能动。
-        if (error instanceof WorkflowRuntimeError && error.code !== 'run_already_active') {
-          const latest = await this.store.getWorkflowRun(tenantId, runId);
-          if (!latest || isTerminalRunStatus(latest.status)) {
-            this.clearApprovalTimer(key);
-            await this.releaseLease(key);
-          }
-        }
-        throw error;
-      }
-      const latest = await this.store.getWorkflowRun(tenantId, runId);
-      if (latest && isTerminalRunStatus(latest.status)) {
-        // 运行已是终态（被其他执行者收敛）：按 R5「运行进入终态即释放租约」交还并发额度，
-        // 否则并发名额会随着这类异常路径持续泄漏。
-        // releaseLease 幂等（先摘除再释放），重复调用不会重复释放租约。
-        this.clearApprovalTimer(key);
-        await this.releaseLease(key);
-        return latest;
-      }
-      const code = error instanceof WorkflowRuntimeError || error instanceof WorkflowNodeError
-        ? error.code
-        : 'runtime_error';
-      return await this.settleFailure(ownedRun, code, safeMessage(error));
-    } finally {
-      options.signal?.removeEventListener('abort', externalAbort);
-      this.active.delete(key);
-    }
-  }
-
-  private scheduleApprovalTimeout(
-    run: WorkflowRunRecord,
-    step: WorkflowStepRunRecord,
-    limits: ReturnType<typeof resolveLimits>,
-    runDeadline: number,
-  ): void {
-    const key = `${run.tenantId}:${run.id}`;
-    this.clearApprovalTimer(key);
-    const startedAt = Date.parse(step.startedAt ?? step.updatedAt);
-    const approvalDeadline = (Number.isFinite(startedAt) ? startedAt : this.now()) + limits.approvalTimeoutMs;
-    const deadline = Math.min(approvalDeadline, runDeadline);
-    const code = deadline === runDeadline ? 'run_timeout' : 'approval_timeout';
-    const expectedLockVersion = run.lockVersion;
-    const timer = setTimeout(() => {
-      this.approvalTimers.delete(key);
-      void this.expireWaitingRun(run.tenantId, run.id, expectedLockVersion, code)
-        .catch(() => undefined);
-    }, Math.max(1, deadline - this.now()));
-    timer.unref?.();
-    this.approvalTimers.set(key, timer);
-  }
-
-  private async expireWaitingRun(
-    tenantId: string,
-    runId: string,
-    expectedLockVersion: number,
-    code: 'run_timeout' | 'approval_timeout',
-  ): Promise<void> {
-    const run = await this.store.getWorkflowRun(tenantId, runId);
-    if (!run || run.status !== 'waiting_approval' || run.lockVersion !== expectedLockVersion) return;
-    const message = code === 'run_timeout' ? '运行总时限已耗尽' : '审批等待时限已耗尽';
-    const finalRun = await this.transitionToTerminal(run, 'failed', {
-      errorCode: code, errorMessage: message, endedAt: iso(this.now()),
-      missingRefs: await this.collectMissingRefs(tenantId, runId),
-    });
-    try {
-      // 取消可能抢先写入终态。此时步骤与审批结论由取消方负责收口，
-      // 超时方不能再把 cancelled 覆盖成 approval_timeout / expired。
-      if (finalRun.status !== 'failed' || finalRun.errorCode !== code) return;
-      await this.closeTerminalSteps(finalRun, code, message);
-    } finally {
-      await this.releaseLease(`${tenantId}:${runId}`);
-    }
-  }
-
   private conditionBranch(node: WorkflowNode, context: ConditionContext): BranchKind {
     const expression = isRecord(node.config) ? node.config.condition : undefined;
     const evaluation = evaluateCondition(expression as ConditionExpr | undefined, context);
@@ -1105,19 +835,6 @@ export class WorkflowRuntime {
       );
     }
     return branch;
-  }
-
-  private selectOutgoing(
-    definition: WorkflowDefinition,
-    nodeId: string,
-    succeeded: boolean,
-    branch: BranchKind | undefined,
-    selected: Map<string, boolean>,
-  ): void {
-    for (const edge of definition.edges) {
-      if (edge.source !== nodeId) continue;
-      selected.set(edge.id, succeeded && (branch === undefined || edge.branch === branch));
-    }
   }
 
   private async persistStep(tenantId: string, step: WorkflowStepRunRecord): Promise<void> {
@@ -1501,15 +1218,7 @@ export class WorkflowRuntime {
           && error.retryable
           && repairAttempts < this.maxRepairs
           && !sideEffectUnknown;
-        const retry = !controller.signal.aborted && (
-          (
-            RETRYABLE_NODE_TYPES.has(node.type)
-            && error.retryable && error.sideEffect === 'read' && !sideEffectUnknown
-            && transientRetries < this.maxRetries
-          )
-          || repairRetry
-        );
-        if (!retry) {
+        if (!repairRetry) {
           const failed = await finishFailure(error.code, error.message, sideEffectUnknown);
           return {
             ...failed,
@@ -1518,8 +1227,7 @@ export class WorkflowRuntime {
             repairable: error.code === 'invalid_output' && error.retryable && !sideEffectUnknown,
           };
         }
-        if (repairRetry) repairAttempts += 1;
-        else transientRetries += 1;
+        repairAttempts += 1;
         step = {
           ...step,
           attempt: step.attempt + 1,
@@ -1532,26 +1240,11 @@ export class WorkflowRuntime {
           updatedAt: iso(this.now()),
         };
         await this.persistExecutionStep(run, args.steps, step);
-        // 修复回路立即重问模型，不做退避 —— 等的不是下游恢复，是模型换个采样。
-        if (!repairRetry && this.retryDelayMs > 0) {
-          const backoff = this.retryBackoff(step.attempt);
-          // 退避时间必须计入运行总时限：否则一次重试就能把运行拖过 deadline。
-          if (this.now() + backoff >= deadline) {
-            return finishFailure('run_timeout', '运行总时限已耗尽');
-          }
-          await this.retryDelay(backoff, controller.signal);
-        }
       }
     }
   }
 
-  /**
-   * 指数退避 + 抖动。
-   *
-   * 立即重打最容易把刚恢复的下游再次打垮：429/5xx 的恢复窗口通常在秒级，
-   * 零等待重试几乎必然全部落进同一个窗口，反而把故障放大。
-   */
-  /** Temporal Activity 的单节点入口；调度、重试与并行不由旧 Worker 决定。 */
+  /** Temporal Activity 的单节点入口；整图调度与普通重试由 Temporal Workflow 决定。 */
   async executeNodeForActivity(args: {
     run: WorkflowRunRecord;
     node: WorkflowNode;
@@ -1581,19 +1274,26 @@ export class WorkflowRuntime {
     const updated = await this.store.transitionWorkflowRun(tenantId, runId, 'running', run.lockVersion, {
       status: 'waiting_approval', updatedAt: iso(this.now()),
     });
-    if (!updated) throw new WorkflowRuntimeError('run_transition_conflict', '运行已被其他执行者推进');
-    return updated;
+    if (updated) return updated;
+    // 并行分支同时挂起审批：两个 Activity 可能都读到 running + 同一个 lockVersion，
+    // 只有一个 CAS 能成功，另一个不该把整个运行判失败 —— 重读看看是不是
+    // 已经被兄弟分支推进到 waiting_approval 了（与 beginTemporalRun 同口径）。
+    const latest = await this.store.getWorkflowRun(tenantId, runId);
+    if (latest?.status === 'waiting_approval') return latest;
+    throw new WorkflowRuntimeError('run_transition_conflict', '运行已被其他执行者推进');
   }
 
-  async beginTemporalRun(tenantId: string, runId: string): Promise<WorkflowRunRecord> {
+  async beginTemporalRun(tenantId: string, runId: string, leaveWaitingApproval = false): Promise<WorkflowRunRecord> {
     const run = await this.store.getWorkflowRun(tenantId, runId);
     if (!run) throw new WorkflowRuntimeError('run_not_found', '运行不存在');
-    if (run.status === 'queued' || run.status === 'waiting_approval') {
+    if (run.status === 'queued' || (leaveWaitingApproval && run.status === 'waiting_approval')) {
       const updated = await this.store.transitionWorkflowRun(tenantId, runId, run.status, run.lockVersion, {
         status: 'running', startedAt: run.startedAt ?? iso(this.now()), updatedAt: iso(this.now()),
       });
-      if (!updated) throw new WorkflowRuntimeError('run_transition_conflict', '运行已被其他执行者推进');
-      return updated;
+      if (updated) return updated;
+      const latest = await this.store.getWorkflowRun(tenantId, runId);
+      if (latest?.status === 'running') return latest;
+      throw new WorkflowRuntimeError('run_transition_conflict', '运行已被其他执行者推进');
     }
     return run;
   }
@@ -1663,14 +1363,17 @@ export class WorkflowRuntime {
   ): Promise<WorkflowRunRecord> {
     let run = await this.store.getWorkflowRun(tenantId, runId);
     if (!run) throw new WorkflowRuntimeError('run_not_found', '运行不存在');
+    const effectiveTarget = target === 'failed' && options.code === 'run_interrupted'
+      ? 'interrupted'
+      : target === 'failed' && options.code === 'run_cancelled' ? 'cancelled' : target;
     const key = `${tenantId}:${runId}`;
     try {
       if (!isTerminalRunStatus(run.status)) {
-        if (run.status === 'waiting_approval' && target === 'succeeded') run = await this.beginTemporalRun(tenantId, runId);
-        if (!canTransitionRun(run.status, target)) {
-          throw new WorkflowRuntimeError('run_transition_conflict', `无法从 ${run.status} 转换为 ${target}`);
+        if (run.status === 'waiting_approval' && effectiveTarget === 'succeeded') run = await this.beginTemporalRun(tenantId, runId, true);
+        if (!canTransitionRun(run.status, effectiveTarget)) {
+          throw new WorkflowRuntimeError('run_transition_conflict', `无法从 ${run.status} 转换为 ${effectiveTarget}`);
         }
-        run = await this.transitionToTerminal(run, target, {
+        run = await this.transitionToTerminal(run, effectiveTarget, {
           errorCode: options.code,
           errorMessage: options.message,
           endedAt: iso(this.now()),
@@ -1690,34 +1393,10 @@ export class WorkflowRuntime {
         else {
           const token = options.concurrencyToken ?? await this.persistedLeaseToken(key);
           await this.concurrency.release?.(key, token);
+          await this.clearPersistedLeaseToken(key);
         }
       }
     }
-  }
-
-  private retryBackoff(attempt: number): number {
-    const base = this.retryDelayMs * 2 ** Math.max(0, attempt - 1);
-    const jitter = Math.floor(Math.random() * Math.max(1, this.retryDelayMs));
-    return Math.max(0, base + jitter);
-  }
-
-  private async retryDelay(milliseconds: number, signal: AbortSignal): Promise<void> {
-    await new Promise<void>((resolve) => {
-      if (signal.aborted) {
-        resolve();
-        return;
-      }
-      const timer = setTimeout(() => {
-        signal.removeEventListener('abort', onAbort);
-        resolve();
-      }, milliseconds);
-      const onAbort = () => {
-        clearTimeout(timer);
-        signal.removeEventListener('abort', onAbort);
-        resolve();
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-    });
   }
 
   private async settleFailure(
@@ -1729,7 +1408,6 @@ export class WorkflowRuntime {
     if (!latest) throw new WorkflowRuntimeError('run_not_found', '运行不存在');
     const key = `${run.tenantId}:${run.id}`;
     if (isTerminalRunStatus(latest.status)) {
-      this.clearApprovalTimer(key);
       await this.releaseLease(key);
       return latest;
     }
@@ -1743,7 +1421,6 @@ export class WorkflowRuntime {
       endedAt: iso(this.now()),
       missingRefs: await this.collectMissingRefs(run.tenantId, run.id),
     });
-    this.clearApprovalTimer(key);
     await this.releaseLease(key);
     return updated;
   }
@@ -1757,8 +1434,6 @@ export class WorkflowRuntime {
     const code = reason?.code ?? (target === 'cancelled' ? 'run_cancelled' : 'run_interrupted');
     const message = reason?.message ?? (target === 'cancelled' ? '运行已取消' : '运行已中断');
     const key = `${tenantId}:${runId}`;
-    this.clearApprovalTimer(key);
-    this.active.get(key)?.abort(new WorkflowRuntimeError(code, message));
     const run = await this.store.getWorkflowRun(tenantId, runId);
     if (!run) throw new WorkflowRuntimeError('run_not_found', '运行不存在');
     let finalRun = run;

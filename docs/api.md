@@ -237,6 +237,7 @@ POST /v1/mcp/call
 | PUT | `/v1/admin/providers/:provider` | 写账号凭证 `{ "account": "default", "apiKey": "sk-…" }`，立即生效；account 缺省为 default | admin / platform-admin |
 | DELETE | `/v1/admin/providers/:provider?account=default` | 删账号控制台凭证，回落到环境变量 / OAuth 凭证文件 | admin / platform-admin |
 | GET | `/v1/admin/approvals?status=` | HITL 审批单 | 任意登录用户；普通用户仅本人工单，审批角色可查看本租户全部 |
+| PATCH | `/v1/admin/approvals/:id/assignees` | 为缺少具名审批人的历史会签补派 `{ "usernames": ["eap-manager"] }` | 审批角色；仅限本租户、启用且具有审批角色的用户，不得指派申请人 |
 | POST | `/v1/admin/approvals/:id/decide` | 审批 `{ "decision": "approved" \| "rejected" }` | 上述审批角色，限本租户且不得自审，只能处理一次 |
 | GET | `/v1/admin/traces?tenant_id=&trace_id=&limit=` | Trace 列表（支持按 trace 精确定位） | 同审计 |
 | GET | `/v1/mcp/health` | MCP Server 连通性 | 任意登录用户 |
@@ -287,6 +288,8 @@ POST /v1/mcp/call
 对话页与审批中心共用；不可判定时显示「等待其他审批人处理」而不是给出按钮。
 后端 `POST /v1/admin/approvals/:id/decide` 是**最终防线**：自审、跨租户、
 重复审批一律拒绝（403 / 404 / 409），绕过前端直接调接口同样拦得住。
+历史会签缺少具名审批人时可通过 `PATCH …/assignees` 补派；存储层在事务内重新检查
+`pending`、会签模式和空指派，PostgreSQL 使用行锁，决定完成后到达的慢补派请求不能改写审批单。
 
 ### 1.8 知识库接口（控制台「知识库」页）
 
@@ -487,7 +490,6 @@ GET    /api/workflow-runs/:id
 GET    /api/workflow-runs/:id/steps
 GET    /api/workflow-runs/:id/events
 POST   /api/workflow-runs/:id/cancel
-POST   /api/workflow-runs/:id/resume
 POST   /api/workflow-runs/:id/recover
 
 GET    /api/workflow-templates
@@ -514,37 +516,33 @@ Authorization: Bearer <JWT>
 { "version": 1, "input": { "question": "请审查这份制度" }, "idempotencyKey": "client-unique-key" }
 ```
 
-启动与恢复返回 `202` 和运行记录，节点由后台 Worker 推进。`resume` 仅允许原发起人携带最新令牌调用；
-审批仍为 `pending` 时保持 `waiting_approval`，不重复建单或调用工具。调试请求可携带 `nodeId`，表示只执行
+启动与检查点恢复返回 `202` 和运行记录，节点由 Temporal Worker 推进。审批决定通过 Signal 立即唤醒，
+Timer 与审批查询负责兜底续跑，不再需要调用方手动恢复。调试请求可携带 `nodeId`，表示只执行
 该节点及其必要祖先，不触发后续节点。
 
-启动与恢复在**受理前**就会重新解析资源白名单：令牌失效、租户停用或网关不可达都直接报错
+启动和检查点恢复在**受理前**会重新解析资源白名单：令牌失效、租户停用或网关不可达都直接报错
 （`503 resource_scope_unavailable` / `403 tenant_disabled`），不会先回 `202` 再把运行丢在排队里。
-恢复受理后若后台执行失败，以运行详情的 `status` / `errorCode` 为准。
+受理后的执行结果以运行详情的 `status` / `errorCode` 为准。
 
-**中断运行的人工恢复（`POST /api/workflow-runs/:id/recover`）**
+**失败或中断运行的检查点恢复（`POST /api/workflow-runs/:id/recover`）**
 
-`interrupted` 是**终态**，不会被重开（见设计文档 8.3）。恢复的做法是**重放**：
-以原发起人身份新建一条运行，沿用原运行的流程版本、定义、输入与模式，新运行带 `recoveredFrom` 指向旧运行。
+`failed` 和 `interrupted` 都是终态，不会被重开。恢复会新建一条运行，沿用原流程版本、定义、
+输入与模式，并以 `recoveredFrom` 指向旧运行；已成功和已跳过节点直接恢复输出，不重复调用外部系统。
 
-- 只有**原发起人**能调用：管理员也必须以原发起人身份、用自己的令牌调用（`403 resume_identity_mismatch`）；
-  其他人连这条运行都看不见（可见范围先于恢复权限判定，`404 run_not_found`）。
-- 原运行存在**结果不明的写操作**（步骤 `sideEffectUnknown`）时，必须带
-  `{"confirmExternalState": true}` 显式确认外部系统状态，否则 `409 external_state_confirmation_required`。
-- 原运行里已有**成功落地的写节点**（`tool` / `agent` 节点，步骤 `status=succeeded`）时直接
-  `409 replay_write_already_succeeded`：重放是拿原定义从头再跑，已落地的写会被执行第二次
-  （重复下单/付款/建单），人工确认也救不了 —— 请另建流程重新发起。
-- 工作流被软删除时 `409 workflow_deleted`：不静默重建，也不把问题伪装成幂等冲突。
-- 重放带幂等键 `recover:<sourceRunId>:<attempt>`：同一时刻的重复调用收敛为同一条运行；
-  上一次重放已终态后再重试会带上新的 attempt，仍然能新建。
-- 受理前重新解析资源白名单并重校验定义：角色、部门、密级变了就按最新权限判定。
+- 只有**原发起人**能调用：管理员也不能代跑（`403 resume_identity_mismatch`）；其他人按可见范围得到 `404 run_not_found`。
+- 任一步骤存在 `sideEffectUnknown` 时直接 `409 side_effect_unknown`。此时必须先核查外部系统状态并另建流程，
+  平台不提供“确认后继续重放”的绕过入口。
+- 工作流被软删除时 `409 workflow_deleted`，不静默重建。
+- 恢复带幂等键 `recover:<sourceRunId>:<attempt>`：同一时刻的重复调用收敛为同一条运行；
+  上一次恢复已终态后再试会使用新的 attempt。
+- 受理前按恢复时点重新校验角色、部门、密级和资源范围。
 
 ```http
 POST /api/workflow-runs/run-1/recover
 Content-Type: application/json
 Authorization: Bearer <JWT>
 
-{ "confirmExternalState": true }
+{}
 ```
 
 事件流使用 `fetch() + ReadableStream` 读取，不要把令牌放进 query string：
@@ -571,12 +569,12 @@ data: { ...JSON... }
 | `invalid_pagination` / `invalid_request` / `invalid_run_status` | 400 | 请求参数、分页游标或状态过滤值非法 |
 | `workflow_department_invalid` | 400 | 部门归属不合法（部门可见却未绑定部门、多部门用户未显式选择、指向他人部门） |
 | `invalid_version_state` / `invalid_run_state` / `workflow_review_rejected` | 409 | 状态机不允许该操作 |
-| `run_already_exists` | 409 | 同一运行 ID 或幂等键已存在（幂等命中时 mode / version / checksum / input 必须一致，否则 `idempotency_conflict`） |
-| `replay_write_already_succeeded` | 409 | 该运行已有成功落地的写操作，重放会重复执行，请另建流程重新发起 |
-| `workflow_deleted` | 409 | 运行所属工作流已被软删除，无法重放 |
+| `run_already_exists` | 409 | 同一运行 ID 或幂等键已存在（幂等命中时 mode / version / checksum / input / 恢复来源 `recoveredFrom` 必须一致，否则 `idempotency_conflict`） |
+| `side_effect_unknown` | 409 | 源运行存在结果不明的写操作，禁止检查点恢复；先核查外部系统并另建流程 |
+| `workflow_deleted` | 409 | 运行所属工作流已被软删除，无法创建恢复运行 |
 | `definition_too_large` | 413 | 工作流定义体积超过运行状态上限 |
 | `resource_scope_unavailable` | 503 | 网关不可达，资源白名单解析失败 |
-| `too_many_running_runs` | 429 | 并发限额已满（V1 不排队） |
+| `too_many_running_runs` | 429 | 并发限额已满，启动入口不排队 |
 
 软删除只移除工作流本身：`GET /api/workflows/:id` 之后返回 404，但已发布版本仍可读
 （`GET /api/workflows/:id/versions/:version`），历史运行、步骤与审计证据不受影响。
@@ -597,8 +595,8 @@ data: { ...JSON... }
 | 整流 / 单节点调试 | `POST /api/workflows/:id/debug-runs`（先保存草稿，单节点额外传 `nodeId`） |
 | 运行详情 | `GET /api/workflow-runs/:id`、`GET /api/workflow-runs/:id/steps` |
 | 实时刷新 | `GET /api/workflow-runs/:id/events`（SSE；40 秒心跳超时，瞬时故障最多重连 5 次，终态错误不重连，随后轮询） |
-| 取消 / 恢复 | `POST /api/workflow-runs/:id/cancel`、`POST /api/workflow-runs/:id/resume` |
-| 中断重放 | `POST /api/workflow-runs/:id/recover` |
+| 取消 | `POST /api/workflow-runs/:id/cancel` |
+| 失败 / 中断检查点恢复 | `POST /api/workflow-runs/:id/recover` |
 | 模板目录 / 详情 | `GET /api/workflow-templates`、`GET /api/workflow-templates/:id` |
 | 创建 / 发布 / 下架模板 | `POST /api/workflow-templates`、`POST /api/workflow-templates/:id/publish`、`DELETE /api/workflow-templates/:id` |
 | 模板迭代（新建版本） | `PUT /api/workflow-templates/:id/draft` → 再 `POST /api/workflow-templates/:id/publish` |

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { requiredPasswordFor } from './demo-credentials.mjs';
+import { requiredPassword, requiredPasswordFor } from './demo-credentials.mjs';
 /**
  * 控制台「工作流」页端到端验收 —— 真浏览器跑完整链路。
  *
@@ -104,15 +104,13 @@ async function fetchToken(username, password) {
 /**
  * 把一条运行直接标成「已中断」。
  *
- * `interrupted` 只由运行时的 interrupt 产生（进程重启时的遗留运行巡检），没有对应的 HTTP 入口，
- * 所以这里直连库里改状态 —— 等价于「服务重启时把还在跑的运行打成 interrupted」。
- * 这条运行是本脚本自己造的验收数据，用完即删。
+ * 验收环境没有合法的 HTTP 入口把终态运行改成 interrupted，因此只对本脚本创建的运行直接改库。
+ * 连接串走部署侧既有凭据来源，不在脚本里保存口令。
  *
  * 返回受影响的行数；连不上库时返回 0（调用方据此判定跳过）。
  */
 async function markRunInterrupted(runId) {
-  const url = process.env.EAP_WORKFLOW_PG_URL
-    ?? 'postgres://eap:eap-local-password@127.0.0.1:5432/eap';
+  const url = process.env.EAP_WORKFLOW_PG_URL ?? requiredPassword('POSTGRES_URL');
   const client = new pg.Client({ connectionString: url });
   try {
     await client.connect();
@@ -122,6 +120,25 @@ async function markRunInterrupted(runId) {
       [runId],
     );
     return result.rowCount;
+  } finally {
+    await client.end().catch(() => undefined);
+  }
+}
+
+async function markLegacyAllApproval(runId) {
+  const client = new pg.Client({
+    connectionString: process.env.EAP_WORKFLOW_PG_URL ?? requiredPassword('POSTGRES_URL'),
+  });
+  try {
+    await client.connect();
+    const result = await client.query(
+      `UPDATE approvals
+       SET args=jsonb_set(args, '{args,assignment}', '{"userIds":[],"roles":[],"mode":"all","requiredApprovals":1}'::jsonb, true)
+       WHERE session_id=$1 AND status='pending'
+       RETURNING id`,
+      [runId],
+    );
+    return result.rows[0]?.id;
   } finally {
     await client.end().catch(() => undefined);
   }
@@ -185,10 +202,18 @@ async function seedApprovalRun(token) {
     token,
   );
   const runId = started.payload.data.id;
-  for (let i = 0; i < 20; i += 1) {
-    await new Promise((r) => setTimeout(r, 600));
+  let finalStatus = '';
+  for (let i = 0; i < 180; i += 1) {
+    await new Promise((r) => setTimeout(r, 500));
     const run = await agentApi(`/api/workflow-runs/${runId}`, {}, token);
-    if (run.payload?.data?.status === 'waiting_approval') break;
+    finalStatus = run.payload?.data?.status ?? '';
+    if (finalStatus === 'waiting_approval') break;
+    if (['failed', 'cancelled', 'interrupted'].includes(finalStatus)) {
+      throw new Error(`审批种子运行提前进入 ${finalStatus}`);
+    }
+  }
+  if (finalStatus !== 'waiting_approval') {
+    throw new Error(`审批种子运行未在 90 秒内进入 waiting_approval，实际为 ${finalStatus}`);
   }
   return { workflowId: id, runId };
 }
@@ -542,7 +567,7 @@ async function main() {
     await page.waitForSelector('text=步骤时间线', { timeout: 25000 });
     check('单节点调试进入运行详情', page.url().includes('/runs/'));
     let singleNodeBadge = '';
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 180; i += 1) {
       singleNodeBadge = (await page.locator('header .rounded-full').first().innerText().catch(() => '')).trim();
       if (singleNodeBadge === '待审批') break;
       await page.waitForTimeout(500);
@@ -580,7 +605,7 @@ async function main() {
     check('运行详情页有步骤时间线', await page.locator('text=步骤时间线').isVisible());
     check('运行详情页画布只读渲染', await page.locator('.react-flow').isVisible());
 
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 90; i += 1) {
       await page.waitForTimeout(1000);
       const badge = await page.locator('header .rounded-full').first().innerText().catch(() => '');
       if (['成功', '失败', '已取消', '已中断'].includes(badge.trim())) break;
@@ -624,10 +649,7 @@ async function main() {
     const opsToken = await fetchToken(opsUser, opsPass);
     const seeded = await seedApprovalRun(opsToken);
 
-    // 发起人视角：**先在决策发生之前**打开，才能验到「不能自批」那句提示
-    // （决策一旦产生，页面会切成「已批准，请恢复运行」的下一步指引）。
-    // 注意：换一个浏览器上下文 —— 同一上下文共享 localStorage，会直接免登录，
-    // 换用户却还在用上一个用户的令牌。
+    // 发起人视角：审批由 Temporal 自动续跑，没有旧手动恢复按钮。
     const initiatorContext = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
     const initiatorPage = await initiatorContext.newPage();
     await login(initiatorPage, opsUser, opsPass);
@@ -637,13 +659,14 @@ async function main() {
     );
     await initiatorPage.waitForSelector('text=步骤时间线', { timeout: 25000 });
     await initiatorPage.waitForTimeout(800);
-    check('发起人看到恢复按钮', await initiatorPage.getByRole('button', { name: '恢复' }).count() > 0);
+    check('发起人没有旧手动恢复按钮', await initiatorPage.getByRole('button', { name: '恢复', exact: true }).count() === 0);
+    check('发起人看到审批后自动续跑提示', await initiatorPage.locator('text=审批完成后自动续跑').count() > 0);
     check('发起人看不到批准按钮（禁止自批）',
       await initiatorPage.getByRole('button', { name: '批准' }).count() === 0);
     check('发起人被告知不能审批自己的申请',
       await initiatorPage.locator('text=发起人不能审批自己发起的申请').count() > 0);
 
-    // 审批人视角（管理员、且不是发起人）：应看到批准 / 驳回，但**没有**恢复按钮
+    // 审批人视角（管理员、且不是发起人）：应看到批准 / 驳回，没有旧恢复按钮。
     const approverContext = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
     const approverPage = await approverContext.newPage();
     await login(approverPage, ADMIN_USER, ADMIN_PASS);
@@ -655,37 +678,66 @@ async function main() {
     await approverPage.waitForTimeout(800);
     check('运行停在待审批', (await approverPage.locator('header .rounded-full').first().innerText()).trim() === '待审批');
     check('审批人看到批准 / 驳回按钮', await approverPage.getByRole('button', { name: '批准' }).count() > 0);
-    check('审批人没有恢复按钮（恢复只属发起人）',
-      await approverPage.getByRole('button', { name: '恢复' }).count() === 0);
-    check('审批人被告知由发起人恢复',
-      await approverPage.locator('text=等待运行发起人恢复').count() > 0);
+    check('审批人没有旧手动恢复按钮',
+      await approverPage.getByRole('button', { name: '恢复', exact: true }).count() === 0);
+    check('审批人看到自动续跑提示',
+      await approverPage.locator('text=审批完成后自动续跑').count() > 0);
 
     await approverPage.getByRole('button', { name: '批准' }).click();
-    await approverPage.waitForSelector('text=请通知运行发起人恢复运行', { timeout: 15000 });
-    check('批准后的提示不再声称会自动继续', true);
+    await approverPage.waitForSelector('text=已记录批准，审批完成后运行将自动继续', { timeout: 15000 });
+    check('批准后的提示说明 Temporal 自动续跑', true);
     check('批准后审批按钮立即消失，避免重复提交',
       await approverPage.getByRole('button', { name: '批准' }).count() === 0
-      && await approverPage.locator('text=请勿重复审批').count() > 0);
+      && await approverPage.locator('text=运行将自动继续').count() > 0);
     await approverPage.screenshot({ path: `${SHOT_DIR}/console-wf-approval.png` });
 
-    // 决策产生后，发起人页面**实时**收到 approval_decided，文案切成下一步指引
-    await initiatorPage.waitForSelector('text=审批已通过，请恢复运行继续执行', { timeout: 15000 });
-    check('发起人实时看到审批结论与下一步指引', true);
+    // 发起人页面实时收到 approval_decided，运行无需人工恢复。
+    await initiatorPage.waitForSelector('text=审批已通过，运行将自动继续', { timeout: 15000 });
+    check('发起人实时看到审批结论与自动续跑提示', true);
 
-    // 完整闭环：审批已通过 → 发起人恢复 → 运行继续并到达终态
-    await initiatorPage.getByRole('button', { name: '恢复' }).click();
     let resumed = '';
-    for (let i = 0; i < 20; i += 1) {
+    for (let i = 0; i < 120; i += 1) {
       await initiatorPage.waitForTimeout(800);
       resumed = (await initiatorPage.locator('header .rounded-full').first().innerText().catch(() => '')).trim();
       if (['成功', '失败', '已取消', '已中断'].includes(resumed)) break;
     }
-    check('发起人恢复后运行走到终态', ['成功', '失败'].includes(resumed), resumed);
+    check('审批后无需手动恢复，运行自动走到终态', ['成功', '失败'].includes(resumed), resumed);
 
     // 清理审批场景数据
     await agentApi(`/api/workflow-runs/${seeded.runId}/cancel`, { method: 'POST', body: {} }, opsToken);
     await agentApi(`/api/workflows/${seeded.workflowId}`, { method: 'DELETE' }, opsToken);
     check('审批场景数据已清理', true);
+
+    /* ---------------- 历史空会签：页面补派 → 批准 → 自动续跑 ---------------- */
+    console.log('▶ 历史空会签补派');
+    const legacyAssignment = await seedApprovalRun(opsToken);
+    try {
+      const legacyApprovalId = await markLegacyAllApproval(legacyAssignment.runId);
+      check('历史空会签验收数据已构造', Boolean(legacyApprovalId), legacyApprovalId ?? '未找到审批单');
+      await page.getByRole('button', { name: '审批中心', exact: true }).click();
+      await page.waitForSelector('h1:has-text("审批中心")', { timeout: 15000 });
+      const legacyCard = page.locator(`article:visible:has-text("${legacyAssignment.runId}")`).first();
+      await legacyCard.waitFor({ timeout: 15000 });
+      await legacyCard.getByLabel('补派审批人用户名').fill(ADMIN_USER);
+      await legacyCard.getByRole('button', { name: '补派审批人', exact: true }).click();
+      await page.waitForSelector('text=已补派 1 位审批人', { timeout: 15000 });
+      await legacyCard.getByRole('button', { name: '批准', exact: true }).waitFor({ timeout: 15000 });
+      check('补派后当前审批人可直接处理原审批单', true);
+      await legacyCard.getByRole('button', { name: '批准', exact: true }).click();
+      let legacyStatus = '';
+      for (let index = 0; index < 180; index += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        const current = await agentApi(`/api/workflow-runs/${legacyAssignment.runId}`, {}, opsToken);
+        legacyStatus = current.payload?.data?.status ?? '';
+        if (['succeeded', 'failed', 'cancelled', 'interrupted'].includes(legacyStatus)) break;
+      }
+      check('补派并批准后原 Temporal 运行自动完成', legacyStatus === 'succeeded', legacyStatus);
+    } finally {
+      await agentApi(`/api/workflow-runs/${legacyAssignment.runId}/cancel`, { method: 'POST', body: {} }, opsToken)
+        .catch(() => undefined);
+      await agentApi(`/api/workflows/${legacyAssignment.workflowId}`, { method: 'DELETE' }, opsToken)
+        .catch(() => undefined);
+    }
 
     /* ---------------- 版本审核闭环 → 正式运行 → 非属主只读视图 ---------------- */
     console.log('▶ 版本审核闭环与正式运行');
@@ -1111,8 +1163,8 @@ async function main() {
     await agentApi(`/api/workflow-templates/${templateId}`, { method: 'DELETE' }, adminToken);
     check('模板场景数据已清理', true);
 
-    /* ---------------- 中断运行的人工恢复（阶段 D-1） ---------------- */
-    console.log('▶ 中断运行的人工恢复');
+    /* ---------------- 失败/中断运行的检查点恢复 ---------------- */
+    console.log('▶ 中断运行的检查点恢复');
     const recPrefix = `E2E恢复-${Date.now()}`;
     const recWorkflowId = await seedTenantWorkflow(adminToken, `${recPrefix}流程`);
     const recStarted = await agentApi(`/api/workflows/${recWorkflowId}/debug-runs`, {
@@ -1120,12 +1172,17 @@ async function main() {
     }, adminToken);
     const recRunId = recStarted.payload?.data?.id;
     check('恢复场景的调试运行已启动', Boolean(recRunId), recRunId ?? '未拿到运行 id');
-    for (let i = 0; i < 20; i += 1) {
+    let recoverySeedStatus = '';
+    for (let i = 0; i < 180; i += 1) {
       await new Promise((r) => setTimeout(r, 500));
       const run = await agentApi(`/api/workflow-runs/${recRunId}`, {}, adminToken);
-      if (['succeeded', 'failed', 'cancelled'].includes(run.payload?.data?.status)) break;
+      recoverySeedStatus = run.payload?.data?.status ?? '';
+      if (['succeeded', 'failed', 'cancelled'].includes(recoverySeedStatus)) break;
     }
-    // `interrupted` 只由运行时产生（服务重启时的遗留运行巡检），这里直连库改成中断态。
+    if (!['succeeded', 'failed', 'cancelled'].includes(recoverySeedStatus)) {
+      throw new Error(`恢复种子运行未在 90 秒内到达可构造的终态，实际为 ${recoverySeedStatus}`);
+    }
+    // 构造一条 interrupted 历史运行，验证终态记录仍可创建检查点恢复运行。
     let flipped = 0;
     try {
       flipped = await markRunInterrupted(recRunId);
@@ -1144,18 +1201,18 @@ async function main() {
     check('运行后的草稿修改已保存', recEdited.status === 200, `HTTP ${recEdited.status}`);
 
     await page.goto(`${CONSOLE_URL}/#/workflows/${recWorkflowId}/runs/${recRunId}`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('text=重新执行', { timeout: 15000 });
+    await page.waitForSelector('text=从检查点恢复', { timeout: 15000 });
     check('历史运行展示启动快照而非后续草稿',
       (await page.locator('text=草稿后续改名').count()) === 0);
-    check('中断运行的详情页给出「重新执行」入口',
-      await page.getByRole('button', { name: '重新执行' }).isVisible());
+    check('中断运行的详情页给出「从检查点恢复」入口',
+      await page.getByRole('button', { name: '从检查点恢复' }).isVisible());
     await page.screenshot({ path: `${SHOT_DIR}/console-wf-recover.png` });
-    await page.getByRole('button', { name: '重新执行' }).click();
+    await page.getByRole('button', { name: '从检查点恢复' }).click();
     await page.waitForTimeout(3000);
     const recNewRunId = page.url().split('/runs/')[1] ?? '';
-    check('重新执行后跳到新运行', Boolean(recNewRunId) && recNewRunId !== recRunId, recNewRunId);
+    check('检查点恢复后跳到新运行', Boolean(recNewRunId) && recNewRunId !== recRunId, recNewRunId);
     const recNewRun = await agentApi(`/api/workflow-runs/${recNewRunId}`, {}, adminToken);
-    check('新运行记住了重放来源', recNewRun.payload?.data?.recoveredFrom === recRunId,
+    check('新运行记住了恢复来源', recNewRun.payload?.data?.recoveredFrom === recRunId,
       recNewRun.payload?.data?.recoveredFrom ?? '无');
     const recOldRun = await agentApi(`/api/workflow-runs/${recRunId}`, {}, adminToken);
     check('旧运行仍是终态，没有被重开', recOldRun.payload?.data?.status === 'interrupted',

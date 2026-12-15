@@ -1,5 +1,7 @@
 # AI 工作流 V1 分析与设计
 
+> **历史归档**：V1 进程内整图调度器、审批定时器和 `/resume` API 已删除；本文仅保留当初的领域设计与决策背景，不再描述现行执行方式、接口或部署配置。现行方案见 `docs/workflow-v2-design.md`，接口与运维分别以 `docs/api.md`、`docs/operations.md` 为准。
+
 > 状态：设计已评审，并补齐 R1–R11 共 11 项契约。
 > **阶段 A1（领域类型 / DAG 校验 / 条件求值 / JSON Schema 最小子集 / 引用解析）已实现**，
 > 位于 `packages/workflow-core/`，单测见 `tests/workflow-dag.test.ts`（100 例）。

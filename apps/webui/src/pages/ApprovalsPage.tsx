@@ -75,14 +75,16 @@ export function ApprovalsPage({
   }, [load]);
 
   /** 补派具名审批人 —— 把「会签但没人能批」的单子救回来，当前运行继续跑完。 */
-  const assign = async (id: string, usernames: string[]): Promise<void> => {
+  const assign = async (id: string, usernames: string[]): Promise<boolean> => {
     setDeciding(id);
     try {
       await assignApprovalUsers(id, usernames);
       toast.push(`已补派 ${usernames.length} 位审批人`, 'success');
       await load();
+      return true;
     } catch (err) {
       toast.push(errorMessage(err), 'error');
+      return false;
     } finally {
       setDeciding(null);
     }
@@ -143,7 +145,7 @@ export function ApprovalsPage({
                   userNames={userNames}
                   busy={deciding === approval.id}
                   onDecide={(id, decision, comment) => void decide(id, decision, comment)}
-                  onAssign={(id, usernames) => void assign(id, usernames)}
+                  onAssign={(id, usernames) => assign(id, usernames)}
                 />
               ))}
             </div>

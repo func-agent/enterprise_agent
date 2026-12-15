@@ -1,10 +1,7 @@
 /**
- * @eap/workflow-core —— AI 工作流 V1 的领域逻辑层。
+ * AI 工作流共享领域层。
  *
- * 只包含可独立测试的纯逻辑，不依赖 Express / React / AG-UI / Keycloak / Provider，
- * 不读环境变量、不直接管理网络或数据库连接。外部能力通过端口接口注入。
- *
- * 设计与契约见 docs/workflow-v1-design.md。
+ * 包含定义、校验、状态机、单节点执行与 Temporal 投影适配；整图调度由 workflow-worker 负责。
  */
 export * from './types.js';
 export * from './limits.js';

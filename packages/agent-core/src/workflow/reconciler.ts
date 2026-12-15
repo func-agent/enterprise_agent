@@ -10,6 +10,10 @@ import type { MetadataStore, WorkflowRunRecord, WorkflowRunStatus } from '@eap/p
 const log = createLogger('agent:workflow-reconciler');
 const NON_TERMINAL: WorkflowRunStatus[] = ['queued', 'running', 'waiting_approval'];
 const PAGE_SIZE = 50;
+/** 「最新一页」的页大小（发现新迁入的陈旧运行用）。 */
+const FRESH_PAGE_SIZE = 20;
+/** 每几轮扫一次「最新一页」。 */
+const FRESH_SCAN_EVERY = 3;
 
 export interface ReconcilerTemporal {
   state(runId: string): Promise<'alive' | 'closed' | 'missing'>;
@@ -37,6 +41,8 @@ export class WorkflowReconciler {
   private readonly maxPerRound: number;
   private timer: NodeJS.Timeout | undefined;
   private running = false;
+  private roundRobin = 0;
+  private readonly cursors = new Map<string, string>();
 
   constructor(options: WorkflowReconcilerOptions) {
     this.store = options.store;
@@ -70,40 +76,69 @@ export class WorkflowReconciler {
     let fixed = 0;
     try {
       const tenants = await this.store.listTenants();
-      for (const tenant of tenants) {
-        for (const status of NON_TERMINAL) {
-          let cursor: string | undefined;
-          do {
-            const runs = await this.store.listWorkflowRuns({
-              tenantId: tenant.id,
-              status,
-              limit: PAGE_SIZE,
-              cursor,
-            });
-            for (const run of runs) {
-              if (now - Date.parse(run.updatedAt) < this.staleMs) continue;
-              if (checked >= this.maxPerRound) {
-                // 一轮封顶：每条都要问一次 Temporal，跑太多会把服务端和库压满。
-                // 剩下的下一轮继续（已收口的变成终态，不会再被扫到）。
-                log.warn('工作流对账本轮达到上限，剩余的下一轮继续', {
-                  checked, maxPerRound: this.maxPerRound,
-                });
-                break;
-              }
-              checked += 1;
-              try {
-                if (await this.reconcileRun(run)) fixed += 1;
-              } catch (error) {
-                // 单条收口失败不能阻断同页其它运行；保留非终态，下轮继续重试。
-                log.warn('工作流对账收口失败，将在下轮重试', { runId: run.id, error: String(error) });
-              }
+      const states = tenants.flatMap((tenant) => NON_TERMINAL.map((status) => ({
+        key: `${tenant.id}\n${status}`,
+        tenantId: tenant.id,
+        status,
+      })));
+      if (states.length === 0) return { checked: 0, fixed: 0 };
+      const offset = this.roundRobin % states.length;
+      this.roundRobin = (this.roundRobin + 1) % states.length;
+      const ordered = [...states.slice(offset), ...states.slice(0, offset)];
+      const exhausted = new Set<string>();
+      const updatedBefore = new Date(now - this.staleMs).toISOString();
+      while (checked < this.maxPerRound && exhausted.size < ordered.length) {
+        for (const state of ordered) {
+          if (exhausted.has(state.key) || checked >= this.maxPerRound) continue;
+          const limit = Math.min(PAGE_SIZE, this.maxPerRound - checked);
+          const cursor = this.cursors.get(state.key);
+          // 游标是「越旧越深」的：游标建立之后**新建**的、或状态迁移过来的运行
+          // （created_at 更新）永远排在游标之前 —— 纯游标扫描会永久漏掉它们。
+          // 所以每轮先扫**最新一页**（无游标，发现新迁入的陈旧运行），
+          // 再按游标继续往下扫老的。
+          // 「最新一页」不必每轮都扫：它是**兜底发现**新迁入运行用的，
+          // 每轮都扫会给库加一倍查询量。每 FRESH_SCAN_EVERY 轮扫一次即可
+          // （默认 30 秒一轮 ⇒ 90 秒内能发现新运行）。
+          const fresh = this.roundRobin % FRESH_SCAN_EVERY === 0
+            ? await this.store.listWorkflowRuns({
+                tenantId: state.tenantId,
+                status: state.status,
+                updatedBefore,
+                limit: Math.min(FRESH_PAGE_SIZE, Math.max(1, Math.floor(limit / 2))),
+              })
+            : [];
+          const runs = fresh.length > 0 ? fresh : await this.store.listWorkflowRuns({
+            tenantId: state.tenantId,
+            status: state.status,
+            updatedBefore,
+            limit,
+            cursor,
+          });
+          for (const run of runs) {
+            checked += 1;
+            try {
+              if (await this.reconcileRun(run)) fixed += 1;
+            } catch (error) {
+              log.warn('工作流对账收口失败，将在下轮重试', { runId: run.id, error: String(error) });
             }
-            const last = runs.at(-1);
-            cursor = runs.length === PAGE_SIZE && last
-              ? formatWorkflowCursor(last.createdAt, last.id)
-              : undefined;
-          } while (cursor && checked < this.maxPerRound);
+          }
+          const last = runs.at(-1);
+          if (!cursor && fresh.length > 0) {
+            // 这一轮走的是「最新一页」：**不推进**游标，下轮继续按游标往老处扫。
+            continue;
+          }
+          if (runs.length < limit || !last) {
+            exhausted.add(state.key);
+            this.cursors.delete(state.key);
+          } else {
+            this.cursors.set(state.key, formatWorkflowCursor(last.createdAt, last.id));
+          }
         }
+      }
+      if (checked >= this.maxPerRound) {
+        log.warn('工作流对账本轮达到上限，游标已保留到下轮继续', {
+          checked, maxPerRound: this.maxPerRound,
+        });
       }
     } finally {
       this.running = false;

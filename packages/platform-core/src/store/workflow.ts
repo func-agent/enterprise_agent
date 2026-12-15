@@ -130,13 +130,7 @@ export interface WorkflowRunRecord {
    * 运行时在写入终态时汇总各步骤的 `missingRefs`。
    */
   missingRefs?: string[];
-  /**
-   * 本次运行**重放自**哪条被中断的运行。
-   *
-   * 中断是终态，不重开（见 8.3 安全恢复）：人工恢复的做法是以原发起人身份
-   * 新建一条重放运行，旧运行保持终态留痕。这条字段把两者的因果关系串起来，
-   * 便于事后追「这次执行是不是重跑出来的」。
-   */
+  /** 恢复来源运行；旧运行保持终态，成功节点作为检查点复用。 */
   recoveredFrom?: string;
   /** 循环/子流程父运行及嵌套深度；普通运行为空 / 0。 */
   parentRunId?: string;
@@ -963,9 +957,13 @@ export interface WorkflowStore {
     workflowAvailability?: WorkflowRunAvailability;
     /** 内部恢复流程按直接来源筛选，避免先截断整个工作流的运行列表再过滤。 */
     recoveredFrom?: string;
+    /** 按父运行过滤 —— 找回循环迭代 / 子流程这些子运行（检查点恢复要沿链走）。 */
+    parentRunId?: string;
     from?: string;
     to?: string;
     errorCode?: string;
+    /** 内部对账只读取早于该时刻更新的运行，避免反复扫描新运行。 */
+    updatedBefore?: string;
   } & WorkflowListOptions): Promise<WorkflowRunRecord[]>;
   transitionWorkflowRun(
     tenantId: string,

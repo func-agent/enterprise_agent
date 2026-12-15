@@ -202,22 +202,6 @@ export function runRoutes(options: RunRouteOptions): Router {
     res.json({ data: run });
   }));
 
-  router.post('/:id/resume', asyncHandler(async (req: Request, res: Response) => {
-    const identity = requireIdentity(req);
-    const run = await service.resume(identity.tenantId, String(req.params.id), identity, req.rawToken!);
-    await recordWorkflowAudit(store, identity, 'workflow.run.resume', {
-      workflowId: run.workflowId, runId: run.id, status: run.status, actorId: identity.userId,
-    }, { traceId: run.traceId, sessionId: run.id });
-    res.status(202).json({ data: run });
-  }));
-
-  /**
-   * 人工恢复被中断的运行。
-   *
-   * 中断是终态、不重开（见 8.3 安全恢复）：这里做的是**重放** —— 以原发起人身份
-   * 新建一条运行，用原运行的定义、输入与版本再跑一次。
-   * 旧运行保持终态留痕，新运行记下 `recoveredFrom`。
-   */
   /**
    * 审批已决 → **通知** worker 立刻续跑。
    *
@@ -266,15 +250,12 @@ export function runRoutes(options: RunRouteOptions): Router {
 
   router.post('/:id/recover', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
-    const body = requireObject(req.body ?? {});
-    const confirmExternalState = body.confirmExternalState === true;
-    const result = await service.replayInterruptedRun(
+    const result = await service.recoverRun(
       identity.tenantId, String(req.params.id), identity, req.rawToken!,
-      { confirmExternalState },
     );
     await recordWorkflowAudit(store, identity, 'workflow.run.recover', {
       workflowId: result.run.workflowId, runId: result.run.id, sourceRunId: result.source.id,
-      confirmedExternalState: confirmExternalState, actorId: identity.userId,
+      actorId: identity.userId,
     }, { traceId: result.run.traceId, sessionId: result.run.id });
     res.status(202).json({ data: result.run });
   }));

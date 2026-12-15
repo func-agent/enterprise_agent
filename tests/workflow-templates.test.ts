@@ -12,7 +12,7 @@ import type { AddressInfo } from 'node:net';
 import {
   HitlManager,
   WorkflowEventBroker,
-  WorkflowService,
+  TemporalWorkflowService,
   agentErrorHandler,
   extractTemplateDefinition,
   runRoutes,
@@ -24,6 +24,8 @@ import {
 import { SqliteMetadataStore, type Identity, type ToolSpec } from '../packages/platform-core/src/index.js';
 import { validateDefinition, type WorkflowDefinition } from '@eap/workflow-core';
 import { nodeConfig } from './helpers/node-config.js';
+
+import { createTemporalClientStub } from './helpers/linear-workflow.js';
 
 const users: Record<string, Identity> = {
   owner: { tenantId: 't-1', userId: 'u-owner', role: 'employee', deptId: 'd-1', sensitivity: 'internal', scopes: [], claims: {} },
@@ -82,7 +84,7 @@ function richDefinition(): WorkflowDefinition {
 
 describe('D-3 模板市场', () => {
   let store: SqliteMetadataStore;
-  let service: WorkflowService;
+  let service: TemporalWorkflowService;
   let events: WorkflowEventBroker;
   let server: ReturnType<express.Express['listen']>;
   let baseUrl: string;
@@ -104,10 +106,11 @@ describe('D-3 模板市场', () => {
       callTool: vi.fn().mockResolvedValue({ ok: true, content: '已写入', traceId: 't', httpStatus: 200 }),
       listTools: vi.fn().mockResolvedValue([tool('read'), tool('write')]),
     };
-    service = new WorkflowService({
+    service = new TemporalWorkflowService({
       store,
       gateway: gateway as unknown as WorkflowGatewayPort as any,
       hitl: new HitlManager(store),
+      client: createTemporalClientStub(),
     });
     events = new WorkflowEventBroker(store, { intervalMs: 20 });
     const app = express();

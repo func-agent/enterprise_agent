@@ -78,11 +78,6 @@ async function main() {
       perUser: config.workflow.concurrencyPerUser,
       perWorkflow: config.workflow.concurrencyPerWorkflow,
     },
-    waitingApprovalWarnMs: config.workflow.waitingApprovalWarnMs,
-    nodeTimeoutMs: config.workflow.nodeTimeoutMs,
-    maxRetries: config.workflow.maxRetries,
-    retryDelayMs: config.workflow.retryDelayMs,
-    maxRepairs: config.workflow.maxRepairs,
   });
   await workflows.initialize();
   // 对账：把库里的投影和 Temporal 里的执行真相对齐。
@@ -96,6 +91,7 @@ async function main() {
     settleRun: (run, reason) => workflows.settleReconciledRun(run, reason),
     intervalMs: config.workflow.reconcileIntervalMs,
     staleMs: config.workflow.reconcileStaleMs,
+    maxPerRound: config.workflow.reconcileMaxPerRound,
   });
   reconciler.start();
   const workflowEvents = new WorkflowEventBroker(store);

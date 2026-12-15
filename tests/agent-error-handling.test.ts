@@ -5,6 +5,8 @@ import type { Request, Response } from 'express';
 import { asyncHandler } from '@eap/platform-core';
 import { agentErrorHandler } from '../packages/agent-core/src/error-handler.js';
 
+import { WorkflowRuntimeError } from '@eap/workflow-core';
+
 describe('Agent 内核异步错误处理', () => {
   let server: ReturnType<express.Express['listen']>;
   let baseUrl: string;
@@ -29,6 +31,9 @@ describe('Agent 内核异步错误处理', () => {
         throw new Error('流式输出中断');
       }),
     );
+    app.post('/api/workflow-runs/:id/recover', asyncHandler(async () => {
+      throw new WorkflowRuntimeError('side_effect_unknown', '结果不明的写不能恢复');
+    }));
     app.use(agentErrorHandler);
 
     server = app.listen(0, '127.0.0.1');
@@ -64,6 +69,12 @@ describe('Agent 内核异步错误处理', () => {
     });
     expect(response.status).toBe(413);
     expect(await response.json()).toEqual({ error: 'payload_too_large', message: '请求体超过大小限制' });
+  });
+
+  it('结果不明写的检查点恢复拒绝返回 409', async () => {
+    const response = await fetch(`${baseUrl}/api/workflow-runs/run-1/recover`, { method: 'POST' });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: 'side_effect_unknown' });
   });
 
   it('已写出响应头时只中断响应，不重复写状态码', async () => {

@@ -17,7 +17,8 @@ import { resolveTemplate } from '@eap/workflow-core/template';
 import { validateDefinition } from '@eap/workflow-core/validate';
 import { generateWebhookKeyPair, signWebhookPayload, verifyWebhookPayload } from '../packages/agent-core/src/workflow/webhook-signature.js';
 import { canAccessAssignedApproval, type Identity } from '../packages/platform-core/src/types.js';
-import { otherCallReservations } from '../packages/workflow-worker/src/workflows.js';
+import { ApplicationFailure, ChildWorkflowFailure } from '@temporalio/workflow';
+import { otherCallReservations, workflowSettlementFailure } from '../packages/workflow-worker/src/workflows.js';
 import type { WorkflowNode } from '@eap/workflow-core/types';
 
 describe('循环体的 $ref 解析', () => {
@@ -184,6 +185,19 @@ describe('V2 二次评审回归', () => {
     } as never);
     expect(result.ok).toBe(false);
     expect(result.issues.some((issue) => /不能同时放开互斥分支/.test(issue.message))).toBe(true);
+  });
+
+  it('子流程失败收口保留 cause 中的业务错误码', () => {
+    const cause = ApplicationFailure.nonRetryable('运行总时限已耗尽', 'run_timeout');
+    const wrapped = new ChildWorkflowFailure(
+      'default',
+      { workflowId: 'eap-run-child', runId: 'temporal-run-id' } as any,
+      'eapWorkflowRun',
+      'RETRY_STATE_MAXIMUM_ATTEMPTS_REACHED' as any,
+      cause,
+    );
+    expect(workflowSettlementFailure(wrapped)).toBe(cause);
+    expect(workflowSettlementFailure(cause)).toBe(cause);
   });
 
   it('单节点不预留自己的额度，并行节点只预留其他节点', () => {

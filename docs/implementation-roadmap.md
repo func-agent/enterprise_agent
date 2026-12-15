@@ -80,7 +80,7 @@ GitHub API 报 `NOASSERTION` 是**自动识别失败**，不是「无许可」�
 | G16 | 外部 IdP 未接入 | 接入前有属性缺失、账号关联、HTTPS 与映射验证前置条件；不是五项纯配置一起改 | 独立文档 | **C6** | 分阶段 |
 | G17 | 无提示词版本化 | `workflow-core/src/types.ts:117` 的 `systemPrompt` 内联，无草稿库 / 归档 / 真相源映射 | NanZi P1-4 | 暂缓 | — |
 | G18 | 无原型先行环节 | 上轮改 22 个前端文件未走原型；用户是看到结果后才提 5 项残留 | NanZi P1-5 | 按需 | — |
-| G19 | queued 运行无持久接管者，审批执行状态未分离 | `WorkflowService` 用内存 `active` 驱动；启动恢复不接管 queued；运行幂等不等于下游写入幂等 | customer_work P0-2/P0-3 | **C8** | 架构项 |
+| G19 | queued 运行无持久接管者，审批执行状态未分离 | **已由 Temporal 方案关闭**：执行真相在 Temporal（Event History），库里只是投影；queued 由 Temporal 接管，审批续跑由 Signal/Timer 驱动 | customer_work P0-2/P0-3 | **C8** | 架构项（已关闭） |
 | G20 | 生产配置缺统一准入报告 | `AUTH_DEV_MODE` 默认 true；已有局部 fail-closed，但缺统一阻断 / 警告清单与 readiness 口径 | customer_work P1-6 | **B7** | 评审后估算 |
 
 **总计**：不再写「3 小时 + 5 天 + 12 天」的确定承诺。Batch 0 先做低爆炸半径项；

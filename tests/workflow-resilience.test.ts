@@ -21,7 +21,10 @@ import {
   type WorkflowNodeHandler,
   type WorkflowRuntimeOptions,
   type WorkflowStartRequest,
-} from '../packages/workflow-core/src/index.js';
+} from '@eap/workflow-core';
+
+import { createLinearWorkflowHarness } from './helpers/linear-workflow.js';
+import { HitlManager } from '../packages/agent-core/src/index.js';
 
 const T0 = Date.parse('2026-11-27T00:00:00.000Z');
 const tenantId = 't-1';
@@ -121,13 +124,33 @@ describe('节点级超时与重试策略可配', () => {
     };
   }
 
+  function harness(executor: WorkflowRuntime) {
+    return createLinearWorkflowHarness({
+      store,
+      runtime: executor,
+      gateway: { listTools: async () => [] } as any,
+      hitl: new HitlManager(store),
+      executionContextForRun: async (run) => ({
+        identity: {
+          tenantId, userId: run.initiatorId, role: 'employee', deptId: 'd-1',
+          sensitivity: 'internal', scopes: [], claims: {},
+        },
+        accessToken: 'test-token',
+      }),
+    });
+  }
+
+  function execute(executor: WorkflowRuntime, run: WorkflowRunRecord) {
+    return harness(executor).execute(run);
+  }
+
   async function runOnce(
     executor: WorkflowRuntime,
     definition: WorkflowDefinition,
   ): Promise<WorkflowRunRecord> {
     await seed(definition);
     const started = await executor.start(request(definition));
-    return executor.execute(tenantId, started.id, { resources });
+    return execute(executor, started);
   }
 
   it('节点 config.timeoutMs 生效：短于全局默认时按节点值超时', async () => {
@@ -224,7 +247,7 @@ describe('节点级超时与重试策略可配', () => {
     // 输入里没有 question —— 引用取不到值
     await seed(definition);
     const started = await executor.start({ ...request(definition), input: {} });
-    const finished = await executor.execute(tenantId, started.id, { resources });
+    const finished = await execute(executor, started);
 
     expect(finished.status).toBe('failed');
     expect(finished.errorCode).toBe('missing_required_ref');
@@ -246,7 +269,7 @@ describe('节点级超时与重试策略可配', () => {
 
     await seed(definition);
     const started = await executor.start({ ...request(definition), input: {} });
-    const finished = await executor.execute(tenantId, started.id, { resources });
+    const finished = await execute(executor, started);
 
     expect(finished.status).toBe('succeeded');
     expect(finished.missingRefs).toContain('input.question');
@@ -366,136 +389,6 @@ describe('节点级超时与重试策略可配', () => {
     expect(finished.status).toBe('failed');
     expect(finished.errorCode).toBe('invalid_output');
     expect(calls).toBe(1);
-  });
-
-  it('普通重试与输出修复分别计数，瞬时故障不会吃掉修复额度', async () => {
-    let calls = 0;
-    const definition = definitionOf(
-      [
-        startNode(),
-        {
-          id: 'review', type: 'llm', implVersion: 1,
-          config: { model: 'smart-model', userPrompt: 'x', maxOutputTokens: 128 },
-          outputSchema: {
-            type: 'object', properties: { verdict: { type: 'string' } }, required: ['verdict'],
-          },
-        },
-        outputNode({ verdict: { $ref: 'nodes.review.output.verdict' } }),
-      ],
-      [
-        { id: 'e1', source: 'start', target: 'review' },
-        { id: 'e2', source: 'review', target: 'done' },
-      ],
-    );
-    const executor = runtime({
-      'llm:1': () => {
-        calls += 1;
-        if (calls === 1) {
-          throw new WorkflowNodeError('temporary_unavailable', '瞬时故障', {
-            sideEffect: 'read', requestSent: true, retryable: true,
-          });
-        }
-        return {
-          kind: 'success',
-          output: calls === 2 ? { text: '缺字段' } : { text: '合规', verdict: 'ok' },
-        };
-      },
-      'output:1': ({ config }) => ({ kind: 'success', output: (config.fields ?? {}) as Record<string, unknown> }),
-    }, { maxRetries: 1, maxRepairs: 1, retryDelayMs: 0 });
-
-    const finished = await runOnce(executor, definition);
-    expect(finished.status).toBe('succeeded');
-    expect(calls).toBe(3);
-  });
-
-  it('审批恢复不重置瞬时重试额度：已用掉的次数不能在续跑时重新获得', async () => {
-    let calls = 0;
-    const definition = definitionOf(
-      [
-        startNode(),
-        llmNode(),
-        outputNode({ text: { $ref: 'nodes.review.output.text' } }),
-      ],
-      [
-        { id: 'e1', source: 'start', target: 'review' },
-        { id: 'e2', source: 'review', target: 'done' },
-      ],
-    );
-    const executor = runtime({
-      'llm:1': () => {
-        calls += 1;
-        if (calls === 1) {
-          throw new WorkflowNodeError('temporary_unavailable', '瞬时故障', {
-            sideEffect: 'read', requestSent: true, retryable: true,
-          });
-        }
-        if (calls === 2) {
-          // 第二次尝试挂起等审批：attempt 已经因为那次重试涨到 2
-          return { kind: 'waiting_approval', approvalId: 'approval-1' };
-        }
-        throw new WorkflowNodeError('temporary_unavailable', '恢复后再次瞬时故障', {
-          sideEffect: 'read', requestSent: true, retryable: true,
-        });
-      },
-      'output:1': ({ config }) => ({ kind: 'success', output: (config.fields ?? {}) as Record<string, unknown> }),
-    }, { maxRetries: 1, maxRepairs: 1, retryDelayMs: 0 });
-
-    await seed(definition);
-    const started = await executor.start(request(definition));
-    const waiting = await executor.execute(tenantId, started.id, { resources });
-    expect(waiting.status).toBe('waiting_approval');
-    // 一次瞬时重试已经用掉（attempt 1 → 2），额度只剩 0
-    expect(await store.getWorkflowStepRun(tenantId, started.id, 'review')).toMatchObject({ attempt: 2 });
-
-    const resumed = await executor.resume(tenantId, started.id, { resources });
-    // 恢复执行不能凭空再拿到一次重试额度：直接判失败，处理器只被调用 3 次
-    expect(resumed.status).toBe('failed');
-    expect(resumed.errorCode).toBe('temporary_unavailable');
-    expect(calls).toBe(3);
-  });
-
-  it('修复后审批恢复不混算普通重试，已用修复额度也不会重置', async () => {
-    let calls = 0;
-    const definition = definitionOf(
-      [
-        startNode(),
-        llmNode({
-          outputSchema: {
-            type: 'object', properties: { verdict: { type: 'string' } }, required: ['verdict'],
-          },
-        }),
-        outputNode({ text: { $ref: 'nodes.review.output.text' } }),
-      ],
-      [
-        { id: 'e1', source: 'start', target: 'review' },
-        { id: 'e2', source: 'review', target: 'done' },
-      ],
-    );
-    const executor = runtime({
-      'llm:1': () => {
-        calls += 1;
-        if (calls === 1 || calls === 4) return { kind: 'success', output: { text: '缺少 verdict' } };
-        if (calls === 2) return { kind: 'waiting_approval', approvalId: 'approval-repair' };
-        throw new WorkflowNodeError('temporary_unavailable', '恢复后的瞬时故障', {
-          sideEffect: 'read', requestSent: true, retryable: true,
-        });
-      },
-      'output:1': ({ config }) => ({ kind: 'success', output: (config.fields ?? {}) as Record<string, unknown> }),
-    }, { maxRetries: 1, maxRepairs: 1, retryDelayMs: 0 });
-
-    await seed(definition);
-    const started = await executor.start(request(definition));
-    expect((await executor.execute(tenantId, started.id, { resources })).status).toBe('waiting_approval');
-    const resumed = await executor.resume(tenantId, started.id, { resources });
-
-    // 修复不计入普通重试，所以第 3 次失败后必须真的执行第 4 次；
-    // 修复额度已在第 1 次用尽，第 4 次输出仍不合规时不得再发第 5 次。
-    expect(resumed.status).toBe('failed');
-    expect(resumed.errorCode).toBe('invalid_output');
-    expect(calls).toBe(4);
-    expect(await store.getWorkflowStepRun(tenantId, started.id, 'review')).toMatchObject({
-      attempt: 3, transientRetries: 1, repairAttempts: 1,
-    });
   });
 
   it('必填引用声明本身也要被校验：格式非法或没出现在配置里都拒绝', async () => {

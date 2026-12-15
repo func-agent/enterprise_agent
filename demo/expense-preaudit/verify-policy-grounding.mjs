@@ -113,7 +113,6 @@ async function driveRun(caseKey) {
       const response = await call(AGENT, `/api/workflow-runs/${runId}/steps`, { jwt: demo });
       const steps = requireStatus(response, 200, '查询待审批步骤');
       const waiting = steps.filter((step) => step.status === 'waiting_approval');
-      let shouldResume = false;
       for (const step of waiting) {
         if (!step.approvalId) throw new Error(`节点 ${step.nodeId} 缺少审批单 ID`);
         if (handledApprovals.has(step.approvalId)) continue;
@@ -125,14 +124,6 @@ async function driveRun(caseKey) {
           throw new Error(`审批 ${step.approvalId} 失败：${JSON.stringify(decided.payload).slice(0, 240)}`);
         }
         handledApprovals.add(step.approvalId);
-        shouldResume = true;
-      }
-      if (shouldResume) {
-        const resumed = await call(AGENT, `/api/workflow-runs/${runId}/resume`, {
-          method: 'POST', jwt: demo, body: {},
-        });
-        console.log(`    恢复 → HTTP ${resumed.status}`);
-        requireStatus(resumed, 202, '恢复运行');
       }
     }
   }

@@ -551,13 +551,13 @@ export const config = {
     concurrencyPerTenant: positiveInt('WORKFLOW_CONCURRENCY_PER_TENANT', 20),
     concurrencyPerUser: positiveInt('WORKFLOW_CONCURRENCY_PER_USER', 3),
     concurrencyPerWorkflow: positiveInt('WORKFLOW_CONCURRENCY_PER_WORKFLOW', 5),
-    /** 启动巡检：等待审批超过这个时长就告警（见 15 阶段 R11 巡检建议）。 */
-    waitingApprovalWarnMs: positiveInt('WORKFLOW_WAITING_APPROVAL_WARN_MS', 900_000),
     approvalNotifyTimeoutMs: positiveInt('WORKFLOW_APPROVAL_NOTIFY_TIMEOUT_MS', 2_000),
     /** 对账：多久扫一次「库里的投影」与「Temporal 的执行真相」 */
     reconcileIntervalMs: positiveInt('WORKFLOW_RECONCILE_INTERVAL_MS', 30_000),
     /** 对账：运行多久没更新才纳入（避免误判刚建的运行） */
     reconcileStaleMs: positiveInt('WORKFLOW_RECONCILE_STALE_MS', 60_000),
+    /** 单轮 Temporal 查询上限；跨轮游标保证后续运行不会被饿死。 */
+    reconcileMaxPerRound: positiveInt('WORKFLOW_RECONCILE_MAX_PER_ROUND', 200),
     /**
      * 单节点默认超时（毫秒）。
      *
@@ -566,10 +566,6 @@ export const config = {
      * 节点可用 `config.timeoutMs` 单独覆盖（上限 1 小时）。
      */
     nodeTimeoutMs: positiveInt('WORKFLOW_NODE_TIMEOUT_MS', 60_000),
-    /** 只读节点的重试次数（0–2）。 */
-    maxRetries: Math.min(2, Math.max(0, positiveInt('WORKFLOW_MAX_RETRIES', 2))),
-    /** 重试退避基数（毫秒）：实际退避按指数增长并叠加抖动。 */
-    retryDelayMs: positiveInt('WORKFLOW_RETRY_DELAY_MS', 1_000),
     /** 结构化输出校验失败后的修复次数（0–2）：把校验错误带回模型再问几次。 */
     maxRepairs: Math.min(2, Math.max(0, positiveInt('WORKFLOW_MAX_REPAIRS', 1))),
     /** 工作流 HTTP 节点允许访问的主机；默认空 = 全部拒绝。 */

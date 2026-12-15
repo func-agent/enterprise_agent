@@ -5,7 +5,7 @@ import {
   GatewayRequestError,
   HitlManager,
   WorkflowEventBroker,
-  WorkflowService,
+  TemporalWorkflowService,
   agentErrorHandler,
   runRoutes,
   workflowRoutes,
@@ -22,6 +22,8 @@ import {
 } from '../packages/platform-core/src/index.js';
 import type { LlmNodeConfig, WorkflowDefinition } from '@eap/workflow-core';
 import { adminRoutes } from '../packages/gateway/src/routes/admin.js';
+
+import { createLinearTemporalClient, createLinearWorkflowHarness, createTemporalClientStub, type LinearWorkflowHarness } from './helpers/linear-workflow.js';
 
 const users: Record<string, Identity> = {
   owner: { tenantId: 't-1', userId: 'u-owner', role: 'employee', deptId: 'd-1', sensitivity: 'internal', scopes: [], claims: {} },
@@ -79,7 +81,8 @@ function tool(name: string, confirmation: boolean): ToolSpec {
 
 describe('B 阶段工作流 REST / SSE', () => {
   let store: SqliteMetadataStore;
-  let service: WorkflowService;
+  let service: TemporalWorkflowService;
+  let linear: LinearWorkflowHarness;
   let events: WorkflowEventBroker;
   let gateway: { chat: ReturnType<typeof vi.fn>; callTool: ReturnType<typeof vi.fn>; listTools: ReturnType<typeof vi.fn> };
   let mcpCall: ReturnType<typeof vi.fn>;
@@ -103,11 +106,25 @@ describe('B 阶段工作流 REST / SSE', () => {
       callTool: vi.fn().mockResolvedValue({ ok: true, content: '已写入', traceId: 'tool-trace', httpStatus: 200 }),
       listTools: vi.fn().mockResolvedValue([tool('write', true), tool('read', false)]),
     };
-    service = new WorkflowService({
+    const client = createTemporalClientStub();
+    const hitl = new HitlManager(store);
+    service = new TemporalWorkflowService({
       store,
       gateway: gateway as unknown as WorkflowGatewayPort as any,
-      hitl: new HitlManager(store),
+      hitl,
+      client,
     });
+    linear = createLinearWorkflowHarness({
+      store,
+      runtime: service.runtime,
+      gateway: gateway as any,
+      hitl,
+      executionContextForRun: async (run) => {
+        const name = Object.keys(users).find((key) => users[key].userId === run.initiatorId) ?? 'owner';
+        return { identity: users[name], accessToken: `token-${name}` };
+      },
+    });
+    client.workflow = createLinearTemporalClient(store, linear).workflow;
     events = new WorkflowEventBroker(store, { intervalMs: 20 });
     const app = express();
     // 与生产一致：请求体上限远大于工作流定义体积上限，
@@ -124,7 +141,17 @@ describe('B 阶段工作流 REST / SSE', () => {
     app.use('/api/workflow-runs', runRoutes({ store, service, events }));
     app.use('/api/workflow-templates', workflowTemplateRoutes({ store, service }));
     mcpCall = vi.fn();
-    app.use(adminRoutes({ store, audit: { record: vi.fn() }, mcp: { call: mcpCall } } as any));
+    app.use(adminRoutes({
+      store,
+      audit: { record: vi.fn() },
+      mcp: { call: mcpCall },
+      userAdmin: { list: vi.fn().mockResolvedValue([
+        { id: 'u-manager', username: 'manager', enabled: true, tenantId: 't-1', role: 'manager' },
+        { id: 'u-manager-2', username: 'manager-2', enabled: true, tenantId: 't-1', role: 'manager' },
+        { id: 'u-cross', username: 'cross-manager', enabled: true, tenantId: 't-2', role: 'manager' },
+        { id: 'u-employee', username: 'employee', enabled: true, tenantId: 't-1', role: 'employee' },
+      ]) },
+    } as any));
     app.use(agentErrorHandler);
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -262,6 +289,42 @@ describe('B 阶段工作流 REST / SSE', () => {
     })).status).toBe(409);
   });
 
+  it('补派会签只允许本租户审批角色，且决定后拒绝慢请求改写', async () => {
+    const now = new Date().toISOString();
+    await store.createApproval({
+      id: 'approval-assign-api', tenantId: 't-1', userId: 'u-owner', sessionId: 'run-assign-api',
+      traceId: 'trace-assign-api', tool: 'workflow.review', reason: '补派', status: 'pending', createdAt: now,
+      args: { assignment: { mode: 'all', userIds: [], roles: [], requiredApprovals: 1 } },
+    });
+    for (const [user, username, status] of [
+      ['restrictedAdmin', 'manager', 403],
+      ['admin', 'cross-manager', 400],
+      ['admin', 'employee', 400],
+    ] as const) {
+      expect((await api('/v1/admin/approvals/approval-assign-api/assignees', 'PATCH', user, {
+        usernames: [username],
+      })).status).toBe(status);
+    }
+    const response = await api('/v1/admin/approvals/approval-assign-api/assignees', 'PATCH', 'admin', {
+      usernames: ['manager'],
+    });
+    expect(response.status).toBe(200);
+    expect((await response.json() as any).data).toMatchObject({
+      id: 'approval-assign-api', tenantId: 't-1', status: 'pending',
+      args: { assignment: { userIds: ['u-manager'] } },
+    });
+    expect(await store.transitionApproval('approval-assign-api', 't-1', 'pending', {
+      status: 'approved', decidedBy: 'u-manager', decidedAt: now,
+    })).toBe(true);
+    expect((await api('/v1/admin/approvals/approval-assign-api/assignees', 'PATCH', 'admin', {
+      usernames: ['manager-2'],
+    })).status).toBe(409);
+    expect(await store.getApproval('approval-assign-api')).toMatchObject({
+      status: 'approved', decidedBy: 'u-manager',
+      args: { assignment: { userIds: ['u-manager'] } },
+    });
+  });
+
   it('知识范围白名单按当前用户部门收窄，管理员保留租户范围', async () => {
     const ownerScope = await service.resourceScope(users.owner, 'token-owner');
     expect(ownerScope.knowledgeScopes).toEqual(['d-1']);
@@ -341,7 +404,7 @@ describe('B 阶段工作流 REST / SSE', () => {
     expect(steps.map((step) => step.nodeId).sort()).toEqual(['debug-output', 'review', 'start']);
   });
 
-  it('待审批恢复保持等待，批准后仅原发起人可继续且工具只执行一次', async () => {
+  it('审批决定后由 Temporal 续跑，原参数只执行一次', async () => {
     const id = await create('owner', llmDefinition(true));
     const response = await api(`/api/workflows/${id}/debug-runs`, 'POST', 'owner', {
       input: { question: '提交写入' },
@@ -351,23 +414,16 @@ describe('B 阶段工作流 REST / SSE', () => {
     expect((await store.getWorkflowRun('t-1', run.id))?.status).toBe('waiting_approval');
     expect(gateway.callTool).not.toHaveBeenCalled();
 
-    const pending = await api(`/api/workflow-runs/${run.id}/resume`, 'POST', 'owner', {});
-    expect(pending.status).toBe(202);
-    expect((await pending.json() as any).data.status).toBe('waiting_approval');
-    expect(gateway.callTool).not.toHaveBeenCalled();
-    expect((await api(`/api/workflow-runs/${run.id}/resume`, 'POST', 'admin', {})).status).toBe(403);
-
     const step = await store.getWorkflowStepRun('t-1', run.id, 'write');
     await store.transitionApproval(step!.approvalId!, 't-1', 'pending', {
       status: 'approved', decidedBy: 'u-admin', decidedAt: new Date().toISOString(),
     });
-    expect((await api(`/api/workflow-runs/${run.id}/resume`, 'POST', 'owner', {})).status).toBe(202);
-    await service.waitForIdle(run.tenantId, run.id);
-    expect((await store.getWorkflowRun('t-1', run.id))?.status).toBe('succeeded');
+    expect((await linear.resume(run)).status).toBe('succeeded');
     expect(gateway.callTool).toHaveBeenCalledTimes(1);
     expect(gateway.callTool).toHaveBeenCalledWith('token-owner', expect.objectContaining({
       approvalId: step!.approvalId, traceId: run.traceId, sessionId: run.id,
     }));
+    expect((await api(`/api/workflow-runs/${run.id}/resume`, 'POST', 'owner', {})).status).toBe(404);
   });
 
   it('取消运行会同步取消审批单，历史僵尸待办也不能继续批准', async () => {
@@ -462,10 +518,9 @@ describe('B 阶段工作流 REST / SSE', () => {
     await store.transitionApproval(step!.approvalId!, 't-1', 'pending', { status: 'approved' });
     gateway.listTools.mockResolvedValue([]);
 
-    expect((await api(`/api/workflow-runs/${run.id}/resume`, 'POST', 'owner', {})).status).toBe(202);
-    await service.waitForIdle(run.tenantId, run.id);
+    expect((await linear.resume(run)).status).toBe('failed');
     expect(await store.getWorkflowRun('t-1', run.id)).toMatchObject({
-      status: 'failed', errorCode: 'invalid_definition',
+      status: 'failed', errorCode: 'tool_not_allowed',
     });
     expect(gateway.callTool).not.toHaveBeenCalled();
   });
@@ -844,7 +899,7 @@ describe('B 阶段工作流 REST / SSE', () => {
     expect((await tooLarge.json() as any).error).toBe('definition_too_large');
   });
 
-  it('网关不可达时启动与恢复都如实报错，不会谎报受理', async () => {
+  it('网关不可达时启动如实报错，旧手动恢复接口不再可用', async () => {
     const id = await create('owner', llmDefinition());
     // 网关不可达：启动直接报错，不会创建一个永远跑不起来的运行
     gateway.listTools.mockRejectedValue(new Error('网关不可达'));
@@ -865,18 +920,8 @@ describe('B 阶段工作流 REST / SSE', () => {
     await service.waitForIdle(run.tenantId, run.id);
     expect((await store.getWorkflowRun('t-1', run.id))?.status).toBe('waiting_approval');
 
-    // 审批仍然待处理时，恢复只是维持等待，不报错
-    const pending = await api(`/api/workflow-runs/${run.id}/resume`, 'POST', 'owner', {});
-    expect(pending.status).toBe(202);
-
-    // 审批有结论、但恢复时网关不可达：接口必须报错，运行保持等待审批（还能再恢复）
-    const step = await store.getWorkflowStepRun('t-1', run.id, 'write');
-    await store.transitionApproval(step!.approvalId!, 't-1', 'pending', {
-      status: 'approved', decidedBy: 'u-admin', decidedAt: new Date().toISOString(),
-    });
-    gateway.listTools.mockRejectedValue(new Error('网关不可达'));
-    const resumed = await api(`/api/workflow-runs/${run.id}/resume`, 'POST', 'owner', {});
-    expect(resumed.status).toBe(503);
+    // 旧手动恢复协议已移除；审批续跑只由 Temporal Signal / Timer 驱动。
+    expect((await api(`/api/workflow-runs/${run.id}/resume`, 'POST', 'owner', {})).status).toBe(404);
     expect((await store.getWorkflowRun('t-1', run.id))?.status).toBe('waiting_approval');
   });
 
@@ -952,8 +997,7 @@ describe('B 阶段工作流 REST / SSE', () => {
       [`/api/workflows/${id}`, 'DELETE'],
       [`/api/workflows/${id}/debug-runs`, 'POST', { input: { question: '不应运行' } }],
       [`/api/workflow-runs/${run.id}/cancel`, 'POST', {}],
-      [`/api/workflow-runs/${run.id}/resume`, 'POST', {}],
-      [`/api/workflow-runs/${run.id}/recover`, 'POST', { confirmExternalState: true }],
+      [`/api/workflow-runs/${run.id}/recover`, 'POST', {}],
       ['/api/workflow-templates', 'POST', { name: '不应创建', scope: 'tenant', workflowId: id, version: 1 }],
       ['/api/workflow-templates/template-1/install', 'POST', { bindings: [] }],
     ];

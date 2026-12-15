@@ -23,7 +23,6 @@ import {
   getWorkflow,
   listRunSteps,
   recoverRun,
-  resumeRun,
   subscribeRunEvents,
 } from '../workflow/api';
 import { navigateWorkflow } from '../workflow/router';
@@ -111,13 +110,6 @@ export function WorkflowRunPage({
    * 用户根本不知道页面已经退化成定时刷新。
    */
   const [streamNotice, setStreamNotice] = useState<string | null>(null);
-  /**
-   * 人工恢复中断运行时的外部状态确认。
-   *
-   * 原运行存在结果不明的写操作时，服务端要求显式确认才肯重放（见 8.3）——
-   * 这一条勾选必须由人来做，不能默认打勾。
-   */
-  const [confirmExternalState, setConfirmExternalState] = useState(false);
   /** Trace 调用链弹窗 —— 点 Trace 就能还原这次运行的完整链路（排障入口） */
   const [traceId, setTraceId] = useState<string | null>(null);
 
@@ -140,10 +132,6 @@ export function WorkflowRunPage({
     setDecisions({});
     setPolling(false);
     setStreamNotice(null);
-    // 确认勾选必须**按运行重置**：这一条勾选代表「人已确认这条运行涉及的外部系统状态」，
-    // 带到另一条运行上去就等于替别人做了确认。组件切换运行时不会重新挂载
-    // （WorkflowsPage 渲染 WorkflowRunPage 时没有 key），所以只能在这里重置。
-    setConfirmExternalState(false);
     void (async () => {
       try {
         const current = await getRun(runId, controller.signal);
@@ -344,34 +332,14 @@ export function WorkflowRunPage({
     }
   }, [runId, onUnauthorized, toast]);
 
-  const doResume = useCallback(async (): Promise<void> => {
-    setBusy('resume');
-    try {
-      const next = await resumeRun(runId);
-      setRun(next);
-      toast.push('已请求恢复运行', 'success');
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        onUnauthorized();
-        return;
-      }
-      setError(errorMessage(err));
-    } finally {
-      setBusy(null);
-    }
-  }, [runId, onUnauthorized, toast]);
-
   /**
-   * 人工恢复中断运行。
-   *
-   * 中断是终态、不重开：服务端做的是重放 —— 以原发起人身份新建一条运行，
-   * 沿用原运行的定义、输入与版本。成功后直接跳到新运行，旧运行保持终态留痕。
+   * 创建一条检查点恢复运行；原运行保持终态，成功节点输出由 Worker 恢复。
    */
   const doRecover = useCallback(async (): Promise<void> => {
     setBusy('recover');
     try {
-      const next = await recoverRun(runId, { confirmExternalState });
-      toast.push('已按原流程重新执行', 'success');
+      const next = await recoverRun(runId);
+      toast.push('已创建检查点恢复运行，已成功节点不会重复执行', 'success');
       navigateWorkflow({ kind: 'run', workflowId, runId: next.id });
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -382,7 +350,7 @@ export function WorkflowRunPage({
     } finally {
       setBusy(null);
     }
-  }, [runId, workflowId, confirmExternalState, onUnauthorized, toast]);
+  }, [runId, workflowId, onUnauthorized, toast]);
 
   const decide = useCallback(
     async (approvalId: string, decision: 'approved' | 'rejected'): Promise<void> => {
@@ -397,10 +365,8 @@ export function WorkflowRunPage({
             decidedAt: approval.decidedAt,
           },
         }));
-        // 批准**不会**让运行自动继续：服务端 resume 只允许原发起人发起，
-        // 管理员代为恢复会被 403 挡下。这里如实说明，不写「运行将自动继续」。
         toast.push(
-          decision === 'approved' ? '已批准，请通知运行发起人恢复运行' : '已驳回',
+          decision === 'approved' ? '已记录批准，审批完成后运行将自动继续' : '已驳回',
           'success',
         );
         await refresh();
@@ -415,28 +381,6 @@ export function WorkflowRunPage({
       }
     },
     [refresh, onUnauthorized, toast],
-  );
-
-  /**
-   * 原运行有没有**已完成**的写操作。
-   *
-   * 有的话不能重放：重放是以原定义新建一条运行、整条流程从头再跑一遍，
-   * 那些结果确定、已经落地的写会被执行第二次（重复下单/付款/建单）。
-   * 这与「结果不明」不同 —— 结果不明的可以由人确认外部系统状态后放行，
-   * 已落地的写确认了也一样会重复写。服务端同样会拒（`replay_write_already_succeeded`）。
-   *
-   * 判定口径与运行期一致：`tool` 与 `agent` 节点都可能有写副作用。
-   *
-   * 这个 useMemo 必须留在**所有早退之前** —— 放到 `if (loading) return` 后面就是条件 hook，
-   * 首帧渲染的 hook 数比后续帧少，React 直接抛 #310（运行详情页整个白屏）。
-   */
-  const writeNodeIds = useMemo(
-    () => new Set(
-      (definition?.nodes ?? [])
-        .filter((node) => node.type === 'tool' || node.type === 'agent')
-        .map((node) => node.id),
-    ),
-    [definition],
   );
 
   if (loading) {
@@ -464,11 +408,8 @@ export function WorkflowRunPage({
   /** 恢复只能由原发起人发起；审批也不能自批（服务端两处都会拒）。 */
   const isInitiator = run.initiatorId === identity.user_id;
   const canDecide = canApprove && !isInitiator;
-  /** 原运行有没有结果不明的写操作：有的话重放前必须人工确认外部系统状态。 */
+  /** 结果不明的写不能安全恢复；已成功写节点则由检查点直接复用。 */
   const hasUncertainSideEffect = steps.some((step) => step.sideEffectUnknown);
-  const succeededWriteCount = steps.filter(
-    (step) => step.status === 'succeeded' && writeNodeIds.has(step.nodeId),
-  ).length;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -511,58 +452,28 @@ export function WorkflowRunPage({
             <RefreshCw className="size-3.5" aria-hidden="true" />
             刷新
           </button>
-          {/*
-            恢复入口：waiting_approval 同样要能恢复。
-            服务端 resume 只允许**原发起人**发起（审批人是别人，恢复是发起人的事），
-            所以非发起人不显示按钮，而不是让他点了撞 403。
-          */}
           {!restricted && run.status === 'waiting_approval' ? (
-            isInitiator ? (
-              <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => void doResume()}>
-                <PlayCircle className="size-3.5" aria-hidden="true" />
-                恢复
-              </button>
-            ) : (
-              <span className="text-muted-foreground text-xs">等待运行发起人恢复</span>
-            )
+            <span className="text-muted-foreground text-xs">审批完成后自动续跑</span>
           ) : null}
-          {!restricted && run.status === 'interrupted' ? (
-            /*
-              中断是终态、不重开：恢复的做法是「重新执行」—— 以原发起人身份
-              新建一条运行。服务端只认原发起人，所以别人只看到提示文案，
-              不给一个点了必然 403 的按钮。
-            */
+          {!restricted && (run.status === 'interrupted' || run.status === 'failed') ? (
             isInitiator ? (
-              succeededWriteCount > 0 ? (
-                // 有已落地的写 → 明确告诉用户不能重放，而不是给一个点了必然 409 的按钮。
+              hasUncertainSideEffect ? (
                 <span className="text-warning text-xs">
-                  该运行有 {succeededWriteCount} 个已完成的写操作，重放会再次执行它们；请另建流程重新发起。
+                  存在结果不明的写操作，请先核查外部系统状态并另建流程，不能从检查点恢复。
                 </span>
               ) : (
-                <div className="flex items-center gap-2">
-                  {hasUncertainSideEffect ? (
-                    <label className="text-muted-foreground flex items-center gap-1 text-xs">
-                      <input
-                        type="checkbox"
-                        checked={confirmExternalState}
-                        onChange={(event) => setConfirmExternalState(event.target.checked)}
-                      />
-                      我已确认外部系统状态
-                    </label>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm"
-                    disabled={busy !== null || (hasUncertainSideEffect && !confirmExternalState)}
-                    onClick={() => void doRecover()}
-                  >
-                    <PlayCircle className="size-3.5" aria-hidden="true" />
-                    重新执行
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  disabled={busy !== null}
+                  onClick={() => void doRecover()}
+                >
+                  <PlayCircle className="size-3.5" aria-hidden="true" />
+                  从检查点恢复
+                </button>
               )
             ) : (
-              <span className="text-muted-foreground text-xs">运行已中断，等待运行发起人重新执行</span>
+              <span className="text-muted-foreground text-xs">仅运行发起人可以从检查点恢复</span>
             )
           ) : null}
           {!restricted && !TERMINAL.has(run.status) ? (
@@ -615,15 +526,15 @@ export function WorkflowRunPage({
                   {run.definitionChecksum}
                 </DetailItem>
                 {run.recoveredFrom ? (
-                  <DetailItem label="重放来源" mono>
+                  <DetailItem label="恢复来源" mono>
                     {run.recoveredFrom}
                   </DetailItem>
                 ) : null}
               </DetailGrid>
-              {run.status === 'interrupted' ? (
+              {run.status === 'interrupted' || run.status === 'failed' ? (
                 <p className="text-muted-foreground mt-3 text-xs">
-                  运行已中断（进程重启、身份过期或可恢复执行中断）。中断是终态，不会被重开；
-                  恢复的做法是「重新执行」—— 由原发起人新建一次运行，沿用本次的流程、输入与版本。
+                  可由原发起人从检查点恢复：已成功和已跳过节点直接复用，不重复执行；
+                  存在结果不明的写操作时必须先核查外部系统并另建流程。
                 </p>
               ) : null}
               {run.errorMessage ? (
@@ -651,24 +562,19 @@ export function WorkflowRunPage({
                       <p className="text-xs font-medium">
                         {nodeNames.get(step.nodeId) ?? step.nodeId}{' '}
                         {decisions[step.approvalId!]
-                          ? `审批结论：${decisions[step.approvalId!].status === 'approved' ? '已批准' : '已驳回'}`
+                          ? `审批状态：${decisions[step.approvalId!].status === 'approved'
+                            ? '已批准'
+                            : decisions[step.approvalId!].status === 'rejected' ? '已驳回' : '等待其他审批人'}`
                           : '等待批准'}
                       </p>
                       <p className="text-muted-foreground mt-0.5 font-mono text-xs">审批单 {step.approvalId}</p>
                       {decisions[step.approvalId!] ? (
-                        /*
-                         * 已经有结论时，文案要按身份分：
-                         * - 发起人：结论归他行动（批准→去恢复运行；驳回→不会继续）；
-                         * - 其他人：只是别再重复点一次。
-                         * 统一写「已处理，请勿重复审批」会把发起人最需要的
-                         * 「下一步该我做什么」这句话吞掉。
-                         */
                         <p className="text-muted-foreground mt-1.5 text-xs">
-                          {isInitiator
-                            ? (decisions[step.approvalId!].status === 'approved'
-                              ? '审批已通过，请恢复运行继续执行。'
-                              : '审批已驳回，运行不会继续执行。')
-                            : `${displayUserName(userNames, decisions[step.approvalId!].decidedBy ?? '审批人')}已${decisions[step.approvalId!].status === 'approved' ? '批准' : '驳回'}，请勿重复审批。`}
+                          {decisions[step.approvalId!].status === 'approved'
+                            ? '审批已通过，运行将自动继续。'
+                            : decisions[step.approvalId!].status === 'rejected'
+                              ? '审批已驳回，运行不会继续执行。'
+                              : '已记录审批意见，等待其他审批人处理。'}
                         </p>
                       ) : canDecide ? (
                         <div className="mt-2 flex gap-2">
@@ -698,7 +604,7 @@ export function WorkflowRunPage({
                         </p>
                       )}
                       <p className="text-muted-foreground mt-1.5 text-xs">
-                        审批通过后不会自动继续：运行由发起人恢复，管理员无权代为恢复。
+                        审批结论由 Temporal 自动接收；全部必需审批完成后，运行会自动继续。
                       </p>
                     </li>
                   ))}

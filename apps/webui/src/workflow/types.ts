@@ -180,7 +180,7 @@ export interface WorkflowRun {
   errorCode?: string;
   errorMessage?: string;
   missingRefs?: string[];
-  /** 本次运行重放自哪条被中断的运行（人工恢复）。 */
+  /** 本次运行从哪条失败或中断运行恢复而来。 */
   recoveredFrom?: string;
   parentRunId?: string;
   depth?: number;

@@ -43,7 +43,7 @@ export function agentErrorHandler(err: any, _req: Request, res: Response, _next:
       : err.code === 'too_many_running_runs' ? 429
       : err.code === 'resource_scope_unavailable' ? 503
       : ['tenant_disabled', 'resource_check_required', 'run_identity_mismatch', 'resume_identity_mismatch', 'cancel_forbidden'].includes(err.code) ? 403
-      : ['invalid_run_state', 'invalid_step_state', 'run_transition_conflict', 'run_already_active', 'run_already_exists', 'idempotency_conflict', 'approval_binding_mismatch', 'external_state_confirmation_required', 'run_definition_missing', 'replay_write_already_succeeded', 'workflow_deleted'].includes(err.code) ? 409
+      : ['invalid_run_state', 'invalid_step_state', 'run_transition_conflict', 'run_already_exists', 'idempotency_conflict', 'approval_binding_mismatch', 'side_effect_unknown', 'run_definition_missing', 'workflow_deleted'].includes(err.code) ? 409
       : 400;
     res.status(status).json({ error: err.code, message: err.message });
     return;

@@ -10,7 +10,7 @@ import { formatDateTime, prettyJson } from '../format';
 import { ADMIN_ROLES, APPROVER_ROLES, canDecideApproval } from '../permissions';
 import { Badge, EmptyState, ErrorNotice, JsonBlock, Loading } from './ui';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
-import { Textarea } from './ui/input';
+import { Input, Textarea } from './ui/input';
 import { cn } from '../lib/utils';
 import { errorMessage, fetchAuditTrace, type AuditTrace } from '../api';
 import { displayUserName, useUserNames } from '../useUserNames';
@@ -162,7 +162,7 @@ export function ApprovalCard({
   busy?: boolean;
   onDecide: (id: string, decision: 'approved' | 'rejected', comment?: string) => void;
   /** 补派具名审批人（会签单缺具名审批人时，把投不了票的单子救回来）。 */
-  onAssign?: (id: string, usernames: string[]) => void;
+  onAssign?: (id: string, usernames: string[]) => Promise<boolean>;
 }) {
   const pending = approval.status === 'pending';
   const canDecide = canDecideApproval(identity, approval);
@@ -215,23 +215,23 @@ export function ApprovalCard({
           </p>
           {canAssign ? (
             <div className="mt-2 flex flex-wrap items-center gap-2">
-              <input
+              <Input
                 type="text"
                 aria-label="补派审批人用户名"
-                className="border-border bg-background min-w-48 flex-1 rounded-md border px-2 py-1 text-xs"
+                className="min-w-48 flex-1"
                 placeholder="审批人用户名，多个用逗号分隔"
                 value={assignees}
+                disabled={busy}
                 onChange={(event) => setAssignees(event.target.value)}
               />
               <button
                 type="button"
                 className="border-primary text-primary rounded-md border px-2 py-1 text-xs font-medium hover:bg-primary/10 disabled:opacity-50"
                 disabled={busy || !assignees.trim()}
-                onClick={() => {
+                onClick={async () => {
                   const names = assignees.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
-                  if (names.length === 0) return;
-                  onAssign?.(approval.id, names);
-                  setAssignees('');
+                  if (names.length === 0 || !onAssign) return;
+                  if (await onAssign(approval.id, names)) setAssignees('');
                 }}
               >
                 补派审批人

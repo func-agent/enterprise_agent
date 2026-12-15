@@ -9,14 +9,16 @@ import {
 } from '@eap/workflow-core';
 import {
   createWorkflowNodeHandlers,
-  WorkflowService,
   WorkflowTokenExchanger,
   recordWorkflowAudit,
+  resolveWorkflowResourceScope,
   workflowChecksum,
   workflowIdentityFromSnapshot,
   type GatewayClient,
   type WorkflowApprovalPort,
+  type WorkflowExecutionContext,
 } from '@eap/agent-core';
+import { findUncertainWriteInChain } from '@eap/agent-core';
 import {
   approvalAssignmentOf,
   type ApprovalRequest,
@@ -42,6 +44,8 @@ export interface ActivityDependencies {
   concurrency: WorkflowConcurrencyPort;
   nodeTimeoutMs?: number;
   maxRepairs?: number;
+  runtime?: WorkflowRuntime;
+  executionContextForRun?: (run: WorkflowRunRecord) => Promise<WorkflowExecutionContext>;
   /** 直接调用 Activity 的契约测试可注入上下文；生产由 Temporal 提供。 */
   activityContext?: {
     cancellationSignal: AbortSignal;
@@ -49,22 +53,46 @@ export interface ActivityDependencies {
   };
 }
 
+/**
+ * 在**源父运行**的子运行里，按幂等键找出对应的那一条。
+ *
+ * 恢复出来的父运行会新建迭代/子流程（幂等键带新的 parent.id ⇒ 是新运行），
+ * 必须让它接着**源那一条**跑：把 `recoveredFrom` 指过去，Worker 才会把
+ * 源迭代里已成功的步骤恢复成检查点 ⇒ 那些写不会被重放。
+ */
+async function findSourceChildRun(
+  store: MetadataStore,
+  tenantId: string,
+  sourceParentId: string | undefined,
+  idempotencyKey: string,
+): Promise<string | undefined> {
+  if (!sourceParentId) return undefined;
+  const children = await store.listWorkflowRuns({ tenantId, parentRunId: sourceParentId, limit: 200 });
+  return children.find((child) => child.idempotencyKey === idempotencyKey)?.id;
+}
+
+/**
+ * 父运行没有 expiresAt 时（本次落库之前创建的运行），按
+ * 「父创建时间 + 平台默认运行上限」算父的真实截止。
+ *
+ * 不能让子运行拿到比父更晚的期限 —— 父期限会形同失效。
+ */
+function parentDeadlineFallback(parent: WorkflowRunRecord): string {
+  const limit = resolveLimits(undefined).timeoutMs;
+  const created = Date.parse(parent.createdAt);
+  const deadline = (Number.isFinite(created) ? created : Date.now()) + limit;
+  return new Date(deadline).toISOString();
+}
+
 export function createWorkflowActivities(deps: ActivityDependencies) {
-  const runtime = new WorkflowRuntime({
+  const runtime = deps.runtime ?? new WorkflowRuntime({
     store: deps.store,
     handlers: createWorkflowNodeHandlers(deps.gateway, deps.hitl, deps.store),
     concurrency: deps.concurrency,
-    maxRetries: 0,
     maxRepairs: deps.maxRepairs,
     nodeTimeoutMs: deps.nodeTimeoutMs,
   });
   const tokens = new WorkflowTokenExchanger();
-  const resourceService = new WorkflowService({
-    store: deps.store,
-    gateway: deps.gateway,
-    hitl: deps.hitl,
-    concurrency: deps.concurrency,
-  });
 
   const load = async (args: TemporalRunArgs): Promise<LoadedRun> => {
     const run = await deps.store.getWorkflowRun(args.tenantId, args.runId);
@@ -85,6 +113,14 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
       };
     }
     const run = await runtime.beginTemporalRun(args.tenantId, args.runId);
+    if (['succeeded', 'failed', 'cancelled', 'interrupted'].includes(run.status)) {
+      return {
+        kind: 'failed',
+        step: loaded.steps.find((step) => step.nodeId === args.nodeId)!,
+        code: run.errorCode ?? 'run_already_terminal',
+        message: run.errorMessage ?? '运行已进入终态',
+      };
+    }
     const node = loaded.definition.nodes.find((item) => item.id === args.nodeId);
     const storedStep = loaded.steps.find((step) => step.nodeId === args.nodeId);
     if (!node || !storedStep) throw new WorkflowRuntimeError('step_not_found', `节点 ${args.nodeId} 没有运行记录`);
@@ -124,6 +160,8 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
         .map((item) => [item.nodeId, { output: item.output as Record<string, unknown> }])),
     };
     const limits = resolveLimits(loaded.definition.limits);
+    const deadline = run.expiresAt ? Date.parse(run.expiresAt) : Date.parse(run.createdAt) + limits.timeoutMs;
+    if (!Number.isFinite(deadline)) throw new WorkflowRuntimeError('invalid_run_state', '运行截止时间非法');
     const controller = new AbortController();
     const cancellation = deps.activityContext?.cancellationSignal ?? Context.current().cancellationSignal;
     const abort = () => controller.abort(cancellation.reason);
@@ -134,7 +172,9 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
     }, 5000);
     heartbeat.unref?.();
     try {
-      const executionContext = await tokens.forRun(run);
+      const executionContext = deps.executionContextForRun
+        ? await deps.executionContextForRun(run)
+        : await tokens.forRun(run);
       const outcome = await runtime.executeNodeForActivity({
         run,
         node,
@@ -149,13 +189,19 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
           progress.toolCalls += args.reservedToolCalls ?? 0;
           return progress;
         })(),
-        deadline: Date.parse(run.createdAt) + limits.timeoutMs,
+        deadline,
         controller,
         resuming: args.resuming === true,
         executionContext,
         deferFailurePersistence: true,
       });
       if (outcome.kind === 'waiting_approval') await runtime.waitTemporalRun(args.tenantId, args.runId);
+      if (outcome.kind === 'success' && args.resuming) {
+        const latestSteps = await deps.store.listWorkflowStepRuns(args.tenantId, args.runId, { limit: 200 });
+        if (!latestSteps.some((item) => item.status === 'waiting_approval')) {
+          await runtime.beginTemporalRun(args.tenantId, args.runId, true);
+        }
+      }
       return outcome;
     } finally {
       clearInterval(heartbeat);
@@ -182,7 +228,7 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
         }
         const identity = workflowIdentityFromSnapshot(args.tenantId, trigger.createdBy, snapshot as Record<string, unknown>);
         const execution = await tokens.forIdentity(identity);
-        const resources = await resourceService.resourceScope(identity, execution.accessToken);
+        const resources = await resolveWorkflowResourceScope(deps.store, deps.gateway, execution.identity, execution.accessToken);
         let concurrencyToken: string | undefined;
         const run = await runtime.start({
           tenantId: args.tenantId,
@@ -218,7 +264,7 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
       if (!parent) throw new WorkflowRuntimeError('run_not_found', '父运行不存在');
       const identity = workflowIdentityFromSnapshot(parent.tenantId, parent.initiatorId, parent.identitySnapshot);
       const execution = await tokens.forIdentity(identity);
-      const resources = await resourceService.resourceScope(identity, execution.accessToken);
+      const resources = await resolveWorkflowResourceScope(deps.store, deps.gateway, execution.identity, execution.accessToken);
       let concurrencyToken: string | undefined;
       const depth = (parent.depth ?? 0) + 1;
       const run = await runtime.start({
@@ -232,9 +278,19 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
         definition: args.definition,
         definitionChecksum: workflowChecksum(args.definition),
         idempotencyKey: `loop:${parent.id}:${args.nodeId}:${args.index}`,
+        // 父运行是恢复出来的 ⇒ 本次迭代要接着**源父运行的同一轮迭代**跑，
+        // 否则源迭代里已成功的写会被重放（幂等键带 parent.id，新父 id 变了）。
+        recoveredFrom: await findSourceChildRun(
+          deps.store, parent.tenantId, parent.recoveredFrom,
+          `loop:${parent.recoveredFrom}:${args.nodeId}:${args.index}`,
+        ),
         resources,
         parentRunId: parent.id,
         depth,
+        // 父运行的 expiresAt 为空（本次落库之前创建的运行）时，按
+        // 「父创建时间 + 平台默认上限」回落 —— 不能让子运行拿到比父更晚的期限，
+        // 否则父期限形同失效。
+        expiresAt: parent.expiresAt ?? parentDeadlineFallback(parent),
         reuseParentLease: true,
         onLease: (lease) => { concurrencyToken = lease.token; },
       });
@@ -265,7 +321,7 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
       }
       const identity = workflowIdentityFromSnapshot(parent.tenantId, parent.initiatorId, parent.identitySnapshot);
       const execution = await tokens.forIdentity(identity);
-      const resources = await resourceService.resourceScope(identity, execution.accessToken);
+      const resources = await resolveWorkflowResourceScope(deps.store, deps.gateway, execution.identity, execution.accessToken);
       let concurrencyToken: string | undefined;
       const run = await runtime.start({
         tenantId: parent.tenantId,
@@ -278,9 +334,18 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
         definition: record.definition as WorkflowDefinition,
         definitionChecksum: workflowChecksum(record.definition as WorkflowDefinition),
         idempotencyKey: `subflow:${parent.id}:${args.nodeId}:${args.targetWorkflowId}:${args.version}`,
+        // 同上：接上源父运行里的那一次子流程，避免重放子流程里已成功的写。
+        recoveredFrom: await findSourceChildRun(
+          deps.store, parent.tenantId, parent.recoveredFrom,
+          `subflow:${parent.recoveredFrom}:${args.nodeId}:${args.targetWorkflowId}:${args.version}`,
+        ),
         resources,
         parentRunId: parent.id,
         depth,
+        // 父运行的 expiresAt 为空（本次落库之前创建的运行）时，按
+        // 「父创建时间 + 平台默认上限」回落 —— 不能让子运行拿到比父更晚的期限，
+        // 否则父期限形同失效。
+        expiresAt: parent.expiresAt ?? parentDeadlineFallback(parent),
         // 同上：子流程复用父运行的租约额度。
         reuseParentLease: true,
         onLease: (lease) => { concurrencyToken = lease.token; },
@@ -305,20 +370,21 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
         || source.definitionChecksum !== target.definitionChecksum) {
         throw new WorkflowRuntimeError('recovery_definition_mismatch', '恢复必须沿用同一工作流版本与定义');
       }
-      const steps = await deps.store.listWorkflowStepRuns(args.tenantId, args.sourceRunId, { limit: 200 });
       // 「结果不明」的写操作**禁止**按检查点恢复：
       // 源运行里那一步是 failed + sideEffectUnknown（写请求已发出、结果未知），
       // 它不会被下面的恢复循环带回新运行 → 新运行里这一步仍是 pending →
       // 工作流会**再执行一次**这个写操作 → 外部系统被二次写入。
-      // 旧进程内运行时对此有明确护栏（runtime 里「存在结果不明的写操作，禁止自动恢复或重放」），
-      // Temporal 重写时必须同口径，否则等于把护栏丢了。
-      const unknown = steps.find((item) => item.sideEffectUnknown);
+      //
+      // 必须**沿运行链**查（父运行 + 循环迭代 + 子流程）：结果不明的写可能发生在
+      // 循环体 / 子流程里 —— 父运行只记一条 loop_failed，只看它自己会漏判。
+      const unknown = await findUncertainWriteInChain(deps.store, args.tenantId, args.sourceRunId);
       if (unknown) {
         throw new WorkflowRuntimeError(
           'side_effect_unknown',
           `源运行节点 ${unknown.nodeId} 存在结果不明的写操作，禁止按检查点恢复（避免重复执行外部写入）`,
         );
       }
+      const steps = await deps.store.listWorkflowStepRuns(args.tenantId, args.sourceRunId, { limit: 200 });
       const now = new Date().toISOString();
       for (const step of steps.filter((item) => item.status === 'succeeded' || item.status === 'skipped')) {
         const restored = {
@@ -326,7 +392,7 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
           id: `${args.runId}:${step.nodeId}`,
           runId: args.runId,
           attempt: 1,
-          createdAt: step.createdAt,
+          createdAt: now,
           updatedAt: now,
         };
         if (!await deps.store.upsertWorkflowStepRun(args.tenantId, restored)) {

@@ -4,7 +4,7 @@
 
 ## 1. 边界
 
-- Agent Core 保留 REST/SSE、定义校验、资源授权和运行查询，不再启动旧进程内 Worker。
+- Agent Core 保留 REST/SSE、定义校验、资源授权和运行查询；V1 进程内整图调度器、审批定时器和 `/resume` 协议已删除。
 - 新 `workflow-worker` 注册 Temporal Workflow 与 Activity；多个副本只消费同一 Task Queue，不自行选举或分片。
 - Temporal 负责持久队列、节点调度、重试、定时器、审批唤醒、取消、子流程和崩溃重放。
 - 默认运行与单次审批等待均为 24 小时，平台上限 30 天；单节点超时仍默认 60 秒、上限 1 小时，避免把跨天等待误当成一次外部调用挂死。
@@ -29,12 +29,13 @@ Activity 的业务失败返回结构化结果；是否重试、走失败边或�
 
 - 默认按稳定拓扑顺序执行，显式开启并行时才并发调度就绪节点。
 - 节点可声明重试与 `onError=fail|continue|branch`；`branch` 只选择 `error` 出边。`continue` 仅适用于非分支节点，条件与分支审批节点失败时终止，不能同时放开互斥分支。
-- 审批等待由 Temporal Timer 和审批查询 Activity 驱动，批准后自动续跑；并行流程可同时挂起多个审批节点。网关按 `approvalId` 通知 agent-core 发 Signal，调用者必须已记票，轮询保留为兜底。审批超时/过期按节点 `onError` 处理，默认关闭为失败运行并将审批单置为 `expired`，不能把失败步骤留在一个 `succeeded` 运行里。
+- 审批等待由 Temporal Timer 和审批查询 Activity 驱动，批准后自动续跑；并行流程可同时挂起多个审批节点。网关按 `approvalId` 通知 agent-core 发 Signal，调用者必须已记票，轮询保留为兜底。审批超时/过期按节点 `onError` 处理，默认关闭为失败运行并将审批单置为 `expired`，不能把失败步骤留在一个 `succeeded` 运行里。只要仍有任一等待审批步骤，运行投影就保持 `waiting_approval`，普通并行 Activity 不得把它提前改回 `running`。
 - 取消通过 Temporal Cancellation 传播；业务库先按现有状态机收口，历史不可改写。
-- 业务失败在数据库收尾后抛出 `ApplicationFailure`，让 Temporal Workflow Execution 本身进入 `FAILED`；普通 `Error` 只会造成 Workflow Task 失败并反复重试。取消继续抛出 `CancelledFailure`，保留 Temporal 取消语义。
-- Worker 崩溃后由 Temporal 重放，已成功节点不重复执行。人工恢复可携带已完成输出从失败点继续；已成功写操作不得重放。
+- 业务失败在数据库收尾后抛出 `ApplicationFailure`，让 Temporal Workflow Execution 本身进入 `FAILED`；普通 `Error` 只会造成 Workflow Task 失败并反复重试。取消继续抛出 `CancelledFailure`，保留 Temporal 取消语义。`ChildWorkflowFailure` 收口时展开其 `cause`，子流程的 `run_timeout` 等业务错误码不能退化成 `temporal_workflow_failed`。
+- Worker 崩溃后由 Temporal 重放，已成功节点不重复执行。`failed` / `interrupted` 可由原发起人创建检查点恢复运行，复用已成功与已跳过节点；任一步骤存在 `side_effect_unknown` 都在创建新运行前拒绝，不能用人工确认绕过。
 - 子流程使用 Child Workflow 并固定版本；禁止递归，深度、输入输出和运行额度由父流程约束。循环迭代与子流程复用父租约，不额外占用户并发额度。
-- agent-core 定时对账陈旧的非终态投影。Temporal 已关闭或不存在时，先释放租约，再复用统一终态收口关闭等待步骤与审批单；任一步失败保留下轮重试。扫描使用游标翻页，不允许只检查最新 50 条。Temporal 查询失败按仍在运行处理，避免误收口。
+- 运行创建时固化 `expiresAt`。循环迭代与子流程继承父运行截止时间，并与自身 `timeoutMs` 取早；审批挂起也使用运行剩余时限。期限检查通过 `patched('v2-run-deadline')` 版本化。
+- agent-core 定时对账陈旧的非终态投影。Temporal 已关闭或不存在时，先释放租约，再复用统一终态收口关闭等待步骤与审批单；无令牌历史运行或释放被拒会在收口后立即重建 Redis 计数。扫描在数据库侧按 `updatedAt` 过滤并跨轮保存游标，租户与状态轮转；单轮默认最多查询 200 条，但不能让后续运行饥饿。Temporal 查询失败按仍在运行处理，避免误收口。
 
 ## 4. 新节点与触发器
 
@@ -72,7 +73,7 @@ Keycloak 26.0 的 `requested_subject` 属于旧版 Token Exchange 能力，服�
 
 ### Workflow 代码版本化
 
-`workflows.ts` 中任何会改变 Activity、Timer、Signal、Child Workflow 等命令顺序的改动，发布前必须使用 Temporal `workflow.patch()`（或保留兼容旧 Worker）并用真实历史做重放测试。只改 Activity 实现、REST API、数据库投影或对账逻辑不需要 Workflow patch，但仍须跑完整执行链验收。
+`workflows.ts` 中任何会改变 Activity、Timer、Signal、Child Workflow 等命令顺序的改动，发布前必须使用 Temporal patch（当前 TypeScript API 为 `patched()`，或保留兼容旧 Worker）并用真实历史做重放测试。只改 Activity 实现、REST API、数据库投影或对账逻辑不需要 Workflow patch，但仍须跑完整执行链验收。
 
 已经由旧代码产生、且没有 patch marker 的历史不能事后补一个 `patch()` 就恢复兼容。生产发布应先排空在途执行，或让旧 Worker 继续服务旧历史直至完成；若旧执行已因 nondeterminism / `TMPRL1100` 失败，对账只负责把投影收口为 `interrupted`，之后必须按外部副作用检查流程人工恢复，不能直接重启原执行。
 

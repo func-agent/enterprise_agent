@@ -81,15 +81,8 @@ export class TemporalWorkflowService extends WorkflowService {
     });
   }
 
-  protected override drive(run: WorkflowRunRecord, _identity: Identity, _accessToken: string, resuming: boolean): void {
+  protected override drive(run: WorkflowRunRecord): void {
     if (!this.client) throw new Error('Temporal 尚未初始化');
-    const handle = this.client.workflow.getHandle(`eap-run-${run.id}`);
-    if (resuming) {
-      void handle.signal('resumeWorkflow', run.id).catch((error) => {
-        log.warn('发送工作流恢复信号失败', { runId: run.id, error: String(error) });
-      });
-      return;
-    }
     const concurrencyToken = run.concurrencyToken;
     void this.client.workflow.start('eapWorkflowRun', {
       workflowId: `eap-run-${run.id}`,
@@ -112,10 +105,6 @@ export class TemporalWorkflowService extends WorkflowService {
         error instanceof Error ? error.message : String(error),
       ).catch(() => undefined);
     });
-  }
-
-  protected override supportsCheckpointRecovery(): boolean {
-    return true;
   }
 
   override async cancel(tenantId: string, runId: string, identity: Identity): Promise<WorkflowRunRecord> {

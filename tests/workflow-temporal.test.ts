@@ -7,7 +7,6 @@ import {
   HitlManager,
   TemporalWorkflowService,
   WorkflowReconciler,
-  WorkflowService,
 } from '../packages/agent-core/src/index.js';
 import {
   InMemoryWorkflowConcurrencyPort,
@@ -17,6 +16,8 @@ import {
 } from '@eap/workflow-core';
 import { SqliteMetadataStore } from '../packages/platform-core/src/index.js';
 import { createWorkflowActivities } from '../packages/workflow-worker/src/activities.js';
+
+import { createTemporalClientStub } from './helpers/linear-workflow.js';
 
 function definition(withLlm: boolean): WorkflowDefinition {
   const nodes: WorkflowDefinition['nodes'] = [
@@ -348,7 +349,7 @@ describe('Temporal 工作流执行适配', () => {
       release,
     };
     const gateway = { listTools: vi.fn().mockResolvedValue([]) };
-    const service = new WorkflowService({ store, gateway: gateway as any, hitl: new HitlManager(store), concurrency });
+    const service = new TemporalWorkflowService({ store, gateway: gateway as any, hitl: new HitlManager(store), concurrency, client: createTemporalClientStub() });
     await store.upsertWorkflow({
       id: 'wf-legacy', tenantId: 't-1', ownerId: 'u-1', name: '老运行', visibility: 'private',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -388,12 +389,14 @@ describe('Temporal 工作流执行适配', () => {
   it('释放被拒（不是租约持有者）时仍然收口投影，不再无限重试', async () => {
     const release = vi.fn<(runKey: string, token?: string) => Promise<boolean>>()
       .mockResolvedValue(false);
+    const rebuild = vi.fn(async () => 0);
     const concurrency = {
       acquire: (request: WorkflowConcurrencyRequest) => new InMemoryWorkflowConcurrencyPort().acquire(request),
       release,
+      rebuild,
     };
     const gateway = { listTools: vi.fn().mockResolvedValue([]) };
-    const service = new WorkflowService({ store, gateway: gateway as any, hitl: new HitlManager(store), concurrency });
+    const service = new TemporalWorkflowService({ store, gateway: gateway as any, hitl: new HitlManager(store), concurrency, client: createTemporalClientStub() });
     await store.upsertWorkflow({
       id: 'wf-rejected', tenantId: 't-1', ownerId: 'u-1', name: '释放被拒', visibility: 'private',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -422,6 +425,7 @@ describe('Temporal 工作流执行适配', () => {
     expect(await store.getWorkflowRun('t-1', run.id)).toMatchObject({
       status: 'interrupted', errorCode: 'workflow_closed_without_projection',
     });
+    expect(rebuild).toHaveBeenCalledTimes(1);
   });
 
   it('对账先释放租约再收口，并关闭等待步骤与审批单', async () => {
@@ -434,7 +438,7 @@ describe('Temporal 工作流执行适配', () => {
       release,
     };
     const gateway = { listTools: vi.fn().mockResolvedValue([]) };
-    const service = new WorkflowService({ store, gateway: gateway as any, hitl: new HitlManager(store), concurrency });
+    const service = new TemporalWorkflowService({ store, gateway: gateway as any, hitl: new HitlManager(store), concurrency, client: createTemporalClientStub() });
     await store.upsertWorkflow({
       id: 'wf-settle', tenantId: 't-1', ownerId: 'u-1', name: '对账收口', visibility: 'private',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -523,5 +527,74 @@ describe('Temporal 工作流执行适配', () => {
     })).toBe(true);
     await runtime.failTemporalStep('t-1', second.id, 'done', 'approval_timeout', '审批等待超时');
     expect((await store.getApproval(approvalId))?.status).toBe('expired');
+  });
+
+  it('普通并行 Activity 不改等待投影，最后审批收尾的状态迁移可重入', async () => {
+    await store.upsertTenant({
+      id: 't-1', name: '测试租户', models: [], tools: [], knowledgeBases: [],
+      monthlyBudgetUsd: 10, monthlyTokenBudget: 1000, enabled: true,
+    });
+    await store.upsertWorkflow({
+      id: 'wf-parallel-begin', tenantId: 't-1', ownerId: 'u-1', name: '并行恢复', visibility: 'private',
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    });
+    const now = new Date().toISOString();
+    await store.insertWorkflowRun({
+      id: 'run-parallel-begin', tenantId: 't-1', workflowId: 'wf-parallel-begin', workflowVersion: 1,
+      initiatorId: 'u-1', identitySnapshot: {}, input: {}, mode: 'debug', status: 'waiting_approval',
+      definitionSnapshot: definition(false), definitionChecksum: 'v1', traceId: 'trace-parallel-begin',
+      lockVersion: 0, createdAt: now, updatedAt: now,
+    });
+    const runtime = new WorkflowRuntime({ store });
+    const parked = await Promise.all([
+      runtime.beginTemporalRun('t-1', 'run-parallel-begin'),
+      runtime.beginTemporalRun('t-1', 'run-parallel-begin'),
+    ]);
+    expect(parked.map((run) => run.status)).toEqual(['waiting_approval', 'waiting_approval']);
+    const resumed = await Promise.all([
+      runtime.beginTemporalRun('t-1', 'run-parallel-begin', true),
+      runtime.beginTemporalRun('t-1', 'run-parallel-begin', true),
+    ]);
+    expect(resumed.map((run) => run.status)).toEqual(['running', 'running']);
+  });
+
+  it('对账达到单轮上限后保留游标，下一轮仍能查到更老的孤儿运行', async () => {
+    await store.upsertTenant({
+      id: 't-1', name: '测试租户', models: [], tools: [], knowledgeBases: [],
+      monthlyBudgetUsd: 10, monthlyTokenBudget: 1000, enabled: true,
+    });
+    await store.upsertWorkflow({
+      id: 'wf-reconcile-cap', tenantId: 't-1', ownerId: 'u-1', name: '对账上限', visibility: 'private',
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    });
+    const base = Date.now() - 200_000;
+    for (let index = 0; index < 201; index += 1) {
+      const timestamp = new Date(base + index * 100).toISOString();
+      expect(await store.insertWorkflowRun({
+        id: `run-${String(index).padStart(3, '0')}`, tenantId: 't-1', workflowId: 'wf-reconcile-cap',
+        workflowVersion: 1, initiatorId: 'u-1', identitySnapshot: {}, input: {}, mode: 'debug', status: 'queued',
+        definitionSnapshot: definition(false), definitionChecksum: 'v1', traceId: `trace-cap-${index}`,
+        lockVersion: 0, createdAt: timestamp, updatedAt: timestamp,
+      })).toBe(true);
+    }
+    const queried: string[] = [];
+    const reconciler = new WorkflowReconciler({
+      store,
+      staleMs: 10_000,
+      temporal: { state: async (runId) => {
+        queried.push(runId);
+        return runId === 'run-000' ? 'missing' : 'alive';
+      } },
+      settleRun: async (run, reason) => {
+        await store.transitionWorkflowRun(run.tenantId, run.id, run.status, run.lockVersion, {
+          status: 'interrupted', errorCode: reason.code, errorMessage: reason.message,
+          endedAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+        });
+      },
+    });
+    expect(await reconciler.reconcileOnce()).toEqual({ checked: 200, fixed: 0 });
+    expect(queried).not.toContain('run-000');
+    expect(await reconciler.reconcileOnce()).toEqual({ checked: 1, fixed: 1 });
+    expect(queried).toContain('run-000');
   });
 });

@@ -379,10 +379,10 @@ appLayer:
     concurrencyPerTenant: 20
     concurrencyPerUser: 3
     concurrencyPerWorkflow: 5
-    waitingApprovalWarnMs: 900000
     approvalNotifyTimeoutMs: 2000
     reconcileIntervalMs: 30000
     reconcileStaleMs: 60000
+    reconcileMaxPerRound: 200
   webui:
     enabled: true
     image:

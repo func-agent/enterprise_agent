@@ -299,32 +299,11 @@ export async function cancelRun(runId: string): Promise<WorkflowRun> {
   );
 }
 
-export async function resumeRun(runId: string): Promise<WorkflowRun> {
-  return unwrap<WorkflowRun>(
-    await request(AGENT_URL, `/api/workflow-runs/${encodeURIComponent(runId)}/resume`, {
-      method: 'POST',
-      body: {},
-    }),
-  );
-}
-
-/**
- * 人工恢复被中断的运行。
- *
- * 中断是终态、不重开：服务端做的是**重放** —— 以原发起人身份新建一条运行，
- * 沿用原运行的定义、输入与版本。新运行里带 `recoveredFrom`。
- *
- * `confirmExternalState`：原运行存在结果不明的写操作时必须显式确认，
- * 否则服务端拒绝（见 8.3 安全恢复）。
- */
-export async function recoverRun(
-  runId: string,
-  options: { confirmExternalState?: boolean } = {},
-): Promise<WorkflowRun> {
+export async function recoverRun(runId: string): Promise<WorkflowRun> {
   return unwrap<WorkflowRun>(
     await request(AGENT_URL, `/api/workflow-runs/${encodeURIComponent(runId)}/recover`, {
       method: 'POST',
-      body: { confirmExternalState: options.confirmExternalState === true },
+      body: {},
     }),
   );
 }

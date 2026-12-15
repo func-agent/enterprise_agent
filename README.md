@@ -206,7 +206,7 @@ RAGFlow 与平台只统一了登录，不会自动同步文档或权限。SSO �
 
 ### 工作流运行详情
 
-运行详情包含节点状态、步骤输入输出、人工审批、Trace 和中断恢复入口。
+运行详情包含节点状态、步骤输入输出、人工审批、Trace，以及失败/中断运行的检查点恢复入口。
 
 ![工作流运行详情](docs/screenshots/08-workflow-run.png)
 
@@ -336,7 +336,7 @@ node scripts/verify-console-user-admin.mjs
 ## 文档
 
 - [总体架构](docs/architecture.md)
-- [AI 工作流设计](docs/workflow-v1-design.md)
+- [AI 工作流 V1 设计（历史归档）](docs/workflow-v1-design.md)
 - [工作流 V2：Temporal 持久执行与业务编排](docs/workflow-v2-design.md)
 - [API](docs/api.md)
 - [组件映射](docs/component-mapping.md)

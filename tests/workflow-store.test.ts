@@ -9,6 +9,7 @@ import {
   PgMetadataStore,
   SqliteMetadataStore,
   WORKFLOW_LIST_LIMIT_MAX,
+  approvalAssignmentOf,
   formatWorkflowCursor,
   parseStringArray,
   resolveWorkflowListLimit,
@@ -193,6 +194,41 @@ function registerContract(backend: Backend): void {
         { decidedBy: 'admin-1', decidedAt: T1 }))
         .resolves.toEqual({ recorded: false, transitioned: false });
       expect((await store.listApprovalVotes(duplicateId))).toHaveLength(1);
+    });
+
+    it('补派审批人按租户与 pending 状态原子生效，决定后不能被慢请求改写', async () => {
+      const tenantId = `tenant-${randomUUID()}`;
+      const id = `approval-${randomUUID()}`;
+      await store.createApproval({
+        id, tenantId, userId: 'requester', sessionId: 'run-assign', traceId: 'trace-assign',
+        tool: 'workflow.review', reason: '补派会签', status: 'pending', createdAt: T0,
+        args: { assignment: { userIds: [], roles: [], mode: 'all', requiredApprovals: 1 } },
+      });
+      await expect(store.assignApprovalUsers(tenantId, id, ['requester']))
+        .resolves.toEqual({ ok: false, reason: 'assignee_is_applicant' });
+      await expect(store.assignApprovalUsers('other-tenant', id, ['admin-1']))
+        .resolves.toEqual({ ok: false, reason: 'not_found' });
+      const assignments = await Promise.all([
+        store.assignApprovalUsers(tenantId, id, ['admin-1']),
+        store.assignApprovalUsers(tenantId, id, ['admin-2']),
+      ]);
+      expect(assignments.filter((result) => result.ok)).toHaveLength(1);
+      expect(assignments.filter((result) => !result.ok)).toEqual([
+        { ok: false, reason: 'already_assigned' },
+      ]);
+      const assignedRecord = await store.getApproval(id);
+      expect(assignedRecord).toBeDefined();
+      const assigned = approvalAssignmentOf(assignedRecord!)?.userIds ?? [];
+      expect(assigned).toHaveLength(1);
+      await store.recordApprovalVoteAndTransition(tenantId, id, 'pending',
+        { userId: assigned[0], decision: 'approved', at: T1 },
+        { decidedBy: assigned[0], decidedAt: T1 });
+      await expect(store.assignApprovalUsers(tenantId, id, ['late-admin']))
+        .resolves.toEqual({ ok: false, reason: 'not_pending' });
+      expect(await store.getApproval(id)).toMatchObject({
+        status: 'approved', decidedBy: assigned[0],
+        args: { assignment: { userIds: assigned } },
+      });
     });
 
     it('成本按指定 trace 聚合，不受最近审计条数限制', async () => {

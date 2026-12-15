@@ -271,8 +271,9 @@ PostgreSQL。MCP Hub 的服务端代码不实例化共享缓存，因此不需�
 
 以下是**基础 Compose 尚未修复的部署缺口**，不能只靠文档或 `docker compose config` 视为已经解决：
 
-1. **默认 `CACHE_KIND=memory`，多副本必须显式改**：单副本没问题；副本 ≥2 时
-   QPS 限流与工作流并发上限会按副本数放大（agent-core 回退到进程内并发端口）。
+1. **多副本必须显式改 `CACHE_KIND=redis`**：副本 ≥2 时 QPS 限流会按副本数放大。
+   工作流侧已经是强制的（agent-core 与 workflow-worker 只接受 redis，配成 memory
+   会启动失败），网关侧的缓存仍需显式设置。
    详见 `../../docs/operations.md` 的「多副本部署必须用共享缓存」。
 2. **OIDC 服务账号未对齐**：MCP Hub 的默认 `KEYCLOAK_SERVICE_CLIENT_SECRET` 是
    `CHANGE_ME_service_client_secret`，与导入 realm 的服务账号密钥不一致；模板也未显式列出

@@ -149,29 +149,37 @@ for _, key in ipairs(oldCounters) do redis.call('DEL', key) end
 redis.call('DEL', KEYS[1], KEYS[2])
 local count = 0
 local rebuilt = {}
+local seen = {}
 for index = 5, #ARGV do
   local data = cjson.decode(ARGV[index])
-  local marker = prefix .. ':run:' .. data.runKey
-  local raw = redis.call('GET', marker)
-  if raw then
-    local decoded, old = pcall(cjson.decode, raw)
-    if decoded and type(old) == 'table' and old.token then
-      data.token = old.token
-    end
+  local runKey = data.runKey
+  -- 同一个运行只算一次：运行表是按状态分页取的，状态迁移的窗口里
+  -- 同一个运行可能在两页里各出现一次 → 重复计数 → 额度永久少放行一个。
+  if not seen[runKey] then
+    seen[runKey] = true
+    local marker = prefix .. ':run:' .. runKey
+    local raw = redis.call('GET', marker)
+      -- 令牌优先用**运行表里持久化的那份**（data.token）：Redis 重启后标记会丢，
+      -- 但库里的令牌还在 —— 重建出来的租约必须仍然能被持有者释放。
+      -- 运行表本身已过滤（只含真正持有租约的运行），按表重建即可。
+      local decoded, old = pcall(cjson.decode, raw)
+      if decoded and type(old) == 'table' and old.token then
+        data.token = old.token
+      end
+      local counters = {
+        prefix .. ':tenant:' .. data.tenant,
+        prefix .. ':user:' .. data.tenant .. ':' .. data.user,
+        prefix .. ':workflow:' .. data.tenant .. ':' .. data.workflow,
+      }
+      for _, key in ipairs(counters) do
+        redis.call('INCR', key)
+        redis.call('SADD', KEYS[2], key)
+      end
+      redis.call('SET', marker, cjson.encode(data))
+      redis.call('ZADD', KEYS[1], expires, data.runKey)
+      count = count + 1
+      table.insert(rebuilt, { runKey = data.runKey, token = data.token })
   end
-  local counters = {
-    prefix .. ':tenant:' .. data.tenant,
-    prefix .. ':user:' .. data.tenant .. ':' .. data.user,
-    prefix .. ':workflow:' .. data.tenant .. ':' .. data.workflow,
-  }
-  for _, key in ipairs(counters) do
-    redis.call('INCR', key)
-    redis.call('SADD', KEYS[2], key)
-  end
-  redis.call('SET', marker, cjson.encode(data))
-  redis.call('ZADD', KEYS[1], expires, data.runKey)
-  count = count + 1
-  table.insert(rebuilt, { runKey = data.runKey, token = data.token })
 end
 return cjson.encode(rebuilt)`;
 
@@ -373,6 +381,9 @@ export class RedisWorkflowConcurrencyPort implements RebuildableWorkflowConcurre
         tenant: run.tenantId,
         user: run.initiatorId,
         workflow: run.workflowId,
+        // 令牌来自**运行记录**（不是 Redis 标记）：Redis 重启后标记会丢，
+        // 但库里的令牌还在 —— 重建出来的租约必须仍然能被持有者释放。
+        token: run.concurrencyToken,
       } satisfies LeaseMetadata));
       const raw = await this.client.eval(REBUILD_SCRIPT, {
         keys: [`${this.prefix}:leases`, `${this.prefix}:counters`, lock],
@@ -380,6 +391,12 @@ export class RedisWorkflowConcurrencyPort implements RebuildableWorkflowConcurre
       });
       // 脚本回传重建后每条租约的**有效令牌**：
       // 继承来的租约保留原持有者的令牌，接管方据此释放自己接管的额度。
+      if (String(raw) === '-1') {
+        // 脚本第一行就是锁校验：-1 = 重建锁被别的实例接管了（心跳续期失败也会这样）。
+        // 这时什么都没重建 —— 必须显式失败，否则上层以为重建成功，
+        // 继承来的租约令牌也没更新，别的副本释放自己的租约会被判越权而遭拒。
+        throw new Error('工作流租约重建失败：重建锁已被其他实例接管');
+      }
       const rebuilt = parseRebuilt(String(raw));
       for (const item of rebuilt) {
         if (item.token) this.inheritedTokens.set(item.runKey, item.token);

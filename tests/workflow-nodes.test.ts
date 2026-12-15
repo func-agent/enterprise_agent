@@ -14,6 +14,8 @@ import {
   type WorkflowStartRequest,
 } from '@eap/workflow-core';
 
+import { createLinearWorkflowHarness, type LinearWorkflowHarness } from './helpers/linear-workflow.js';
+
 const identity: Identity = {
   tenantId: 't-1', userId: 'u-1', role: 'employee', deptId: 'd-1',
   sensitivity: 'internal', scopes: [], claims: {},
@@ -86,6 +88,7 @@ describe('B1 真实节点端口适配', () => {
   };
   let hitl: HitlManager;
   let runtime: WorkflowRuntime;
+  let linear: LinearWorkflowHarness;
   let version: number;
 
   beforeEach(async () => {
@@ -110,7 +113,10 @@ describe('B1 真实节点端口适配', () => {
     runtime = new WorkflowRuntime({
       store,
       handlers: createWorkflowNodeHandlers(gateway as unknown as WorkflowGatewayPort, hitl, store),
-      retryDelayMs: 0,
+    });
+    linear = createLinearWorkflowHarness({
+      store, runtime, gateway: gateway as any, hitl,
+      executionContextForRun: async () => execution,
     });
     version = 1;
   });
@@ -146,8 +152,7 @@ describe('B1 真实节点端口适配', () => {
   }
 
   function execute(run: WorkflowRunRecord, resuming = false) {
-    const options = { resources, executionContext: execution };
-    return resuming ? runtime.resume(run.tenantId, run.id, options) : runtime.execute(run.tenantId, run.id, options);
+    return resuming ? linear.resume(run) : linear.execute(run);
   }
 
   async function actionStep(run: WorkflowRunRecord) {
@@ -218,7 +223,7 @@ describe('B1 真实节点端口适配', () => {
     });
   });
 
-  it('审批批准后原参数只执行一次，拒绝重复恢复', async () => {
+  it('审批批准后原参数只执行一次，终态 Activity 拒绝重复执行', async () => {
     const run = await start(definition('tool'));
     const waiting = await execute(run);
     const approvalId = (await actionStep(run))?.approvalId!;
@@ -231,7 +236,10 @@ describe('B1 真实节点端口适配', () => {
     expect(gateway.callTool).toHaveBeenCalledWith('memory-only-token', expect.objectContaining({
       approvalId, sessionId: run.id, traceId: run.traceId, args: { question: '年假如何计算' },
     }));
-    await expect(execute(waiting, true)).rejects.toMatchObject({ code: 'invalid_run_state' });
+    const repeated = await linear.activities.execute({
+      tenantId: run.tenantId, runId: run.id, nodeId: 'action', resuming: true,
+    });
+    expect(repeated).toMatchObject({ kind: 'failed', code: 'run_already_terminal' });
     expect(gateway.callTool).toHaveBeenCalledTimes(1);
   });
 

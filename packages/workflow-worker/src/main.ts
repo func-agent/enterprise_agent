@@ -11,7 +11,6 @@ import {
   HitlManager,
   RedisWorkflowConcurrencyPort,
 } from '@eap/agent-core';
-import { InMemoryWorkflowConcurrencyPort } from '@eap/workflow-core';
 import { createWorkflowActivities } from './activities.js';
 
 const log = createLogger('workflow-worker:main');
@@ -21,13 +20,14 @@ async function main() {
   assertEgressProxyConfigured();
   const store = createMetadataStore();
   await store.init();
-  const concurrency = config.cache.kind === 'redis'
-    ? await RedisWorkflowConcurrencyPort.connect(config.cache.redisUrl, {
-        connectTimeoutMs: config.cache.redisConnectTimeoutMs,
-        initTimeoutMs: config.cache.redisInitTimeoutMs,
-        maxConnectRetries: config.cache.redisMaxConnectRetries,
-      })
-    : new InMemoryWorkflowConcurrencyPort();
+  if (config.cache.kind !== 'redis') {
+    throw new Error('Temporal 工作流要求 CACHE_KIND=redis，Worker 不能使用进程内租约');
+  }
+  const concurrency = await RedisWorkflowConcurrencyPort.connect(config.cache.redisUrl, {
+    connectTimeoutMs: config.cache.redisConnectTimeoutMs,
+    initTimeoutMs: config.cache.redisInitTimeoutMs,
+    maxConnectRetries: config.cache.redisMaxConnectRetries,
+  });
   const gateway = new GatewayClient(config.gateway.apiRoot);
   const connection = await NativeConnection.connect({
     address: config.temporal.address,

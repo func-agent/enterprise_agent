@@ -982,17 +982,18 @@ export function adminRoutes(ctx: AppContext): Router {
    */
   router.patch('/v1/admin/approvals/:id/assignees', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
-    if (!APPROVER_ROLES.has(identity.role) && !ADMIN_ROLES.has(identity.role)) {
+    if (!assertConfirmedIdentity(req, res)) return;
+    if (!APPROVER_ROLES.has(identity.role)) {
       res.status(403).json({ error: 'approval_assign_forbidden', message: '只有审批人或管理员可以补派审批人' });
       return;
     }
     const id = String(req.params.id);
     const body = (req.body ?? {}) as { usernames?: unknown };
-    const usernames = Array.isArray(body.usernames)
-      ? [...new Set(body.usernames.map((item: unknown) => String(item).trim()).filter(Boolean))]
+    const usernames = Array.isArray(body.usernames) && body.usernames.length <= 50
+      ? [...new Set(body.usernames.map((item: unknown) => typeof item === 'string' ? item.trim() : '').filter(Boolean))]
       : [];
     if (usernames.length === 0) {
-      res.status(400).json({ error: 'invalid_request', message: 'usernames 必须是非空字符串数组' });
+      res.status(400).json({ error: 'invalid_request', message: 'usernames 必须是 1–50 个非空用户名组成的数组' });
       return;
     }
     const approval = await ctx.store.getApproval(id);
@@ -1000,30 +1001,18 @@ export function adminRoutes(ctx: AppContext): Router {
       res.status(404).json({ error: 'approval_not_found', message: '审批单不存在' });
       return;
     }
-    if (approval.status !== 'pending') {
-      res.status(409).json({ error: 'approval_not_pending', message: '审批单已结束，不能补派' });
-      return;
-    }
-    const assignment = approvalAssignmentOf(approval);
-    if (!assignment) {
-      res.status(409).json({ error: 'approval_assignment_missing', message: '该审批没有指派配置，无法补派' });
-      return;
-    }
-    if (assignment.mode !== 'all') {
-      res.status(409).json({ error: 'approval_not_all_mode', message: '只有会签审批需要补具名审批人' });
-      return;
-    }
-    if (assignment.userIds.length > 0) {
-      res.status(409).json({ error: 'approval_already_assigned', message: '该审批已有具名审批人' });
-      return;
-    }
     const users = await ctx.userAdmin.list();
-    const byName = new Map(users.map((user) => [user.username, user]));
+    const byName = new Map(users
+      .filter((user) => user.tenantId === identity.tenantId && APPROVER_ROLES.has(user.role))
+      .map((user) => [user.username, user]));
     const userIds: string[] = [];
     for (const username of usernames) {
       const user = byName.get(username);
       if (!user || !user.enabled) {
-        res.status(400).json({ error: 'approval_assignee_unknown', message: `审批人 ${username} 不存在或已停用` });
+        res.status(400).json({
+          error: 'approval_assignee_unknown',
+          message: `审批人 ${username} 不存在、已停用、不属于当前租户或不具备审批角色`,
+        });
         return;
       }
       if (approval.userId && user.id === approval.userId) {
@@ -1032,15 +1021,26 @@ export function adminRoutes(ctx: AppContext): Router {
       }
       if (!userIds.includes(user.id)) userIds.push(user.id);
     }
-    const nextArgs = {
-      ...approval.args,
-      assignment: { ...(approval.args.assignment as Record<string, unknown>), userIds },
-    };
-    await ctx.store.updateApproval(id, { args: nextArgs });
+    const updated = await ctx.store.assignApprovalUsers(identity.tenantId, id, userIds);
+    if (!updated.ok) {
+      const failures = {
+        not_found: [404, 'approval_not_found', '审批单不存在'],
+        not_pending: [409, 'approval_not_pending', '审批单已结束，不能补派'],
+        assignment_missing: [409, 'approval_assignment_missing', '该审批没有指派配置，无法补派'],
+        not_all_mode: [409, 'approval_not_all_mode', '只有会签审批需要补具名审批人'],
+        already_assigned: [409, 'approval_already_assigned', '该审批已有具名审批人'],
+        assignee_is_applicant: [400, 'approval_assignee_is_applicant', '不能把申请人自己指派为审批人'],
+      } as const;
+      const [status, error, message] = failures[updated.reason];
+      res.status(status).json({ error, message });
+      return;
+    }
+    const saved = await ctx.store.getApproval(id);
+    if (!saved) throw new Error('补派审批人后读取审批单失败');
     await auditAdmin(req, 'approval.assignees_updated', {
       approvalId: id, tool: approval.tool, userIds, usernames,
     });
-    res.json({ data: { id, assignment: nextArgs.assignment } });
+    res.json({ data: saved });
   }));
 
   router.post('/v1/admin/approvals/:id/decide', asyncHandler(async (req: Request, res: Response) => {
@@ -1094,7 +1094,7 @@ export function adminRoutes(ctx: AppContext): Router {
     if (assignment?.mode === 'all' && assignment.userIds.length === 0) {
       res.status(409).json({
         error: 'approval_assignment_incomplete',
-        message: '该会签审批缺少具名审批人（assigneeUserIds），无法投票：请在审批节点配置具名审批人后重新发起',
+        message: '该会签审批缺少具名审批人（assigneeUserIds），请先补派具有审批权限的具名审批人',
       });
       return;
     }

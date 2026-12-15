@@ -26,6 +26,7 @@ import {
   toEvidenceRecord,
   unpackApprovalArgs,
   type AuditListFilter,
+  type ApprovalAssignmentUpdateResult,
   type AuthEpochRecord,
   type KnowledgeDoc,
   type MessageRecord,
@@ -647,15 +648,67 @@ export class PgMetadataStore implements MetadataStore {
     );
   }
 
-  async updateApproval(id: string, patch: Partial<ApprovalRequest>): Promise<void> {
-    const cur = await this.getApproval(id);
-    if (!cur) return;
-    const m = { ...cur, ...patch };
-    // args 也要能改：补派具名审批人就是改审批单里的指派配置（存 JSON）。
-    await this.pool.query(
-      'UPDATE approvals SET status=$2, decided_at=$3, decided_by=$4, args=$5 WHERE id=$1',
-      [id, m.status, m.decidedAt ?? null, m.decidedBy ?? null, packApprovalArgs(m)],
-    );
+  async assignApprovalUsers(
+    tenantId: string,
+    id: string,
+    userIds: string[],
+  ): Promise<ApprovalAssignmentUpdateResult> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await client.query(
+        'SELECT * FROM approvals WHERE id=$1 AND tenant_id=$2 FOR UPDATE', [id, tenantId],
+      );
+      if (!result.rows.length) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'not_found' };
+      }
+      const row = result.rows[0];
+      if (row.status !== 'pending') {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'not_pending' };
+      }
+      const unpacked = unpackApprovalArgs(row.args);
+      const assignment = approvalAssignmentOf(unpacked);
+      if (!assignment) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'assignment_missing' };
+      }
+      if (assignment.mode !== 'all') {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'not_all_mode' };
+      }
+      if (assignment.userIds.length > 0) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'already_assigned' };
+      }
+      const assigned = [...new Set(userIds)];
+      if (row.user_id && assigned.includes(row.user_id)) {
+        await client.query('ROLLBACK');
+        return { ok: false, reason: 'assignee_is_applicant' };
+      }
+      const rawAssignment = unpacked.args.assignment as Record<string, unknown>;
+      const args = {
+        ...unpacked.args,
+        assignment: { ...rawAssignment, userIds: assigned },
+      };
+      await client.query('UPDATE approvals SET args=$3 WHERE id=$1 AND tenant_id=$2 AND status=$4', [
+        id, tenantId,
+        packApprovalArgs({
+          args,
+          identityScope: unpacked.identityScope,
+          authorizationEpoch: unpacked.authorizationEpoch,
+        }),
+        'pending',
+      ]);
+      await client.query('COMMIT');
+      return { ok: true };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async transitionApproval(
@@ -667,9 +720,11 @@ export class PgMetadataStore implements MetadataStore {
     const cur = await this.getApproval(id);
     if (!cur || cur.tenantId !== tenantId || cur.status !== fromStatus) return false;
     const m = { ...cur, ...patch };
+    // **只改状态三列，不重写 args**：args 里是指派配置（补派会写它），
+    // 这里若是无锁的读-改-写整行，并发补派的结果会被旧快照覆盖掉。
     const result = await this.pool.query(
-      'UPDATE approvals SET status=$4, decided_at=$5, decided_by=$6, args=$7 WHERE id=$1 AND tenant_id=$2 AND status=$3',
-      [id, tenantId, fromStatus, m.status, m.decidedAt ?? null, m.decidedBy ?? null, packApprovalArgs(m)],
+      'UPDATE approvals SET status=$4, decided_at=$5, decided_by=$6 WHERE id=$1 AND tenant_id=$2 AND status=$3',
+      [id, tenantId, fromStatus, m.status, m.decidedAt ?? null, m.decidedBy ?? null],
     );
     return result.rowCount === 1;
   }
@@ -1418,6 +1473,8 @@ export class PgMetadataStore implements MetadataStore {
     from?: string;
     to?: string;
     errorCode?: string;
+    updatedBefore?: string;
+    parentRunId?: string;
     limit?: number;
     cursor?: string;
   }): Promise<WorkflowRunRecord[]> {
@@ -1431,9 +1488,14 @@ export class PgMetadataStore implements MetadataStore {
       where.push(filter.workflowAvailability === 'active' ? active : `NOT ${active}`);
     }
     if (filter.recoveredFrom) { args.push(filter.recoveredFrom); where.push(`r.recovered_from=$${args.length}`); }
+    if (filter.parentRunId) { args.push(filter.parentRunId); where.push(`r.parent_run_id=$${args.length}`); }
     if (filter.from) { args.push(filter.from); where.push(`r.created_at>=$${args.length}::timestamptz`); }
     if (filter.to) { args.push(filter.to); where.push(`r.created_at<=$${args.length}::timestamptz`); }
     if (filter.errorCode) { args.push(filter.errorCode); where.push(`r.error_code=$${args.length}`); }
+    if (filter.updatedBefore) {
+      args.push(filter.updatedBefore);
+      where.push(`r.updated_at<$${args.length}::timestamptz`);
+    }
     // 运行可见范围判定在 SQL 层完成（R6）。
     where.push(...buildWorkflowRunVisibilityWhere({ actor: filter.actor }, (value) => {
       args.push(value);
