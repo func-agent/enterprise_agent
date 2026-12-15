@@ -446,6 +446,24 @@ export async function listApprovals(
   return unwrap<Approval[]>(await request(GATEWAY_URL, `/v1/admin/approvals${query}`, { signal }));
 }
 
+/**
+ * 补派具名审批人 —— 修「会签审批没有具名审批人」这种投不了票的单子。
+ *
+ * 写入后 worker 的下一次轮询就会拿到新指派，当前运行可以继续跑完。
+ */
+export async function assignApprovalUsers(
+  id: string,
+  usernames: string[],
+  signal?: AbortSignal,
+): Promise<Approval> {
+  const payload = await request<{ data: Approval }>(
+    GATEWAY_URL,
+    `/v1/admin/approvals/${encodeURIComponent(id)}/assignees`,
+    { method: 'PATCH', body: { usernames }, signal },
+  );
+  return payload.data;
+}
+
 export async function decideApproval(
   id: string,
   decision: 'approved' | 'rejected',

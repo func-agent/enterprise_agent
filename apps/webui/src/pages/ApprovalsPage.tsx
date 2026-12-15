@@ -3,7 +3,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { ApiError, decideApproval, errorMessage, listApprovals } from '../api';
+import { ApiError, assignApprovalUsers, decideApproval, errorMessage, listApprovals } from '../api';
 import type { Approval, Identity } from '../types';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { EmptyState, ForbiddenNotice, Loading, PageHead, PageShell, Pagination, Segmented } from '../components/ui';
@@ -74,6 +74,20 @@ export function ApprovalsPage({
     void load();
   }, [load]);
 
+  /** 补派具名审批人 —— 把「会签但没人能批」的单子救回来，当前运行继续跑完。 */
+  const assign = async (id: string, usernames: string[]): Promise<void> => {
+    setDeciding(id);
+    try {
+      await assignApprovalUsers(id, usernames);
+      toast.push(`已补派 ${usernames.length} 位审批人`, 'success');
+      await load();
+    } catch (err) {
+      toast.push(errorMessage(err), 'error');
+    } finally {
+      setDeciding(null);
+    }
+  };
+
   const decide = async (id: string, decision: 'approved' | 'rejected', comment?: string): Promise<void> => {
     setDeciding(id);
     try {
@@ -129,6 +143,7 @@ export function ApprovalsPage({
                   userNames={userNames}
                   busy={deciding === approval.id}
                   onDecide={(id, decision, comment) => void decide(id, decision, comment)}
+                  onAssign={(id, usernames) => void assign(id, usernames)}
                 />
               ))}
             </div>

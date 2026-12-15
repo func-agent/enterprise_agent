@@ -15,6 +15,9 @@ import {
 } from '@eap/platform-core/types';
 import type { Approval, Identity } from './types';
 
+// 角色集合对外可见：审批卡片要用它判断「要不要显示补派审批人的入口」。
+export { ADMIN_ROLES, APPROVER_ROLES };
+
 /**
  * 身份**未确认的属性**列表 —— 判定逻辑在 `@eap/platform-core/types`
  * 的 `missingIdentityAttributes()`（**前后端共用的唯一实现**）。

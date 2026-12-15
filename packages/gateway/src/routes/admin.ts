@@ -962,6 +962,87 @@ export function adminRoutes(ctx: AppContext): Router {
     });
   }));
 
+  /**
+   * **补派具名审批人** —— 修「会签审批没有具名审批人」这类投不了票的单子。
+   *
+   * ## 为什么要有这个动作
+   *
+   * 存量会签单（`mode='all'` 但 `assigneeUserIds` 为空）**谁都投不了票**：
+   * 关单只是收敛（工作白做了），重发则要作者重新发起（可能重复副作用）。
+   * 补上具名审批人后，**当前运行可以继续跑完** —— 这是唯一不丢工作的路径。
+   *
+   * ## 边界
+   *
+   *   · 只能改 **pending** 的会签单，且它必须**还没有**具名审批人；
+   *   · 调用者要有审批角色或管理员角色；
+   *   · 被指派的人必须是**本租户内真实存在且启用**的用户，且**不是申请人本人**
+   *     （不能自批）；至于他有没有审批角色，决定接口会再挡一次（fail closed）。
+   *
+   * 写入后 worker 的下一次轮询就会拿到新指派 —— 不需要重启，也不需要改运行。
+   */
+  router.patch('/v1/admin/approvals/:id/assignees', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    if (!APPROVER_ROLES.has(identity.role) && !ADMIN_ROLES.has(identity.role)) {
+      res.status(403).json({ error: 'approval_assign_forbidden', message: '只有审批人或管理员可以补派审批人' });
+      return;
+    }
+    const id = String(req.params.id);
+    const body = (req.body ?? {}) as { usernames?: unknown };
+    const usernames = Array.isArray(body.usernames)
+      ? [...new Set(body.usernames.map((item: unknown) => String(item).trim()).filter(Boolean))]
+      : [];
+    if (usernames.length === 0) {
+      res.status(400).json({ error: 'invalid_request', message: 'usernames 必须是非空字符串数组' });
+      return;
+    }
+    const approval = await ctx.store.getApproval(id);
+    if (!approval || approval.tenantId !== identity.tenantId) {
+      res.status(404).json({ error: 'approval_not_found', message: '审批单不存在' });
+      return;
+    }
+    if (approval.status !== 'pending') {
+      res.status(409).json({ error: 'approval_not_pending', message: '审批单已结束，不能补派' });
+      return;
+    }
+    const assignment = approvalAssignmentOf(approval);
+    if (!assignment) {
+      res.status(409).json({ error: 'approval_assignment_missing', message: '该审批没有指派配置，无法补派' });
+      return;
+    }
+    if (assignment.mode !== 'all') {
+      res.status(409).json({ error: 'approval_not_all_mode', message: '只有会签审批需要补具名审批人' });
+      return;
+    }
+    if (assignment.userIds.length > 0) {
+      res.status(409).json({ error: 'approval_already_assigned', message: '该审批已有具名审批人' });
+      return;
+    }
+    const users = await ctx.userAdmin.list();
+    const byName = new Map(users.map((user) => [user.username, user]));
+    const userIds: string[] = [];
+    for (const username of usernames) {
+      const user = byName.get(username);
+      if (!user || !user.enabled) {
+        res.status(400).json({ error: 'approval_assignee_unknown', message: `审批人 ${username} 不存在或已停用` });
+        return;
+      }
+      if (approval.userId && user.id === approval.userId) {
+        res.status(400).json({ error: 'approval_assignee_is_applicant', message: '不能把申请人自己指派为审批人' });
+        return;
+      }
+      if (!userIds.includes(user.id)) userIds.push(user.id);
+    }
+    const nextArgs = {
+      ...approval.args,
+      assignment: { ...(approval.args.assignment as Record<string, unknown>), userIds },
+    };
+    await ctx.store.updateApproval(id, { args: nextArgs });
+    await auditAdmin(req, 'approval.assignees_updated', {
+      approvalId: id, tool: approval.tool, userIds, usernames,
+    });
+    res.json({ data: { id, assignment: nextArgs.assignment } });
+  }));
+
   router.post('/v1/admin/approvals/:id/decide', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     if (!assertConfirmedIdentity(req, res)) return;

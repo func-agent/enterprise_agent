@@ -945,8 +945,9 @@ export class SqliteMetadataStore implements MetadataStore {
     if (!cur) return;
     const m = { ...cur, ...patch };
     this.db
-      .prepare('UPDATE approvals SET status=?, decided_at=?, decided_by=? WHERE id=?')
-      .run(m.status, m.decidedAt ?? null, m.decidedBy ?? null, id);
+      // args 也要能改：补派具名审批人就是改审批单里的指派配置（存 JSON）。
+      .prepare('UPDATE approvals SET status=?, decided_at=?, decided_by=?, args=? WHERE id=?')
+      .run(m.status, m.decidedAt ?? null, m.decidedBy ?? null, packApprovalArgs(m), id);
   }
 
   async transitionApproval(

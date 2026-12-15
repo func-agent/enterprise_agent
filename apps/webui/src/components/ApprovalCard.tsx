@@ -7,7 +7,7 @@
 import { useEffect, useState } from 'react';
 import type { Approval, Identity } from '../types';
 import { formatDateTime, prettyJson } from '../format';
-import { canDecideApproval } from '../permissions';
+import { ADMIN_ROLES, APPROVER_ROLES, canDecideApproval } from '../permissions';
 import { Badge, EmptyState, ErrorNotice, JsonBlock, Loading } from './ui';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
 import { Textarea } from './ui/input';
@@ -149,6 +149,7 @@ export function ApprovalCard({
   userNames,
   busy = false,
   onDecide,
+  onAssign,
 }: {
   approval: Approval;
   identity: Identity;
@@ -160,6 +161,8 @@ export function ApprovalCard({
   userNames: ReadonlyMap<string, string>;
   busy?: boolean;
   onDecide: (id: string, decision: 'approved' | 'rejected', comment?: string) => void;
+  /** 补派具名审批人（会签单缺具名审批人时，把投不了票的单子救回来）。 */
+  onAssign?: (id: string, usernames: string[]) => void;
 }) {
   const pending = approval.status === 'pending';
   const canDecide = canDecideApproval(identity, approval);
@@ -170,6 +173,9 @@ export function ApprovalCard({
   // 坏掉的会签单（没有具名审批人）：投不了票，但**必须让人看见**，
   // 否则它静静躺在审批中心里，没人知道有这么一张卡死的单子。
   const assignmentIssue = approval.assignmentIssue;
+  const [assignees, setAssignees] = useState('');
+  // 只有「能审批的人」才显示补派入口（服务端还会再挡一次，这里只是别让人白填）。
+  const canAssign = Boolean(onAssign) && (APPROVER_ROLES.has(identity.role) || ADMIN_ROLES.has(identity.role));
 
   return (
     <article
@@ -202,10 +208,37 @@ export function ApprovalCard({
       <p className="text-muted-foreground mb-3 text-sm">{approval.reason || '（未填写原因）'}</p>
 
       {assignmentIssue === 'missing_named_assignees' ? (
-        <p className="border-destructive/40 bg-destructive/5 text-destructive mb-3 rounded-md border px-3 py-2 text-xs">
-          这张会签审批缺少具名审批人（assigneeUserIds），任何人都投不了票。
-          请在审批节点补上具名审批人后重新发起；当前这张单子无法处理。
-        </p>
+        <div className="border-destructive/40 bg-destructive/5 text-destructive mb-3 rounded-md border px-3 py-2 text-xs">
+          <p>
+            这张会签审批缺少具名审批人（assigneeUserIds），任何人都投不了票。
+            补上具名审批人后，等待中的运行就能继续跑完（不用重新发起）。
+          </p>
+          {canAssign ? (
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                aria-label="补派审批人用户名"
+                className="border-border bg-background min-w-48 flex-1 rounded-md border px-2 py-1 text-xs"
+                placeholder="审批人用户名，多个用逗号分隔"
+                value={assignees}
+                onChange={(event) => setAssignees(event.target.value)}
+              />
+              <button
+                type="button"
+                className="border-primary text-primary rounded-md border px-2 py-1 text-xs font-medium hover:bg-primary/10 disabled:opacity-50"
+                disabled={busy || !assignees.trim()}
+                onClick={() => {
+                  const names = assignees.split(/[,，]/).map((item) => item.trim()).filter(Boolean);
+                  if (names.length === 0) return;
+                  onAssign?.(approval.id, names);
+                  setAssignees('');
+                }}
+              >
+                补派审批人
+              </button>
+            </div>
+          ) : null}
+        </div>
       ) : null}
 
       <div className="mb-3">

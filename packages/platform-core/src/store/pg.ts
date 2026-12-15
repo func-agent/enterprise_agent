@@ -651,12 +651,11 @@ export class PgMetadataStore implements MetadataStore {
     const cur = await this.getApproval(id);
     if (!cur) return;
     const m = { ...cur, ...patch };
-    await this.pool.query('UPDATE approvals SET status=$2, decided_at=$3, decided_by=$4 WHERE id=$1', [
-      id,
-      m.status,
-      m.decidedAt ?? null,
-      m.decidedBy ?? null,
-    ]);
+    // args 也要能改：补派具名审批人就是改审批单里的指派配置（存 JSON）。
+    await this.pool.query(
+      'UPDATE approvals SET status=$2, decided_at=$3, decided_by=$4, args=$5 WHERE id=$1',
+      [id, m.status, m.decidedAt ?? null, m.decidedBy ?? null, packApprovalArgs(m)],
+    );
   }
 
   async transitionApproval(
