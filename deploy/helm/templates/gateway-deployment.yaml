@@ -56,6 +56,10 @@ spec:
               value: {{ printf "http://%s-agentgateway.%s.svc:%v" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.gatewayLayer.gateway.service.port | quote }}
             - name: GATEWAY_OPENAI_BASE_URL
               value: {{ printf "http://%s-agentgateway.%s.svc:%v/v1" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.gatewayLayer.gateway.service.port | quote }}
+            - name: AGENT_API_ROOT
+              value: {{ printf "http://%s-agent-core.%s.svc:%v" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.appLayer.agentCore.service.port | quote }}
+            - name: WORKFLOW_APPROVAL_NOTIFY_TIMEOUT_MS
+              value: {{ .Values.appLayer.workflow.approvalNotifyTimeoutMs | quote }}
             # —— 出网代理：唯一出口（见 8.3 / 9.3）
             - name: EGRESS_PROXY_URL
               value: {{ printf "http://%s-envoy.%s.svc:%v" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.securityLayer.envoy.service.httpPort | quote }}

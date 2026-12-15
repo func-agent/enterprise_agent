@@ -119,19 +119,29 @@ const toAuditCsv = (events: AuditEvent[]): string => {
  * 决定即刻通知 → 运行立刻续跑。
  * 失败**不阻断**审批决定（worker 的轮询是兜底路径）。
  */
-async function notifyApprovalDecided(runId: string, accessToken: string | undefined): Promise<void> {
+async function notifyApprovalDecided(
+  runId: string,
+  approvalId: string,
+  accessToken: string | undefined,
+): Promise<void> {
   const base = config.gateway.agentApiRoot?.trim();
   if (!base) return;
   try {
-    await fetch(`${base}/api/workflow-runs/${encodeURIComponent(runId)}/approval-decided`, {
+    const response = await fetch(`${base}/api/workflow-runs/${encodeURIComponent(runId)}/approval-decided`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
         // 用**审批人自己的令牌**调：agent-core 侧会核对"调用者是不是这张单的指派审批人"
         ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
       },
-      body: '{}',
+      body: JSON.stringify({ approvalId }),
+      signal: AbortSignal.timeout(config.workflow.approvalNotifyTimeoutMs),
     });
+    if (!response.ok) {
+      log.warn('agent-core 未接受工作流唤醒请求（worker 轮询会兜底）', {
+        runId, approvalId, status: response.status,
+      });
+    }
   } catch (error) {
     log.warn('通知 agent-core 唤醒工作流失败（worker 轮询会兜底）', { runId, error: String(error) });
   }
@@ -1049,7 +1059,7 @@ export function adminRoutes(ctx: AppContext): Router {
     // 通知 agent-core 立刻唤醒等待中的工作流（不等 worker 的轮询周期）。
     // 失败不阻断决定 —— worker 的轮询本来就是兜底路径。
     if (workflowRun) {
-      await notifyApprovalDecided(workflowRun.id, req.rawToken);
+      await notifyApprovalDecided(workflowRun.id, approval.id, req.rawToken);
     }
     const saved = await ctx.store.getApproval(id);
     if (!saved) throw new Error('审批记票后读取失败');

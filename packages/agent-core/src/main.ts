@@ -91,10 +91,9 @@ async function main() {
   const reconciler = new WorkflowReconciler({
     store,
     temporal: {
-      isAlive: async (runId) => (await workflows.workflowState(runId)) !== 'missing',
-      isClosed: async (runId) => (await workflows.workflowState(runId)) === 'closed',
+      state: (runId) => workflows.workflowState(runId),
     },
-    releaseLease: (run) => workflows.releaseRunLease(run),
+    settleRun: (run, reason) => workflows.settleReconciledRun(run, reason),
     intervalMs: config.workflow.reconcileIntervalMs,
     staleMs: config.workflow.reconcileStaleMs,
   });
@@ -225,6 +224,7 @@ async function main() {
   });
 
   const shutdown = async () => {
+    reconciler.stop();
     workflowEvents.close();
     await workflows.close();
     await store.close();

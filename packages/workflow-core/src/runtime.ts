@@ -134,7 +134,7 @@ export interface WorkflowStartRequest {
   resources?: WorkflowResourceScope;
   platformLimits?: Partial<WorkflowLimits>;
   expiresAt?: string;
-  /** Temporal 启动参数需要把租约持有者令牌交给 Worker；不会持久化到运行记录。 */
+  /** Temporal 启动参数可以携带租约令牌；同一令牌也持久化到运行记录供跨副本释放。 */
   onLease?: (lease: WorkflowConcurrencyLease, run: WorkflowRunRecord) => void;
   /**
    * 复用父运行的并发租约（循环迭代 / 子流程用）。
@@ -607,8 +607,22 @@ export class WorkflowRuntime {
     }
     if (inserted && lease) {
       // 租约令牌落库：**别的副本**（取消、对账收尾、Worker 侧）要靠它释放这次租约。
-      // 不落库的话，那些路径只能等租约 TTL（30 天）过期 —— 用户额度被锁一个月。
-      await this.store.setWorkflowRunConcurrencyToken(run.tenantId, run.id, lease.token);
+      // 落库失败时必须收口运行并释放本地租约，否则 API 报错后会留下 queued 僵尸和 30 天额度占用。
+      try {
+        if (!await this.store.setWorkflowRunConcurrencyToken(run.tenantId, run.id, lease.token)) {
+          throw new WorkflowRuntimeError('lease_token_persistence_failed', '运行租约令牌未能持久化');
+        }
+      } catch (error) {
+        try {
+          await this.store.transitionWorkflowRun(run.tenantId, run.id, 'queued', 0, {
+            status: 'failed', errorCode: 'lease_token_persistence_failed', errorMessage: safeMessage(error),
+            endedAt: iso(this.now()), updatedAt: iso(this.now()),
+          });
+        } finally {
+          await this.releaseLease(leaseKey);
+        }
+        throw error;
+      }
     }
     if (!inserted) {
       await this.releaseLease(leaseKey);
@@ -638,7 +652,7 @@ export class WorkflowRuntime {
       }
       throw error;
     }
-    return run;
+    return lease ? { ...run, concurrencyToken: lease.token } : run;
   }
 
   async execute(tenantId: string, runId: string, options: WorkflowExecuteOptions = {}): Promise<WorkflowRunRecord> {
@@ -676,8 +690,12 @@ export class WorkflowRuntime {
     return this.stop(tenantId, runId, 'cancelled');
   }
 
-  async interrupt(tenantId: string, runId: string): Promise<WorkflowRunRecord> {
-    return this.stop(tenantId, runId, 'interrupted');
+  async interrupt(
+    tenantId: string,
+    runId: string,
+    reason?: { code: string; message: string },
+  ): Promise<WorkflowRunRecord> {
+    return this.stop(tenantId, runId, 'interrupted', reason);
   }
 
   /**
@@ -1589,13 +1607,19 @@ export class WorkflowRuntime {
   ): Promise<WorkflowStepRunRecord> {
     const step = await this.store.getWorkflowStepRun(tenantId, runId, nodeId);
     if (!step) throw new WorkflowRuntimeError('step_not_found', `节点 ${nodeId} 没有运行记录`);
-    if (step.status === 'failed') return step;
-    assertStepTransition(step.status, 'failed');
-    const failed = {
-      ...step, status: 'failed' as const, errorCode: code, errorMessage: message,
-      endedAt: iso(this.now()), updatedAt: iso(this.now()),
-    };
-    await this.persistStep(tenantId, failed);
+    let failed = step;
+    if (step.status !== 'failed') {
+      assertStepTransition(step.status, 'failed');
+      failed = {
+        ...step, status: 'failed' as const, errorCode: code, errorMessage: message,
+        endedAt: iso(this.now()), updatedAt: iso(this.now()),
+      };
+      await this.persistStep(tenantId, failed);
+    }
+    if (step.approvalId) {
+      const approvalStatus = code === 'approval_timeout' || code === 'run_timeout' ? 'expired' : 'cancelled';
+      await closePendingApproval(this.store, step.approvalId, tenantId, approvalStatus, iso(this.now()));
+    }
     return failed;
   }
 
@@ -1728,9 +1752,10 @@ export class WorkflowRuntime {
     tenantId: string,
     runId: string,
     target: 'cancelled' | 'interrupted',
+    reason?: { code: string; message: string },
   ): Promise<WorkflowRunRecord> {
-    const code = target === 'cancelled' ? 'run_cancelled' : 'run_interrupted';
-    const message = target === 'cancelled' ? '运行已取消' : '运行已中断';
+    const code = reason?.code ?? (target === 'cancelled' ? 'run_cancelled' : 'run_interrupted');
+    const message = reason?.message ?? (target === 'cancelled' ? '运行已取消' : '运行已中断');
     const key = `${tenantId}:${runId}`;
     this.clearApprovalTimer(key);
     this.active.get(key)?.abort(new WorkflowRuntimeError(code, message));

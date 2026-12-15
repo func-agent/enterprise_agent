@@ -66,6 +66,22 @@ describe('审批操作显示权限', () => {
     expect(html).not.toContain('>批准<');
   });
 
+  it('配置不完整的历史会签单显示原因，但不显示审批按钮', () => {
+    const identity = { ...requester, role: 'admin' };
+    const approval: Approval = {
+      ...pendingApproval,
+      args: { assignment: { mode: 'all', userIds: [], roles: [] } },
+      assignmentIssue: 'missing_named_assignees',
+    };
+    expect(canDecideApproval(identity, approval)).toBe(false);
+    const html = renderCard(identity, approval);
+    expect(html).toContain('任何人都投不了票');
+    expect(html).toContain('当前审批配置不完整，无法处理');
+    expect(html).not.toContain('**');
+    expect(html).not.toContain('>批准<');
+    expect(html).not.toContain('>驳回<');
+  });
+
   it('已取消工单显示已取消且不允许审批', () => {
     const identity = { ...requester, role: 'manager' };
     const approval = { ...pendingApproval, status: 'cancelled' };

@@ -217,8 +217,8 @@ export class WorkflowService {
    *
    * 默认不支持（进程内执行底座靠自己的审批定时器）；Temporal 底座覆写成发 Signal。
    */
-  async notifyApprovalDecided(tenantId: string, runId: string): Promise<void> {
-    throw new Error('该执行底座不支持审批唤醒');
+  async notifyApprovalDecided(tenantId: string, runId: string): Promise<boolean> {
+    return false;
   }
 
   /**
@@ -229,8 +229,39 @@ export class WorkflowService {
    * 并发额度会被占到租约 TTL（现在 30 天）为止。
    */
   async releaseRunLease(run: WorkflowRunRecord): Promise<void> {
+    // 没有令牌 = 这条运行**不是我们持有的**（本次落库之前创建的运行没有令牌）。
+    // 这种情况跳开发放即可 —— **不算失败**：令牌我们根本没有，
+    // 硬去释放必然被拒（Redis 按令牌校验），把它当成故障会让调用方一直重试。
+    // 额度由下次启动的租约重建（或租约 TTL）纠正。
     if (!run.concurrencyToken) return;
-    await this.concurrency.release?.(`${run.tenantId}:${run.id}`, run.concurrencyToken);
+    const released = await this.concurrency.release?.(`${run.tenantId}:${run.id}`, run.concurrencyToken);
+    if (released === false) {
+      throw new WorkflowRuntimeError('lease_release_rejected', '租约释放被并发端口拒绝');
+    }
+  }
+
+  async settleReconciledRun(
+    run: WorkflowRunRecord,
+    reason: { code: string; message: string },
+  ): Promise<void> {
+    // 先释放再写终态：释放**临时失败**时保留非终态，下一轮对账还能重试；
+    // 若先写终态再释放，失败后将永远扫不到这条运行，只能等 30 天 TTL。
+    try {
+      await this.releaseRunLease(run);
+    } catch (error) {
+      // 但「释放被拒」（并发端口说我们不是持有者）**不是临时故障** ——
+      // 再重试一万次也是同样的结果。这种情况下必须**照样把投影收口**，
+      // 否则这条运行永远停在非终态（正是对账要消灭的僵尸），
+      // 额度只能等租约 TTL 或下次启动的重建来纠正。
+      const rejected = error instanceof WorkflowRuntimeError && error.code === 'lease_release_rejected';
+      if (!rejected) throw error;
+      log.warn('租约释放被拒（不是持有者），仍收口运行投影；额度由租约重建或 TTL 纠正', {
+        runId: run.id,
+        tenantId: run.tenantId,
+        error: String(error),
+      });
+    }
+    await this.runtime.interrupt(run.tenantId, run.id, reason);
   }
 
   async replayInterruptedRun(
@@ -372,9 +403,7 @@ export class WorkflowService {
         runIds: running.slice(0, 20).map((run) => run.id),
       });
     }
-    if (this.isRebuildable(this.concurrency)) {
-      await this.concurrency.rebuild(() => this.listActiveRuns());
-    }
+    await this.rebuildConcurrency();
     const waiting = await this.listActiveRuns('waiting_approval');
     for (const run of waiting) {
       try {
@@ -464,6 +493,12 @@ export class WorkflowService {
     });
     const tracked = operation.finally(() => this.active.delete(key));
     this.active.set(key, { tenantId: run.tenantId, runId: run.id, promise: tracked });
+  }
+
+  protected async rebuildConcurrency(): Promise<void> {
+    if (this.isRebuildable(this.concurrency)) {
+      await this.concurrency.rebuild(() => this.listActiveRuns());
+    }
   }
 
   private isRebuildable(port: WorkflowConcurrencyPort): port is RebuildableWorkflowConcurrencyPort {

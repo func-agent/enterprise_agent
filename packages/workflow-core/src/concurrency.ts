@@ -36,7 +36,7 @@ export interface WorkflowConcurrencyPort {
    * 拿不出令牌的调用不得释放别人的租约 —— 否则任何副本都能提前释放
    * 他人运行占用的额度，R5 并发上限形同虚设。
    */
-  release?(runKey: string, token?: string): Promise<void> | void;
+  release?(runKey: string, token?: string): Promise<boolean | void> | boolean | void;
 }
 
 /**
@@ -114,16 +114,17 @@ export class InMemoryWorkflowConcurrencyPort implements WorkflowConcurrencyPort 
    * 只有启动重建出来的租约（没有令牌，代表没有活着的持有者）才允许按运行键释放。
    * 被拒绝的释放不改动计数 —— 否则任何调用方都能提前释放他人运行占用的额度。
    */
-  release(runKey: string, token?: string): void {
+  release(runKey: string, token?: string): boolean {
     const lease = this.leases.get(runKey);
-    if (!lease) return;
-    if (lease.token && lease.token !== token) return;
+    if (!lease) return true;
+    if (lease.token && lease.token !== token) return false;
     this.leases.delete(runKey);
     for (const key of [lease.tenant, lease.user, lease.workflow]) {
       const left = Math.max(0, (this.counts.get(key) ?? 0) - 1);
       if (left === 0) this.counts.delete(key);
       else this.counts.set(key, left);
     }
+    return true;
   }
 
   /**

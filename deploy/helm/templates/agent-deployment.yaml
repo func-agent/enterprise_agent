@@ -53,6 +53,10 @@ spec:
               value: {{ .Values.appLayer.workflow.concurrencyPerWorkflow | quote }}
             - name: WORKFLOW_WAITING_APPROVAL_WARN_MS
               value: {{ .Values.appLayer.workflow.waitingApprovalWarnMs | quote }}
+            - name: WORKFLOW_RECONCILE_INTERVAL_MS
+              value: {{ .Values.appLayer.workflow.reconcileIntervalMs | quote }}
+            - name: WORKFLOW_RECONCILE_STALE_MS
+              value: {{ .Values.appLayer.workflow.reconcileStaleMs | quote }}
             # —— 出网代理：唯一出口（见 8.3 / 9.3）
             - name: EGRESS_PROXY_URL
               value: {{ printf "http://%s-envoy.%s.svc:%v" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.securityLayer.envoy.service.httpPort | quote }}

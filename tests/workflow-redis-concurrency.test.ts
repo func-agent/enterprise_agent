@@ -159,7 +159,7 @@ suite('B 阶段 Redis 并发端口（真实 Redis）', () => {
 
   it('租约标记损坏时释放不抛错，取消请求不会被数据损坏变成 500', async () => {
     await client.set(`${prefix}:run:t-1:broken-run`, 'not-json');
-    await expect(port.release('t-1:broken-run')).resolves.toBeUndefined();
+    await expect(port.release('t-1:broken-run')).resolves.toBe(false);
     // 损坏标记被清理，不会一直卡在释放路径上
     expect(await client.get(`${prefix}:run:t-1:broken-run`)).toBeNull();
   });

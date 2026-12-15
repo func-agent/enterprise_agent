@@ -30,6 +30,7 @@ const users: Record<string, Identity> = {
     tenantId: 't-1', userId: 'u-multi', role: 'employee', deptId: 'd-1', sensitivity: 'internal', scopes: [],
     claims: { dept_ids: ['d-2'] },
   },
+  approver: { tenantId: 't-1', userId: 'u-manager', role: 'manager', deptId: 'd-2', sensitivity: 'internal', scopes: [], claims: {} },
   admin: { tenantId: 't-1', userId: 'u-admin', role: 'admin', deptId: 'd-1', sensitivity: 'internal', scopes: [], claims: {} },
   // 第二个管理员：并发审核用 —— 同一版本只能被一个人审成功。
   admin2: { tenantId: 't-1', userId: 'u-admin-2', role: 'admin', deptId: 'd-1', sensitivity: 'internal', scopes: [], claims: {} },
@@ -213,6 +214,52 @@ describe('B 阶段工作流 REST / SSE', () => {
     expect(await ids('?workflowAvailability=active')).toEqual([activeRun.id]);
     expect(await ids('?workflowAvailability=unavailable')).toEqual([historicalRun.id]);
     expect((await api('/api/workflow-runs?workflowAvailability=other')).status).toBe(400);
+  });
+
+  it('并行运行的多个待审批节点可以按 approvalId 分别唤醒', async () => {
+    const workflowId = await create();
+    const now = new Date().toISOString();
+    const run: WorkflowRunRecord = {
+      id: 'run-parallel-approvals', tenantId: 't-1', workflowId, workflowVersion: 1,
+      initiatorId: 'u-owner', identitySnapshot: {}, input: {}, mode: 'debug', status: 'waiting_approval',
+      definitionSnapshot: llmDefinition(), definitionChecksum: 'v1', traceId: 'trace-parallel-approvals',
+      lockVersion: 0, createdAt: now, updatedAt: now,
+    };
+    expect(await store.insertWorkflowRun(run)).toBe(true);
+    for (const nodeId of ['review-a', 'review-b']) {
+      const approvalId = `approval-${nodeId}`;
+      const assignee = nodeId === 'review-b' ? 'u-manager' : 'u-admin';
+      await store.createApproval({
+        id: approvalId, tenantId: 't-1', userId: 'u-owner', sessionId: run.id, traceId: run.traceId,
+        tool: 'workflow.review', args: { assignment: { mode: 'any', userIds: [assignee], roles: [] } },
+        reason: nodeId, status: 'pending', createdAt: now,
+      });
+      expect(await store.upsertWorkflowStepRun('t-1', {
+        id: `${run.id}:${nodeId}`, runId: run.id, nodeId, attempt: 1, status: 'waiting_approval',
+        approvalId, sideEffectUnknown: false, createdAt: now, updatedAt: now,
+      })).toBe(true);
+    }
+    await store.transitionApproval('approval-review-b', 't-1', 'pending', {
+      status: 'approved', decidedBy: 'u-manager', decidedAt: now,
+    });
+    const notify = vi.spyOn(service, 'notifyApprovalDecided').mockResolvedValue(true);
+    const response = await api(`/api/workflow-runs/${run.id}/approval-decided`, 'POST', 'approver', {
+      approvalId: 'approval-review-b',
+    });
+    expect(response.status).toBe(202);
+    expect((await response.json() as any).data).toEqual({
+      runId: run.id, approvalId: 'approval-review-b', notified: true,
+    });
+    expect(notify).toHaveBeenCalledWith('t-1', run.id);
+    expect((await api(`/api/workflow-runs/${run.id}/approval-decided`, 'POST', 'admin', {
+      approvalId: 'approval-review-a',
+    })).status).toBe(409);
+    expect((await api(`/api/workflow-runs/${run.id}/approval-decided`, 'POST', 'admin2', {
+      approvalId: 'approval-review-a',
+    })).status).toBe(403);
+    expect((await api(`/api/workflow-runs/${run.id}/approval-decided`, 'POST', 'admin', {
+      approvalId: 'approval-not-bound',
+    })).status).toBe(409);
   });
 
   it('知识范围白名单按当前用户部门收窄，管理员保留租户范围', async () => {

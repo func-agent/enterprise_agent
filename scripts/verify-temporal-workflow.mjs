@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { createPrivateKey, sign } from 'node:crypto';
+import { Client, Connection } from '@temporalio/client';
 import { requiredPasswordFor } from './demo-credentials.mjs';
 
 const AGENT = process.env.EAP_AGENT_URL ?? 'http://127.0.0.1:8090';
@@ -40,7 +41,7 @@ async function api(path, method, accessToken, body, root = AGENT) {
   return json.data ?? json;
 }
 
-async function waitRun(id, accessToken, expected, timeoutMs = 30000) {
+async function waitRun(id, accessToken, expected, timeoutMs = 90000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const run = await api(`/api/workflow-runs/${id}`, 'GET', accessToken);
@@ -53,6 +54,16 @@ async function waitRun(id, accessToken, expected, timeoutMs = 30000) {
   throw new Error(`运行 ${id} 等待 ${expected.join('/')} 超时`);
 }
 
+async function waitSteps(id, accessToken, predicate, timeoutMs = 30000) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const steps = await api(`/api/workflow-runs/${id}/steps`, 'GET', accessToken);
+    if (predicate(steps)) return steps;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+  throw new Error(`运行 ${id} 等待步骤状态超时`);
+}
+
 async function waitTriggeredRun(workflowId, accessToken, question, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -62,6 +73,28 @@ async function waitTriggeredRun(workflowId, accessToken, question, timeoutMs = 3
     await new Promise((resolve) => setTimeout(resolve, 300));
   }
   throw new Error('触发工作流已受理，但未在时限内创建业务运行');
+}
+
+async function waitTemporalExecutionStatus(runId, expected, timeoutMs = 10000) {
+  const apiKey = process.env.TEMPORAL_API_KEY || undefined;
+  const connection = await Connection.connect({
+    address: process.env.TEMPORAL_ADDRESS ?? '127.0.0.1:7233',
+    ...(apiKey ? { apiKey, tls: true } : {}),
+  });
+  try {
+    const client = new Client({ connection, namespace: process.env.TEMPORAL_NAMESPACE ?? 'default' });
+    const handle = client.workflow.getHandle(`eap-run-${runId}`);
+    const deadline = Date.now() + timeoutMs;
+    let status = '';
+    while (Date.now() < deadline) {
+      status = (await handle.describe()).status.name ?? '';
+      if (status === expected) return status;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+    }
+    throw new Error(`Temporal 执行 ${runId} 等待 ${expected} 超时，实际为 ${status}`);
+  } finally {
+    connection.close();
+  }
 }
 
 async function main() {
@@ -114,16 +147,49 @@ async function main() {
     if (!approval) throw new Error('找不到 Temporal 审批单');
     // 等过至少一个轮询周期再投票，覆盖「第一次查询仍 pending」的慢审批路径。
     await new Promise((resolve) => setTimeout(resolve, 2500));
-    const firstVote = await api(`/v1/admin/approvals/${approval.id}/decide`, 'POST', ops, { decision: 'approved', comment: '第一位同意' }, GATEWAY);
+    const firstVote = await api(`/v1/admin/approvals/${approval.id}/decide`, 'POST', manager, { decision: 'approved', comment: '第一位同意' }, GATEWAY);
     check('会签第一人处理后仍保持 pending', firstVote.status === 'pending');
+    const firstWake = await api(`/api/workflow-runs/${started.id}/approval-decided`, 'POST', manager, { approvalId: approval.id });
+    check('私有工作流的具名主管可在记票后直接唤醒', firstWake.notified === true);
     await waitRun(started.id, admin, ['waiting_approval']);
     await new Promise((resolve) => setTimeout(resolve, 2500));
-    await api(`/v1/admin/approvals/${approval.id}/decide`, 'POST', manager, { decision: 'approved', comment: '第二位同意' }, GATEWAY);
+    await api(`/v1/admin/approvals/${approval.id}/decide`, 'POST', ops, { decision: 'approved', comment: '第二位同意' }, GATEWAY);
     const finished = await waitRun(started.id, admin, ['succeeded']);
     check('审批后无需手动 resume，Temporal 自动续跑成功', finished.status === 'succeeded');
     const steps = await api(`/api/workflow-runs/${started.id}/steps`, 'GET', admin);
     const output = steps.find((step) => step.nodeId === 'done')?.output;
     check('转换节点与审批分支输出正确', output?.approved === true && output?.text === '真实 Temporal 审批');
+
+    const expiring = await api('/api/workflows', 'POST', admin, {
+      name: `Temporal 审批超时-${suffix}`,
+      visibility: 'private',
+      definition: {
+        schemaVersion: 1,
+        name: '审批超时不得成功',
+        limits: { timeoutMs: 60000, approvalTimeoutMs: 2000 },
+        nodes: [
+          { id: 'start', type: 'input', implVersion: 1, config: { fields: [] } },
+          { id: 'review', type: 'approval', implVersion: 1, config: {
+            title: '短超时审批', assigneeUserIds: [opsUserId],
+          } },
+          { id: 'done', type: 'output', implVersion: 1, config: { fields: { ok: true } } },
+        ],
+        edges: [
+          { id: 'e1', source: 'start', target: 'review' },
+          { id: 'e2', source: 'review', target: 'done' },
+        ],
+      },
+    });
+    created.push(expiring.id);
+    const expiringRun = await api(`/api/workflows/${expiring.id}/debug-runs`, 'POST', admin, { input: {} });
+    const expiredRun = await waitRun(expiringRun.id, admin, ['failed']);
+    check('审批超时按 onError=fail 收口为失败运行', expiredRun.errorCode === 'approval_timeout');
+    check('Temporal 执行本身也已关闭为 FAILED', await waitTemporalExecutionStatus(expiringRun.id, 'FAILED') === 'FAILED');
+    const expiredApprovals = await api('/v1/admin/approvals', 'GET', ops, undefined, GATEWAY);
+    const expiredApproval = expiredApprovals.find((item) => item.sessionId === expiringRun.id);
+    check('审批超时同时关闭审批单且下游不执行', expiredApproval?.status === 'expired'
+      && (await api(`/api/workflow-runs/${expiringRun.id}/steps`, 'GET', admin))
+        .find((step) => step.nodeId === 'done')?.status === 'pending');
 
     const fallback = await api('/api/workflows', 'POST', admin, {
       name: `Temporal 失败边-${suffix}`,
@@ -310,10 +376,74 @@ async function main() {
     const parallelRun = await api(`/api/workflows/${parallel.id}/debug-runs`, 'POST', admin, { input: {} });
     await waitRun(parallelRun.id, admin, ['succeeded']);
     check('无依赖节点可并行执行并合流', true, parallelRun.id);
+
+    const parallelApprovals = await api('/api/workflows', 'POST', admin, {
+      name: `Temporal 并行审批-${suffix}`,
+      visibility: 'private',
+      definition: {
+        schemaVersion: 1,
+        name: '并行审批不冻结',
+        execution: { mode: 'parallel', maxParallelism: 3 },
+        nodes: [
+          { id: 'start', type: 'input', implVersion: 1, config: { fields: [] } },
+          { id: 'review-a', type: 'approval', implVersion: 1, config: {
+            title: '并行审批 A', assigneeUserIds: [opsUserId],
+          } },
+          { id: 'review-b', type: 'approval', implVersion: 1, config: {
+            title: '并行审批 B', assigneeUserIds: [managerUserId],
+          } },
+          { id: 'side', type: 'transform', implVersion: 1, config: { operation: 'template', template: 'not-blocked' } },
+          { id: 'done', type: 'output', implVersion: 1, config: { fields: {
+            first: { $ref: 'nodes.review-a.output.approved' },
+            second: { $ref: 'nodes.review-b.output.approved' },
+            side: { $ref: 'nodes.side.output.text' },
+          } } },
+        ],
+        edges: [
+          { id: 'e1', source: 'start', target: 'review-a' },
+          { id: 'e2', source: 'start', target: 'review-b' },
+          { id: 'e3', source: 'start', target: 'side' },
+          { id: 'e4', source: 'review-a', target: 'done' },
+          { id: 'e5', source: 'review-b', target: 'done' },
+          { id: 'e6', source: 'side', target: 'done' },
+        ],
+      },
+    });
+    created.push(parallelApprovals.id);
+    const parallelApprovalRun = await api(`/api/workflows/${parallelApprovals.id}/debug-runs`, 'POST', admin, { input: {} });
+    const parkedSteps = await waitSteps(parallelApprovalRun.id, admin, (steps) => (
+      ['review-a', 'review-b'].every((nodeId) => steps.some((step) => step.nodeId === nodeId && step.status === 'waiting_approval'))
+      && steps.some((step) => step.nodeId === 'side' && step.status === 'succeeded')
+    ));
+    check('两个审批同时挂起且普通并行分支已完成', parkedSteps.find((step) => step.nodeId === 'side')?.output?.text === 'not-blocked');
+    const [opsPending, managerPending] = await Promise.all([
+      api('/v1/admin/approvals?status=pending', 'GET', ops, undefined, GATEWAY),
+      api('/v1/admin/approvals?status=pending', 'GET', manager, undefined, GATEWAY),
+    ]);
+    const firstApproval = opsPending.find((item) => item.sessionId === parallelApprovalRun.id && item.args?.title === '并行审批 A');
+    const secondApproval = managerPending.find((item) => item.sessionId === parallelApprovalRun.id && item.args?.title === '并行审批 B');
+    if (!firstApproval || !secondApproval) throw new Error('并行审批单未按指派人分别出现');
+    await api(`/v1/admin/approvals/${firstApproval.id}/decide`, 'POST', ops, { decision: 'approved' }, GATEWAY);
+    const afterFirst = await waitSteps(parallelApprovalRun.id, admin, (steps) => (
+      steps.some((step) => step.nodeId === 'review-a' && step.status === 'succeeded')
+    ), 10000);
+    check('第一张审批决定即唤醒，第二张仍保持等待', afterFirst.find((step) => step.nodeId === 'review-b')?.status === 'waiting_approval');
+    await api(`/v1/admin/approvals/${secondApproval.id}/decide`, 'POST', manager, { decision: 'approved' }, GATEWAY);
+    await waitRun(parallelApprovalRun.id, admin, ['succeeded']);
+    const approvalOutput = (await api(`/api/workflow-runs/${parallelApprovalRun.id}/steps`, 'GET', admin))
+      .find((step) => step.nodeId === 'done')?.output;
+    check('两张并行审批分别续跑后正确合流', approvalOutput?.first === true
+      && approvalOutput?.second === true && approvalOutput?.side === 'not-blocked');
+
     const metrics = await api('/api/workflow-runs/metrics', 'GET', admin);
     check('运行概览返回成功率、耗时和成本窗口', metrics.window > 0 && metrics.successRate >= 0 && metrics.averageDurationMs >= 0);
   } finally {
     for (const id of created.reverse()) {
+      const runs = await api(`/api/workflow-runs?workflowId=${encodeURIComponent(id)}&limit=200`, 'GET', admin)
+        .catch(() => []);
+      for (const run of runs.filter((item) => ['queued', 'running', 'waiting_approval'].includes(item.status))) {
+        await api(`/api/workflow-runs/${run.id}/cancel`, 'POST', admin, {}).catch(() => undefined);
+      }
       await api(`/api/workflows/${id}`, 'DELETE', admin).catch(() => undefined);
     }
   }

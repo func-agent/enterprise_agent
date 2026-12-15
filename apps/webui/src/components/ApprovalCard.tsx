@@ -203,7 +203,7 @@ export function ApprovalCard({
 
       {assignmentIssue === 'missing_named_assignees' ? (
         <p className="border-destructive/40 bg-destructive/5 text-destructive mb-3 rounded-md border px-3 py-2 text-xs">
-          这张会签审批缺少具名审批人（assigneeUserIds），**任何人都投不了票**。
+          这张会签审批缺少具名审批人（assigneeUserIds），任何人都投不了票。
           请在审批节点补上具名审批人后重新发起；当前这张单子无法处理。
         </p>
       ) : null}
@@ -275,7 +275,9 @@ export function ApprovalCard({
             </div>
           </footer>
         ) : (
-          <footer className="text-muted-foreground text-xs">等待其他审批人处理</footer>
+          <footer className="text-muted-foreground text-xs">
+            {assignmentIssue ? '当前审批配置不完整，无法处理' : '等待其他审批人处理'}
+          </footer>
         )
       ) : (
         <footer className="text-muted-foreground text-xs">

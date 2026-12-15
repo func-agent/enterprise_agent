@@ -68,6 +68,7 @@ export function canDecideApproval(identity: Identity, approval: Approval): boole
   };
   return (
     approval.status === 'pending' &&
+    !approval.assignmentIssue &&
     canApproveRequests(identity) &&
     approval.userId !== identity.user_id &&
     canAccessAssignedApproval(platformIdentity, approval) &&

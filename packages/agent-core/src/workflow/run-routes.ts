@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { requireIdentity } from '@eap/auth-middleware';
 import {
   asyncHandler,
+  approvalVotesOf,
   canAccessAssignedApproval,
   formatWorkflowCursor,
   type Identity,
@@ -224,31 +225,43 @@ export function runRoutes(options: RunRouteOptions): Router {
    * 之后运行还要等一会儿才动。这里由网关在**记票成功后**调用，
    * 让 Temporal 工作流立刻醒来。
    *
-   * 授权：调用者必须是这张审批单**指派**的审批人（与 decide 接口同一套口径）；
-   * 运行必须正停在审批点上。不满足就 403/409，不给「唤醒别人运行」的机会。
+   * 授权：调用者必须是这张审批单**指派**的审批人，且已经记票（会签未收口时也允许唤醒）。
+   * 请求显式携带 approvalId，支持并行运行同时等待多张审批单；绑定不符就拒绝。
    */
   router.post('/:id/approval-decided', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const runId = String(req.params.id);
-    const run = await store.getWorkflowRun(identity.tenantId, runId, workflowActor(identity));
+    // 唤醒授权来自审批指派与记票，不要求审批人同时拥有私有工作流查看权。
+    // 这里只做内部绑定校验，响应不返回运行或步骤内容。
+    const run = await store.getWorkflowRun(identity.tenantId, runId);
     if (!run) throw new WorkflowHttpError(404, 'run_not_found', '运行不存在');
     if (!['running', 'waiting_approval'].includes(run.status)) {
       throw new WorkflowHttpError(409, 'run_not_waiting', `运行状态为 ${run.status}，无需唤醒`);
     }
-    const steps = await store.listWorkflowStepRuns(identity.tenantId, runId, { limit: 50 });
-    const waiting = steps.filter((step) => step.status === 'waiting_approval');
-    if (waiting.length !== 1 || !waiting[0].approvalId) {
-      throw new WorkflowHttpError(409, 'invalid_step_state', '运行没有唯一的待审批节点');
+    const body = requireObject(req.body ?? {});
+    const approvalId = typeof body.approvalId === 'string' ? body.approvalId.trim() : '';
+    if (!approvalId) throw new WorkflowHttpError(400, 'invalid_request', 'approvalId 必须是非空字符串');
+    const steps = await store.listWorkflowStepRuns(identity.tenantId, runId, { limit: 200 });
+    const waiting = steps.filter((step) => step.status === 'waiting_approval' && step.approvalId === approvalId);
+    if (waiting.length !== 1) {
+      throw new WorkflowHttpError(409, 'invalid_step_state', '指定审批单不属于当前运行的待审批节点');
     }
-    const approval = await store.getApproval(waiting[0].approvalId);
+    const approval = await store.getApproval(approvalId);
     if (!approval || approval.tenantId !== identity.tenantId) {
       throw new WorkflowHttpError(404, 'approval_not_found', '审批单不存在');
+    }
+    if (approval.sessionId !== run.id || approval.traceId !== run.traceId) {
+      throw new WorkflowHttpError(409, 'approval_binding_mismatch', '审批单与运行或根 Trace 不一致');
     }
     if (!canAccessAssignedApproval(identity, approval)) {
       throw new WorkflowHttpError(403, 'approval_not_assigned', '当前用户不在该审批的处理范围内');
     }
-    await service.notifyApprovalDecided(identity.tenantId, runId);
-    res.status(202).json({ data: { runId, notified: true } });
+    const voted = approvalVotesOf(approval).some((vote) => vote.userId === identity.userId);
+    if (approval.status === 'pending' && !voted) {
+      throw new WorkflowHttpError(409, 'approval_decision_required', '当前用户尚未对该审批记票，不能发送决定唤醒');
+    }
+    const notified = await service.notifyApprovalDecided(identity.tenantId, runId);
+    res.status(202).json({ data: { runId, approvalId, notified } });
   }));
 
   router.post('/:id/recover', asyncHandler(async (req: Request, res: Response) => {

@@ -553,6 +553,7 @@ export const config = {
     concurrencyPerWorkflow: positiveInt('WORKFLOW_CONCURRENCY_PER_WORKFLOW', 5),
     /** 启动巡检：等待审批超过这个时长就告警（见 15 阶段 R11 巡检建议）。 */
     waitingApprovalWarnMs: positiveInt('WORKFLOW_WAITING_APPROVAL_WARN_MS', 900_000),
+    approvalNotifyTimeoutMs: positiveInt('WORKFLOW_APPROVAL_NOTIFY_TIMEOUT_MS', 2_000),
     /** 对账：多久扫一次「库里的投影」与「Temporal 的执行真相」 */
     reconcileIntervalMs: positiveInt('WORKFLOW_RECONCILE_INTERVAL_MS', 30_000),
     /** 对账：运行多久没更新才纳入（避免误判刚建的运行） */

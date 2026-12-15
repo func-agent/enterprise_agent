@@ -1,4 +1,4 @@
-import { CancellationScope, condition, defineSignal, executeChild, proxyActivities, setHandler, sleep } from '@temporalio/workflow';
+import { ApplicationFailure, CancellationScope, CancelledFailure, condition, defineSignal, executeChild, proxyActivities, setHandler, sleep } from '@temporalio/workflow';
 import { topologicalOrder } from '@eap/workflow-core/topology';
 import { evaluateCondition } from '@eap/workflow-core/condition';
 import { validateValue } from '@eap/workflow-core/schema';
@@ -40,11 +40,8 @@ function approvalPollIntervalMs(index: number): number {
   return APPROVAL_POLL_INTERVALS_MS[index] ?? APPROVAL_POLL_INTERVAL_MAX_MS;
 }
 
-class WorkflowRunFailure extends Error {
-  constructor(readonly code: string, message: string) {
-    super(message);
-    this.name = 'WorkflowRunFailure';
-  }
+function workflowRunFailure(code: string, message: string): ApplicationFailure {
+  return ApplicationFailure.nonRetryable(message, code);
 }
 
 function callReservation(node: WorkflowNode, kind: 'llm' | 'tool'): number {
@@ -98,7 +95,7 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
     await control.begin(args);
     const definition = loaded.definition;
     const ordered = topologicalOrder(definition.nodes, definition.edges);
-    if (!ordered) throw new WorkflowRunFailure('invalid_dag', '工作流拓扑无效');
+    if (!ordered) throw workflowRunFailure('invalid_dag', '工作流拓扑无效');
     const selected = new Map<string, boolean>();
     let context: ConditionContext = { input: loaded.run.input as Record<string, unknown>, nodes: {} };
     const stepById = new Map(loaded.steps.map((step) => [step.nodeId, step]));
@@ -153,11 +150,11 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
       const config = resolveTemplate(loopConfig, context).value;
       const body = isRecord(rawBody) ? rawBody : undefined;
       if (!isRecord(config) || !Array.isArray(config.items) || !body) {
-        throw new WorkflowRunFailure('invalid_input', `循环节点 ${node.id} 的 items/body 解析结果不合法`);
+        throw workflowRunFailure('invalid_input', `循环节点 ${node.id} 的 items/body 解析结果不合法`);
       }
       const maxIterations = typeof config.maxIterations === 'number' ? Math.min(100, config.maxIterations) : 20;
       if (config.items.length > maxIterations) {
-        throw new WorkflowRunFailure('loop_limit_exceeded', `循环节点 ${node.id} 超过 ${maxIterations} 次上限`);
+        throw workflowRunFailure('loop_limit_exceeded', `循环节点 ${node.id} 超过 ${maxIterations} 次上限`);
       }
       const bodyDefinition = body as unknown as WorkflowDefinition;
       const sharedInput = isRecord(config.input) ? config.input : {};
@@ -193,7 +190,7 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
     const runSubflow = async (node: WorkflowNode): Promise<void> => {
       const config = resolveTemplate(node.config ?? {}, context).value;
       if (!isRecord(config) || typeof config.workflowId !== 'string' || typeof config.version !== 'number') {
-        throw new WorkflowRunFailure('invalid_input', `子流程节点 ${node.id} 的目标与版本不合法`);
+        throw workflowRunFailure('invalid_input', `子流程节点 ${node.id} 的目标与版本不合法`);
       }
       const child = await control.createSubflowRun({
         ...args,
@@ -227,7 +224,7 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
         const errors = validateValue(mock, getEffectiveOutputSchema(node, definition), `debugMocks.${node.id}`);
         if (errors.length > 0) {
           if (!await failAndSelect(node, 'invalid_mock_output', errors.join('；'))) {
-            throw new WorkflowRunFailure('invalid_mock_output', errors.join('；'));
+            throw workflowRunFailure('invalid_mock_output', errors.join('；'));
           }
         } else {
           await completeComposite(node, mock);
@@ -264,7 +261,7 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
         });
         if (outcome.kind === 'waiting_approval') {
           const approvalId = outcome.step.approvalId;
-          if (!approvalId) throw new WorkflowRunFailure('invalid_node_result', `节点 ${node.id} 缺少审批单 ID`);
+          if (!approvalId) throw workflowRunFailure('invalid_node_result', `节点 ${node.id} 缺少审批单 ID`);
           // **挂起**这个节点：它不占批次，别的并行分支继续推进。
           // 等审批的决定由主循环统一处理（waitParkedApprovals）。
           const deadline = Date.now() + resolveLimits(definition.limits).approvalTimeoutMs;
@@ -299,15 +296,15 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
       const onError = config.onError;
       if (onError === 'branch') {
         if (selectError(definition, node.id, selected)) return true;
-        throw new WorkflowRunFailure(failure.code, failure.message);
+        throw workflowRunFailure(failure.code, failure.message);
       }
       if (onError === 'continue') {
         if (!continueAfterFailure(node)) {
-          throw new WorkflowRunFailure('invalid_error_route', `节点 ${node.id} 失败后不能同时继续到互斥分支`);
+          throw workflowRunFailure('invalid_error_route', `节点 ${node.id} 失败后不能同时继续到互斥分支`);
         }
         return true;
       }
-      throw new WorkflowRunFailure(failure.code, failure.message);
+      throw workflowRunFailure(failure.code, failure.message);
     };
 
     const pending = new Set(ordered.map((node) => node.id));
@@ -326,6 +323,19 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
      * 网关在 dueAt 之后会拒收决定（approval_expired），worker 若还按 24 小时等，
      * 审批人批不了、运行却要再挂十几小时，租约全程占着。
      */
+    const failParkedApproval = async (
+      info: { nodeId: string },
+      code: string,
+      message: string,
+    ): Promise<void> => {
+      parked.delete(info.nodeId);
+      const node = ordered.find((item) => item.id === info.nodeId);
+      if (!node) throw workflowRunFailure('invalid_node_result', `挂起节点 ${info.nodeId} 不存在`);
+      const continued = await failAndSelect(node, code, message);
+      pending.delete(node.id);
+      if (!continued) throw workflowRunFailure(code, message);
+    };
+
     const waitParkedApprovals = async (): Promise<void> => {
       // `condition(fn, timeout)` 超时后 resolve(false)，**不留孤儿 timer**。
       // 原来用 `Promise.race([condition(...), sleep(2000)])`：race 的输家 timer 不会被取消，
@@ -355,15 +365,7 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
         }
         if (approval.status === 'pending') {
           if (Date.now() >= info.deadline) {
-            parked.delete(info.nodeId);
-            const node = ordered.find((item) => item.id === info.nodeId);
-            if (node) {
-              stepById.set(node.id, await control.failStep({
-                ...args, nodeId: node.id, code: 'approval_timeout', message: '审批等待超时',
-              }));
-              selectOutgoing(definition, node.id, false, undefined, selected);
-              pending.delete(node.id);
-            }
+            await failParkedApproval(info, 'approval_timeout', '审批等待超时');
           }
           continue;
         }
@@ -372,13 +374,11 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
         const node = ordered.find((item) => item.id === info.nodeId);
         if (!node) continue;
         if (approval.status === 'expired' || approval.status === 'cancelled') {
-          stepById.set(node.id, await control.failStep({
-            ...args, nodeId: node.id,
-            code: approval.status === 'expired' ? 'approval_timeout' : 'run_cancelled',
-            message: approval.status === 'expired' ? '审批已过期' : '审批已取消',
-          }));
-          selectOutgoing(definition, node.id, false, undefined, selected);
-          pending.delete(node.id);
+          await failParkedApproval(
+            info,
+            approval.status === 'expired' ? 'approval_timeout' : 'run_cancelled',
+            approval.status === 'expired' ? '审批已过期' : '审批已取消',
+          );
           continue;
         }
         const done = await runNode(node, 0, 0, true);
@@ -399,7 +399,7 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
       if (ready.length === 0) {
         // 没有可推进的节点：如果还有挂着的审批，就等决定（**不阻塞其它分支** ——
         // 它们已经在之前的批次里跑完了）；否则是真的收敛不了。
-        if (parked.size === 0) throw new WorkflowRunFailure('invalid_dag', '工作流存在无法收敛的节点');
+        if (parked.size === 0) throw workflowRunFailure('invalid_dag', '工作流存在无法收敛的节点');
         await waitParkedApprovals();
         continue;
       }
@@ -423,7 +423,7 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
             const expression = isRecord(node.config) ? node.config.condition : undefined;
             const evaluation = evaluateCondition(expression as never, context);
             if (evaluation.issues.length > 0) {
-              throw new WorkflowRunFailure('condition_evaluation', evaluation.issues.map((issue) => issue.message).join('；'));
+              throw workflowRunFailure('condition_evaluation', evaluation.issues.map((issue) => issue.message).join('；'));
             }
             branch = evaluation.value ? 'true' : 'false';
           } else if (node.type === 'approval' && definition.edges.some((edge) => edge.source === node.id && edge.branch)) {
@@ -452,23 +452,26 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
     await control.finish({ ...args, target: 'succeeded' });
     return outputs;
   } catch (error) {
-    if (error instanceof WorkflowRunFailure) {
-      finalCode = error.code;
+    if (error instanceof ApplicationFailure && error.type) {
+      finalCode = error.type;
       finalMessage = error.message;
     } else {
       finalMessage = error instanceof Error ? error.message : String(error);
       if (finalMessage.toLowerCase().includes('cancel')) finalCode = 'run_cancelled';
     }
+    const propagated = error instanceof ApplicationFailure || error instanceof CancelledFailure
+      ? error
+      : ApplicationFailure.fromError(error, { type: finalCode, nonRetryable: true });
     // 收尾必须**不可被取消打断**：
     // 取消时 Temporal 会把取消异常抛进工作流，如果收尾 Activity 跟着被取消，
     // 并发租约就没人释放了 —— 额度一直被占到租约 TTL（现在 30 天）为止。
-    // 租约令牌只在 Worker 手里（经 Temporal 参数传下来），所以必须由这里释放。
+    // Worker 可从 Temporal 参数或运行记录取得持有者令牌，收尾时必须在这里释放。
     await CancellationScope.nonCancellable(async () => {
       await control.finish({
         ...args, target: 'failed', code: finalCode, message: finalMessage.slice(0, 2000),
       });
     });
-    throw error;
+    throw propagated;
   }
 }
 

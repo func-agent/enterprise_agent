@@ -29,10 +29,12 @@ Activity 的业务失败返回结构化结果；是否重试、走失败边或�
 
 - 默认按稳定拓扑顺序执行，显式开启并行时才并发调度就绪节点。
 - 节点可声明重试与 `onError=fail|continue|branch`；`branch` 只选择 `error` 出边。`continue` 仅适用于非分支节点，条件与分支审批节点失败时终止，不能同时放开互斥分支。
-- 审批等待由 Temporal Timer 和审批查询 Activity 驱动，批准后自动续跑；未决查询继续轮询，手动恢复只是额外 Signal，不是唯一出口。
+- 审批等待由 Temporal Timer 和审批查询 Activity 驱动，批准后自动续跑；并行流程可同时挂起多个审批节点。网关按 `approvalId` 通知 agent-core 发 Signal，调用者必须已记票，轮询保留为兜底。审批超时/过期按节点 `onError` 处理，默认关闭为失败运行并将审批单置为 `expired`，不能把失败步骤留在一个 `succeeded` 运行里。
 - 取消通过 Temporal Cancellation 传播；业务库先按现有状态机收口，历史不可改写。
+- 业务失败在数据库收尾后抛出 `ApplicationFailure`，让 Temporal Workflow Execution 本身进入 `FAILED`；普通 `Error` 只会造成 Workflow Task 失败并反复重试。取消继续抛出 `CancelledFailure`，保留 Temporal 取消语义。
 - Worker 崩溃后由 Temporal 重放，已成功节点不重复执行。人工恢复可携带已完成输出从失败点继续；已成功写操作不得重放。
 - 子流程使用 Child Workflow 并固定版本；禁止递归，深度、输入输出和运行额度由父流程约束。循环迭代与子流程复用父租约，不额外占用户并发额度。
+- agent-core 定时对账陈旧的非终态投影。Temporal 已关闭或不存在时，先释放租约，再复用统一终态收口关闭等待步骤与审批单；任一步失败保留下轮重试。扫描使用游标翻页，不允许只检查最新 50 条。Temporal 查询失败按仍在运行处理，避免误收口。
 
 ## 4. 新节点与触发器
 
@@ -46,6 +48,8 @@ Activity 的业务失败返回结构化结果；是否重试、走失败边或�
 | `subflow` | 固定工作流版本与输入映射，禁止递归，Child Workflow 执行 |
 
 触发器分手动、Temporal Schedule 和 Webhook。新 Webhook 使用 Ed25519 签名，服务端只存公钥；存量 HMAC 触发器按前缀兼容，轮换后升级。时间窗、幂等回执与访问日志保持不变；受理或 Worker 创建运行失败时释放回执，允许发送方重试，释放失败必须显式报错。定时启停与工作流发布状态一致。
+
+Webhook 的 `202` 只表示 Temporal 已受理触发执行，不表示业务运行已经成功。业务结果仍通过运行记录查询；调用方只有在未收到成功受理响应时才应重试，不能假设这条链路提供端到端 exactly-once。
 
 ## 5. 人工任务与版本运营
 
@@ -65,6 +69,14 @@ Activity 的业务失败返回结构化结果；是否重试、走失败边或�
 新增 Temporal Server（PostgreSQL 持久化）、Temporal UI（仅回环）和 `workflow-worker`。Compose 与 Helm 使用相同地址、Namespace、Task Queue 与凭证来源。本地开发可由脚本启动 Temporal dev server；生产不使用 dev server。
 
 Keycloak 26.0 的 `requested_subject` 属于旧版 Token Exchange 能力，服务账号必须单独授予模拟权限。升级 Keycloak 时迁移到受支持的委托机制，不能退化为保存长期用户 Token。
+
+### Workflow 代码版本化
+
+`workflows.ts` 中任何会改变 Activity、Timer、Signal、Child Workflow 等命令顺序的改动，发布前必须使用 Temporal `workflow.patch()`（或保留兼容旧 Worker）并用真实历史做重放测试。只改 Activity 实现、REST API、数据库投影或对账逻辑不需要 Workflow patch，但仍须跑完整执行链验收。
+
+已经由旧代码产生、且没有 patch marker 的历史不能事后补一个 `patch()` 就恢复兼容。生产发布应先排空在途执行，或让旧 Worker 继续服务旧历史直至完成；若旧执行已因 nondeterminism / `TMPRL1100` 失败，对账只负责把投影收口为 `interrupted`，之后必须按外部副作用检查流程人工恢复，不能直接重启原执行。
+
+网关到 agent-core 的审批唤醒使用内部 `AGENT_API_ROOT`。Compose 与 Helm 必须显式指向 agent-core Service，不能使用容器内的 `127.0.0.1`；通知请求有独立超时，失败不改变审批结果，由 Worker 轮询兜底。
 
 ## 8. 验收
 

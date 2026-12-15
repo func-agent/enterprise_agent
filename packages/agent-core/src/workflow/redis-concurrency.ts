@@ -323,10 +323,11 @@ export class RedisWorkflowConcurrencyPort implements RebuildableWorkflowConcurre
    * 脚本返回值：
    * - `1` 释放成功；
    * - `-1` 被拒（标记有令牌但调用方拿不出，或反过来）；
-   * - `-2` 标记损坏，已清理但不释放计数；
+   * - `-2` 标记损坏，已清理但不释放计数。
    * - `0` 标记已不存在（幂等）。
+   * 返回 `false` 表示本次未确认额度释放；对账保留下轮重试，普通取消仍按既有终态语义返回。
    */
-  async release(runKey: string, token?: string): Promise<void> {
+  async release(runKey: string, token?: string): Promise<boolean> {
     const effective = token ?? this.inheritedTokens.get(runKey);
     const result = Number(await this.client.eval(RELEASE_SCRIPT, {
       keys: [
@@ -336,12 +337,19 @@ export class RedisWorkflowConcurrencyPort implements RebuildableWorkflowConcurre
       ],
       arguments: [runKey, this.prefix, effective ?? ''],
     }));
-    if (result === 1) this.inheritedTokens.delete(runKey);
-    else if (result === -1) {
-      log.warn('工作流租约释放被拒：调用方不是租约持有者', { runKey });
-    } else if (result === -2) {
-      log.warn('工作流租约标记损坏，已清理但未释放并发计数', { runKey });
+    if (result === 1) {
+      this.inheritedTokens.delete(runKey);
+      return true;
     }
+    if (result === -1) {
+      log.warn('工作流租约释放被拒：调用方不是租约持有者', { runKey });
+      return false;
+    }
+    if (result === -2) {
+      log.warn('工作流租约标记损坏，已清理但未释放并发计数', { runKey });
+      return false;
+    }
+    return true;
   }
 
   async rebuild(loadRuns: () => Promise<WorkflowRunRecord[]>): Promise<number> {

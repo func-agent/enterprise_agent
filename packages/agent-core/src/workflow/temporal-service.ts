@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { Client, Connection, ScheduleOverlapPolicy } from '@temporalio/client';
 import { config, createLogger, type Identity, type WorkflowRunRecord, type WorkflowTriggerRecord } from '@eap/platform-core';
-import type { WorkflowConcurrencyLease } from '@eap/workflow-core';
 import { WorkflowService, type WorkflowServiceOptions } from './service.js';
 
 const log = createLogger('agent:temporal-workflow');
@@ -13,7 +12,6 @@ export interface TemporalWorkflowServiceOptions extends WorkflowServiceOptions {
 export class TemporalWorkflowService extends WorkflowService {
   private client?: Client;
   private connection?: Connection;
-  private readonly concurrencyTokens = new Map<string, string | undefined>();
 
   constructor(options: TemporalWorkflowServiceOptions) {
     super(options);
@@ -21,21 +19,21 @@ export class TemporalWorkflowService extends WorkflowService {
   }
 
   override async initialize(): Promise<void> {
-    if (this.client) return;
-    this.connection = await Connection.connect({
-      address: config.temporal.address,
-      apiKey: config.temporal.apiKey || undefined,
-      tls: config.temporal.apiKey ? true : undefined,
-      connectTimeout: config.temporal.connectTimeoutMs,
-    });
-    this.client = new Client({
-      connection: this.connection,
-      namespace: config.temporal.namespace,
-    });
-  }
-
-  protected override captureLease(lease: WorkflowConcurrencyLease, run: WorkflowRunRecord): void {
-    this.concurrencyTokens.set(run.id, lease.token);
+    if (!this.client) {
+      this.connection = await Connection.connect({
+        address: config.temporal.address,
+        apiKey: config.temporal.apiKey || undefined,
+        tls: config.temporal.apiKey ? true : undefined,
+        connectTimeout: config.temporal.connectTimeoutMs,
+      });
+      this.client = new Client({
+        connection: this.connection,
+        namespace: config.temporal.namespace,
+      });
+    }
+    // Temporal 不回放 V1 的“遗留 running 全部中断”启动巡检。
+    // 仅按仍在运行的投影重建计数；Temporal 自己负责在途执行与崩溃重放。
+    await this.rebuildConcurrency();
   }
 
   async syncTrigger(record: WorkflowTriggerRecord): Promise<void> {
@@ -92,13 +90,20 @@ export class TemporalWorkflowService extends WorkflowService {
       });
       return;
     }
-    const concurrencyToken = this.concurrencyTokens.get(run.id);
-    this.concurrencyTokens.delete(run.id);
+    const concurrencyToken = run.concurrencyToken;
     void this.client.workflow.start('eapWorkflowRun', {
       workflowId: `eap-run-${run.id}`,
       taskQueue: config.temporal.taskQueue,
       args: [{ tenantId: run.tenantId, runId: run.id, concurrencyToken }],
     }).catch(async (error) => {
+      const name = (error as { name?: string })?.name ?? '';
+      const constructorName = (error as { constructor?: { name?: string } })?.constructor?.name ?? '';
+      if (name.includes('WorkflowExecutionAlreadyStarted') || constructorName.includes('WorkflowExecutionAlreadyStarted')) {
+        // 幂等键重试可能遇到首次启动已受理、运行尚未离开 queued 的窗口。
+        // 已有 Temporal 执行不是启动失败，不能把仍在运行的业务投影误判成 failed。
+        log.info('Temporal 工作流已由首次请求启动，本次幂等启动不再重复执行', { runId: run.id });
+        return;
+      }
       log.error('Temporal 工作流启动失败', { runId: run.id, error: String(error) });
       await this.runtime.failBeforeExecution(
         run.tenantId,
@@ -129,11 +134,15 @@ export class TemporalWorkflowService extends WorkflowService {
    * 不靠这个也能续跑（worker 会轮询审批状态），但那要等一个轮询周期（最长 30 秒）；
    * 审批人点了「批准」之后运行立刻动，是体感差别最大的地方。
    */
-  override async notifyApprovalDecided(tenantId: string, runId: string): Promise<void> {
-    if (!this.client) return;
-    await this.client.workflow.getHandle(`eap-run-${runId}`).signal('resumeWorkflow', runId).catch((error) => {
+  override async notifyApprovalDecided(tenantId: string, runId: string): Promise<boolean> {
+    if (!this.client) return false;
+    try {
+      await this.client.workflow.getHandle(`eap-run-${runId}`).signal('resumeWorkflow', runId);
+      return true;
+    } catch (error) {
       log.warn('发送审批唤醒信号失败', { runId, error: String(error) });
-    });
+      return false;
+    }
   }
 
   /**
