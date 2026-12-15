@@ -367,6 +367,9 @@ appLayer:
       repository: eap/workflow-worker
       tag: "1.0.0"
     replicaCount: 2
+    # 关停宽限（秒）：必须大于 Worker 的 shutdownGraceTime（上限 2 分钟），
+    # 否则 K8s 到点 SIGKILL，在途节点被硬杀 ⇒ 写节点落成「结果不明」。
+    terminationGracePeriodSeconds: 150
     resources:
       requests:
         cpu: "500m"

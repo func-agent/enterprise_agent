@@ -597,4 +597,86 @@ describe('Temporal 工作流执行适配', () => {
     expect(await reconciler.reconcileOnce()).toEqual({ checked: 1, fixed: 1 });
     expect(queried).toContain('run-000');
   });
+
+  it('陈旧运行超过两轮预算时，游标不能被「最新一页」清空（深处的漂移运行必须扫得到）', async () => {
+    // 回归：补扫「最新一页」原来**替换**了游标页，而它只有 20 条（< limit 50），
+    // 于是被后面的 `runs.length < limit` 判成「本页已扫完」⇒ 游标被清空
+    // ⇒ 第三页及以后的漂移运行永远扫不到（运行永远停在 running，租约占到 TTL）。
+    await store.upsertTenant({
+      id: 't-1', name: '测试租户', models: [], tools: [], knowledgeBases: [],
+      monthlyBudgetUsd: 10, monthlyTokenBudget: 1000, enabled: true,
+    });
+    await store.upsertWorkflow({
+      id: 'wf-reconcile-deep', tenantId: 't-1', ownerId: 'u-1', name: '深层漂移', visibility: 'private',
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    });
+    const base = Date.now() - 300_000;
+    const total = 450;
+    for (let index = 0; index < total; index += 1) {
+      const timestamp = new Date(base + index * 100).toISOString();
+      expect(await store.insertWorkflowRun({
+        id: `run-${String(index).padStart(3, '0')}`, tenantId: 't-1', workflowId: 'wf-reconcile-deep',
+        workflowVersion: 1, initiatorId: 'u-1', identitySnapshot: {}, input: {}, mode: 'debug', status: 'queued',
+        definitionSnapshot: definition(false), definitionChecksum: 'v1', traceId: `trace-deep-${index}`,
+        lockVersion: 0, createdAt: timestamp, updatedAt: timestamp,
+      })).toBe(true);
+    }
+    const queried = new Set<string>();
+    const reconciler = new WorkflowReconciler({
+      store,
+      staleMs: 10_000,
+      temporal: { state: async (runId) => {
+        queried.add(runId);
+        return 'alive';
+      } },
+      settleRun: async () => undefined,
+    });
+    // 单轮上限 200 条 ⇒ 450 条至少要三轮才扫得完。
+    for (let round = 0; round < 6; round += 1) await reconciler.reconcileOnce();
+    expect(queried.size).toBe(total);
+  });
+
+  it('游标建立之后新迁入的陈旧运行，几轮内必须被「最新一页」补扫发现', async () => {
+    await store.upsertTenant({
+      id: 't-1', name: '测试租户', models: [], tools: [], knowledgeBases: [],
+      monthlyBudgetUsd: 10, monthlyTokenBudget: 1000, enabled: true,
+    });
+    await store.upsertWorkflow({
+      id: 'wf-reconcile-fresh', tenantId: 't-1', ownerId: 'u-1', name: '新迁入', visibility: 'private',
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    });
+    const base = Date.now() - 300_000;
+    for (let index = 0; index < 60; index += 1) {
+      const timestamp = new Date(base + index * 100).toISOString();
+      expect(await store.insertWorkflowRun({
+        id: `run-${String(index).padStart(3, '0')}`, tenantId: 't-1', workflowId: 'wf-reconcile-fresh',
+        workflowVersion: 1, initiatorId: 'u-1', identitySnapshot: {}, input: {}, mode: 'debug', status: 'queued',
+        definitionSnapshot: definition(false), definitionChecksum: 'v1', traceId: `trace-fresh-${index}`,
+        lockVersion: 0, createdAt: timestamp, updatedAt: timestamp,
+      })).toBe(true);
+    }
+    const queried = new Set<string>();
+    const reconciler = new WorkflowReconciler({
+      store,
+      staleMs: 10_000,
+      temporal: { state: async (runId) => {
+        queried.add(runId);
+        return 'alive';
+      } },
+      settleRun: async () => undefined,
+    });
+    // 先把游标推到深处。
+    await reconciler.reconcileOnce();
+    await reconciler.reconcileOnce();
+    // 新迁入的陈旧运行：created_at 比游标新 ⇒ 纯游标扫描永远看不到它。
+    const freshAt = new Date(Date.now() - 120_000).toISOString();
+    expect(await store.insertWorkflowRun({
+      id: 'run-newcomer', tenantId: 't-1', workflowId: 'wf-reconcile-fresh',
+      workflowVersion: 1, initiatorId: 'u-1', identitySnapshot: {}, input: {}, mode: 'debug', status: 'queued',
+      definitionSnapshot: definition(false), definitionChecksum: 'v1', traceId: 'trace-newcomer',
+      lockVersion: 0, createdAt: freshAt, updatedAt: freshAt,
+    })).toBe(true);
+    for (let round = 0; round < 4; round += 1) await reconciler.reconcileOnce();
+    expect(queried.has('run-newcomer')).toBe(true);
+  });
 });

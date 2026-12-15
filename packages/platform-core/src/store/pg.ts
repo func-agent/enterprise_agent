@@ -36,6 +36,7 @@ import {
 } from './metadata.js';
 import {
   PG_WORKFLOW_SCHEMA,
+  assertWorkflowDepth,
   assertWorkflowLockVersion,
   assertWorkflowRunSnapshot,
   assertWorkflowRunStatus,
@@ -831,13 +832,21 @@ export class PgMetadataStore implements MetadataStore {
     };
   }
 
-  async listApprovals(filter: { tenantId?: string; status?: string; userId?: string }): Promise<ApprovalRequest[]> {
+  async listApprovals(filter: { tenantId?: string; status?: string; userId?: string; cursor?: string }): Promise<ApprovalRequest[]> {
     const where: string[] = [];
     const args: unknown[] = [];
     if (filter.tenantId) { where.push(`tenant_id=$${args.length + 1}`); args.push(filter.tenantId); }
     if (filter.status) { where.push(`status=$${args.length + 1}`); args.push(filter.status); }
     if (filter.userId) { where.push(`user_id=$${args.length + 1}`); args.push(filter.userId); }
-    const sql = `SELECT id FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC LIMIT 200`;
+    // 游标分页：`(created_at, id)` 键集。可见性过滤（按指派人）在上层做，
+    // 取全量页再过滤时必须能翻页，否则超过一页（200 条）时
+    // 指派给自己的老单子会被整页截断（永远看不见）。
+    const cursor = parseWorkflowCursor(filter.cursor);
+    if (cursor) {
+      args.push(cursor.sortKey, cursor.id);
+      where.push(`(created_at, id) < ($${args.length - 1}, $${args.length})`);
+    }
+    const sql = `SELECT id FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC, id DESC LIMIT 200`;
     const r = await this.pool.query(sql, args);
     const out: ApprovalRequest[] = [];
     for (const row of r.rows) {
@@ -1413,6 +1422,7 @@ export class PgMetadataStore implements MetadataStore {
     assertWorkflowRunSnapshot(record.mode, record.definitionSnapshot !== undefined);
     assertWorkflowRunStatus(record.status);
     assertWorkflowLockVersion(record.lockVersion);
+    assertWorkflowDepth(record.depth);
     const result = await this.pool.query(
       `INSERT INTO workflow_runs (id,tenant_id,workflow_id,workflow_version,initiator_id,identity_snapshot,
          input_json,mode,status,definition_snapshot,definition_checksum,trace_id,idempotency_key,lock_version,
@@ -1429,7 +1439,7 @@ export class PgMetadataStore implements MetadataStore {
        normalizeTimestamp(record.updatedAt),
        record.expiresAt === undefined ? null : normalizeTimestamp(record.expiresAt),
        record.missingRefs === undefined ? null : requireJsonField(record.missingRefs, '运行缺失引用'),
-       record.recoveredFrom ?? null, record.parentRunId ?? null, record.depth ?? 0],
+       record.recoveredFrom ?? null, record.parentRunId ?? null, assertWorkflowDepth(record.depth)],
     );
     return result.rowCount === 1;
   }

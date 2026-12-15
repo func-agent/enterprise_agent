@@ -122,6 +122,10 @@ spec:
       labels:
         app.kubernetes.io/component: workflow-worker
     spec:
+      # 关停宽限必须 **大于** Worker 的 shutdownGraceTime（上限 2 分钟）：
+      # 否则 K8s 在宽限期到点后直接 SIGKILL，在途节点 Activity 被硬杀
+      # ⇒ 写节点落成「结果不明」，该运行再也无法按检查点恢复（只能人工对账）。
+      terminationGracePeriodSeconds: {{ .Values.appLayer.workflowWorker.terminationGracePeriodSeconds | default 150 }}
       {{- include "eap.imagePullSecrets" . | nindent 6 }}
       containers:
         - name: workflow-worker

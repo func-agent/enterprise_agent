@@ -928,6 +928,10 @@ services:
     image: ${WORKFLOW_WORKER_IMAGE:-eap/workflow-worker:1.0.0}
     container_name: eap-workflow-worker
     init: true
+    # 关停宽限必须大于 Worker 的 shutdownGraceTime（上限 2 分钟）：
+    # 否则到点 SIGKILL，在途节点被硬杀 ⇒ 写节点落成「结果不明」，
+    # 该运行再也无法按检查点恢复（只能人工对账）。
+    stop_grace_period: 2m30s
     depends_on:
       agentgateway:
         condition: service_healthy

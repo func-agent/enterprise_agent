@@ -24,7 +24,14 @@ export interface WorkflowConcurrencyRequest {
 export interface WorkflowConcurrencyLease {
   /** 跨进程执行时传给最终释放者；不得写入日志。 */
   readonly token?: string;
-  release(): Promise<void> | void;
+  /**
+   * 释放租约。
+   *
+   * 返回 `false` 表示**释放被拒**（令牌不匹配、租约已不在等），
+   * 调用方据此决定要不要清掉运行记录里的持有者令牌 ——
+   * 被拒时清掉令牌就再也没人能释放这条租约（额度锁到 TTL）。
+   */
+  release(): Promise<boolean | void> | boolean | void;
 }
 
 export interface WorkflowConcurrencyPort {
@@ -100,9 +107,9 @@ export class InMemoryWorkflowConcurrencyPort implements WorkflowConcurrencyPort 
     return {
       token,
       release: () => {
-        if (released) return;
+        if (released) return true;
         released = true;
-        this.release(runKey, token);
+        return this.release(runKey, token);
       },
     };
   }
@@ -141,6 +148,11 @@ export class InMemoryWorkflowConcurrencyPort implements WorkflowConcurrencyPort 
     const runs = await loadRuns();
     let count = 0;
     for (const run of runs) {
+      // **没有租约令牌的运行不占额度**（与 Redis 端口同口径）：
+      // 复用父租约的子运行（循环迭代 / 子流程）运行行里没有令牌 ——
+      // 把它们算进去等于凭空多占一份并发额度，重启后额度上限被误判为已满
+      // （实际只持有 1 个租约，重建后却按 3 个算）。
+      if (!run.concurrencyToken) continue;
       const runKey = `${run.tenantId}:${run.id}`;
       count += 1;
       // 已在途：不重复计数，保留原租约（含持有者令牌）。
@@ -151,8 +163,10 @@ export class InMemoryWorkflowConcurrencyPort implements WorkflowConcurrencyPort 
       this.counts.set(tenant, (this.counts.get(tenant) ?? 0) + 1);
       this.counts.set(user, (this.counts.get(user) ?? 0) + 1);
       this.counts.set(workflow, (this.counts.get(workflow) ?? 0) + 1);
-      // 重建出的租约没有令牌：没有活着的持有者，允许按运行键释放。
-      this.leases.set(runKey, { tenant, user, workflow });
+      // 重建出的租约**保留运行记录里的令牌**：
+      // 令牌是持有者的凭证，没有它任何人都能释放这条租约（额度被提前放掉）。
+      // Redis 端口也是这么做的（见 redis-concurrency.ts）。
+      this.leases.set(runKey, { tenant, user, workflow, token: run.concurrencyToken });
     }
     return count;
   }

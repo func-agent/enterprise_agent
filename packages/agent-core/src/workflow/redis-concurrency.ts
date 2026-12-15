@@ -313,9 +313,9 @@ export class RedisWorkflowConcurrencyPort implements RebuildableWorkflowConcurre
         return {
           token,
           release: async () => {
-            if (released) return;
+            if (released) return true;
             released = true;
-            await this.release(runKey, token);
+            return this.release(runKey, token);
           },
         };
       }

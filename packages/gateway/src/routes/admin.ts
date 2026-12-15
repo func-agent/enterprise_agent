@@ -9,11 +9,13 @@ import {
   asyncHandler,
   config,
   createLogger,
+  formatWorkflowCursor,
   identityIsRestricted,
   identityMissingAttributes,
   identityRestrictionMessage,
   approvalAssignmentOf,
   canAccessAssignedApproval,
+  type ApprovalRequest,
   type AuditEvent,
   uuid,
 } from '@eap/platform-core';
@@ -35,6 +37,12 @@ import type { Policy } from '../policy/engine.js';
 import { DEFAULT_POLICIES } from '../policy/engine.js';
 
 const log = createLogger('gateway:route:admin');
+/** 审批列表单页大小（与存储层一致）。 */
+const APPROVAL_LIST_PAGE = 200;
+/** 审批列表最多翻几页（防翻页打库）。 */
+const APPROVAL_LIST_MAX_PAGES = 20;
+/** 审批列表最多返回多少条。 */
+const APPROVAL_LIST_MAX = 400;
 
 /* ADMIN_ROLES / APPROVER_ROLES 取自 @eap/platform-core —— 与 auth-middleware、
    控制台共用同一份。原来这里各写一个 Set，是角色契约的第三份副本：
@@ -931,7 +939,7 @@ export function adminRoutes(ctx: AppContext): Router {
   // —— HITL 审批
   router.get('/v1/admin/approvals', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
-    const list = await ctx.store.listApprovals({
+    const filter = {
       tenantId: identity.tenantId,
       status: req.query.status as string | undefined,
       // 审批角色看本租户全部；普通用户只看自己发起的工单。
@@ -939,7 +947,26 @@ export function adminRoutes(ctx: AppContext): Router {
       userId: !identityIsRestricted(identity) && APPROVER_ROLES.has(identity.role)
         ? (req.query.user_id as string | undefined)
         : identity.userId,
-    });
+    };
+    // 可见性过滤（按指派人）在下面做，而存储层一页只有 200 条：
+    // 只取一页的话，租户里审批单超过 200 条时，**指派给自己的老单子
+    // 就在第一页之外** ⇒ 审批人在控制台永远看不见自己的单子，
+    // 单子一直 pending、运行一直 waiting_approval。
+    // 所以这里翻页取全，攒够上限或翻到没有更多为止。
+    const list: ApprovalRequest[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < APPROVAL_LIST_MAX_PAGES; page += 1) {
+      const batch = await ctx.store.listApprovals({ ...filter, cursor });
+      if (batch.length === 0) break;
+      for (const approval of batch) {
+        list.push(approval);
+        if (list.length >= APPROVAL_LIST_MAX) break;
+      }
+      if (list.length >= APPROVAL_LIST_MAX) break;
+      const last = batch.at(-1);
+      if (batch.length < APPROVAL_LIST_PAGE || !last) break;
+      cursor = formatWorkflowCursor(last.createdAt, last.id);
+    }
     // 坏掉的会签单（mode='all' 但没有具名审批人）**要让人看见**：
     // 按 canAccessAssignedApproval 过滤的话，它对所有人都是不可见的 ——
     // 于是它静静地躺在库里，没人知道有这么一张投不了的单子。
@@ -1148,9 +1175,17 @@ export function adminRoutes(ctx: AppContext): Router {
       .filter((item) => item.decision === 'approved').map((item) => item.userId)).size;
     const required = approvalAssignmentOf(saved)?.requiredApprovals ?? 1;
     const finalStatus = saved.status;
-    await auditAdmin(req, `approval.${decision}`, {
-      approvalId: id, tool: approval.tool, approvedCount, required, finalStatus, commentProvided: Boolean(comment),
-    });
+    // **审计失败不能把「已生效的决定」变成 500**：
+    // 票已经落库、审批单已经终态，这时返回失败会让审批人以为没生效，
+    // 重试只会拿到 409「重复计票」，两边对不上账。
+    // 审计写失败只记 WARN（审计本身有对象存储归档兜底，见 audit/service.ts）。
+    try {
+      await auditAdmin(req, `approval.${decision}`, {
+        approvalId: id, tool: approval.tool, approvedCount, required, finalStatus, commentProvided: Boolean(comment),
+      });
+    } catch (error) {
+      log.warn('审批审计写入失败，但决定已生效', { approvalId: id, error: String(error) });
+    }
 
     // 普通知识库写操作：审批通过后才真正落库。工作流审批不在这里执行，
     // 必须留给工作流节点按原身份与参数经网关恢复，避免提前消费审批或双执行。
@@ -1158,12 +1193,16 @@ export function adminRoutes(ctx: AppContext): Router {
     if (finalStatus === 'approved' && !workflowRun &&
         (approval.tool === KB_UPSERT_TOOL || approval.tool === KB_DELETE_TOOL)) {
       executed = await executeApprovedKnowledgeWrite(ctx, approval, identity.userId);
-      await auditAdmin(req, executed.ok ? 'knowledge.write.executed' : 'knowledge.write.failed', {
-        approvalId: id,
-        tool: approval.tool,
-        ok: executed.ok,
-        message: executed.message,
-      });
+      try {
+        await auditAdmin(req, executed.ok ? 'knowledge.write.executed' : 'knowledge.write.failed', {
+          approvalId: id,
+          tool: approval.tool,
+          ok: executed.ok,
+          message: executed.message,
+        });
+      } catch (error) {
+        log.warn('知识库写入审计写入失败，但写入已执行', { approvalId: id, error: String(error) });
+      }
     }
 
     res.json({

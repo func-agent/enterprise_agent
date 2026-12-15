@@ -25,6 +25,7 @@ import { evidenceCutoffIso } from '../evidence.js';
 import { sensitivitiesUpTo, type KnowledgeDocScope } from '../knowledge.js';
 import {
   SQLITE_WORKFLOW_SCHEMA,
+  assertWorkflowDepth,
   assertWorkflowLockVersion,
   assertWorkflowRunSnapshot,
   assertWorkflowRunStatus,
@@ -380,7 +381,14 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
     patch: Partial<ApprovalRequest>,
   ): Promise<boolean>;
   getApproval(id: string): Promise<ApprovalRequest | undefined>;
-  listApprovals(filter: { tenantId?: string; status?: string; userId?: string }): Promise<ApprovalRequest[]>;
+  /**
+   * 列审批单。
+   *
+   * `cursor` 是 `(created_at, id)` 键集游标（`formatWorkflowCursor` 格式）：
+   * 可见性过滤（按指派人）在上层做，取全量页再过滤时必须能翻页 ——
+   * 否则租户里超过一页（200 条）审批时，指派给自己的老单子会被整页截断。
+   */
+  listApprovals(filter: { tenantId?: string; status?: string; userId?: string; cursor?: string }): Promise<ApprovalRequest[]>;
   appendApprovalVote(tenantId: string, approvalId: string, vote: WorkflowApprovalVote): Promise<boolean>;
   /**
    * 锁审批单后，在同一事务内记票、重读票数并计算终态。
@@ -953,6 +961,12 @@ export class SqliteMetadataStore implements MetadataStore {
     id: string,
     userIds: string[],
   ): Promise<ApprovalAssignmentUpdateResult> {
+    // `.immediate()`：**一进事务就拿写锁**，与 PG 侧的 `SELECT ... FOR UPDATE` 等价。
+    //
+    // 默认的 deferred 事务先取读快照、到第一次写才升级锁：
+    // 这期间别的进程（gateway / agent-core / mcp-hub / worker 共用同一个库文件）
+    // 只要提交过一次写，本事务升级时就抛 `SQLITE_BUSY_SNAPSHOT`
+    // （busy_timeout 对它**不重试**）⇒ 整笔记票回滚 ⇒ 接口 500、这一票丢失。
     return this.db.transaction((): ApprovalAssignmentUpdateResult => {
       const row = this.db.prepare('SELECT * FROM approvals WHERE id=? AND tenant_id=?').get(id, tenantId) as any;
       if (!row) return { ok: false, reason: 'not_found' };
@@ -978,7 +992,7 @@ export class SqliteMetadataStore implements MetadataStore {
         id, tenantId, 'pending',
       );
       return { ok: true };
-    })();
+    }).immediate();
   }
 
   async transitionApproval(
@@ -1012,6 +1026,12 @@ export class SqliteMetadataStore implements MetadataStore {
     vote: WorkflowApprovalVote,
     decision: { decidedBy: string; decidedAt: string },
   ): Promise<{ recorded: boolean; transitioned: boolean }> {
+    // `.immediate()`：**一进事务就拿写锁**，与 PG 侧的 `SELECT ... FOR UPDATE` 等价。
+    //
+    // 默认的 deferred 事务先取读快照、到第一次写才升级锁：
+    // 这期间别的进程（gateway / agent-core / mcp-hub / worker 共用同一个库文件）
+    // 只要提交过一次写，本事务升级时就抛 `SQLITE_BUSY_SNAPSHOT`
+    // （busy_timeout 对它**不重试**）⇒ 整笔记票回滚 ⇒ 接口 500、这一票丢失。
     return this.db.transaction(() => {
       const row = this.db.prepare('SELECT * FROM approvals WHERE id=? AND tenant_id=?').get(id, tenantId) as any;
       if (!row) return { recorded: false, transitioned: false };
@@ -1040,7 +1060,7 @@ export class SqliteMetadataStore implements MetadataStore {
       );
       if (updated.changes !== 1) throw new Error('审批状态迁移冲突，记票已回滚');
       return { recorded: true, transitioned: true };
-    })();
+    }).immediate();
   }
 
   async listApprovalVotes(approvalId: string): Promise<WorkflowApprovalVote[]> {
@@ -1071,13 +1091,21 @@ export class SqliteMetadataStore implements MetadataStore {
     };
   }
 
-  async listApprovals(filter: { tenantId?: string; status?: string; userId?: string }): Promise<ApprovalRequest[]> {
+  async listApprovals(filter: { tenantId?: string; status?: string; userId?: string; cursor?: string }): Promise<ApprovalRequest[]> {
     const where: string[] = [];
     const args: unknown[] = [];
     if (filter.tenantId) { where.push('tenant_id=?'); args.push(filter.tenantId); }
     if (filter.status) { where.push('status=?'); args.push(filter.status); }
     if (filter.userId) { where.push('user_id=?'); args.push(filter.userId); }
-    const sql = `SELECT id FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC LIMIT 200`;
+    // 游标分页：`(created_at, id)` 键集。审批列表的可见性过滤在**上层**做
+    // （按指派人），所以取全量页再过滤时必须能翻页，
+    // 否则租户里超过一页审批时，指派给自己的老单子会被整页截断（永远看不见）。
+    const cursor = parseWorkflowCursor(filter.cursor);
+    if (cursor) {
+      args.push(cursor.sortKey, cursor.id);
+      where.push('(created_at, id) < (?, ?)');
+    }
+    const sql = `SELECT id, created_at FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC, id DESC LIMIT 200`;
     const rows = this.db.prepare(sql).all(...args) as any[];
     const out: ApprovalRequest[] = [];
     for (const r of rows) {
@@ -1637,6 +1665,7 @@ export class SqliteMetadataStore implements MetadataStore {
     assertWorkflowRunSnapshot(record.mode, record.definitionSnapshot !== undefined);
     assertWorkflowRunStatus(record.status);
     assertWorkflowLockVersion(record.lockVersion);
+    assertWorkflowDepth(record.depth);
     const result = this.db.prepare(
       `INSERT INTO workflow_runs (id,tenant_id,workflow_id,workflow_version,initiator_id,identity_snapshot,
          input_json,mode,status,definition_snapshot,definition_checksum,trace_id,idempotency_key,lock_version,
@@ -1653,7 +1682,7 @@ export class SqliteMetadataStore implements MetadataStore {
       normalizeTimestamp(record.updatedAt),
       record.expiresAt === undefined ? null : normalizeTimestamp(record.expiresAt),
       record.missingRefs === undefined ? null : requireJsonField(record.missingRefs, '运行缺失引用'),
-      record.recoveredFrom ?? null, record.parentRunId ?? null, record.depth ?? 0,
+      record.recoveredFrom ?? null, record.parentRunId ?? null, assertWorkflowDepth(record.depth),
     );
     return result.changes === 1;
   }

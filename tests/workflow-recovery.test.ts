@@ -85,6 +85,7 @@ describe('Temporal 人工检查点恢复', () => {
     id: string,
     status: 'failed' | 'interrupted',
     sideEffectUnknown = false,
+    expiresAt?: string,
   ): Promise<WorkflowRunRecord> {
     const now = new Date().toISOString();
     const graph = definition();
@@ -94,6 +95,7 @@ describe('Temporal 人工检查点恢复', () => {
       input: { question: '恢复' }, mode: 'debug', status,
       definitionSnapshot: graph, definitionChecksum: 'checksum', traceId: `trace-${id}`,
       lockVersion: 1, createdAt: now, startedAt: now, endedAt: now, updatedAt: now,
+      expiresAt,
     };
     expect(await store.insertWorkflowRun(run)).toBe(true);
     for (const step of [
@@ -128,6 +130,24 @@ describe('Temporal 人工检查点恢复', () => {
     });
     expect((await store.getWorkflowRun('t-1', source.id))?.status).toBe(status);
     expect((await store.getWorkflowStepRun('t-1', source.id, 'write'))?.status).toBe('succeeded');
+  });
+
+  it('恢复继承源运行的剩余期限；源运行已到期则重开一段，不开出一出生就秒失败的运行', async () => {
+    const instance = service();
+    // 源运行已到期：超时正是恢复的典型场景，不能直接拒绝；
+    // 但也不能把已经过去的期限传下去（那会让恢复出来的运行一出生就失败）。
+    const expired = await seedTerminalRun(
+      'run-expired', 'failed', false, new Date(Date.now() - 60_000).toISOString(),
+    );
+    const recovered = await instance.recoverRun('t-1', expired.id, identity, 'token');
+    expect(Date.parse(recovered.run.expiresAt!)).toBeGreaterThan(Date.now());
+
+    // 源运行还有剩余：继承它，不是「新的 24 小时」
+    const alive = await seedTerminalRun(
+      'run-alive', 'failed', false, new Date(Date.now() + 3_600_000).toISOString(),
+    );
+    const result = await instance.recoverRun('t-1', alive.id, identity, 'token');
+    expect(result.run.expiresAt).toBe(alive.expiresAt);
   });
 
   it('其他用户和管理员都不能代替发起人恢复', async () => {

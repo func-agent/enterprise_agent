@@ -42,6 +42,10 @@ export class WorkflowReconciler {
   private timer: NodeJS.Timeout | undefined;
   private running = false;
   private roundRobin = 0;
+  /** 「最新一页」补扫的轮次计数（与状态轮转分开，避免租户数变化打乱补扫节奏）。 */
+  private freshRounds = 0;
+  /** 本轮是否补扫「最新一页」。 */
+  private scanFresh = false;
   private readonly cursors = new Map<string, string>();
 
   constructor(options: WorkflowReconcilerOptions) {
@@ -84,8 +88,15 @@ export class WorkflowReconciler {
       if (states.length === 0) return { checked: 0, fixed: 0 };
       const offset = this.roundRobin % states.length;
       this.roundRobin = (this.roundRobin + 1) % states.length;
+      // 「最新一页」的补扫节奏**独立**于状态轮转：轮转偏移取模 states.length，
+      // 租户数一变节奏就变；补扫是兜底发现，节奏必须稳定。
+      this.scanFresh = this.freshRounds % FRESH_SCAN_EVERY === 0;
+      this.freshRounds += 1;
       const ordered = [...states.slice(offset), ...states.slice(0, offset)];
       const exhausted = new Set<string>();
+      // 整轮去重：同一条运行在一轮里只核对一次。
+      // （游标页与「最新一页」会重叠，按轮去重才不会把同一条算两遍。）
+      const seenThisRound = new Set<string>();
       const updatedBefore = new Date(now - this.staleMs).toISOString();
       while (checked < this.maxPerRound && exhausted.size < ordered.length) {
         for (const state of ordered) {
@@ -94,12 +105,25 @@ export class WorkflowReconciler {
           const cursor = this.cursors.get(state.key);
           // 游标是「越旧越深」的：游标建立之后**新建**的、或状态迁移过来的运行
           // （created_at 更新）永远排在游标之前 —— 纯游标扫描会永久漏掉它们。
-          // 所以每轮先扫**最新一页**（无游标，发现新迁入的陈旧运行），
-          // 再按游标继续往下扫老的。
-          // 「最新一页」不必每轮都扫：它是**兜底发现**新迁入运行用的，
-          // 每轮都扫会给库加一倍查询量。每 FRESH_SCAN_EVERY 轮扫一次即可
+          // 所以除了按游标往老处扫，每 FRESH_SCAN_EVERY 轮还要**额外**扫一次
+          // 「最新一页」（无游标，兜底发现新迁入的陈旧运行）。
+          // 「最新一页」不必每轮都扫：每轮都扫会给库加一倍查询量
           // （默认 30 秒一轮 ⇒ 90 秒内能发现新运行）。
-          const fresh = this.roundRobin % FRESH_SCAN_EVERY === 0
+          //
+          // 游标页（往老处扫）与「最新一页」（兜底发现新迁入的陈旧运行）**都要扫**。
+          //
+          // 原来这里是二选一：用「最新一页」替换游标页。而「最新一页」只有 20 条，
+          // 小于 limit（50）⇒ 被后面的 `runs.length < limit` 判成「本页已扫完」
+          // ⇒ 游标被清空 ⇒ 第三页及以后的漂移运行**永远扫不到**
+          // （运行永远停在 running，租约按 30 天 TTL 占着）。
+          const cursorRows = await this.store.listWorkflowRuns({
+            tenantId: state.tenantId,
+            status: state.status,
+            updatedBefore,
+            limit,
+            cursor,
+          });
+          const fresh = this.scanFresh
             ? await this.store.listWorkflowRuns({
                 tenantId: state.tenantId,
                 status: state.status,
@@ -107,14 +131,17 @@ export class WorkflowReconciler {
                 limit: Math.min(FRESH_PAGE_SIZE, Math.max(1, Math.floor(limit / 2))),
               })
             : [];
-          const runs = fresh.length > 0 ? fresh : await this.store.listWorkflowRuns({
-            tenantId: state.tenantId,
-            status: state.status,
-            updatedBefore,
-            limit,
-            cursor,
+          const seen = new Set<string>();
+          const runs = [...cursorRows, ...fresh].filter((run) => {
+            if (seen.has(run.id)) return false;
+            seen.add(run.id);
+            return true;
           });
           for (const run of runs) {
+            if (seenThisRound.has(run.id)) continue;
+            seenThisRound.add(run.id);
+            // 单轮上限是硬约束：核对量封顶（每条都要问一次 Temporal）。
+            if (checked >= this.maxPerRound) break;
             checked += 1;
             try {
               if (await this.reconcileRun(run)) fixed += 1;
@@ -122,12 +149,9 @@ export class WorkflowReconciler {
               log.warn('工作流对账收口失败，将在下轮重试', { runId: run.id, error: String(error) });
             }
           }
-          const last = runs.at(-1);
-          if (!cursor && fresh.length > 0) {
-            // 这一轮走的是「最新一页」：**不推进**游标，下轮继续按游标往老处扫。
-            continue;
-          }
-          if (runs.length < limit || !last) {
+          // 游标的推进只看**游标页**：最新一页是补充，不是替代。
+          const last = cursorRows.at(-1);
+          if (cursorRows.length < limit || !last) {
             exhausted.add(state.key);
             this.cursors.delete(state.key);
           } else {

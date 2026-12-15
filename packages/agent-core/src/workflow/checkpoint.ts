@@ -14,18 +14,70 @@
  *   1. 「结果不明」（`sideEffectUnknown`）的判定 —— 漏判就等于没有这道门；
  *   2. 检查点的恢复集合 —— 漏掉就等于重放。
  */
-import type { MetadataStore, WorkflowStepRunRecord } from '@eap/platform-core';
+import { formatWorkflowCursor, type MetadataStore, type WorkflowRunRecord, type WorkflowStepRunRecord } from '@eap/platform-core';
 
 /** 单次运行链的最大深度（循环/子流程嵌套层级）。 */
 const MAX_CHAIN_DEPTH = 8;
 /** 单条链上收集步骤的上限（防爆内存；超出部分按「查不到」处理，不静默放过结果不明）。 */
 const MAX_STEPS = 1000;
+/** 单页大小（与存储层列表上限一致）。 */
+const PAGE_SIZE = 200;
+/** 单个运行最多翻几页（子运行 / 步骤）。超过 ⇒ 按「查不到」处理（fail-closed）。 */
+const MAX_PAGES = 10;
 
 export interface RunChainSteps {
   /** 链上所有运行的步骤（源运行在前）。 */
   steps: WorkflowStepRunRecord[];
   /** 链是否因为超出上限而被截断（截断 ⇒ 不能宣称「检查点完整」）。 */
   truncated: boolean;
+}
+
+/**
+ * 列出某个运行的全部步骤（翻页取全）。
+ *
+ * 只取第一页（200 条）会把后面的步骤**静默丢掉**：链上第 201 条之后的
+ * `sideEffectUnknown` 步骤看不见 ⇒ 「结果不明的写」这道闸门形同虚设
+ * ⇒ 恢复时把那次写重放一遍（重复扣款 / 重复下单）。
+ * 翻到上限仍没取完 ⇒ 置 truncated ⇒ 上层按「查不到」处理（拒绝恢复）。
+ */
+async function listAllStepRuns(
+  store: MetadataStore,
+  tenantId: string,
+  runId: string,
+): Promise<{ rows: WorkflowStepRunRecord[]; truncated: boolean }> {
+  const rows: WorkflowStepRunRecord[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const batch = await store.listWorkflowStepRuns(tenantId, runId, { limit: PAGE_SIZE, cursor });
+    rows.push(...batch);
+    const last = batch.at(-1);
+    if (batch.length < PAGE_SIZE || !last) return { rows, truncated: false };
+    cursor = formatWorkflowCursor(last.createdAt, last.nodeId);
+  }
+  return { rows, truncated: true };
+}
+
+/**
+ * 列出某个父运行的全部子运行（翻页取全）。
+ *
+ * 同 `listAllStepRuns`：只取第一页会让第 201 个之后的子运行「查不到」，
+ * 而子运行里可能已经有成功的写 —— 漏判就等于重放。
+ */
+async function listAllChildRuns(
+  store: MetadataStore,
+  tenantId: string,
+  parentRunId: string,
+): Promise<{ rows: WorkflowRunRecord[]; truncated: boolean }> {
+  const rows: WorkflowRunRecord[] = [];
+  let cursor: string | undefined;
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const batch = await store.listWorkflowRuns({ tenantId, parentRunId, limit: PAGE_SIZE, cursor });
+    rows.push(...batch);
+    const last = batch.at(-1);
+    if (batch.length < PAGE_SIZE || !last) return { rows, truncated: false };
+    cursor = formatWorkflowCursor(last.createdAt, last.id);
+  }
+  return { rows, truncated: true };
 }
 
 /**
@@ -52,8 +104,9 @@ export async function collectRunChainSteps(
       truncated = true;
       continue;
     }
-    const own = await store.listWorkflowStepRuns(tenantId, current.runId, { limit: 200 });
-    for (const step of own) {
+    const own = await listAllStepRuns(store, tenantId, current.runId);
+    if (own.truncated) truncated = true;
+    for (const step of own.rows) {
       if (steps.length >= MAX_STEPS) {
         truncated = true;
         break;
@@ -64,12 +117,9 @@ export async function collectRunChainSteps(
       truncated = true;
       break;
     }
-    const children = await store.listWorkflowRuns({
-      tenantId,
-      parentRunId: current.runId,
-      limit: 200,
-    });
-    for (const child of children) {
+    const children = await listAllChildRuns(store, tenantId, current.runId);
+    if (children.truncated) truncated = true;
+    for (const child of children.rows) {
       queue.push({ runId: child.id, depth: current.depth + 1 });
     }
   }

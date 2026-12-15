@@ -16,6 +16,7 @@ import {
   TERMINAL_RUN_STATUSES,
   WorkflowRuntime,
   WorkflowRuntimeError,
+  resolveLimits,
   validateDefinition,
   type WorkflowConcurrencyLimits,
   type WorkflowConcurrencyPort,
@@ -30,6 +31,21 @@ import { createWorkflowNodeHandlers, type WorkflowApprovalPort } from './nodes.j
 
 const log = createLogger('agent:workflow');
 const ACTIVE_STATUSES: readonly WorkflowRunStatus[] = ['queued', 'running', 'waiting_approval'];
+
+/**
+ * 源运行没有 expiresAt 时（本次落库之前创建的运行），按
+ * 「源创建时间 + 平台默认运行上限」算它的真实截止。
+ *
+ * 与 Worker 侧子运行的 `parentDeadlineFallback` 同口径：
+ * 没有兜底的话，恢复出来的运行会拿到一整段**新的**期限，
+ * 源运行已经消耗掉的时间等于白给。
+ */
+function recoveredDeadlineFallback(source: WorkflowRunRecord): string {
+  const limit = resolveLimits(undefined).timeoutMs;
+  const created = Date.parse(source.createdAt);
+  const deadline = (Number.isFinite(created) ? created : Date.now()) + limit;
+  return new Date(deadline).toISOString();
+}
 
 export interface RebuildableWorkflowConcurrencyPort extends WorkflowConcurrencyPort {
   rebuild(loadRuns: () => Promise<WorkflowRunRecord[]>): Promise<number>;
@@ -255,6 +271,18 @@ export abstract class WorkflowService {
     // - 前一次恢复已终态 → 序号 +1 → 幂等键不同 → 允许再试一次。
     // 幂等不等于「永远只能试一次」，否则第一次恢复因外部原因失败后就再也试不了。
     const attempt = await this.countTerminalRecoveries(source);
+    // 继承源运行的**剩余期限**：不继承的话，恢复出来的运行会拿到一整段新的 24 小时，
+    // 源运行已经消耗掉的时间等于白给（超时运行尤其离谱）。
+    //
+    // 口径：
+    //   · 源运行**还有剩余**（含「没记 expiresAt，但按创建时间推算还没到期」）
+    //     ⇒ 继承它，恢复出来的运行只剩那么点时间；
+    //   · 源运行**已经到期** ⇒ **不拒绝恢复**（超时正是恢复的典型场景：
+    //     操作员显式要求重跑），但也不能把已经过去的期限传下去 ——
+    //     那会让恢复出来的运行一出生就秒失败。此时不传 expiresAt，
+    //     由运行期按「定义自己的时限」重开一段（超时用例里是 30 秒，不是 24 小时）。
+    const sourceDeadline = source.expiresAt ?? recoveredDeadlineFallback(source);
+    const expiresAt = Date.parse(sourceDeadline) > Date.now() ? sourceDeadline : undefined;
     const run = await this.runtime.start({
       tenantId,
       workflowId: source.workflowId,
@@ -267,9 +295,7 @@ export abstract class WorkflowService {
       definitionChecksum: source.definitionChecksum,
       recoveredFrom: source.id,
       idempotencyKey: `recover:${source.id}:${attempt}`,
-      // 继承源运行的**剩余期限**：不继承的话，恢复出来的运行会拿到一整段新的 24 小时，
-      // 源运行已经消耗掉的时间等于白给（超时运行尤其离谱）。
-      expiresAt: source.expiresAt,
+      expiresAt,
       resources,
     });
     if (run.status === 'queued') this.drive(run);

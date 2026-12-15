@@ -26,6 +26,7 @@ import {
   type WorkflowRunRecord,
   type WorkflowStepRunRecord,
 } from '@eap/platform-core';
+import { findSourceChildRun } from './source-child.js';
 import type {
   ApprovalView,
   LoadedRun,
@@ -51,24 +52,6 @@ export interface ActivityDependencies {
     cancellationSignal: AbortSignal;
     heartbeat(details: unknown): void;
   };
-}
-
-/**
- * 在**源父运行**的子运行里，按幂等键找出对应的那一条。
- *
- * 恢复出来的父运行会新建迭代/子流程（幂等键带新的 parent.id ⇒ 是新运行），
- * 必须让它接着**源那一条**跑：把 `recoveredFrom` 指过去，Worker 才会把
- * 源迭代里已成功的步骤恢复成检查点 ⇒ 那些写不会被重放。
- */
-async function findSourceChildRun(
-  store: MetadataStore,
-  tenantId: string,
-  sourceParentId: string | undefined,
-  idempotencyKey: string,
-): Promise<string | undefined> {
-  if (!sourceParentId) return undefined;
-  const children = await store.listWorkflowRuns({ tenantId, parentRunId: sourceParentId, limit: 200 });
-  return children.find((child) => child.idempotencyKey === idempotencyKey)?.id;
 }
 
 /**
@@ -196,7 +179,10 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
         deferFailurePersistence: true,
       });
       if (outcome.kind === 'waiting_approval') await runtime.waitTemporalRun(args.tenantId, args.runId);
-      if (outcome.kind === 'success' && args.resuming) {
+      // 恢复路径：只要**已经没有步骤在等审批**了，运行就该从 waiting_approval 回到 running。
+      // 不能只看「本次恢复成功」—— 恢复后的节点失败（例如审批被驳回后处理器抛错）时，
+      // 运行会一直对外呈现 waiting_approval，尽管已经没有任何待审批的东西。
+      if (args.resuming) {
         const latestSteps = await deps.store.listWorkflowStepRuns(args.tenantId, args.runId, { limit: 200 });
         if (!latestSteps.some((item) => item.status === 'waiting_approval')) {
           await runtime.beginTemporalRun(args.tenantId, args.runId, true);

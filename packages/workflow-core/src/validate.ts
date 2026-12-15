@@ -64,6 +64,17 @@ const CONFIG_KEYS: Record<WorkflowNodeType, readonly string[]> = Object.assign(
 );
 
 /**
+ * transform 节点支持的操作（与运行期 builtin-nodes.ts 的 switch 保持一致）。
+ *
+ * 发布期不校验的话：`{operation:'maps'}` 这种拼错的配置能过发布，
+ * 到运行期才抛「不支持的转换操作 maps」。
+ */
+const TRANSFORM_OPERATIONS = ['map', 'template', 'merge', 'pick', 'json'] as const;
+
+/** http 节点支持的方法（与运行期 builtin-nodes.ts 的白名单保持一致）。 */
+const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+
+/**
  * 各节点类型的内置输出字段。
  *
  * 导出给控制台复用：前端 `apps/webui/src/workflow/refs.ts` 要列出「用户能引用哪些
@@ -308,7 +319,14 @@ function validateRequiredRefs(node: WorkflowNode, issues: ValidationIssue[]): vo
     issues.push(issue('invalid_config', 'requiredRefs 必须是数组', { nodeId: node.id, path }));
     return;
   }
-  const declared = new Set(collectRefs((node.config ?? {}) as TemplatedValue));
+  // 引用收集的**深度基准必须与配置校验一致**（都是「字段值 = 深度 0」）：
+  // 整个 config 当成一个值来收集的话，字段值整体深一层，
+  // 正好卡在深度上限的那一层引用会被漏掉 ⇒ 合法定义被误拒
+  // （`requiredRefs` 声明的引用明明出现在配置里，却报「未出现」）。
+  const declared = new Set<string>();
+  for (const value of Object.values((node.config ?? {}) as Record<string, unknown>)) {
+    for (const ref of collectRefs(value as TemplatedValue)) declared.add(ref);
+  }
   for (const ref of required) {
     if (typeof ref !== 'string' || ref.length === 0) {
       issues.push(issue('invalid_config', 'requiredRefs 的每一项必须是非空字符串', { nodeId: node.id, path }));
@@ -448,6 +466,73 @@ function validateNodeConfig(
     }
   }
 
+  if (node.type === 'transform') {
+    // 操作名与参数都要在发布期校验：运行期才报错的话，用户是在执行到这一步时
+    // 才发现配置写错了（而且 http 节点会抛原生 TypeError，连节点名都看不到）。
+    const operation = config.operation === undefined ? 'map' : config.operation;
+    if (typeof operation !== 'string' || !TRANSFORM_OPERATIONS.includes(operation as typeof TRANSFORM_OPERATIONS[number])) {
+      issues.push(issue('invalid_config',
+        `不支持的转换操作 ${String(operation)}，可选：${TRANSFORM_OPERATIONS.join('、')}`, {
+          nodeId: node.id,
+          path: `nodes.${node.id}.config.operation`,
+        }));
+    } else if (operation === 'map' && !isRecord(config.fields)) {
+      issues.push(issue('invalid_config', 'map 转换需要 fields 对象', {
+        nodeId: node.id,
+        path: `nodes.${node.id}.config.fields`,
+      }));
+    } else if (operation === 'merge' && !Array.isArray(config.inputs)) {
+      issues.push(issue('invalid_config', 'merge 转换需要 inputs 数组', {
+        nodeId: node.id,
+        path: `nodes.${node.id}.config.inputs`,
+      }));
+    } else if (operation === 'pick' && (!isRecord(config.input) || !Array.isArray(config.keys))) {
+      issues.push(issue('invalid_config', 'pick 转换需要 input 对象与 keys 数组', {
+        nodeId: node.id,
+        path: `nodes.${node.id}.config.input`,
+      }));
+    }
+  }
+
+  if (node.type === 'http') {
+    // url 可能是引用（`{$ref:'input.url'}`）——那种取不到具体地址，跳过校验。
+    const rawUrl = config.url;
+    if (rawUrl === undefined) {
+      issues.push(issue('missing_config', 'HTTP 节点必须配置 url', {
+        nodeId: node.id,
+        path: `nodes.${node.id}.config.url`,
+      }));
+    } else if (typeof rawUrl === 'string') {
+      let parsed: URL | undefined;
+      try {
+        parsed = new URL(rawUrl);
+      } catch {
+        parsed = undefined;
+      }
+      if (!parsed) {
+        issues.push(issue('invalid_config', `HTTP 节点的 url 不是合法 URL：${rawUrl}`, {
+          nodeId: node.id,
+          path: `nodes.${node.id}.config.url`,
+        }));
+      } else if (parsed.protocol !== 'https:') {
+        // 运行期只放行 HTTPS（见 builtin-nodes.ts），发布期就拦住。
+        issues.push(issue('invalid_config', 'HTTP 节点只允许 HTTPS 地址', {
+          nodeId: node.id,
+          path: `nodes.${node.id}.config.url`,
+        }));
+      }
+    }
+    const method = config.method;
+    if (method !== undefined && typeof method === 'string'
+      && !HTTP_METHODS.includes(method.toUpperCase() as typeof HTTP_METHODS[number])) {
+      issues.push(issue('invalid_config',
+        `不支持的 HTTP 方法 ${method}，可选：${HTTP_METHODS.join('、')}`, {
+          nodeId: node.id,
+          path: `nodes.${node.id}.config.method`,
+        }));
+    }
+  }
+
   if (node.type === 'tool') {
     // 工具节点的 serverId 与 tool 同属一个槽位：绑定时按 `serverId/tool` 整串拆开。
     const serverId = checkTemplateSlot(config.serverId, node, `nodes.${node.id}.config.serverId`, issues, allowTemplateSlots)
@@ -542,6 +627,21 @@ function validateNodeConfig(
       for (const item of validateConditionExpression(expr, `nodes.${node.id}.config.condition`)) {
         issues.push({ ...item, nodeId: node.id });
       }
+    }
+    // 条件节点的输出**恒为空对象**（运行期 `result = { kind:'success', output:{} }`）：
+    // 声明了 outputSchema 的必填字段就永远满足不了 ——
+    // 发布期放行、运行期才以 invalid_output 失败，整条运行死在这个分流点上。
+    // 与输入/输出节点的「必填字段必须有表单覆盖」同口径：发布期就拦住。
+    const conditionSchema = isRecord(node.outputSchema) ? node.outputSchema : undefined;
+    const conditionRequired = conditionSchema && Array.isArray(conditionSchema.required)
+      ? conditionSchema.required.filter((field): field is string => typeof field === 'string')
+      : [];
+    if (conditionRequired.length > 0) {
+      issues.push(issue('invalid_config',
+        `条件节点的输出恒为空对象，不能声明 outputSchema 必填字段：${conditionRequired.join('、')}`, {
+          nodeId: node.id,
+          path: `nodes.${node.id}.outputSchema.required`,
+        }));
     }
   }
 

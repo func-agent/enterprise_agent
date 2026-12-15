@@ -8,6 +8,7 @@ import { resolveLimits } from '@eap/workflow-core/limits';
 import { resolveTemplate } from '@eap/workflow-core/template';
 import type { WorkflowActivities } from './activities.js';
 import type { ApprovalView, NodeActivityResult, NodeFailureResult, TemporalRunArgs, TriggeredRunArgs } from './contracts.js';
+import { APPROVAL_POLL_INTERVALS_MS, APPROVAL_POLL_INTERVAL_MAX_MS, approvalPollIntervalMs } from './approval-poll.js';
 
 const control = proxyActivities<Omit<WorkflowActivities, 'execute'>>({
   startToCloseTimeout: '30 seconds',
@@ -20,25 +21,6 @@ const nodes = proxyActivities<Pick<WorkflowActivities, 'execute'>>({
 });
 
 export const resumeWorkflow = defineSignal<[string]>('resumeWorkflow');
-
-/**
- * 审批等待的**轮询间隔（先快后慢）**。
- *
- * 要同时满足两件事：
- *   · 审批决定后的恢复延迟可接受 —— 刚发起的审批通常几秒内就有结论；
- *   · **Temporal 事件历史不被打爆** —— 每轮至少产生 1 个 Timer + 1 个 Activity 任务，
- *     默认审批等待 24 小时、平台上限 30 天，固定间隔越小历史增长越快。
- *
- * 前 6 次用 2/2/5/5/10/10 秒（恢复延迟基本在 5 秒内），之后固定 30 秒。
- * 24 小时 ≈ 2.9 千轮 ≈ 1.5 万个事件，离 5 万事件上限还有很大余量。
- */
-const APPROVAL_POLL_INTERVALS_MS = [2_000, 2_000, 5_000, 5_000, 10_000, 10_000] as const;
-const APPROVAL_POLL_INTERVAL_MAX_MS = 30_000;
-
-/** 第 n 次轮询的间隔。 */
-function approvalPollIntervalMs(index: number): number {
-  return APPROVAL_POLL_INTERVALS_MS[index] ?? APPROVAL_POLL_INTERVAL_MAX_MS;
-}
 
 export function workflowSettlementFailure(error: unknown): unknown {
   return error instanceof ChildWorkflowFailure && error.cause ? error.cause : error;
@@ -99,6 +81,10 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
     await control.begin(args);
     const definition = loaded.definition;
     const enforceRunDeadline = patched('v2-run-deadline');
+    // 审批轮询改成「按剩余时间摊开」（事件预算口径）。
+    // 必须用 patched 门控：改了间隔就改了 Timer 的时序，
+    // 存量工作流回放时若走新逻辑 ⇒ 与历史里的 Timer 对不上 ⇒ 非确定性报错。
+    const budgetedApprovalPolling = patched('v2-approval-poll-budget');
     const runLimits = resolveLimits(definition.limits);
     const runDeadline = loaded.run.expiresAt
       ? Date.parse(loaded.run.expiresAt)
@@ -167,7 +153,9 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
       }
       const bodyDefinition = body as unknown as WorkflowDefinition;
       const sharedInput = isRecord(config.input) ? config.input : {};
-      const results: unknown[] = [];
+      // 预填 null：失败的迭代**显式占位**（留空洞的话，JSON 序列化会把它变成 null，
+      // 下游 $ref 取到 null 而不是「这一轮没有结果」，语义被静默改写）。
+      const results: unknown[] = new Array(config.items.length).fill(null);
       const errors: unknown[] = [];
       const concurrency = typeof config.concurrency === 'number' ? Math.max(1, Math.min(10, config.concurrency)) : 1;
       for (let start = 0; start < config.items.length; start += concurrency) {
@@ -367,26 +355,49 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
       // 间隔**先快后慢**：刚发起的审批通常几秒内就有结论（延迟低），
       // 长时间挂着的审批越查越稀（历史省），两头都不吃亏。
       const observedVersion = resumeVersion;
-      await condition(() => resumeVersion > observedVersion, approvalPollIntervalMs(approvalPollIndex));
+      const earliestDeadline = Math.min(...[...parked.values()].map((info) => info.deadline));
+      const remaining = earliestDeadline - Date.now();
+      const interval = budgetedApprovalPolling
+        ? approvalPollIntervalMs(approvalPollIndex, remaining, parked.size)
+        : (APPROVAL_POLL_INTERVALS_MS[approvalPollIndex] ?? APPROVAL_POLL_INTERVAL_MAX_MS);
+      await condition(() => resumeVersion > observedVersion, interval);
       approvalPollIndex += 1;
       for (const info of [...parked.values()]) {
         let approval: ApprovalView | undefined;
+        let queryFailed = false;
         try {
           approval = await control.getApproval({ ...args, approvalId: info.approvalId });
         } catch (error) {
           // 查询审批状态偶发失败（DB 抖动）不该杀掉一个正在等待的运行：下一轮再查。
           // workflow 代码里不能用平台 logger（非确定性）；用 console 走 SDK 的工作流日志。
+          queryFailed = true;
           console.warn('查询审批状态失败，继续等待', { runId: args.runId, nodeId: info.nodeId, error: String(error) });
-          continue;
         }
-        if (!approval) continue;
-        if (approval.dueAt) {
+        // 审批单自己的 dueAt 是更紧的一条线（网关在 dueAt 之后会拒收决定）：
+        // 拿到审批单时用它收紧截止时间。
+        if (!queryFailed && approval?.dueAt) {
           const dueAt = Date.parse(approval.dueAt);
           if (Number.isFinite(dueAt)) info.deadline = Math.min(info.deadline, dueAt);
         }
+        // 超时判定**不受查询结果影响**：
+        // 查询失败只是「这一轮拿不到结论」，不能把「已经超时了」一起跳过 ——
+        // 否则查询一直失败时审批永远不超时，运行挂到租约 TTL。
+        const runExpired = enforceRunDeadline && Date.now() >= runDeadline;
+        const deadlinePassed = Date.now() >= info.deadline;
+        if (queryFailed) {
+          // 拿不到结论：只能按超时收口（否则这一轮永远挂着，运行占着租约）。
+          if (runExpired || deadlinePassed) {
+            await failParkedApproval(
+              info,
+              runExpired ? 'run_timeout' : 'approval_timeout',
+              runExpired ? '运行总时限已耗尽' : '审批等待超时',
+            );
+          }
+          continue;
+        }
+        if (!approval) continue;
         if (approval.status === 'pending') {
-          const runExpired = enforceRunDeadline && Date.now() >= runDeadline;
-          if (runExpired || Date.now() >= info.deadline) {
+          if (runExpired || deadlinePassed) {
             await failParkedApproval(
               info,
               runExpired ? 'run_timeout' : 'approval_timeout',
@@ -435,8 +446,17 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
       const batch = parallel ? ready.slice(0, maxParallelism) : ready.slice(0, 1);
       // 历史用量由 Activity 侧从库里的步骤统计；这里只预留其他并行节点的用量。
       // 当前节点自己的额度在处理器调用前再占，不能提前重复扣减。
+      //
+      // 预留只算**本批次里真的会执行**的节点：
+      // 恢复命中的（已成功）和分支没选中的（被跳过）根本不会发起调用，
+      // 把它们算进去会凭空多占额度 ⇒ 假性的 `llm_call_limit_exceeded`。
+      const activeBatch = batch.filter((node) => {
+        const recovered = recoveredById.get(node.id);
+        if (recovered?.status === 'succeeded' || recovered?.status === 'skipped') return false;
+        const incoming = definition.edges.filter((edge) => edge.target === node.id);
+        return node.type === 'input' || incoming.some((edge) => selected.get(edge.id) === true);
+      });
       await Promise.all(batch.map(async (node) => {
-        const reservations = otherCallReservations(batch, node);
         const recovered = recoveredById.get(node.id);
         if (recovered?.status === 'succeeded' || recovered?.status === 'skipped') {
           stepById.set(node.id, recovered);
@@ -472,6 +492,7 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
           pending.delete(node.id);
           return;
         }
+        const reservations = otherCallReservations(activeBatch, node);
         const done = await runNode(node, reservations.llm, reservations.tool);
         // 挂起（等待审批）的节点**留在 pending 里** —— 它还没完成，
         // 删掉的话它的下游会被当成「前置已完成」而错误推进。
@@ -514,8 +535,25 @@ export async function eapTriggeredRun(args: TriggeredRunArgs): Promise<Record<st
     ...args,
     eventId: args.eventId === 'scheduled' ? String(Date.now()) : args.eventId,
   });
-  return executeChild(eapWorkflowRun, {
-    workflowId: `eap-run-${run.runId}`,
-    args: [run],
-  });
+  try {
+    return await executeChild(eapWorkflowRun, {
+      workflowId: `eap-run-${run.runId}`,
+      args: [run],
+    });
+  } catch (error) {
+    // 子工作流起不来（Temporal 不可达 / 工作流 ID 冲突等）：运行行已经落库、
+    // 并发租约已经占了，却没人收尾 ⇒ 运行一直挂在 queued，额度一直被占，
+    // 只能等对账按 staleMs 之后当「孤儿」收口。
+    // 这里主动收掉：运行判失败、租约释放。
+    // （子工作流跑过再失败的情况：子工作流自己已经 finish 过，这里是幂等收尾。）
+    const failure = workflowSettlementFailure(error);
+    const code = failure instanceof ApplicationFailure && failure.type ? failure.type : 'trigger_start_failed';
+    const message = failure instanceof Error ? failure.message : String(failure);
+    await CancellationScope.nonCancellable(async () => {
+      await control.finish({
+        ...run, target: 'failed', code, message: message.slice(0, 2000),
+      });
+    });
+    throw error;
+  }
 }

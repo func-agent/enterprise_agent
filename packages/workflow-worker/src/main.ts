@@ -15,6 +15,11 @@ import { createWorkflowActivities } from './activities.js';
 
 const log = createLogger('workflow-worker:main');
 
+/** 关停宽限下限（秒级节点也要留出跑完的时间）。 */
+const SHUTDOWN_GRACE_MIN_MS = 30_000;
+/** 关停宽限上限（超过这个量级 Pod 会退不掉）。 */
+const SHUTDOWN_GRACE_MAX_MS = 120_000;
+
 async function main() {
   // 出网唯一出口守卫：worker 里的 http 节点同样要经代理出网。
   assertEgressProxyConfigured();
@@ -38,6 +43,10 @@ async function main() {
     import.meta.url.endsWith('.ts') ? './workflows.ts' : './workflows.js',
     import.meta.url,
   ));
+  const shutdownGraceMs = Math.min(
+    SHUTDOWN_GRACE_MAX_MS,
+    Math.max(SHUTDOWN_GRACE_MIN_MS, config.workflow.nodeTimeoutMs),
+  );
   const worker = await Worker.create({
     connection,
     namespace: config.temporal.namespace,
@@ -51,6 +60,16 @@ async function main() {
       nodeTimeoutMs: config.workflow.nodeTimeoutMs,
       maxRepairs: config.workflow.maxRepairs,
     }),
+    // 关停宽限：**不能是 0**（SDK 默认就是 0）。
+    //
+    // 收到 SIGTERM 时 SDK 会立刻 `activity.cancel('WORKER_SHUTDOWN')`，
+    // 在途节点 Activity 被打断 ⇒ 写节点落成「结果不明」（sideEffectUnknown）
+    // ⇒ 该运行**再也无法按检查点恢复**（恢复会被 side_effect_unknown 闸门拦住），
+    // 而外部写可能已经落地 —— 每次发版都可能留下一批只能人工对账的运行。
+    //
+    // 取节点超时的量级（30s~2min）：够跑完一次普通节点调用，
+    // 又不会让 Pod 迟迟不退出（K8s 侧 terminationGracePeriodSeconds 要同步调大）。
+    shutdownGraceTime: shutdownGraceMs,
   });
   const shutdown = () => {
     log.info('Temporal Worker 收到停止信号');

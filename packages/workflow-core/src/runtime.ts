@@ -672,17 +672,25 @@ export class WorkflowRuntime {
     const lease = this.leases.get(key);
     this.leases.delete(key);
     if (lease) {
-      await lease.release();
+      const released = await lease.release();
       // 租约没了，库里那份「持有者令牌」也要清 —— 否则并发重建会按运行表
       // 把它当成还在持租约，重新造出一个谁也释放不了的幽灵租约（额度锁到 TTL）。
-      await this.clearPersistedLeaseToken(key);
+      //
+      // 但**释放被拒时不能清**：清了就再也没有持有者令牌，
+      // 这条租约谁也放不掉 ⇒ 额度锁到 TTL（30 天）。
+      if (released !== false) await this.clearPersistedLeaseToken(key);
       return;
     }
     // 租约不在本进程：**用运行记录里持久化的令牌释放**。
     // 多副本部署下取消、对账收尾都落在别的副本上，没有令牌就释放不掉 ——
     // Redis 端口按令牌校验，没有令牌一律拒绝（等于没释放），额度一直被占到 TTL（30 天）。
     const token = await this.persistedLeaseToken(key);
-    await this.concurrency.release?.(key, token);
+    const released = await this.concurrency.release?.(key, token);
+    if (released === false) {
+      // 释放被拒（端口侧会 WARN）：保留持有者令牌，等待后续重试。
+      return;
+    }
+    await this.clearPersistedLeaseToken(key);
   }
 
   /** 清掉运行记录里的租约令牌（租约已释放，运行可能还没落终态）。 */
@@ -1396,8 +1404,11 @@ export class WorkflowRuntime {
         if (lease) await this.releaseLease(key);
         else {
           const token = options.concurrencyToken ?? await this.persistedLeaseToken(key);
-          await this.concurrency.release?.(key, token);
-          await this.clearPersistedLeaseToken(key);
+          const released = await this.concurrency.release?.(key, token);
+          // 释放被拒 ⇒ 租约还在（或者令牌对不上）：
+          // **不能**清掉运行记录里的持有者令牌 —— 清了就再也放不掉这条租约，
+          // 额度会一直锁到租约 TTL（30 天）。端口侧会 WARN，这里保持静默。
+          if (released !== false) await this.clearPersistedLeaseToken(key);
         }
       }
     }
@@ -1502,7 +1513,11 @@ export class WorkflowRuntime {
  *
  * 递归的理由见调用点：循环体是独立子图，它带的 Mock 一样能顶掉真实执行。
  */
-function hasDebugMocks(definition: unknown): boolean {
+function hasDebugMocks(definition: unknown, depth = 0): boolean {
+  // 深度上限：与定义校验的嵌套上限同口径。
+  // 不设上限的话，层层嵌套的 body 会先把调用栈打爆（RangeError → 500），
+  // 而不是给出「嵌套过深」的校验错误。
+  if (depth > 8) return false;
   if (!definition || typeof definition !== 'object' || Array.isArray(definition)) return false;
   const record = definition as { debugMocks?: unknown; nodes?: unknown };
   if (record.debugMocks !== undefined) return true;
@@ -1512,6 +1527,6 @@ function hasDebugMocks(definition: unknown): boolean {
     const config = (node as { config?: unknown }).config;
     if (!config || typeof config !== 'object' || Array.isArray(config)) return false;
     const body = (config as { body?: unknown }).body;
-    return body !== undefined && hasDebugMocks(body);
+    return body !== undefined && hasDebugMocks(body, depth + 1);
   });
 }

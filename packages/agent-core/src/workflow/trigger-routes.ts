@@ -144,7 +144,11 @@ export function workflowTriggerRoutes(options: TriggerRouteOptions): Router {
   const setEnabled = async (req: Request, res: Response, enabled: boolean) => {
     const identity = requireIdentity(req);
     const record = await loadTrigger(options, identity, String(req.params.id));
-    const next = { ...record, enabled, updatedAt: new Date().toISOString() };
+    // 手动启停要**清掉「随工作流停用」的标记**：
+    // 否则用户手动关掉的触发器，在工作流重新启用时会被「顺手打开」
+    // （启用逻辑按这个标记恢复），用户明确关掉的东西又活了过来。
+    const { disabledByWorkflow: _ignored, ...restConfig } = record.config ?? {};
+    const next = { ...record, enabled, config: restConfig, updatedAt: new Date().toISOString() };
     await options.service.syncTrigger(next);
     if (!await options.store.upsertWorkflowTrigger(next)) {
       throw new WorkflowHttpError(409, 'trigger_write_rejected', '触发器状态更新失败');

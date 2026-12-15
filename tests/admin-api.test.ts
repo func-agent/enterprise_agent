@@ -30,18 +30,22 @@ describe('管理接口授权与审批状态迁移', () => {
   let mcpCalls: number;
   let audits: { kind: string; status?: string; reason?: string; detail?: Record<string, unknown> }[];
   let policy: PolicyEngine;
+  /** 审计写入失败的开关（模拟对象存储 / 数据库抖动）。 */
+  let auditFails = false;
 
   beforeEach(async () => {
     store = new SqliteMetadataStore(':memory:');
     await store.init();
     mcpCalls = 0;
     audits = [];
+    auditFails = false;
     policy = new PolicyEngine();
     const ctx = {
       store,
       budget: { summary: async () => ({}) },
       audit: {
         record: async (event: { kind: string; status?: string; reason?: string; detail?: Record<string, unknown> }) => {
+          if (auditFails) throw new Error('审计存储不可用');
           audits.push(event);
         },
         list: async () => [],
@@ -194,6 +198,57 @@ describe('管理接口授权与审批状态迁移', () => {
     expect(mcpCalls).toBe(1);
   });
 
+  it('审计写失败不能把「已生效的审批决定」变成 500', async () => {
+    await createApproval('audit-fail');
+    auditFails = true;
+    const res = await call('/v1/admin/approvals/audit-fail/decide', 'manager', {
+      method: 'POST',
+      body: JSON.stringify({ decision: 'approved' }),
+    });
+    // 票已经落库、审批单已经终态：这时候报失败，审批人重试只会拿到 409，
+    // 两边对不上账。所以必须照常返回成功态。
+    expect(res.status).toBe(200);
+    expect((await store.getApproval('audit-fail'))?.status).toBe('approved');
+  });
+
+  it('审批单超过一页时，指派给自己的单子仍然可见', async () => {
+    // 220 张别的单子 + 1 张指派给 manager 的（排在最老的位置）
+    for (let index = 0; index < 220; index += 1) {
+      await store.createApproval({
+        id: `bulk-${String(index).padStart(3, '0')}`,
+        tenantId: 't-1',
+        userId: 'u-admin',
+        sessionId: 'console',
+        traceId: `trace-bulk-${index}`,
+        tool: KB_UPSERT_TOOL,
+        args: { id: `doc-bulk-${index}`, title: 't', content: 'c', deptId: 'd', sensitivity: 'internal' },
+        reason: 'test',
+        status: 'pending',
+        createdAt: new Date(Date.now() - index * 1000).toISOString(),
+      });
+    }
+    await store.createApproval({
+      id: 'mine-oldest',
+      tenantId: 't-1',
+      userId: 'u-admin',
+      sessionId: 'console',
+      traceId: 'trace-mine',
+      tool: KB_UPSERT_TOOL,
+      args: {
+        id: 'doc-mine', title: 't', content: 'c', deptId: 'd', sensitivity: 'internal',
+        assignment: { mode: 'any', userIds: ['u-manager'], roles: [] },
+      },
+      reason: 'test',
+      status: 'pending',
+      createdAt: new Date(Date.now() - 10 * 60_000).toISOString(),
+    });
+    const res = await call('/v1/admin/approvals', 'manager');
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    const ids = (body.data as { id: string }[]).map((a) => a.id);
+    expect(ids).toContain('mine-oldest');
+  });
+
   it('受限管理员不能管理或审批，审批列表也只显示本人记录', async () => {
     await createApproval('restricted-decision');
     const tenantWrite = await call('/v1/admin/tenants', 'restrictedAdmin', {
@@ -224,6 +279,8 @@ describe('管理接口接入策略引擎', () => {
   let baseUrl: string;
   let audits: { kind: string; status?: string; reason?: string; detail?: Record<string, unknown> }[];
   let policy: PolicyEngine;
+  /** 审计写入失败的开关（模拟对象存储 / 数据库抖动）。 */
+  let auditFails = false;
 
   beforeEach(async () => {
     store = new SqliteMetadataStore(':memory:');
@@ -235,6 +292,7 @@ describe('管理接口接入策略引擎', () => {
       budget: { summary: async () => ({}) },
       audit: {
         record: async (event: { kind: string; status?: string; reason?: string; detail?: Record<string, unknown> }) => {
+          if (auditFails) throw new Error('审计存储不可用');
           audits.push(event);
         },
         list: async () => [],

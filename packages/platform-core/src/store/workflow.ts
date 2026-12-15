@@ -576,6 +576,27 @@ export function assertWorkflowLockVersion(lockVersion: number): number {
   return lockVersion;
 }
 
+/** 运行嵌套深度的上限（与库里的 CHECK 约束一致：0~4）。 */
+export const WORKFLOW_RUN_MAX_DEPTH = 4;
+
+/**
+ * 校验运行嵌套深度。
+ *
+ * 应用层前置校验，库里的 CHECK 只作最后兜底（见 9.3）：
+ * 不前置的话，第 5 层运行会直接撞库约束 —— SQLite 抛
+ * `SqliteError / SQLITE_CONSTRAINT_CHECK`、PG 抛
+ * `DatabaseError / 23514`，两端错误类型与文案分裂，排障方向被带偏。
+ */
+export function assertWorkflowDepth(depth: number | undefined): number {
+  const value = depth ?? 0;
+  if (!Number.isInteger(value) || value < 0 || value > WORKFLOW_RUN_MAX_DEPTH) {
+    throw new TypeError(
+      `字段 depth 取值非法: ${String(depth)}（必须是 0~${WORKFLOW_RUN_MAX_DEPTH} 的整数）`,
+    );
+  }
+  return value;
+}
+
 /**
  * 解析写入工作流时的所有者。
  *
