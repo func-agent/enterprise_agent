@@ -234,9 +234,16 @@ export function workflowWebhookRoutes(options: TriggerRouteOptions): Router {
     try {
       await options.service.startTrigger(record, input, eventId);
     } catch (error) {
-      // 启动失败 → 撤回幂等回执：不然发送方重试会被判成「重复事件」直接 200 返回，
-      // 事件就被永久吞掉了（回执说处理过，运行其实没起来）。
-      await options.store.releaseWebhookReceipt(record.tenantId, record.id, eventId).catch(() => undefined);
+      // 启动失败必须释放回执；释放失败要显式报错，不能把原始故障和回执故障一起吞掉。
+      try {
+        await options.store.releaseWebhookReceipt(record.tenantId, record.id, eventId);
+      } catch (releaseError) {
+        throw new WorkflowHttpError(
+          500,
+          'webhook_receipt_release_failed',
+          `Webhook 启动失败且回执撤回失败：${String(releaseError)}；原始错误：${String(error)}`,
+        );
+      }
       throw error;
     }
     await recordWorkflowAudit(options.store, {

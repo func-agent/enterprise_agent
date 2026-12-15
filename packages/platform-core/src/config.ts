@@ -57,6 +57,13 @@ export const config = {
     host: env('GATEWAY_HOST', '127.0.0.1'),
     /** 网关服务根地址（不带 /v1） */
     apiRoot: env('GATEWAY_API_ROOT', 'http://127.0.0.1:8080'),
+    /**
+     * agent-core 的根地址 —— 审批决定后要**通知**它去唤醒 Temporal 工作流。
+     *
+     * 为什么要通知：worker 是靠轮询发现「审批已决」的，间隔最长 30 秒。
+     * 决定即刻通知 → 运行立刻续跑，审批人不用等。
+     */
+    agentApiRoot: env('AGENT_API_ROOT', 'http://127.0.0.1:8090'),
     /** 对外暴露的 OpenAI 兼容端口，AgentScope 的 ChatModel 指向这里（见 4.1） */
     openaiBaseUrl: env('GATEWAY_OPENAI_BASE_URL', 'http://127.0.0.1:8080/v1'),
     /** 出网代理 —— 唯一出口（见 8.3 出网安全） */
@@ -546,6 +553,10 @@ export const config = {
     concurrencyPerWorkflow: positiveInt('WORKFLOW_CONCURRENCY_PER_WORKFLOW', 5),
     /** 启动巡检：等待审批超过这个时长就告警（见 15 阶段 R11 巡检建议）。 */
     waitingApprovalWarnMs: positiveInt('WORKFLOW_WAITING_APPROVAL_WARN_MS', 900_000),
+    /** 对账：多久扫一次「库里的投影」与「Temporal 的执行真相」 */
+    reconcileIntervalMs: positiveInt('WORKFLOW_RECONCILE_INTERVAL_MS', 30_000),
+    /** 对账：运行多久没更新才纳入（避免误判刚建的运行） */
+    reconcileStaleMs: positiveInt('WORKFLOW_RECONCILE_STALE_MS', 60_000),
     /**
      * 单节点默认超时（毫秒）。
      *

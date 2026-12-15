@@ -782,7 +782,8 @@ async function main() {
     await viewerPage.waitForSelector('text=步骤时间线', { timeout: 25000 });
     check('正式运行进入运行详情页', viewerPage.url().includes('/runs/'), viewerPage.url());
     let publishedBadge = '';
-    for (let i = 0; i < 20; i += 1) {
+    // 真实模型节点默认允许 60 秒；终态轮询不能只给页面 16 秒，否则会把慢响应误判成失败。
+    for (let i = 0; i < 90; i += 1) {
       await viewerPage.waitForTimeout(800);
       publishedBadge = (await viewerPage.locator('header .rounded-full').first().innerText().catch(() => '')).trim();
       if (['成功', '失败', '已取消', '已中断'].includes(publishedBadge)) break;

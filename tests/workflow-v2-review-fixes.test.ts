@@ -16,6 +16,9 @@ import { describe, expect, it } from 'vitest';
 import { resolveTemplate } from '@eap/workflow-core/template';
 import { validateDefinition } from '@eap/workflow-core/validate';
 import { generateWebhookKeyPair, signWebhookPayload, verifyWebhookPayload } from '../packages/agent-core/src/workflow/webhook-signature.js';
+import { canAccessAssignedApproval, type Identity } from '../packages/platform-core/src/types.js';
+import { otherCallReservations } from '../packages/workflow-worker/src/workflows.js';
+import type { WorkflowNode } from '@eap/workflow-core/types';
 
 describe('循环体的 $ref 解析', () => {
   it('父级 context 解析时必须跳过 body —— body 的 ref 在迭代上下文里才成立', () => {
@@ -130,5 +133,64 @@ describe('Webhook 签名：服务端只存公钥', () => {
     } else {
       expect(forged).toBeUndefined();
     }
+  });
+});
+
+describe('V2 二次评审回归', () => {
+  it('只给 requiredApprovals 不能绕过会签具名要求', () => {
+    const result = validateDefinition({
+      schemaVersion: 1,
+      name: 'anonymous-all',
+      nodes: [
+        { id: 'start', type: 'input', implVersion: 1, config: { fields: [] } },
+        { id: 'review', type: 'approval', implVersion: 1, config: { mode: 'all', requiredApprovals: 2 } },
+        { id: 'done', type: 'output', implVersion: 1, config: { fields: {} } },
+      ],
+      edges: [
+        { id: 'e1', source: 'start', target: 'review' },
+        { id: 'e2', source: 'review', target: 'done' },
+      ],
+    } as never);
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((issue) => /必须配置 assigneeUserIds/.test(issue.message))).toBe(true);
+  });
+
+  it('历史未具名会签失败关闭，具名审批人仍可处理', () => {
+    const identity = (userId: string): Identity => ({
+      tenantId: 't-1', userId, role: 'manager', deptId: 'd-1', sensitivity: 'internal', scopes: [], claims: {},
+    });
+    const args = { assignment: { mode: 'all', requiredApprovals: 2, userIds: ['u-assigned'], roles: [] } };
+    expect(canAccessAssignedApproval(identity('u-other'), { args })).toBe(false);
+    expect(canAccessAssignedApproval(identity('u-assigned'), { args })).toBe(true);
+    expect(canAccessAssignedApproval(identity('u-other'), {
+      args: { assignment: { mode: 'all', requiredApprovals: 2, userIds: [], roles: [] } },
+    })).toBe(false);
+  });
+
+  it('条件与分支审批不允许失败后同时放开互斥分支', () => {
+    const result = validateDefinition({
+      schemaVersion: 1,
+      name: 'unsafe-continue',
+      nodes: [
+        { id: 'start', type: 'input', implVersion: 1, config: { fields: [] } },
+        { id: 'condition', type: 'condition', implVersion: 1, config: { condition: true, onError: 'continue' } },
+        { id: 'done', type: 'output', implVersion: 1, config: { fields: {} } },
+      ],
+      edges: [
+        { id: 'e1', source: 'start', target: 'condition' },
+        { id: 'e2', source: 'condition', target: 'done', branch: 'true' },
+        { id: 'e3', source: 'condition', target: 'done', branch: 'false' },
+      ],
+    } as never);
+    expect(result.ok).toBe(false);
+    expect(result.issues.some((issue) => /不能同时放开互斥分支/.test(issue.message))).toBe(true);
+  });
+
+  it('单节点不预留自己的额度，并行节点只预留其他节点', () => {
+    const first = { id: 'first', type: 'llm', implVersion: 1, config: {} } as WorkflowNode;
+    const second = { id: 'second', type: 'llm', implVersion: 1, config: {} } as WorkflowNode;
+    expect(otherCallReservations([first], first)).toEqual({ llm: 0, tool: 0 });
+    expect(otherCallReservations([first, second], first)).toEqual({ llm: 1, tool: 0 });
+    expect(otherCallReservations([first, second], second)).toEqual({ llm: 1, tool: 0 });
   });
 });

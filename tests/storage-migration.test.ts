@@ -1168,3 +1168,39 @@ describe('PostgreSQL · 目标 schema 不是 public', () => {
     }
   }, 60_000);
 });
+
+describe('SQLite 重复加列的精确定义校验', () => {
+  it('相同定义可幂等跳过，类型漂移必须失败且不能登记迁移', async () => {
+    for (const testCase of [
+      { definition: 'INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0 AND depth <= 4)', accepted: true },
+      { definition: 'TEXT', accepted: false },
+    ]) {
+      const db = new Database(':memory:');
+      try {
+        db.exec('CREATE TABLE workflow_runs (id TEXT PRIMARY KEY, depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0 AND depth <= 4));');
+        const driver = new SqliteMigrationDriver(db);
+        const migration: MigrationDefinition = {
+          id: '0002_test_duplicate_column',
+          description: '重复列定义校验',
+          scripts: {
+            sqlite: `ALTER TABLE workflow_runs ADD COLUMN depth ${testCase.definition};`,
+            postgres: 'SELECT 1;',
+          },
+        };
+        const apply = () => driver.withLock(async () => {
+          await driver.listApplied();
+          await driver.runBatch({ pending: [migration], adopted: [], applied: [], requiresManualCare: [] }, { appliedBy: 'test' });
+        });
+        if (testCase.accepted) {
+          await expect(apply()).resolves.toBeUndefined();
+          expect(db.prepare('SELECT COUNT(*) AS count FROM schema_migrations').get()).toEqual({ count: 1 });
+        } else {
+          await expect(apply()).rejects.toMatchObject({ kind: 'execution_failed' });
+          expect(db.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type='table' AND name='schema_migrations'").get()).toEqual({ count: 0 });
+        }
+      } finally {
+        db.close();
+      }
+    }
+  });
+});

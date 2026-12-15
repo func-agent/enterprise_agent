@@ -646,9 +646,9 @@ function validateNodeConfig(
         ? config.assigneeRoles.filter((item): item is string => typeof item === 'string')
         : [];
       const explicit = typeof config.requiredApprovals === 'number' && Number.isInteger(config.requiredApprovals);
-      if (userIds.length === 0 && !explicit) {
+      if (userIds.length === 0) {
         issues.push(issue('invalid_config',
-          '会签审批必须配置 assigneeUserIds（或显式 requiredApprovals）：只给角色无法确定需要几个人',
+          '会签审批必须配置 assigneeUserIds：只给人数或角色无法确定具名审批人',
           { nodeId: node.id, path: `nodes.${node.id}.config.assigneeUserIds` }));
       }
       if (roles.length > 0) {
@@ -1322,6 +1322,13 @@ export function validateDefinition(
     if (onError === 'branch' && !hasErrorEdge) {
       issues.push(issue('invalid_config',
         `onError='branch' 要求该节点至少有一条 branch='error' 的出边：${node.id}`,
+        { nodeId: node.id, path: `nodes.${node.id}.config.onError` }));
+    }
+    const hasLabelledBranches = node.type === 'condition'
+      || (node.type === 'approval' && edges.some((edge) => edge.source === node.id && edge.branch !== undefined));
+    if (onError === 'continue' && hasLabelledBranches) {
+      issues.push(issue('invalid_config',
+        '条件与分支审批节点不支持 onError=continue：失败时不能同时放开互斥分支',
         { nodeId: node.id, path: `nodes.${node.id}.config.onError` }));
     }
   }

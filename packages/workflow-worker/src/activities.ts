@@ -17,11 +17,12 @@ import {
   type GatewayClient,
   type WorkflowApprovalPort,
 } from '@eap/agent-core';
-import type {
-  ApprovalRequest,
-  MetadataStore,
-  WorkflowRunRecord,
-  WorkflowStepRunRecord,
+import {
+  approvalAssignmentOf,
+  type ApprovalRequest,
+  type MetadataStore,
+  type WorkflowRunRecord,
+  type WorkflowStepRunRecord,
 } from '@eap/platform-core';
 import type {
   ApprovalView,
@@ -166,37 +167,51 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
     load,
     execute,
     async createTriggeredRun(args: TriggeredRunArgs): Promise<TemporalRunArgs> {
-      const trigger = await deps.store.getWorkflowTrigger(args.tenantId, args.triggerId);
-      if (!trigger || !trigger.enabled) throw new WorkflowRuntimeError('trigger_disabled', '触发器不存在或已停用');
-      const workflow = await deps.store.getWorkflow(args.tenantId, trigger.workflowId);
-      if (!workflow || workflow.disabledAt) throw new WorkflowRuntimeError('workflow_disabled', '工作流不存在或已停用');
-      const version = workflow.latestPublishedVersion;
-      if (!version) throw new WorkflowRuntimeError('workflow_not_published', '触发器只能启动已发布工作流');
-      const record = await deps.store.getWorkflowVersion(args.tenantId, workflow.id, version);
-      if (!record || record.status !== 'published') throw new WorkflowRuntimeError('workflow_not_published', '工作流发布版本不可读');
-      const snapshot = trigger.config.identitySnapshot;
-      if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
-        throw new WorkflowRuntimeError('trigger_identity_missing', '触发器缺少创建者身份快照');
+      try {
+        const trigger = await deps.store.getWorkflowTrigger(args.tenantId, args.triggerId);
+        if (!trigger || !trigger.enabled) throw new WorkflowRuntimeError('trigger_disabled', '触发器不存在或已停用');
+        const workflow = await deps.store.getWorkflow(args.tenantId, trigger.workflowId);
+        if (!workflow || workflow.disabledAt) throw new WorkflowRuntimeError('workflow_disabled', '工作流不存在或已停用');
+        const version = workflow.latestPublishedVersion;
+        if (!version) throw new WorkflowRuntimeError('workflow_not_published', '触发器只能启动已发布工作流');
+        const record = await deps.store.getWorkflowVersion(args.tenantId, workflow.id, version);
+        if (!record || record.status !== 'published') throw new WorkflowRuntimeError('workflow_not_published', '工作流发布版本不可读');
+        const snapshot = trigger.config.identitySnapshot;
+        if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) {
+          throw new WorkflowRuntimeError('trigger_identity_missing', '触发器缺少创建者身份快照');
+        }
+        const identity = workflowIdentityFromSnapshot(args.tenantId, trigger.createdBy, snapshot as Record<string, unknown>);
+        const execution = await tokens.forIdentity(identity);
+        const resources = await resourceService.resourceScope(identity, execution.accessToken);
+        let concurrencyToken: string | undefined;
+        const run = await runtime.start({
+          tenantId: args.tenantId,
+          workflowId: workflow.id,
+          workflowVersion: version,
+          initiatorId: trigger.createdBy,
+          identitySnapshot: snapshot as Record<string, unknown>,
+          input: (args.input ?? trigger.config.input ?? {}) as Record<string, unknown>,
+          mode: 'published',
+          definition: record.definition as WorkflowDefinition,
+          definitionChecksum: workflowChecksum(record.definition as WorkflowDefinition),
+          idempotencyKey: `trigger:${trigger.id}:${args.eventId}`,
+          resources,
+          onLease: (lease) => { concurrencyToken = lease.token; },
+        });
+        return { tenantId: args.tenantId, runId: run.id, concurrencyToken };
+      } catch (error) {
+        if (args.eventId !== 'scheduled') {
+          try {
+            await deps.store.releaseWebhookReceipt(args.tenantId, args.triggerId, args.eventId);
+          } catch (releaseError) {
+            throw new WorkflowRuntimeError(
+              'trigger_receipt_release_failed',
+              `触发运行失败且 Webhook 回执撤回失败：${String(releaseError)}；原始错误：${String(error)}`,
+            );
+          }
+        }
+        throw error;
       }
-      const identity = workflowIdentityFromSnapshot(args.tenantId, trigger.createdBy, snapshot as Record<string, unknown>);
-      const execution = await tokens.forIdentity(identity);
-      const resources = await resourceService.resourceScope(identity, execution.accessToken);
-      let concurrencyToken: string | undefined;
-      const run = await runtime.start({
-        tenantId: args.tenantId,
-        workflowId: workflow.id,
-        workflowVersion: version,
-        initiatorId: trigger.createdBy,
-        identitySnapshot: snapshot as Record<string, unknown>,
-        input: (args.input ?? trigger.config.input ?? {}) as Record<string, unknown>,
-        mode: 'published',
-        definition: record.definition as WorkflowDefinition,
-        definitionChecksum: workflowChecksum(record.definition as WorkflowDefinition),
-        idempotencyKey: `trigger:${trigger.id}:${args.eventId}`,
-        resources,
-        onLease: (lease) => { concurrencyToken = lease.token; },
-      });
-      return { tenantId: args.tenantId, runId: run.id, concurrencyToken };
     },
     async createLoopIteration(args: LoopIterationArgs): Promise<TemporalRunArgs> {
       const parent = await deps.store.getWorkflowRun(args.tenantId, args.runId);
@@ -220,6 +235,7 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
         resources,
         parentRunId: parent.id,
         depth,
+        reuseParentLease: true,
         onLease: (lease) => { concurrencyToken = lease.token; },
       });
       return { tenantId: parent.tenantId, runId: run.id, concurrencyToken, depth };
@@ -324,7 +340,8 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
       if (!approval || approval.tenantId !== args.tenantId || approval.sessionId !== args.runId) {
         throw new WorkflowRuntimeError('approval_binding_mismatch', '审批单与运行不匹配');
       }
-      return { status: approval.status, decidedBy: approval.decidedBy };
+      const assignment = approvalAssignmentOf(approval);
+      return { status: approval.status, decidedBy: approval.decidedBy, dueAt: assignment?.dueAt };
     },
     async begin(args: TemporalRunArgs): Promise<WorkflowRunRecord> {
       return runtime.beginTemporalRun(args.tenantId, args.runId);

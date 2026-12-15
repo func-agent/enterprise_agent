@@ -140,6 +140,14 @@ export interface WorkflowRunRecord {
   recoveredFrom?: string;
   /** 循环/子流程父运行及嵌套深度；普通运行为空 / 0。 */
   parentRunId?: string;
+  /**
+   * 本次运行持有的**并发租约令牌**。
+   *
+   * 释放租约必须带令牌（Redis 并发端口按令牌校验），而租约可能由**另一个副本**
+   * 持有（多副本部署、Worker 侧收尾、取消落在非发起副本）。令牌不落库，
+   * 那些路径就只能等租约 TTL（现在 30 天）过期 ⇒ 用户额度被锁一个月。
+   */
+  concurrencyToken?: string;
   depth?: number;
   createdAt: string;
   startedAt?: string;
@@ -967,6 +975,10 @@ export interface WorkflowStore {
     patch: WorkflowRunTransitionPatch,
   ): Promise<WorkflowRunRecord | undefined>;
 
+  /**
+   * 记录运行持有的并发租约令牌 —— 供**跨副本**释放租约使用（见 `concurrencyToken`）。
+   */
+  setWorkflowRunConcurrencyToken(tenantId: string, id: string, token: string | undefined): Promise<boolean>;
   upsertWorkflowStepRun(tenantId: string, record: WorkflowStepRunRecord): Promise<boolean>;
   /** 读取单条步骤；可见性跟随其所属运行（R6）。 */
   getWorkflowStepRun(
@@ -1084,6 +1096,7 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   ended_at TEXT, updated_at TEXT NOT NULL, expires_at TEXT,
   missing_refs TEXT,
   recovered_from TEXT, parent_run_id TEXT, depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0 AND depth <= 4),
+  concurrency_token TEXT,
   CHECK ((mode = 'debug' AND definition_snapshot IS NOT NULL) OR
          (mode = 'published' AND definition_snapshot IS NULL))
 );
@@ -1166,6 +1179,7 @@ CREATE TABLE IF NOT EXISTS workflow_runs (
   ended_at TIMESTAMPTZ, updated_at TIMESTAMPTZ NOT NULL, expires_at TIMESTAMPTZ,
   missing_refs JSONB,
   recovered_from TEXT, parent_run_id TEXT, depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0 AND depth <= 4),
+  concurrency_token TEXT,
   CHECK ((mode = 'debug' AND definition_snapshot IS NOT NULL) OR
          (mode = 'published' AND definition_snapshot IS NULL))
 );
@@ -1345,6 +1359,7 @@ export function mapWorkflowRunRow(row: any): WorkflowRunRecord {
     missingRefs: parseStringArray(row.missing_refs),
     recoveredFrom: row.recovered_from ?? undefined,
     parentRunId: row.parent_run_id ?? undefined,
+    concurrencyToken: row.concurrency_token ?? undefined,
     depth: row.depth === null || row.depth === undefined ? 0 : Number(row.depth),
     createdAt: iso(row.created_at, '运行创建时间'),
     startedAt: optionalIso(row.started_at, '运行开始时间'),

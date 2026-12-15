@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from 'express';
 import { requireIdentity } from '@eap/auth-middleware';
 import {
   asyncHandler,
+  canAccessAssignedApproval,
   formatWorkflowCursor,
   type Identity,
   type MetadataStore,
@@ -111,14 +112,8 @@ export function runRoutes(options: RunRouteOptions): Router {
     let durationTotal = 0;
     let durationCount = 0;
     let costUsd = 0;
-    // 成本按 traceId 汇总：**一次**审计查询搞定，而不是每个运行查一次
-    // （原来 50 个运行 = 50 次查询，打开一次指标页就把库打满）。
-    const auditEvents = await store.listAudit({ tenantId: identity.tenantId, limit: 1000 });
-    const costByTrace = new Map<string, number>();
-    for (const event of auditEvents) {
-      if (!event.traceId) continue;
-      costByTrace.set(event.traceId, (costByTrace.get(event.traceId) ?? 0) + (event.costUsd ?? 0));
-    }
+    // 只汇总当前指标窗口的 trace，避免最近 1000 条审计把老运行的成本截成 0。
+    const costByTrace = await store.sumAuditCostsByTrace(identity.tenantId, runs.map((run) => run.traceId));
     for (const run of runs) {
       statusCounts[run.status] = (statusCounts[run.status] ?? 0) + 1;
       if (run.errorCode) errorCounts[run.errorCode] = (errorCounts[run.errorCode] ?? 0) + 1;
@@ -126,7 +121,7 @@ export function runRoutes(options: RunRouteOptions): Router {
         durationTotal += Math.max(0, Date.parse(run.endedAt) - Date.parse(run.startedAt));
         durationCount += 1;
       }
-      costUsd += costByTrace.get(run.traceId) ?? 0;
+      costUsd += costByTrace[run.traceId] ?? 0;
     }
     const terminal = (statusCounts.succeeded ?? 0) + (statusCounts.failed ?? 0)
       + (statusCounts.cancelled ?? 0) + (statusCounts.interrupted ?? 0);
@@ -222,6 +217,40 @@ export function runRoutes(options: RunRouteOptions): Router {
    * 新建一条运行，用原运行的定义、输入与版本再跑一次。
    * 旧运行保持终态留痕，新运行记下 `recoveredFrom`。
    */
+  /**
+   * 审批已决 → **通知** worker 立刻续跑。
+   *
+   * 没有它，worker 只能靠轮询发现决定（间隔最长 30 秒），审批人点了「批准」
+   * 之后运行还要等一会儿才动。这里由网关在**记票成功后**调用，
+   * 让 Temporal 工作流立刻醒来。
+   *
+   * 授权：调用者必须是这张审批单**指派**的审批人（与 decide 接口同一套口径）；
+   * 运行必须正停在审批点上。不满足就 403/409，不给「唤醒别人运行」的机会。
+   */
+  router.post('/:id/approval-decided', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const runId = String(req.params.id);
+    const run = await store.getWorkflowRun(identity.tenantId, runId, workflowActor(identity));
+    if (!run) throw new WorkflowHttpError(404, 'run_not_found', '运行不存在');
+    if (!['running', 'waiting_approval'].includes(run.status)) {
+      throw new WorkflowHttpError(409, 'run_not_waiting', `运行状态为 ${run.status}，无需唤醒`);
+    }
+    const steps = await store.listWorkflowStepRuns(identity.tenantId, runId, { limit: 50 });
+    const waiting = steps.filter((step) => step.status === 'waiting_approval');
+    if (waiting.length !== 1 || !waiting[0].approvalId) {
+      throw new WorkflowHttpError(409, 'invalid_step_state', '运行没有唯一的待审批节点');
+    }
+    const approval = await store.getApproval(waiting[0].approvalId);
+    if (!approval || approval.tenantId !== identity.tenantId) {
+      throw new WorkflowHttpError(404, 'approval_not_found', '审批单不存在');
+    }
+    if (!canAccessAssignedApproval(identity, approval)) {
+      throw new WorkflowHttpError(403, 'approval_not_assigned', '当前用户不在该审批的处理范围内');
+    }
+    await service.notifyApprovalDecided(identity.tenantId, runId);
+    res.status(202).json({ data: { runId, notified: true } });
+  }));
+
   router.post('/:id/recover', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const body = requireObject(req.body ?? {});

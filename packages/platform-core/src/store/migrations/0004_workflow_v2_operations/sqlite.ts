@@ -2,6 +2,7 @@ export const SQL = `
 ALTER TABLE workflows ADD COLUMN disabled_at TEXT;
 ALTER TABLE workflow_runs ADD COLUMN parent_run_id TEXT;
 ALTER TABLE workflow_runs ADD COLUMN depth INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0 AND depth <= 4);
+ALTER TABLE workflow_runs ADD COLUMN concurrency_token TEXT;
 CREATE TABLE IF NOT EXISTS approval_votes (
   approval_id TEXT NOT NULL, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL,
   decision TEXT NOT NULL CHECK (decision IN ('approved','rejected')), comment TEXT, at TEXT NOT NULL,

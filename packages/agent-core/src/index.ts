@@ -11,6 +11,7 @@ export * from './error-handler.js';
 export * from './workflow/nodes.js';
 export * from './workflow/service.js';
 export * from './workflow/temporal-service.js';
+export * from './workflow/reconciler.js';
 export * from './workflow/token-exchange.js';
 export * from './workflow/trigger-routes.js';
 export * from './workflow/redis-concurrency.js';

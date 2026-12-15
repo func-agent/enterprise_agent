@@ -112,9 +112,12 @@ async function main() {
     const approval = pending.find((item) => item.sessionId === started.id);
     check('审批单可在既有审批中心读取', Boolean(approval));
     if (!approval) throw new Error('找不到 Temporal 审批单');
+    // 等过至少一个轮询周期再投票，覆盖「第一次查询仍 pending」的慢审批路径。
+    await new Promise((resolve) => setTimeout(resolve, 2500));
     const firstVote = await api(`/v1/admin/approvals/${approval.id}/decide`, 'POST', ops, { decision: 'approved', comment: '第一位同意' }, GATEWAY);
     check('会签第一人处理后仍保持 pending', firstVote.status === 'pending');
     await waitRun(started.id, admin, ['waiting_approval']);
+    await new Promise((resolve) => setTimeout(resolve, 2500));
     await api(`/v1/admin/approvals/${approval.id}/decide`, 'POST', manager, { decision: 'approved', comment: '第二位同意' }, GATEWAY);
     const finished = await waitRun(started.id, admin, ['succeeded']);
     check('审批后无需手动 resume，Temporal 自动续跑成功', finished.status === 'succeeded');

@@ -6,6 +6,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
+import { approvalAssignmentOf } from '../types.js';
 import type {
   ApprovalRequest,
   Application,
@@ -374,24 +375,22 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   listApprovals(filter: { tenantId?: string; status?: string; userId?: string }): Promise<ApprovalRequest[]>;
   appendApprovalVote(tenantId: string, approvalId: string, vote: WorkflowApprovalVote): Promise<boolean>;
   /**
-   * 记票 + 状态迁移**同一事务**。
-   *
-   * 分两步做会留下「接口说失败、票却已生效」的状态：先记票再迁移，迁移失败时
-   * 票已经在库里（可能把审批从 approved 改成 rejected 的票账留在 approved 的单子上）。
-   * 这里要么都成，要么都不成。
+   * 锁审批单后，在同一事务内记票、重读票数并计算终态。
+   * 状态竞争或重复投票都不能留下半张票；调用方不能预先指定最终状态。
    */
   recordApprovalVoteAndTransition(
     tenantId: string,
     id: string,
     fromStatus: ApprovalRequest['status'],
     vote: WorkflowApprovalVote,
-    patch: Partial<ApprovalRequest>,
+    decision: { decidedBy: string; decidedAt: string },
   ): Promise<{ recorded: boolean; transitioned: boolean }>;
   listApprovalVotes(approvalId: string): Promise<WorkflowApprovalVote[]>;
 
   // 审计
   appendAudit(e: AuditEvent): Promise<void>;
   listAudit(filter: AuditListFilter): Promise<AuditEvent[]>;
+  sumAuditCostsByTrace(tenantId: string, traceIds: string[]): Promise<Record<string, number>>;
 
   // Trace
   appendTrace(t: TraceRecord): Promise<void>;
@@ -648,6 +647,7 @@ export class SqliteMetadataStore implements MetadataStore {
     this.addColumnIfMissing('workflow_runs', 'missing_refs', 'TEXT');
     // 重放来源列：人工恢复中断运行时，新运行要记住自己重放自哪条运行。
     this.addColumnIfMissing('workflow_runs', 'recovered_from', 'TEXT');
+    this.addColumnIfMissing('workflow_runs', 'concurrency_token', 'TEXT');
     this.addColumnIfMissing('workflow_versions', 'last_modified_by', 'TEXT');
     // 送审时刻列：待审队列按它排序，老库补列后历史记录回落到版本创建时间。
     this.addColumnIfMissing('workflow_versions', 'submitted_at', 'TEXT');
@@ -976,22 +976,37 @@ export class SqliteMetadataStore implements MetadataStore {
     id: string,
     fromStatus: ApprovalRequest['status'],
     vote: WorkflowApprovalVote,
-    patch: Partial<ApprovalRequest>,
+    decision: { decidedBy: string; decidedAt: string },
   ): Promise<{ recorded: boolean; transitioned: boolean }> {
-    const cur = await this.getApproval(id);
-    if (!cur || cur.tenantId !== tenantId) return { recorded: false, transitioned: false };
-    const m = { ...cur, ...patch };
-    const run = this.db.transaction(() => {
+    return this.db.transaction(() => {
+      const row = this.db.prepare('SELECT * FROM approvals WHERE id=? AND tenant_id=?').get(id, tenantId) as any;
+      if (!row) return { recorded: false, transitioned: false };
+      if (row.status !== fromStatus) return { recorded: true, transitioned: false };
+      const unpacked = unpackApprovalArgs(row.args);
+      const assignment = approvalAssignmentOf(unpacked);
+      if (assignment?.mode === 'all' && assignment.userIds.length === 0) {
+        throw new Error('会签审批缺少具名审批人，不能记票');
+      }
       const inserted = this.db.prepare(
         'INSERT OR IGNORE INTO approval_votes (approval_id,tenant_id,user_id,decision,comment,at) VALUES (?,?,?,?,?,?)',
       ).run(id, tenantId, vote.userId, vote.decision, vote.comment ?? null, vote.at);
       if (inserted.changes !== 1) return { recorded: false, transitioned: false };
+      const approvedCount = (this.db.prepare(
+        "SELECT COUNT(DISTINCT user_id) AS count FROM approval_votes WHERE approval_id=? AND decision='approved'",
+      ).get(id) as { count: number }).count;
+      const required = assignment?.requiredApprovals ?? 1;
+      const finalStatus = vote.decision === 'rejected' || approvedCount >= required ? vote.decision : 'pending';
       const updated = this.db.prepare(
-        'UPDATE approvals SET status=?, decided_at=?, decided_by=?, args=? WHERE id=? AND tenant_id=? AND status=?',
-      ).run(m.status, m.decidedAt ?? null, m.decidedBy ?? null, packApprovalArgs(m), id, tenantId, fromStatus);
-      return { recorded: true, transitioned: updated.changes === 1 };
-    });
-    return run();
+        'UPDATE approvals SET status=?, decided_at=?, decided_by=? WHERE id=? AND tenant_id=? AND status=?',
+      ).run(
+        finalStatus,
+        finalStatus === 'pending' ? null : decision.decidedAt,
+        finalStatus === 'pending' ? null : decision.decidedBy,
+        id, tenantId, fromStatus,
+      );
+      if (updated.changes !== 1) throw new Error('审批状态迁移冲突，记票已回滚');
+      return { recorded: true, transitioned: true };
+    })();
   }
 
   async listApprovalVotes(approvalId: string): Promise<WorkflowApprovalVote[]> {
@@ -1097,6 +1112,16 @@ export class SqliteMetadataStore implements MetadataStore {
       reason: r.reason ?? undefined,
       detail: r.detail ? JSON.parse(r.detail) : undefined,
     }));
+  }
+
+  async sumAuditCostsByTrace(tenantId: string, traceIds: string[]): Promise<Record<string, number>> {
+    if (traceIds.length === 0) return {};
+    const placeholders = traceIds.map(() => '?').join(',');
+    const rows = this.db.prepare(
+      `SELECT trace_id, SUM(cost_usd) AS cost_usd FROM audit_events
+       WHERE tenant_id=? AND trace_id IN (${placeholders}) GROUP BY trace_id`,
+    ).all(tenantId, ...traceIds) as Array<{ trace_id: string; cost_usd: number | null }>;
+    return Object.fromEntries(rows.map((row) => [row.trace_id, Number(row.cost_usd ?? 0)]));
   }
 
   async appendTrace(t: TraceRecord): Promise<void> {
@@ -1702,6 +1727,13 @@ export class SqliteMetadataStore implements MetadataStore {
       id, tenantId, fromStatus, expectedLockVersion,
     );
     return result.changes === 1 ? this.getWorkflowRun(tenantId, id) : undefined;
+  }
+
+  async setWorkflowRunConcurrencyToken(tenantId: string, id: string, token: string | undefined): Promise<boolean> {
+    const result = this.db.prepare(
+      'UPDATE workflow_runs SET concurrency_token=? WHERE id=? AND tenant_id=?',
+    ).run(token ?? null, id, tenantId);
+    return result.changes === 1;
   }
 
   async upsertWorkflowStepRun(tenantId: string, record: WorkflowStepRunRecord): Promise<boolean> {

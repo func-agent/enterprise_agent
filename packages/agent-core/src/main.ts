@@ -26,6 +26,7 @@ import { sessionRoutes } from './session-routes.js';
 import { SessionConflictError, SessionLifecycle } from './session-lifecycle.js';
 import { agentErrorHandler } from './error-handler.js';
 import { TemporalWorkflowService } from './workflow/temporal-service.js';
+import { WorkflowReconciler } from './workflow/reconciler.js';
 import { RedisWorkflowConcurrencyPort } from './workflow/redis-concurrency.js';
 import { workflowRoutes, workflowRunRoutes } from './workflow/routes.js';
 import { workflowTemplateRoutes } from './workflow/template-routes.js';
@@ -84,6 +85,20 @@ async function main() {
     maxRepairs: config.workflow.maxRepairs,
   });
   await workflows.initialize();
+  // 对账：把库里的投影和 Temporal 里的执行真相对齐。
+  // 没有它，「Temporal 里已结束、库里还是 running」的运行会**永久**占着并发租约
+  // （TTL 30 天）—— 用户额度被锁一个月，审批单也永远 pending。
+  const reconciler = new WorkflowReconciler({
+    store,
+    temporal: {
+      isAlive: async (runId) => (await workflows.workflowState(runId)) !== 'missing',
+      isClosed: async (runId) => (await workflows.workflowState(runId)) === 'closed',
+    },
+    releaseLease: (run) => workflows.releaseRunLease(run),
+    intervalMs: config.workflow.reconcileIntervalMs,
+    staleMs: config.workflow.reconcileStaleMs,
+  });
+  reconciler.start();
   const workflowEvents = new WorkflowEventBroker(store);
   const app = express();
   app.disable('x-powered-by');

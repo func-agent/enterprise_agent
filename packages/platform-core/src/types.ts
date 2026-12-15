@@ -494,10 +494,9 @@ export function approvalAssignmentOf(approval: Pick<ApprovalRequest, 'args'>): {
 export function canAccessAssignedApproval(identity: Identity, approval: Pick<ApprovalRequest, 'args'>): boolean {
   const assignment = approvalAssignmentOf(approval);
   if (!assignment) return true;
-  if (assignment.userIds.length === 0 && assignment.roles.length === 0) return true;
-  // 会签模式只看具名指派（角色不参与）—— 与 approvalAssignmentOf 的口径一致，
-  // 不会出现「能投票的人不在计数集合里」这种顶替。
+  // 未具名的会签没有合法的投票集合，必须失败关闭；旧数据也不能放开给整个审批角色。
   if (assignment.mode === 'all') return assignment.userIds.includes(identity.userId);
+  if (assignment.userIds.length === 0 && assignment.roles.length === 0) return true;
   return assignment.userIds.includes(identity.userId) || assignment.roles.includes(identity.role)
     || assignment.roles.some((role) => identity.scopes.includes(role));
 }

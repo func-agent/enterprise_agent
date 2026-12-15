@@ -312,6 +312,11 @@ export interface Approval {
    * 点下去只能吃服务端 409「不能重复计票」。
    */
   votes?: { userId: string; decision: 'approved' | 'rejected'; comment?: string; at: string }[];
+  /**
+   * 审批单自身的问题标记（目前只有一种）：
+   * `missing_named_assignees` —— 会签单没有具名审批人，谁也投不了票。
+   */
+  assignmentIssue?: 'missing_named_assignees' | string;
 }
 
 /** 平台级用量 */

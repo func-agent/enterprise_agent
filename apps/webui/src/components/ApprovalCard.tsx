@@ -167,6 +167,9 @@ export function ApprovalCard({
   const [comment, setComment] = useState('');
   const assignment = approval.args.assignment as { commentRequired?: boolean } | undefined;
   const commentRequired = assignment?.commentRequired === true;
+  // 坏掉的会签单（没有具名审批人）：投不了票，但**必须让人看见**，
+  // 否则它静静躺在审批中心里，没人知道有这么一张卡死的单子。
+  const assignmentIssue = approval.assignmentIssue;
 
   return (
     <article
@@ -197,6 +200,13 @@ export function ApprovalCard({
       </header>
 
       <p className="text-muted-foreground mb-3 text-sm">{approval.reason || '（未填写原因）'}</p>
+
+      {assignmentIssue === 'missing_named_assignees' ? (
+        <p className="border-destructive/40 bg-destructive/5 text-destructive mb-3 rounded-md border px-3 py-2 text-xs">
+          这张会签审批缺少具名审批人（assigneeUserIds），**任何人都投不了票**。
+          请在审批节点补上具名审批人后重新发起；当前这张单子无法处理。
+        </p>
+      ) : null}
 
       <div className="mb-3">
         <span className="text-muted-foreground mb-1 block text-xs font-medium">调用参数</span>

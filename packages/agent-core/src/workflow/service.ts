@@ -212,6 +212,27 @@ export class WorkflowService {
     return false;
   }
 
+  /**
+   * 审批已决 → 唤醒等待中的执行。
+   *
+   * 默认不支持（进程内执行底座靠自己的审批定时器）；Temporal 底座覆写成发 Signal。
+   */
+  async notifyApprovalDecided(tenantId: string, runId: string): Promise<void> {
+    throw new Error('该执行底座不支持审批唤醒');
+  }
+
+  /**
+   * 释放某次运行的并发租约（**跨副本**）。
+   *
+   * 令牌在运行记录里（`concurrencyToken`）—— 持有租约的可能是另一个副本
+   * （多副本部署、Worker 侧收尾、对账收尾），没有令牌就释放不掉，
+   * 并发额度会被占到租约 TTL（现在 30 天）为止。
+   */
+  async releaseRunLease(run: WorkflowRunRecord): Promise<void> {
+    if (!run.concurrencyToken) return;
+    await this.concurrency.release?.(`${run.tenantId}:${run.id}`, run.concurrencyToken);
+  }
+
   async replayInterruptedRun(
     tenantId: string,
     runId: string,

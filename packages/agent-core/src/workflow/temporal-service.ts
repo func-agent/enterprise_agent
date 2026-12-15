@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Client, Connection, ScheduleOverlapPolicy } from '@temporalio/client';
 import { config, createLogger, type Identity, type WorkflowRunRecord, type WorkflowTriggerRecord } from '@eap/platform-core';
 import type { WorkflowConcurrencyLease } from '@eap/workflow-core';
@@ -70,8 +71,13 @@ export class TemporalWorkflowService extends WorkflowService {
 
   async startTrigger(record: WorkflowTriggerRecord, input: Record<string, unknown>, eventId: string): Promise<void> {
     if (!this.client) throw new Error('Temporal 尚未初始化');
+    // workflow ID **每次尝试都不同**：
+    // 去重的职责在**幂等回执**（claimWebhookReceipt），不在 workflow ID。
+    // 用确定性 ID 的话，上一次尝试的执行还没关闭时，重试会被 Temporal 拒成
+    // `WorkflowExecutionAlreadyStarted` —— 而回执已经在失败路径上被撤回了，
+    // 于是这个事件既没跑成、又被挡住（发送方只能一直重试）。
     await this.client.workflow.start('eapTriggeredRun', {
-      workflowId: `eap-trigger-${record.id}-${eventId.replace(/[^A-Za-z0-9_-]/g, '')}`,
+      workflowId: `eap-trigger-${record.id}-${eventId.replace(/[^A-Za-z0-9_-]/g, '')}-${randomUUID().slice(0, 8)}`,
       taskQueue: config.temporal.taskQueue,
       args: [{ tenantId: record.tenantId, triggerId: record.id, eventId, input }],
     });
@@ -115,6 +121,45 @@ export class TemporalWorkflowService extends WorkflowService {
       });
     }
     return run;
+  }
+
+  /**
+   * 审批已决 → **发 Signal 立刻唤醒**工作流。
+   *
+   * 不靠这个也能续跑（worker 会轮询审批状态），但那要等一个轮询周期（最长 30 秒）；
+   * 审批人点了「批准」之后运行立刻动，是体感差别最大的地方。
+   */
+  override async notifyApprovalDecided(tenantId: string, runId: string): Promise<void> {
+    if (!this.client) return;
+    await this.client.workflow.getHandle(`eap-run-${runId}`).signal('resumeWorkflow', runId).catch((error) => {
+      log.warn('发送审批唤醒信号失败', { runId, error: String(error) });
+    });
+  }
+
+  /**
+   * 运行对应的工作流在 Temporal 里的状态（对账用）。
+   *
+   * 查不动（网络抖动、命名空间不可达）时**按「还活着」处理** ——
+   * 宁可漏收口，也不要把正在跑的工作流误判成孤儿杀掉。
+   */
+  async workflowState(runId: string): Promise<'alive' | 'closed' | 'missing'> {
+    if (!this.client) return 'alive';
+    try {
+      const description = await this.client.workflow.getHandle(`eap-run-${runId}`).describe();
+      const name = description.status.name ?? '';
+      if (['COMPLETED', 'FAILED', 'CANCELED', 'TERMINATED', 'TIMED_OUT', 'CONTINUED_AS_NEW'].includes(name)) {
+        return 'closed';
+      }
+      return 'alive';
+    } catch (error) {
+      // SDK 的 WorkflowNotFoundError 不设置 `name`，用构造器名判断
+      // （@temporalio/common 不是本包的直接依赖，不引它）。
+      const constructorName = (error as { constructor?: { name?: string } })?.constructor?.name ?? '';
+      if (constructorName.includes('WorkflowNotFound')) return 'missing';
+      const name = (error as { name?: string })?.name ?? '';
+      if (name.includes('WorkflowNotFound')) return 'missing';
+      return 'alive';
+    }
   }
 
   override async waitForIdle(tenantId: string, runId: string): Promise<void> {

@@ -605,6 +605,11 @@ export class WorkflowRuntime {
       await this.releaseLease(leaseKey);
       throw error;
     }
+    if (inserted && lease) {
+      // 租约令牌落库：**别的副本**（取消、对账收尾、Worker 侧）要靠它释放这次租约。
+      // 不落库的话，那些路径只能等租约 TTL（30 天）过期 —— 用户额度被锁一个月。
+      await this.store.setWorkflowRunConcurrencyToken(run.tenantId, run.id, lease.token);
+    }
     if (!inserted) {
       await this.releaseLease(leaseKey);
       if (request.idempotencyKey) {
@@ -708,10 +713,21 @@ export class WorkflowRuntime {
       await lease.release();
       return;
     }
-    // 租约不在本进程：**由并发端口自己判断能不能放** ——
-    // 内存端口认本实例的租约；Redis 端口只认「重建继承来的令牌」
-    // （`inheritedTokens`），没有令牌就拒绝 —— 不会误释放别人的租约。
-    await this.concurrency.release?.(key);
+    // 租约不在本进程：**用运行记录里持久化的令牌释放**。
+    // 多副本部署下取消、对账收尾都落在别的副本上，没有令牌就释放不掉 ——
+    // Redis 端口按令牌校验，没有令牌一律拒绝（等于没释放），额度一直被占到 TTL（30 天）。
+    const token = await this.persistedLeaseToken(key);
+    await this.concurrency.release?.(key, token);
+  }
+
+  /** 从运行记录里取持久化的租约令牌（键是 `tenantId:runId`）。 */
+  private async persistedLeaseToken(key: string): Promise<string | undefined> {
+    const separator = key.indexOf(':');
+    if (separator <= 0) return undefined;
+    const tenantId = key.slice(0, separator);
+    const runId = key.slice(separator + 1);
+    const run = await this.store.getWorkflowRun(tenantId, runId).catch(() => undefined);
+    return run?.concurrencyToken;
   }
 
   private matchIdempotentRun(
@@ -1647,7 +1663,10 @@ export class WorkflowRuntime {
       if (!this.reusedLeaseKeys.delete(key)) {
         const lease = this.leases.get(key);
         if (lease) await this.releaseLease(key);
-        else await this.concurrency.release?.(key, options.concurrencyToken);
+        else {
+          const token = options.concurrencyToken ?? await this.persistedLeaseToken(key);
+          await this.concurrency.release?.(key, token);
+        }
       }
     }
   }

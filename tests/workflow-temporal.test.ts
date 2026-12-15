@@ -185,4 +185,43 @@ describe('Temporal 工作流执行适配', () => {
       status: 'succeeded', attempt: 2,
     });
   });
+
+  it('循环迭代复用父租约，Webhook 创建运行失败后允许重新投递', async () => {
+    const concurrency = new InMemoryWorkflowConcurrencyPort();
+    const gateway = { listTools: vi.fn().mockResolvedValue([]) };
+    const hitl = new HitlManager(store);
+    const runtime = new WorkflowRuntime({
+      store, handlers: createWorkflowNodeHandlers(gateway as any, hitl, store), concurrency,
+    });
+    await store.upsertTenant({
+      id: 't-1', name: '测试租户', models: [], tools: [], knowledgeBases: [],
+      monthlyBudgetUsd: 10, monthlyTokenBudget: 1000, enabled: true,
+    });
+    await store.upsertWorkflow({
+      id: 'wf-loop', tenantId: 't-1', ownerId: 'u-1', name: '循环', visibility: 'private',
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    });
+    const parent = await runtime.start({
+      tenantId: 't-1', workflowId: 'wf-loop', workflowVersion: 1, initiatorId: 'u-1',
+      identitySnapshot: { role: 'employee', deptId: 'd-1', sensitivity: 'internal', scopes: [] },
+      input: { question: 'hello' }, mode: 'debug', definition: definition(false), definitionChecksum: 'v1',
+    });
+    const activities = createWorkflowActivities({
+      store, gateway: gateway as any, hitl, concurrency,
+      activityContext: { cancellationSignal: new AbortController().signal, heartbeat: () => {} },
+    });
+    const start = vi.spyOn(WorkflowRuntime.prototype, 'start');
+    await activities.createLoopIteration({
+      tenantId: 't-1', runId: parent.id, nodeId: 'loop', index: 0,
+      definition: definition(false), input: { question: 'hello' },
+    });
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({ parentRunId: parent.id, reuseParentLease: true }));
+
+    expect(await store.claimWebhookReceipt('t-1', 'trigger-1', 'event-1', new Date().toISOString())).toBe(true);
+    vi.spyOn(store, 'getWorkflowTrigger').mockRejectedValueOnce(new Error('temporary store failure'));
+    await expect(activities.createTriggeredRun({
+      tenantId: 't-1', triggerId: 'trigger-1', eventId: 'event-1', input: {},
+    })).rejects.toThrow('temporary store failure');
+    expect(await store.claimWebhookReceipt('t-1', 'trigger-1', 'event-1', new Date().toISOString())).toBe(true);
+  });
 });

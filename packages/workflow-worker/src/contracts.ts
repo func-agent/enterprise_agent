@@ -71,4 +71,6 @@ export type NodeActivityResult = NodeSuccessResult | NodeWaitingResult | NodeFai
 export interface ApprovalView {
   status: ApprovalRequest['status'];
   decidedBy?: string;
+  /** 审批单自己的处理时限（`dueInMinutes` 换算而来）。 */
+  dueAt?: string;
 }

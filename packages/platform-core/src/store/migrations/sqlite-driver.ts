@@ -185,21 +185,34 @@ export class SqliteMigrationDriver implements MigrationDriver {
   }
 
   /**
-   * 执行一条迁移语句；对「列已存在」的 ADD COLUMN **幂等跳过**。
-   *
-   * 为什么需要：运行时的 live DDL 会先把**新库**的表按最新结构建好
-   * （`CREATE TABLE IF NOT EXISTS` 带全部列），随后迁移器再跑同一份迁移时，
-   * `ALTER TABLE ... ADD COLUMN` 会因为「duplicate column name」直接失败 ——
-   * 迁移就永远接不上线。加列重复执行本来就是空操作，跳过是安全的；
-   * 其它错误照旧抛出。
+   * 只有目标列的真实定义与迁移一致时才把重复加列视为幂等。
+   * 无法解析或存在引号的复杂定义一律保留原错误，避免把结构漂移登记成成功。
    */
   private execIdempotent(statement: string): void {
     try {
       this.db.exec(statement);
     } catch (error) {
       const text = String((error as { message?: string })?.message ?? error);
-      if (/^\s*ALTER\s+TABLE\b/i.test(statement) && /duplicate column name/i.test(text)) return;
-      throw error;
+      if (!/duplicate column name/i.test(text)) throw error;
+      const match = statement.match(
+        /^\s*ALTER\s+TABLE\s+"?([A-Za-z_][A-Za-z0-9_]*)"?\s+ADD\s+(?:COLUMN\s+)?"?([A-Za-z_][A-Za-z0-9_]*)"?\s+([\s\S]+?);?\s*$/i,
+      );
+      if (!match) throw error;
+      const [, table, column, rawDefinition] = match;
+      const definition = rawDefinition.trim().replace(/;$/, '');
+      if (/['"]/.test(definition)) throw error;
+      const quotedTable = `"${table.replace(/"/g, '""')}"`;
+      const columns = this.db.prepare(`PRAGMA table_info(${quotedTable})`).all() as Array<{ name: string; type: string }>;
+      const actual = columns.find((item) => item.name === column);
+      const tableRow = this.db.prepare(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+      ).get(table) as { sql: string } | undefined;
+      const normalize = (value: string) => value.replace(/\s+/g, '');
+      const declaredType = definition.split(/\s+/, 1)[0]?.toUpperCase();
+      if (!actual || actual.type.trim().toUpperCase() !== declaredType || !tableRow
+        || !normalize(tableRow.sql).includes(normalize(definition))) {
+        throw error;
+      }
     }
   }
 

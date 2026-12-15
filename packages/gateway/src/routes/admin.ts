@@ -112,6 +112,31 @@ const toAuditCsv = (events: AuditEvent[]): string => {
   return lines.join('\r\n');
 };
 
+/**
+ * 通知 agent-core：这条审批已经定了，去把等待中的工作流叫醒。
+ *
+ * 为什么要跨服务通知：worker 是靠轮询发现审批决定的，间隔最长 30 秒；
+ * 决定即刻通知 → 运行立刻续跑。
+ * 失败**不阻断**审批决定（worker 的轮询是兜底路径）。
+ */
+async function notifyApprovalDecided(runId: string, accessToken: string | undefined): Promise<void> {
+  const base = config.gateway.agentApiRoot?.trim();
+  if (!base) return;
+  try {
+    await fetch(`${base}/api/workflow-runs/${encodeURIComponent(runId)}/approval-decided`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        // 用**审批人自己的令牌**调：agent-core 侧会核对"调用者是不是这张单的指派审批人"
+        ...(accessToken ? { authorization: `Bearer ${accessToken}` } : {}),
+      },
+      body: '{}',
+    });
+  } catch (error) {
+    log.warn('通知 agent-core 唤醒工作流失败（worker 轮询会兜底）', { runId, error: String(error) });
+  }
+}
+
 export function adminRoutes(ctx: AppContext): Router {
   const router = Router();
 
@@ -905,7 +930,26 @@ export function adminRoutes(ctx: AppContext): Router {
         ? (req.query.user_id as string | undefined)
         : identity.userId,
     });
-    res.json({ data: list.filter((approval) => canAccessAssignedApproval(identity, approval)) });
+    // 坏掉的会签单（mode='all' 但没有具名审批人）**要让人看见**：
+    // 按 canAccessAssignedApproval 过滤的话，它对所有人都是不可见的 ——
+    // 于是它静静地躺在库里，没人知道有这么一张投不了的单子。
+    res.json({
+      data: list
+        .filter((approval) => {
+          const assignment = approvalAssignmentOf(approval);
+          if (assignment?.mode === 'all' && assignment.userIds.length === 0) return true;
+          return canAccessAssignedApproval(identity, approval);
+        })
+        .map((approval) => {
+          const assignment = approvalAssignmentOf(approval);
+          return {
+            ...approval,
+            assignmentIssue: assignment?.mode === 'all' && assignment.userIds.length === 0
+              ? 'missing_named_assignees'
+              : undefined,
+          };
+        }),
+    });
   }));
 
   router.post('/v1/admin/approvals/:id/decide', asyncHandler(async (req: Request, res: Response) => {
@@ -953,6 +997,16 @@ export function adminRoutes(ctx: AppContext): Router {
       return;
     }
     const assignment = approvalAssignmentOf(approval);
+    // 存量会签单（mode='all' 但没有具名审批人）：**谁都投不了票**。
+    // 之前会返回 403「不在处理范围内」——把人引向"权限不够"的错误方向，
+    // 实际是这张单子本身坏了。给一条说人话的提示，并把它指到该修的地方。
+    if (assignment?.mode === 'all' && assignment.userIds.length === 0) {
+      res.status(409).json({
+        error: 'approval_assignment_incomplete',
+        message: '该会签审批缺少具名审批人（assigneeUserIds），无法投票：请在审批节点配置具名审批人后重新发起',
+      });
+      return;
+    }
     if (!canAccessAssignedApproval(identity, approval)) {
       res.status(403).json({ error: 'approval_not_assigned', message: '当前用户不在该审批任务的处理范围内' });
       return;
@@ -969,31 +1023,20 @@ export function adminRoutes(ctx: AppContext): Router {
       res.status(409).json({ error: 'approval_expired', message: '审批已超过处理时限' });
       return;
     }
-    const previousVotes = await ctx.store.listApprovalVotes(id);
-    if (previousVotes.some((vote) => vote.userId === identity.userId)) {
-      res.status(409).json({ error: 'approval_vote_duplicate', message: '当前用户已处理过该审批，不能重复计票' });
-      return;
-    }
-    const votes = [...previousVotes, {
+    const now = new Date().toISOString();
+    const vote = {
       userId: identity.userId,
       decision: decision as 'approved' | 'rejected',
       ...(comment ? { comment } : {}),
-      at: new Date().toISOString(),
-    }];
-    const approvedCount = new Set(votes.filter((vote) => vote.decision === 'approved').map((vote) => vote.userId)).size;
-    const required = assignment?.requiredApprovals ?? 1;
-    const finalStatus = decision === 'rejected' || approvedCount >= required ? decision : 'pending';
-    // 记票与状态迁移必须**同一事务**：分两步做时，迁移失败会留下一张
-    // 「接口说失败、票却已经生效」的票账（甚至把 rejected 的票留在 approved 的单子上）。
+      at: now,
+    };
+    // 票数与终态必须在持锁事务里计算，不能使用事务外的旧快照。
     const { recorded, transitioned } = await ctx.store.recordApprovalVoteAndTransition(
       identity.tenantId,
       id,
       'pending',
-      votes[votes.length - 1],
-      {
-        status: finalStatus as 'approved' | 'rejected' | 'pending',
-        ...(finalStatus === 'pending' ? {} : { decidedAt: new Date().toISOString(), decidedBy: identity.userId }),
-      },
+      vote,
+      { decidedBy: identity.userId, decidedAt: now },
     );
     if (!recorded) {
       res.status(409).json({ error: 'approval_vote_duplicate', message: '当前用户已处理过该审批，不能重复计票' });
@@ -1003,6 +1046,17 @@ export function adminRoutes(ctx: AppContext): Router {
       res.status(409).json({ error: 'approval_already_decided', message: '审批单已被其他审批人处理' });
       return;
     }
+    // 通知 agent-core 立刻唤醒等待中的工作流（不等 worker 的轮询周期）。
+    // 失败不阻断决定 —— worker 的轮询本来就是兜底路径。
+    if (workflowRun) {
+      await notifyApprovalDecided(workflowRun.id, req.rawToken);
+    }
+    const saved = await ctx.store.getApproval(id);
+    if (!saved) throw new Error('审批记票后读取失败');
+    const approvedCount = new Set((saved.votes ?? [])
+      .filter((item) => item.decision === 'approved').map((item) => item.userId)).size;
+    const required = approvalAssignmentOf(saved)?.requiredApprovals ?? 1;
+    const finalStatus = saved.status;
     await auditAdmin(req, `approval.${decision}`, {
       approvalId: id, tool: approval.tool, approvedCount, required, finalStatus, commentProvided: Boolean(comment),
     });
@@ -1010,7 +1064,7 @@ export function adminRoutes(ctx: AppContext): Router {
     // 普通知识库写操作：审批通过后才真正落库。工作流审批不在这里执行，
     // 必须留给工作流节点按原身份与参数经网关恢复，避免提前消费审批或双执行。
     let executed: { ok: boolean; message: string } | undefined;
-    if (decision === 'approved' && !workflowRun &&
+    if (finalStatus === 'approved' && !workflowRun &&
         (approval.tool === KB_UPSERT_TOOL || approval.tool === KB_DELETE_TOOL)) {
       executed = await executeApprovedKnowledgeWrite(ctx, approval, identity.userId);
       await auditAdmin(req, executed.ok ? 'knowledge.write.executed' : 'knowledge.write.failed', {

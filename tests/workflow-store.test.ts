@@ -153,6 +153,67 @@ function registerContract(backend: Backend): void {
       await store.close();
     });
 
+    it('并发会签在事务内重读票数，冲突与重复投票不留票', async () => {
+      const tenantId = `tenant-${randomUUID()}`;
+      const id = `approval-${randomUUID()}`;
+      await store.createApproval({
+        id, tenantId, userId: 'requester', sessionId: 'run-vote', traceId: 'trace-vote',
+        tool: 'workflow.review', reason: '并发会签', status: 'pending', createdAt: T0,
+        args: { assignment: { userIds: ['admin-1', 'admin-2'], roles: [], mode: 'all', requiredApprovals: 2 } },
+      });
+      const results = await Promise.all([
+        store.recordApprovalVoteAndTransition(tenantId, id, 'pending',
+          { userId: 'admin-1', decision: 'approved', at: T1 }, { decidedBy: 'admin-1', decidedAt: T1 }),
+        store.recordApprovalVoteAndTransition(tenantId, id, 'pending',
+          { userId: 'admin-2', decision: 'approved', at: T2 }, { decidedBy: 'admin-2', decidedAt: T2 }),
+      ]);
+      expect(results).toEqual([
+        { recorded: true, transitioned: true },
+        { recorded: true, transitioned: true },
+      ]);
+      expect(await store.getApproval(id)).toMatchObject({ status: 'approved' });
+      expect((await store.listApprovalVotes(id))).toHaveLength(2);
+
+      await expect(store.recordApprovalVoteAndTransition(tenantId, id, 'pending',
+        { userId: 'admin-3', decision: 'rejected', at: T3 }, { decidedBy: 'admin-3', decidedAt: T3 }))
+        .resolves.toEqual({ recorded: true, transitioned: false });
+      expect(await store.getApproval(id)).toMatchObject({ status: 'approved' });
+      expect((await store.listApprovalVotes(id))).toHaveLength(2);
+
+      const duplicateId = `approval-${randomUUID()}`;
+      await store.createApproval({
+        id: duplicateId, tenantId, userId: 'requester', sessionId: 'run-duplicate', traceId: 'trace-duplicate',
+        tool: 'workflow.review', reason: '重复投票', status: 'pending', createdAt: T0,
+        args: { assignment: { userIds: ['admin-1', 'admin-2'], roles: [], mode: 'all', requiredApprovals: 2 } },
+      });
+      const vote = { userId: 'admin-1', decision: 'approved' as const, at: T1 };
+      await store.recordApprovalVoteAndTransition(tenantId, duplicateId, 'pending', vote,
+        { decidedBy: 'admin-1', decidedAt: T1 });
+      await expect(store.recordApprovalVoteAndTransition(tenantId, duplicateId, 'pending', vote,
+        { decidedBy: 'admin-1', decidedAt: T1 }))
+        .resolves.toEqual({ recorded: false, transitioned: false });
+      expect((await store.listApprovalVotes(duplicateId))).toHaveLength(1);
+    });
+
+    it('成本按指定 trace 聚合，不受最近审计条数限制', async () => {
+      const tenantId = `tenant-${randomUUID()}`;
+      const suffix = randomUUID();
+      await store.appendAudit({
+        id: `old-cost-${suffix}`, ts: T0, kind: 'llm', tenantId, userId: 'owner-1', traceId: 'trace-old-cost',
+        costUsd: 1.25, status: 'ok',
+      });
+      const recent = Array.from({ length: 1001 }, (_, index) => ({
+        id: `recent-${suffix}-${index}`, ts: new Date(Date.parse(T1) + index).toISOString(), kind: 'llm' as const, tenantId,
+        userId: 'owner-1', traceId: `trace-recent-${index}`, costUsd: 0.01, status: 'ok' as const,
+      }));
+      for (let start = 0; start < recent.length; start += 50) {
+        await Promise.all(recent.slice(start, start + 50).map((event) => store.appendAudit(event)));
+      }
+      expect((await store.listAudit({ tenantId, limit: 1000 })).some((event) => event.traceId === 'trace-old-cost')).toBe(false);
+      expect(await store.sumAuditCostsByTrace(tenantId, ['trace-old-cost', 'trace-recent-1000']))
+        .toEqual({ 'trace-old-cost': 1.25, 'trace-recent-1000': 0.01 });
+    });
+
     it('工作流租户隔离、软删除与已发布版本不可变', async () => {
       const tenantA = `tenant-a-${randomUUID()}`;
       const tenantB = `tenant-b-${randomUUID()}`;

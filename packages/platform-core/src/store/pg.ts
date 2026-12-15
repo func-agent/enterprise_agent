@@ -6,6 +6,7 @@
  */
 import { Pool, type PoolClient, type QueryConfig } from 'pg';
 import { config } from '../config.js';
+import { approvalAssignmentOf } from '../types.js';
 import type {
   Application,
   ApprovalRequest,
@@ -316,6 +317,7 @@ export class PgMetadataStore implements MetadataStore {
         }
         await addColumn('workflow_runs', 'missing_refs', 'JSONB');
         await addColumn('workflow_runs', 'recovered_from', 'TEXT');
+        await addColumn('workflow_runs', 'concurrency_token', 'TEXT');
         await addColumn('workflow_versions', 'last_modified_by', 'TEXT');
         await addColumn('workflow_versions', 'submitted_at', 'TIMESTAMPTZ');
         await addColumn('workflow_step_runs', 'missing_refs', 'JSONB');
@@ -687,14 +689,27 @@ export class PgMetadataStore implements MetadataStore {
     id: string,
     fromStatus: ApprovalRequest['status'],
     vote: WorkflowApprovalVote,
-    patch: Partial<ApprovalRequest>,
+    decision: { decidedBy: string; decidedAt: string },
   ): Promise<{ recorded: boolean; transitioned: boolean }> {
-    const cur = await this.getApproval(id);
-    if (!cur || cur.tenantId !== tenantId) return { recorded: false, transitioned: false };
-    const m = { ...cur, ...patch };
     const client = await this.pool.connect();
     try {
       await client.query('BEGIN');
+      const current = await client.query(
+        'SELECT * FROM approvals WHERE id=$1 AND tenant_id=$2 FOR UPDATE', [id, tenantId],
+      );
+      if (!current.rows.length) {
+        await client.query('ROLLBACK');
+        return { recorded: false, transitioned: false };
+      }
+      const row = current.rows[0];
+      if (row.status !== fromStatus) {
+        await client.query('ROLLBACK');
+        return { recorded: true, transitioned: false };
+      }
+      const assignment = approvalAssignmentOf(unpackApprovalArgs(row.args));
+      if (assignment?.mode === 'all' && assignment.userIds.length === 0) {
+        throw new Error('会签审批缺少具名审批人，不能记票');
+      }
       const inserted = await client.query(
         `INSERT INTO approval_votes (approval_id,tenant_id,user_id,decision,comment,at)
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT (approval_id,user_id) DO NOTHING`,
@@ -704,15 +719,19 @@ export class PgMetadataStore implements MetadataStore {
         await client.query('ROLLBACK');
         return { recorded: false, transitioned: false };
       }
-      const updated = await client.query(
-        'UPDATE approvals SET status=$4, decided_at=$5, decided_by=$6, args=$7 WHERE id=$1 AND tenant_id=$2 AND status=$3',
-        [id, tenantId, fromStatus, m.status, m.decidedAt ?? null, m.decidedBy ?? null, packApprovalArgs(m)],
+      const tally = await client.query(
+        "SELECT COUNT(DISTINCT user_id)::int AS count FROM approval_votes WHERE approval_id=$1 AND decision='approved'", [id],
       );
-      if (updated.rowCount !== 1) {
-        // 状态没迁成 → 票也不该留：回滚，避免「接口说失败、票却生效」。
-        await client.query('ROLLBACK');
-        return { recorded: true, transitioned: false };
-      }
+      const approvedCount = Number(tally.rows[0].count);
+      const required = assignment?.requiredApprovals ?? 1;
+      const finalStatus = vote.decision === 'rejected' || approvedCount >= required ? vote.decision : 'pending';
+      const updated = await client.query(
+        'UPDATE approvals SET status=$4, decided_at=$5, decided_by=$6 WHERE id=$1 AND tenant_id=$2 AND status=$3',
+        [id, tenantId, fromStatus, finalStatus,
+          finalStatus === 'pending' ? null : decision.decidedAt,
+          finalStatus === 'pending' ? null : decision.decidedBy],
+      );
+      if (updated.rowCount !== 1) throw new Error('审批状态迁移冲突，记票已回滚');
       await client.query('COMMIT');
       return { recorded: true, transitioned: true };
     } catch (error) {
@@ -831,6 +850,16 @@ export class PgMetadataStore implements MetadataStore {
       reason: row.reason ?? undefined,
       detail: row.detail ?? undefined,
     }));
+  }
+
+  async sumAuditCostsByTrace(tenantId: string, traceIds: string[]): Promise<Record<string, number>> {
+    if (traceIds.length === 0) return {};
+    const result = await this.pool.query(
+      `SELECT trace_id, SUM(cost_usd)::float8 AS cost_usd FROM audit_events
+       WHERE tenant_id=$1 AND trace_id = ANY($2::text[]) GROUP BY trace_id`,
+      [tenantId, traceIds],
+    );
+    return Object.fromEntries(result.rows.map((row) => [row.trace_id, Number(row.cost_usd ?? 0)]));
   }
 
   async appendTrace(t: TraceRecord): Promise<void> {
@@ -1458,6 +1487,14 @@ export class PgMetadataStore implements MetadataStore {
        id, tenantId, fromStatus, expectedLockVersion],
     );
     return result.rowCount === 1 ? this.getWorkflowRun(tenantId, id) : undefined;
+  }
+
+  async setWorkflowRunConcurrencyToken(tenantId: string, id: string, token: string | undefined): Promise<boolean> {
+    const result = await this.pool.query(
+      'UPDATE workflow_runs SET concurrency_token=$3 WHERE id=$1 AND tenant_id=$2',
+      [id, tenantId, token ?? null],
+    );
+    return result.rowCount === 1;
   }
 
   async upsertWorkflowStepRun(tenantId: string, record: WorkflowStepRunRecord): Promise<boolean> {
