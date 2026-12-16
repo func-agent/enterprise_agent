@@ -397,7 +397,11 @@ export function KnowledgePage({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') void runSearch();
               }}
-              placeholder="例如：年假怎么计算"
+              // 示例问题必须**任何身份都检得到**：
+              // 检索可见范围按部门 + 密级过滤（platform-core 的 knowledgeDocScope），
+              // 拿「年假怎么计算」举例，普通员工（看不到 dept-general 的年假制度）
+              // 一试就是「未检索到权限范围内的文档」—— 面板本来是给人**验证**检索的。
+              placeholder="例如：差旅费住宿标准是多少？"
               aria-label="检索问题"
             />
           </div>
@@ -622,7 +626,10 @@ export function KnowledgePage({
 
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="例如：员工年假管理制度"
+                // 这里给的是**标题写法**的示例，不是让你去检索这一篇：
+                // 拿一篇真实存在、但多数人按部门/密级看不到的文档当模板，
+                // 会让人以为「照这个标题建一份」是既定玩法。
+                placeholder="例如：办公用品领用管理办法"
                 autoFocus
               />
             </label>
