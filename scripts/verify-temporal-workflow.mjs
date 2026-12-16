@@ -101,6 +101,7 @@ async function main() {
   const admin = await token('eap-admin');
   const ops = await token('eap-ops');
   const manager = await token('eap-manager');
+  const demo = await token('eap-demo');
   // 会签要具名指派 ⇒ 这里取两位审批人的 user id（令牌的 sub）。
   const userIdOf = (jwt) => JSON.parse(Buffer.from(jwt.split('.')[1], 'base64url').toString('utf8')).sub;
   const opsUserId = userIdOf(ops);
@@ -183,7 +184,7 @@ async function main() {
     created.push(expiring.id);
     const expiringRun = await api(`/api/workflows/${expiring.id}/debug-runs`, 'POST', admin, { input: {} });
     const expiredRun = await waitRun(expiringRun.id, admin, ['failed']);
-    check('审批超时按 onError=fail 收口为失败运行', expiredRun.errorCode === 'approval_timeout');
+    check('审批超时按 onError=fail 收口为失败运行', expiredRun.errorCode === 'approval_timeout', expiredRun.errorCode);
     check('Temporal 执行本身也已关闭为 FAILED', await waitTemporalExecutionStatus(expiringRun.id, 'FAILED') === 'FAILED');
     const expiredApprovals = await api('/v1/admin/approvals', 'GET', ops, undefined, GATEWAY);
     const expiredApproval = expiredApprovals.find((item) => item.sessionId === expiringRun.id);
@@ -215,6 +216,14 @@ async function main() {
     const recovered = await api(`/api/workflows/${fallback.id}/debug-runs`, 'POST', admin, { input: {} });
     await waitRun(recovered.id, admin, ['succeeded']);
     check('节点失败后由 Temporal 选择 error 出边并继续', true, recovered.id);
+    const [httpAudits, httpTraces] = await Promise.all([
+      api('/v1/admin/audit?tool=http.request&limit=200', 'GET', admin, undefined, GATEWAY),
+      api('/v1/admin/traces?limit=1000', 'GET', admin, undefined, GATEWAY),
+    ]);
+    check('HTTP 节点审计与 Trace 使用同一节点 Trace 且不记正文',
+      httpAudits.some((event) => event.detail?.runId === recovered.id && event.traceId
+        && httpTraces.some((trace) => trace.traceId === event.traceId && trace.metadata?.runTraceId === recovered.traceId))
+      && !JSON.stringify({ httpAudits, httpTraces }).includes('blocked.invalid/api'));
 
     const triggered = await api('/api/workflows', 'POST', admin, {
       name: `Temporal Webhook-${suffix}`,
@@ -530,6 +539,93 @@ async function main() {
       && restoredPrepare?.output?.text === 'checkpoint-kept'
       && restoredPrepare?.startedAt === sourcePrepare?.startedAt
       && restoredPrepare?.endedAt === sourcePrepare?.endedAt);
+
+    const budgetLoop = await api('/api/workflows', 'POST', admin, {
+      name: `Temporal 运行树额度-${suffix}`,
+      visibility: 'private',
+      definition: {
+        schemaVersion: 1,
+        name: '两轮循环共享一次工具额度',
+        limits: { maxToolCalls: 1 },
+        nodes: [
+          { id: 'start', type: 'input', implVersion: 1, config: { fields: [] } },
+          { id: 'batch', type: 'loop', implVersion: 1, config: {
+            items: [0, 1], maxIterations: 2, concurrency: 2, continueOnError: true,
+            body: {
+              schemaVersion: 1, name: '一次只读工具调用',
+              nodes: [
+                { id: 'start', type: 'input', implVersion: 1, config: { fields: [] } },
+                { id: 'call', type: 'tool', implVersion: 1, config: {
+                  serverId: 'business', tool: 'business.query_todo', args: { status: 'all' },
+                } },
+                { id: 'done', type: 'output', implVersion: 1, config: { fields: { text: { $ref: 'nodes.call.output.content' } } } },
+              ],
+              edges: [{ id: 'e1', source: 'start', target: 'call' }, { id: 'e2', source: 'call', target: 'done' }],
+            },
+          } },
+          { id: 'done', type: 'output', implVersion: 1, config: { fields: { items: { $ref: 'nodes.batch.output.items' } } } },
+        ],
+        edges: [{ id: 'e1', source: 'start', target: 'batch' }, { id: 'e2', source: 'batch', target: 'done' }],
+      },
+    });
+    created.push(budgetLoop.id);
+    const budgetStarted = await api(`/api/workflows/${budgetLoop.id}/debug-runs`, 'POST', admin, { input: {} });
+    await waitRun(budgetStarted.id, admin, ['succeeded'], 120000);
+    const allRuns = await api('/api/workflow-runs?limit=200', 'GET', admin);
+    const budgetChildren = allRuns.filter((run) => run.parentRunId === budgetStarted.id);
+    check('运行树额度只放行一个工具子运行', budgetChildren.length === 2
+      && budgetChildren.filter((run) => run.status === 'succeeded').length === 1
+      && budgetChildren.filter((run) => run.status === 'failed' && run.errorCode === 'tool_call_limit_exceeded').length === 1);
+
+    const targetDefinition = {
+      schemaVersion: 1, name: '子流程授权目标',
+      nodes: [
+        { id: 'start', type: 'input', implVersion: 1, config: { fields: [] } },
+        { id: 'done', type: 'output', implVersion: 1, config: { fields: { text: 'target-ok' } } },
+      ],
+      edges: [{ id: 'e1', source: 'start', target: 'done' }],
+    };
+    const makeTarget = async (name, visibility) => {
+      const target = await api('/api/workflows', 'POST', admin, {
+        name: `${name}-${suffix}`, visibility, definition: targetDefinition,
+      });
+      created.push(target.id);
+      await api(`/api/workflows/${target.id}/publish`, 'POST', admin, { version: 1 });
+      return target;
+    };
+    const privateTarget = await makeTarget('Temporal 私有子流程', 'private');
+    const tenantTarget = await makeTarget('Temporal 租户子流程', 'tenant');
+    const makeParent = async (name, target) => {
+      const parent = await api('/api/workflows', 'POST', demo, {
+        name: `${name}-${suffix}`, visibility: 'private',
+        definition: {
+          schemaVersion: 1, name,
+          nodes: [
+            { id: 'start', type: 'input', implVersion: 1, config: { fields: [] } },
+            { id: 'child', type: 'subflow', implVersion: 1,
+              outputSchema: { type: 'object', properties: { text: { type: 'string' } } },
+              config: { workflowId: target.id, version: 1, input: {} } },
+            { id: 'done', type: 'output', implVersion: 1, config: { fields: { text: { $ref: 'nodes.child.output.text' } } } },
+          ],
+          edges: [{ id: 'e1', source: 'start', target: 'child' }, { id: 'e2', source: 'child', target: 'done' }],
+        },
+      });
+      created.push(parent.id);
+      return parent;
+    };
+    const privateParent = await makeParent('Temporal 私有目标授权', privateTarget);
+    const privateRun = await api(`/api/workflows/${privateParent.id}/debug-runs`, 'POST', demo, { input: {} });
+    const privateFinished = await waitRun(privateRun.id, demo, ['failed']);
+    check('子流程不能引用当前身份不可见的私有目标', privateFinished.errorCode === 'subflow_not_found');
+
+    const tenantParent = await makeParent('Temporal 可见目标授权', tenantTarget);
+    const tenantRun = await api(`/api/workflows/${tenantParent.id}/debug-runs`, 'POST', demo, { input: {} });
+    await waitRun(tenantRun.id, demo, ['succeeded']);
+    check('当前身份可见的固定版本子流程可正常执行', true, tenantRun.id);
+    await api(`/api/workflows/${tenantTarget.id}/disable`, 'POST', admin);
+    const disabledRun = await api(`/api/workflows/${tenantParent.id}/debug-runs`, 'POST', demo, { input: {} });
+    const disabledFinished = await waitRun(disabledRun.id, demo, ['failed']);
+    check('已停用目标不能作为子流程启动', disabledFinished.errorCode === 'workflow_disabled');
 
     const metrics = await api('/api/workflow-runs/metrics', 'GET', admin);
     check('运行概览返回成功率、耗时和成本窗口', metrics.window > 0 && metrics.successRate >= 0 && metrics.averageDurationMs >= 0);

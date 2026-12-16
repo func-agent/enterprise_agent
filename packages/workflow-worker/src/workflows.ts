@@ -1,5 +1,5 @@
-import { ApplicationFailure, CancellationScope, CancelledFailure, ChildWorkflowFailure, condition, defineSignal, executeChild, patched, proxyActivities, setHandler, sleep } from '@temporalio/workflow';
-import { topologicalOrder } from '@eap/workflow-core/topology';
+import { ActivityFailure, ApplicationFailure, CancellationScope, CancelledFailure, ChildWorkflowFailure, condition, defineSignal, executeChild, patched, proxyActivities, setHandler, sleep } from '@temporalio/workflow';
+import { legacyTopologicalOrder, topologicalOrder } from '@eap/workflow-core/topology';
 import { evaluateCondition } from '@eap/workflow-core/condition';
 import { validateValue } from '@eap/workflow-core/schema';
 import { getEffectiveOutputSchema } from '@eap/workflow-core/validate';
@@ -23,7 +23,13 @@ const nodes = proxyActivities<Pick<WorkflowActivities, 'execute'>>({
 export const resumeWorkflow = defineSignal<[string]>('resumeWorkflow');
 
 export function workflowSettlementFailure(error: unknown): unknown {
-  return error instanceof ChildWorkflowFailure && error.cause ? error.cause : error;
+  let current = error;
+  const visited = new Set<unknown>();
+  while ((current instanceof ChildWorkflowFailure || current instanceof ActivityFailure) && current.cause && !visited.has(current)) {
+    visited.add(current);
+    current = current.cause;
+  }
+  return current;
 }
 
 function workflowRunFailure(code: string, message: string): ApplicationFailure {
@@ -89,7 +95,9 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
     const runDeadline = loaded.run.expiresAt
       ? Date.parse(loaded.run.expiresAt)
       : Date.parse(loaded.run.createdAt) + runLimits.timeoutMs;
-    const ordered = topologicalOrder(definition.nodes, definition.edges);
+    const ordered = patched('v2-definition-ready-order')
+      ? topologicalOrder(definition.nodes, definition.edges)
+      : legacyTopologicalOrder(definition.nodes, definition.edges);
     if (!ordered) throw workflowRunFailure('invalid_dag', '工作流拓扑无效');
     const selected = new Map<string, boolean>();
     let context: ConditionContext = { input: loaded.run.input as Record<string, unknown>, nodes: {} };
@@ -531,6 +539,7 @@ export async function eapWorkflowRun(args: TemporalRunArgs): Promise<Record<stri
 
 
 export async function eapTriggeredRun(args: TriggeredRunArgs): Promise<Record<string, unknown>> {
+  const settleFailedChild = patched('v2-trigger-child-settlement');
   const run = await control.createTriggeredRun({
     ...args,
     eventId: args.eventId === 'scheduled' ? String(Date.now()) : args.eventId,
@@ -541,6 +550,7 @@ export async function eapTriggeredRun(args: TriggeredRunArgs): Promise<Record<st
       args: [run],
     });
   } catch (error) {
+    if (!settleFailedChild) throw error;
     // 子工作流起不来（Temporal 不可达 / 工作流 ID 冲突等）：运行行已经落库、
     // 并发租约已经占了，却没人收尾 ⇒ 运行一直挂在 queued，额度一直被占，
     // 只能等对账按 staleMs 之后当「孤儿」收口。

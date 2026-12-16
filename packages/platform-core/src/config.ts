@@ -568,6 +568,17 @@ export const config = {
     nodeTimeoutMs: positiveInt('WORKFLOW_NODE_TIMEOUT_MS', 60_000),
     /** 结构化输出校验失败后的修复次数（0–2）：把校验错误带回模型再问几次。 */
     maxRepairs: Math.min(2, Math.max(0, positiveInt('WORKFLOW_MAX_REPAIRS', 1))),
+    /**
+     * Worker 的**工作流线程池**大小（0 = 按 CPU 数自动）。
+     *
+     * SDK 默认只有 2：一旦有工作流卡住（任务反复失败、无限重试），
+     * 两个线程都被占住 ⇒ 其它工作流的 workflow task 排队 ⇒
+     * 撞上服务端 10 秒的 workflow task 超时 ⇒ **新运行的启动被拖十几秒**。
+     * 卡死的工作流还取消不掉（取消要靠任务执行才生效），只能 terminate。
+     *
+     * 默认按 CPU 给 `max(4, cpu/2)`：既压得住并发，也不至于把机器打满。
+     */
+    workflowThreadPoolSize: Math.max(0, positiveInt('WORKFLOW_THREAD_POOL_SIZE', 0)),
     /** 工作流 HTTP 节点允许访问的主机；默认空 = 全部拒绝。 */
     httpAllowedHosts: list('WORKFLOW_HTTP_ALLOWED_HOSTS', []),
   },

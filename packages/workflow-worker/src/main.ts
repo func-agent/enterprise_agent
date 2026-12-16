@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { cpus } from 'node:os';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import {
   assertEgressProxyConfigured,
@@ -12,6 +13,7 @@ import {
   RedisWorkflowConcurrencyPort,
 } from '@eap/agent-core';
 import { createWorkflowActivities } from './activities.js';
+import { withWorkflowErrorCodes } from './temporal-errors.js';
 
 const log = createLogger('workflow-worker:main');
 
@@ -43,6 +45,9 @@ async function main() {
     import.meta.url.endsWith('.ts') ? './workflows.ts' : './workflows.js',
     import.meta.url,
   ));
+  const workflowThreadPoolSize = config.workflow.workflowThreadPoolSize > 0
+    ? config.workflow.workflowThreadPoolSize
+    : Math.max(4, Math.ceil(cpus().length / 2));
   const shutdownGraceMs = Math.min(
     SHUTDOWN_GRACE_MAX_MS,
     Math.max(SHUTDOWN_GRACE_MIN_MS, config.workflow.nodeTimeoutMs),
@@ -52,14 +57,19 @@ async function main() {
     namespace: config.temporal.namespace,
     taskQueue: config.temporal.taskQueue,
     workflowsPath,
-    activities: createWorkflowActivities({
+    activities: withWorkflowErrorCodes(createWorkflowActivities({
       store,
       gateway,
       hitl: new HitlManager(store),
       concurrency,
       nodeTimeoutMs: config.workflow.nodeTimeoutMs,
       maxRepairs: config.workflow.maxRepairs,
-    }),
+    })),
+    // 工作流线程池：SDK 默认只有 2 —— 有工作流卡住（任务反复失败、无限重试）时
+    // 两个线程都被占住 ⇒ 其它工作流的 workflow task 排队 ⇒ 撞上服务端 10 秒的
+    // workflow task 超时 ⇒ 新运行的启动被拖十几秒（实测）。
+    // 默认按 CPU 给 max(4, cpu/2)，可用 WORKFLOW_THREAD_POOL_SIZE 覆盖。
+    workflowThreadPoolSize,
     // 关停宽限：**不能是 0**（SDK 默认就是 0）。
     //
     // 收到 SIGTERM 时 SDK 会立刻 `activity.cancel('WORKER_SHUTDOWN')`，

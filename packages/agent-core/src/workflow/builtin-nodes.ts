@@ -57,7 +57,7 @@ function hostAllowed(hostname: string): boolean {
   });
 }
 
-async function responseText(response: Response): Promise<string> {
+async function responseText(response: Response, sideEffect: 'read' | 'write'): Promise<string> {
   if (!response.body) return '';
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
@@ -69,7 +69,7 @@ async function responseText(response: Response): Promise<string> {
     if (new TextEncoder().encode(output).length > 64 * 1024) {
       await reader.cancel();
       throw new WorkflowNodeError('http_response_too_large', 'HTTP 响应超过 64 KiB', {
-        sideEffect: 'read', requestSent: true,
+        sideEffect, requestSent: true,
       });
     }
   }
@@ -130,20 +130,34 @@ export async function httpNode(context: WorkflowNodeExecutionContext) {
       retryable: method === 'GET',
     });
   }
-  const content = await responseText(response);
-  const output = {
-    status: response.status,
-    ok: response.ok,
-    contentType: response.headers.get('content-type') ?? '',
-    body: (response.headers.get('content-type') ?? '').toLowerCase().includes('json')
-      ? JSON.parse(content || 'null')
-      : content,
-  };
+  const content = await responseText(response, method === 'GET' ? 'read' : 'write');
+  const contentType = response.headers.get('content-type') ?? '';
   if (!response.ok) {
-    throw new WorkflowNodeError('http_status_error', `HTTP ${response.status}: ${content.slice(0, 500)}`, {
+    // 不记正文（写请求的响应体可能含令牌等敏感内容）。
+    throw new WorkflowNodeError('http_status_error', `HTTP ${response.status}（响应正文不记录）`, {
       sideEffect: method === 'GET' ? 'read' : 'write', requestSent: true,
       retryable: method === 'GET' && (response.status === 429 || response.status >= 500),
     });
   }
+  let responseBody: unknown;
+  if (contentType.toLowerCase().includes('json')) {
+    // JSON 解析失败**不能把正文带进错误信息**：原生 SyntaxError 的消息里含正文片段，
+    // 而错误信息会落进 workflow_step_runs.error_message 并出现在控制台/接口上。
+    try {
+      responseBody = JSON.parse(content || 'null');
+    } catch {
+      throw new WorkflowNodeError('http_response_invalid_json', 'HTTP 响应不是合法 JSON', {
+        sideEffect: method === 'GET' ? 'read' : 'write', requestSent: true,
+      });
+    }
+  } else {
+    responseBody = content;
+  }
+  const output = {
+    status: response.status,
+    ok: response.ok,
+    contentType,
+    body: responseBody,
+  };
   return { kind: 'success' as const, output };
 }

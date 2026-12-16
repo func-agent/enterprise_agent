@@ -1,12 +1,12 @@
 /**
  * 审批中心 —— 人工确认（HITL）工单列表。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { ApiError, assignApprovalUsers, decideApproval, errorMessage, listApprovals } from '../api';
+import { ApiError, assignApprovalUsers, decideApproval, errorMessage, listApprovalPage } from '../api';
 import type { Approval, Identity } from '../types';
 import { ApprovalCard } from '../components/ApprovalCard';
-import { EmptyState, ForbiddenNotice, Loading, PageHead, PageShell, Pagination, Segmented } from '../components/ui';
+import { EmptyState, ForbiddenNotice, Loading, PageHead, PageShell, CursorPagination, Segmented } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { useUserNames } from '../useUserNames';
 
@@ -35,25 +35,26 @@ export function ApprovalsPage({
   const [forbidden, setForbidden] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deciding, setDeciding] = useState<string | null>(null);
-  const [requestedPage, setRequestedPage] = useState(1);
+  const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
-  const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
-  const page = Math.min(requestedPage, totalPages);
-  const pageItems = useMemo(
-    () => items.slice((page - 1) * pageSize, page * pageSize),
-    [items, page, pageSize],
-  );
+  const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
+  const [hasNext, setHasNext] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | undefined>();
+  const cursor = cursors[page - 1];
   /**
    * 用户名在**列表层**解析一次 —— 卡片各查各的会让一页 N 张卡发 N 次请求，
    * 后端每次都要扫一遍 Keycloak 用户表。
    */
-  const userNames = useUserNames(pageItems.flatMap((approval) => [approval.userId, approval.decidedBy]));
+  const userNames = useUserNames(items.flatMap((approval) => [approval.userId, approval.decidedBy]));
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     setError(null);
     try {
-      setItems(await listApprovals(filter));
+      const result = await listApprovalPage(filter, { limit: pageSize, cursor });
+      setItems(result.items);
+      setHasNext(result.hasNext);
+      setNextCursor(result.nextCursor);
       setForbidden(false);
     } catch (err) {
       const message = errorMessage(err);
@@ -68,11 +69,27 @@ export function ApprovalsPage({
     } finally {
       setLoading(false);
     }
-  }, [filter, onUnauthorized]);
+  }, [filter, pageSize, cursor, onUnauthorized]);
 
   useEffect(() => {
     void load();
   }, [load]);
+
+  const resetPages = () => {
+    setPage(1);
+    setCursors([undefined]);
+    setHasNext(false);
+    setNextCursor(undefined);
+  };
+  const goToPage = (target: number) => {
+    if (target > page) {
+      if (!nextCursor) return;
+      setCursors((current) => [...current.slice(0, page), nextCursor]);
+    } else {
+      setCursors((current) => current.slice(0, target));
+    }
+    setPage(target);
+  };
 
   /** 补派具名审批人 —— 把「会签但没人能批」的单子救回来，当前运行继续跑完。 */
   const assign = async (id: string, usernames: string[]): Promise<boolean> => {
@@ -114,7 +131,7 @@ export function ApprovalsPage({
             <Segmented
               items={FILTERS}
               value={filter}
-              onChange={(value) => { setFilter(value); setRequestedPage(1); }}
+              onChange={(value) => { setFilter(value); resetPages(); }}
             />
             <button type="button" className="btn btn-ghost" onClick={() => void load()}>
               <RefreshCw className="size-4" />刷新
@@ -137,7 +154,7 @@ export function ApprovalsPage({
             <EmptyState text="暂无审批工单" hint="当 Agent 调用需要人工确认的工具时，工单会出现在这里。" />
           ) : (
             <div className="approval-list grid gap-3 lg:grid-cols-2">
-              {pageItems.map((approval) => (
+              {items.map((approval) => (
                 <ApprovalCard
                   key={approval.id}
                   approval={approval}
@@ -150,13 +167,14 @@ export function ApprovalsPage({
               ))}
             </div>
           )}
-          <Pagination
+          <CursorPagination
             page={page}
             pageSize={pageSize}
-            total={items.length}
-            onPageChange={setRequestedPage}
-            onPageSizeChange={(value) => { setPageSize(value); setRequestedPage(1); }}
-            disabled={deciding !== null}
+            itemCount={items.length}
+            hasNext={hasNext}
+            onPageChange={goToPage}
+            onPageSizeChange={(value) => { setPageSize(value); resetPages(); }}
+            disabled={deciding !== null || loading}
             label="审批列表分页"
           />
         </>

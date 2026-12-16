@@ -75,6 +75,13 @@ import {
   type WorkflowVisibility,
 } from './workflow.js';
 import {
+  SQLITE_WORKFLOW_BUDGET_SCHEMA,
+  type WorkflowBudgetReservationRequest,
+  type WorkflowBudgetReservationResult,
+  type WorkflowBudgetSettlement,
+  invalidWorkflowBudgetAmounts,
+} from './workflow-budget.js';
+import {
   SQLITE_LIBRARY_SCHEMA,
   SqliteLibraryStore,
   type LibraryAccessScope,
@@ -384,11 +391,17 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   /**
    * 列审批单。
    *
-   * `cursor` 是 `(created_at, id)` 键集游标（`formatWorkflowCursor` 格式）：
-   * 可见性过滤（按指派人）在上层做，取全量页再过滤时必须能翻页 ——
-   * 否则租户里超过一页（200 条）审批时，指派给自己的老单子会被整页截断。
+   * `cursor` 是 `(created_at, id)` 键集游标（`formatWorkflowCursor` 格式）。
+   * 传入 `access` 时，指派人/角色可见性在 SQL 中先于分页执行，不可见记录不占页大小。
    */
-  listApprovals(filter: { tenantId?: string; status?: string; userId?: string; cursor?: string }): Promise<ApprovalRequest[]>;
+  listApprovals(filter: {
+    tenantId?: string;
+    status?: string;
+    userId?: string;
+    access?: { userId: string; roles: string[] };
+    limit?: number;
+    cursor?: string;
+  }): Promise<ApprovalRequest[]>;
   appendApprovalVote(tenantId: string, approvalId: string, vote: WorkflowApprovalVote): Promise<boolean>;
   /**
    * 锁审批单后，在同一事务内记票、重读票数并计算终态。
@@ -632,6 +645,7 @@ CREATE TABLE IF NOT EXISTS mcp_assertion_jti (
 );
 CREATE INDEX IF NOT EXISTS idx_mcp_jti_expires ON mcp_assertion_jti(expires_at);
 ${SQLITE_WORKFLOW_SCHEMA}
+${SQLITE_WORKFLOW_BUDGET_SCHEMA}
 `;
 
 export class SqliteMetadataStore implements MetadataStore {
@@ -681,6 +695,9 @@ export class SqliteMetadataStore implements MetadataStore {
     this.addColumnIfMissing('workflows', 'disabled_at', 'TEXT');
     this.addColumnIfMissing('workflow_runs', 'parent_run_id', 'TEXT');
     this.addColumnIfMissing('workflow_runs', 'depth', 'INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0 AND depth <= 4)');
+    // 额度预留行的结算标记：结算后**保留行**并标记（重复结算、结算后同 attempt 再预留都幂等）。
+    // 存量库靠这条补列（CREATE TABLE IF NOT EXISTS 不会给已有表加列）。
+    this.addColumnIfMissing('workflow_budget_reservations', 'settled', 'INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0,1))');
   }
 
   /**
@@ -1091,21 +1108,58 @@ export class SqliteMetadataStore implements MetadataStore {
     };
   }
 
-  async listApprovals(filter: { tenantId?: string; status?: string; userId?: string; cursor?: string }): Promise<ApprovalRequest[]> {
+  async listApprovals(filter: {
+    tenantId?: string;
+    status?: string;
+    userId?: string;
+    access?: { userId: string; roles: string[] };
+    limit?: number;
+    cursor?: string;
+  }): Promise<ApprovalRequest[]> {
     const where: string[] = [];
     const args: unknown[] = [];
     if (filter.tenantId) { where.push('tenant_id=?'); args.push(filter.tenantId); }
     if (filter.status) { where.push('status=?'); args.push(filter.status); }
     if (filter.userId) { where.push('user_id=?'); args.push(filter.userId); }
-    // 游标分页：`(created_at, id)` 键集。审批列表的可见性过滤在**上层**做
-    // （按指派人），所以取全量页再过滤时必须能翻页，
-    // 否则租户里超过一页审批时，指派给自己的老单子会被整页截断（永远看不见）。
+    if (filter.access) {
+      // 审批 args 列有**两种格式**（见 packApprovalArgs）：
+      //   旧：直接是业务 args（`{"assignment":{...}}`）；
+      //   新：`{"__v":2,"args":{"assignment":{...}},"identityScope":...,"authorizationEpoch":...}`。
+      // **工作流审批单一律是新格式**（HITL 写入时带 identityScope）。
+      //
+      // 可见性判定必须**先解包**再取 assignment：只查旧路径的话，新格式记录
+      // 因为「$.assignment 不存在」会命中「无指派 ⇒ 全部可见」那一支，
+      // 过滤对工作流审批单整体失效（谁都能看见别人被指派的审批单内容）。
+      const eff = `CASE WHEN json_type(args,'$.args')='object' THEN json_extract(args,'$.args') ELSE args END`;
+      const usersExpr = `CASE WHEN json_type(${eff},'$.assignment.userIds')='array'
+        THEN json_extract(${eff},'$.assignment.userIds') ELSE '[]' END`;
+      const rolesExpr = `CASE WHEN json_type(${eff},'$.assignment.roles')='array'
+        THEN json_extract(${eff},'$.assignment.roles') ELSE '[]' END`;
+      const hasUsers = `(json_type(${eff},'$.assignment.userIds')='array' AND json_array_length(${usersExpr})>0)`;
+      const hasRoles = `(json_type(${eff},'$.assignment.roles')='array' AND json_array_length(${rolesExpr})>0)`;
+      const named = `EXISTS (SELECT 1 FROM json_each(${usersExpr}) WHERE value=?)`;
+      const roleValues = [...new Set(filter.access.roles)];
+      const roleMatched = roleValues.length > 0
+        ? `EXISTS (SELECT 1 FROM json_each(${rolesExpr}) WHERE value IN (${roleValues.map(() => '?').join(',')}))`
+        : '0';
+      where.push(`(
+        json_type(${eff},'$.assignment') IS NULL OR json_type(${eff},'$.assignment')='null'
+        OR (json_extract(${eff},'$.assignment.mode')='all' AND (NOT ${hasUsers} OR ${named}))
+        OR (COALESCE(json_extract(${eff},'$.assignment.mode'),'any')<>'all'
+          AND ((NOT ${hasUsers} AND NOT ${hasRoles}) OR ${named} OR ${roleMatched}))
+      )`);
+      args.push(filter.access.userId, filter.access.userId, ...roleValues);
+    }
     const cursor = parseWorkflowCursor(filter.cursor);
     if (cursor) {
       args.push(cursor.sortKey, cursor.id);
       where.push('(created_at, id) < (?, ?)');
     }
-    const sql = `SELECT id, created_at FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC, id DESC LIMIT 200`;
+    const limit = filter.limit ?? 200;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 201) throw new TypeError('审批列表 limit 必须是 1–201 的整数');
+    args.push(limit);
+    const sql = `SELECT id, created_at FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY created_at DESC, id DESC LIMIT ?`;
     const rows = this.db.prepare(sql).all(...args) as any[];
     const out: ApprovalRequest[] = [];
     for (const r of rows) {
@@ -1801,6 +1855,126 @@ export class SqliteMetadataStore implements MetadataStore {
       'UPDATE workflow_runs SET concurrency_token=? WHERE id=? AND tenant_id=?',
     ).run(token ?? null, id, tenantId);
     return result.changes === 1;
+  }
+
+  async reserveWorkflowBudget(request: WorkflowBudgetReservationRequest): Promise<WorkflowBudgetReservationResult> {
+    const invalid = invalidWorkflowBudgetAmounts(request);
+    if (invalid) return { ok: false, code: 'invalid_budget_reservation', message: invalid };
+    return this.db.transaction((): WorkflowBudgetReservationResult => {
+      const root = this.db.prepare(
+        'SELECT status FROM workflow_runs WHERE tenant_id=? AND id=?',
+      ).get(request.tenantId, request.rootRunId) as { status: string } | undefined;
+      if (!root) return { ok: false, code: 'run_not_found', message: '运行树根运行不存在' };
+      if (!['queued', 'running', 'waiting_approval'].includes(root.status)) {
+        return { ok: false, code: 'run_not_active', message: '运行树已进入终态，不能继续预留额度' };
+      }
+      this.db.prepare(
+        'INSERT OR IGNORE INTO workflow_run_budgets (tenant_id,root_run_id) VALUES (?,?)',
+      ).run(request.tenantId, request.rootRunId);
+      const budget = this.db.prepare(
+        'SELECT steps,llm_calls,tool_calls FROM workflow_run_budgets WHERE tenant_id=? AND root_run_id=?',
+      ).get(request.tenantId, request.rootRunId) as { steps: number; llm_calls: number; tool_calls: number };
+      const existing = this.db.prepare(
+        `SELECT steps,llm_calls,tool_calls,settled FROM workflow_budget_reservations
+         WHERE tenant_id=? AND root_run_id=? AND run_id=? AND node_id=? AND attempt=?`,
+      ).get(request.tenantId, request.rootRunId, request.runId, request.nodeId, request.attempt) as
+        { steps: number; llm_calls: number; tool_calls: number; settled: number } | undefined;
+      if (existing) {
+        // 已结算的预留：**额度已经按实际用量定案**，再预留就是空操作（幂等放行，不重复计数）。
+        if (existing.settled === 1) {
+          return { ok: true, remaining: {
+            steps: Math.max(0, request.limits.maxSteps - budget.steps),
+            llm: Math.max(0, request.limits.maxLlmCalls - budget.llm_calls),
+            tool: Math.max(0, request.limits.maxToolCalls - budget.tool_calls),
+          } };
+        }
+        if (existing.steps !== request.steps || existing.llm_calls !== request.llmCalls || existing.tool_calls !== request.toolCalls) {
+          return { ok: false, code: 'budget_reservation_conflict', message: '同一节点尝试的额度预留不一致' };
+        }
+        // 未结算的预留：额度还没定案，剩余量要把这一笔退回（否则调用方会少看一截）。
+        return { ok: true, remaining: {
+          steps: Math.max(0, request.limits.maxSteps - budget.steps + existing.steps),
+          llm: Math.max(0, request.limits.maxLlmCalls - budget.llm_calls + existing.llm_calls),
+          tool: Math.max(0, request.limits.maxToolCalls - budget.tool_calls + existing.tool_calls),
+        } };
+      }
+      const exhausted = [
+        { key: 'steps', used: budget.steps, wanted: request.steps, limit: request.limits.maxSteps,
+          code: 'step_limit_exceeded', label: '步骤数' },
+        { key: 'llm', used: budget.llm_calls, wanted: request.llmCalls, limit: request.limits.maxLlmCalls,
+          code: 'llm_call_limit_exceeded', label: 'LLM 调用次数' },
+        { key: 'tool', used: budget.tool_calls, wanted: request.toolCalls, limit: request.limits.maxToolCalls,
+          code: 'tool_call_limit_exceeded', label: '工具调用次数' },
+      ].find((item) => item.used + item.wanted > item.limit);
+      if (exhausted) {
+        return { ok: false, code: exhausted.code,
+          message: `运行树${exhausted.label}超过上限 ${exhausted.limit}` };
+      }
+      this.db.prepare(
+        `INSERT INTO workflow_budget_reservations
+         (tenant_id,root_run_id,run_id,node_id,attempt,steps,llm_calls,tool_calls) VALUES (?,?,?,?,?,?,?,?)`,
+      ).run(request.tenantId, request.rootRunId, request.runId, request.nodeId, request.attempt,
+        request.steps, request.llmCalls, request.toolCalls);
+      this.db.prepare(
+        `UPDATE workflow_run_budgets SET steps=steps+?,llm_calls=llm_calls+?,tool_calls=tool_calls+?
+         WHERE tenant_id=? AND root_run_id=?`,
+      ).run(request.steps, request.llmCalls, request.toolCalls, request.tenantId, request.rootRunId);
+      return { ok: true, remaining: {
+        steps: request.limits.maxSteps - budget.steps,
+        llm: request.limits.maxLlmCalls - budget.llm_calls,
+        tool: request.limits.maxToolCalls - budget.tool_calls,
+      } };
+    }).immediate();
+  }
+
+  async settleWorkflowBudget(request: WorkflowBudgetSettlement): Promise<void> {
+    const invalid = invalidWorkflowBudgetAmounts(request);
+    if (invalid) throw new TypeError(invalid);
+    this.db.transaction(() => {
+      const existing = this.db.prepare(
+        `SELECT steps,llm_calls,tool_calls,settled FROM workflow_budget_reservations
+         WHERE tenant_id=? AND root_run_id=? AND run_id=? AND node_id=? AND attempt=?`,
+      ).get(request.tenantId, request.rootRunId, request.runId, request.nodeId, request.attempt) as
+        { steps: number; llm_calls: number; tool_calls: number; settled: number } | undefined;
+      if (!existing) return;
+      // 重复结算是幂等的：已结算过就直接返回（不重复调整计数）。
+      if (existing.settled === 1) return;
+      const steps = request.steps - existing.steps;
+      const llmCalls = request.llmCalls - existing.llm_calls;
+      const toolCalls = request.toolCalls - existing.tool_calls;
+      const updated = this.db.prepare(
+        `UPDATE workflow_run_budgets SET steps=steps+?,llm_calls=llm_calls+?,tool_calls=tool_calls+?
+         WHERE tenant_id=? AND root_run_id=? AND steps+?>=0 AND llm_calls+?>=0 AND tool_calls+?>=0`,
+      ).run(steps, llmCalls, toolCalls, request.tenantId, request.rootRunId, steps, llmCalls, toolCalls);
+      if (updated.changes !== 1) throw new Error('运行树额度结算会破坏计数一致性');
+      // 预留行**保留**并标记已结算：删掉的话，同一 (run,node,attempt) 再来一次预留
+      // 会被当成新预留 → 计数被加第二遍（额度凭空少一半）。
+      this.db.prepare(
+        `UPDATE workflow_budget_reservations
+         SET steps=?,llm_calls=?,tool_calls=?,settled=1
+         WHERE tenant_id=? AND root_run_id=? AND run_id=? AND node_id=? AND attempt=?`,
+      ).run(request.steps, request.llmCalls, request.toolCalls,
+        request.tenantId, request.rootRunId, request.runId, request.nodeId, request.attempt);
+    }).immediate();
+  }
+
+  async getWorkflowBudget(tenantId: string, rootRunId: string): Promise<{
+    steps: number; llmCalls: number; toolCalls: number;
+  } | undefined> {
+    const row = this.db.prepare(
+      'SELECT steps,llm_calls,tool_calls FROM workflow_run_budgets WHERE tenant_id=? AND root_run_id=?',
+    ).get(tenantId, rootRunId) as { steps: number; llm_calls: number; tool_calls: number } | undefined;
+    if (!row) return undefined;
+    return { steps: row.steps, llmCalls: row.llm_calls, toolCalls: row.tool_calls };
+  }
+
+  async deleteWorkflowBudget(tenantId: string, rootRunId: string): Promise<void> {
+    this.db.transaction(() => {
+      this.db.prepare('DELETE FROM workflow_budget_reservations WHERE tenant_id=? AND root_run_id=?')
+        .run(tenantId, rootRunId);
+      this.db.prepare('DELETE FROM workflow_run_budgets WHERE tenant_id=? AND root_run_id=?')
+        .run(tenantId, rootRunId);
+    }).immediate();
   }
 
   async upsertWorkflowStepRun(tenantId: string, record: WorkflowStepRunRecord): Promise<boolean> {

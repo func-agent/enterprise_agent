@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fileURLToPath } from 'node:url';
-import { bundleWorkflowCode } from '@temporalio/worker';
+import { readFile } from 'node:fs/promises';
+import { bundleWorkflowCode, Worker } from '@temporalio/worker';
 import {
   createWorkflowNodeHandlers,
   GatewayRequestError,
@@ -65,6 +66,32 @@ describe('Temporal 工作流执行适配', () => {
       workflowsPath: fileURLToPath(new URL('../packages/workflow-worker/src/workflows.ts', import.meta.url)),
     });
     expect(bundle.code.length).toBeGreaterThan(1000);
+  }, 30000);
+
+  it('当前 Worker 可以原生重放旧版 FIFO 拓扑历史', async () => {
+    const bundle = await bundleWorkflowCode({
+      workflowsPath: fileURLToPath(new URL('../packages/workflow-worker/src/workflows.ts', import.meta.url)),
+    });
+    const history = JSON.parse(await readFile(
+      fileURLToPath(new URL('./fixtures/workflow-legacy-topology-history.json', import.meta.url)), 'utf8',
+    ));
+    await expect(Worker.runReplayHistory({
+      workflowBundle: bundle,
+      replayName: 'eap-legacy-topology',
+    }, history, 'eap-legacy-history-1797382050273-08df459a289c28')).resolves.toBeUndefined();
+  }, 30000);
+
+  it('触发器旧历史重放不会新增子运行失败收尾 Activity', async () => {
+    const bundle = await bundleWorkflowCode({
+      workflowsPath: fileURLToPath(new URL('../packages/workflow-worker/src/workflows.ts', import.meta.url)),
+    });
+    const history = JSON.parse(await readFile(
+      fileURLToPath(new URL('./fixtures/workflow-legacy-trigger-history.json', import.meta.url)), 'utf8',
+    ));
+    await expect(Worker.runReplayHistory({
+      workflowBundle: bundle,
+      replayName: 'eap-legacy-trigger',
+    }, history, 'eap-legacy-trigger-failure-1797383454645-951ddc7330f23')).resolves.toBeUndefined();
   }, 30000);
 
   it('单节点 Activity 能完成输入与输出并释放并发租约', async () => {

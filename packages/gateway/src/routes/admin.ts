@@ -13,9 +13,9 @@ import {
   identityIsRestricted,
   identityMissingAttributes,
   identityRestrictionMessage,
+  parseWorkflowCursor,
   approvalAssignmentOf,
   canAccessAssignedApproval,
-  type ApprovalRequest,
   type AuditEvent,
   uuid,
 } from '@eap/platform-core';
@@ -37,12 +37,6 @@ import type { Policy } from '../policy/engine.js';
 import { DEFAULT_POLICIES } from '../policy/engine.js';
 
 const log = createLogger('gateway:route:admin');
-/** 审批列表单页大小（与存储层一致）。 */
-const APPROVAL_LIST_PAGE = 200;
-/** 审批列表最多翻几页（防翻页打库）。 */
-const APPROVAL_LIST_MAX_PAGES = 20;
-/** 审批列表最多返回多少条。 */
-const APPROVAL_LIST_MAX = 400;
 
 /* ADMIN_ROLES / APPROVER_ROLES 取自 @eap/platform-core —— 与 auth-middleware、
    控制台共用同一份。原来这里各写一个 Set，是角色契约的第三份副本：
@@ -939,53 +933,56 @@ export function adminRoutes(ctx: AppContext): Router {
   // —— HITL 审批
   router.get('/v1/admin/approvals', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
+    const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
+    if (status && !['pending', 'approved', 'executed', 'rejected', 'expired', 'cancelled'].includes(status)) {
+      res.status(400).json({ error: 'invalid_status', message: '审批状态过滤值不合法' });
+      return;
+    }
+    const limit = req.query.limit === undefined ? 50 : Number(req.query.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      res.status(400).json({ error: 'invalid_pagination', message: 'limit 必须是 1–200 的整数' });
+      return;
+    }
+    const cursor = typeof req.query.cursor === 'string' && req.query.cursor ? req.query.cursor : undefined;
+    if (req.query.cursor !== undefined && !cursor) {
+      res.status(400).json({ error: 'invalid_pagination', message: 'cursor 必须是非空字符串' });
+      return;
+    }
+    if (cursor) {
+      try {
+        parseWorkflowCursor(cursor);
+      } catch {
+        res.status(400).json({ error: 'invalid_pagination', message: 'cursor 格式非法' });
+        return;
+      }
+    }
     const filter = {
       tenantId: identity.tenantId,
-      status: req.query.status as string | undefined,
+      status,
       // 审批角色看本租户全部；普通用户只看自己发起的工单。
       // 对话页据此展示只读等待状态，审批操作仍由 decide 接口单独授权。
       userId: !identityIsRestricted(identity) && APPROVER_ROLES.has(identity.role)
-        ? (req.query.user_id as string | undefined)
+        ? (typeof req.query.user_id === 'string' ? req.query.user_id : undefined)
         : identity.userId,
+      access: { userId: identity.userId, roles: [identity.role, ...identity.scopes] },
     };
-    // 可见性过滤（按指派人）在下面做，而存储层一页只有 200 条：
-    // 只取一页的话，租户里审批单超过 200 条时，**指派给自己的老单子
-    // 就在第一页之外** ⇒ 审批人在控制台永远看不见自己的单子，
-    // 单子一直 pending、运行一直 waiting_approval。
-    // 所以这里翻页取全，攒够上限或翻到没有更多为止。
-    const list: ApprovalRequest[] = [];
-    let cursor: string | undefined;
-    for (let page = 0; page < APPROVAL_LIST_MAX_PAGES; page += 1) {
-      const batch = await ctx.store.listApprovals({ ...filter, cursor });
-      if (batch.length === 0) break;
-      for (const approval of batch) {
-        list.push(approval);
-        if (list.length >= APPROVAL_LIST_MAX) break;
-      }
-      if (list.length >= APPROVAL_LIST_MAX) break;
-      const last = batch.at(-1);
-      if (batch.length < APPROVAL_LIST_PAGE || !last) break;
-      cursor = formatWorkflowCursor(last.createdAt, last.id);
-    }
-    // 坏掉的会签单（mode='all' 但没有具名审批人）**要让人看见**：
-    // 按 canAccessAssignedApproval 过滤的话，它对所有人都是不可见的 ——
-    // 于是它静静地躺在库里，没人知道有这么一张投不了的单子。
+    // 先按指派人过滤再分页：不可见记录不能占用当前用户的页大小或把老审批挤出列表。
+    const rows = await ctx.store.listApprovals({ ...filter, cursor, limit: limit + 1 });
+    const hasNext = rows.length > limit;
+    const list = rows.slice(0, limit).map((approval) => {
+      const assignment = approvalAssignmentOf(approval);
+      return {
+        ...approval,
+        assignmentIssue: assignment?.mode === 'all' && assignment.userIds.length === 0
+          ? 'missing_named_assignees'
+          : undefined,
+      };
+    });
+    const last = list.at(-1);
     res.json({
-      data: list
-        .filter((approval) => {
-          const assignment = approvalAssignmentOf(approval);
-          if (assignment?.mode === 'all' && assignment.userIds.length === 0) return true;
-          return canAccessAssignedApproval(identity, approval);
-        })
-        .map((approval) => {
-          const assignment = approvalAssignmentOf(approval);
-          return {
-            ...approval,
-            assignmentIssue: assignment?.mode === 'all' && assignment.userIds.length === 0
-              ? 'missing_named_assignees'
-              : undefined,
-          };
-        }),
+      data: list,
+      hasNext,
+      nextCursor: hasNext && last ? formatWorkflowCursor(last.createdAt, last.id) : null,
     });
   }));
 

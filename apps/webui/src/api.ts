@@ -438,12 +438,31 @@ export async function listMcpTools(signal?: AbortSignal): Promise<GatewayTool[]>
   return unwrap<GatewayTool[]>(await request(GATEWAY_URL, '/v1/mcp/tools', { signal }));
 }
 
+export interface ApprovalListPage {
+  items: Approval[];
+  hasNext: boolean;
+  nextCursor?: string;
+}
+
+export async function listApprovalPage(
+  status: 'pending' | 'approved' | 'executed' | 'rejected' | 'cancelled' | 'all' = 'pending',
+  options: { limit?: number; cursor?: string; signal?: AbortSignal } = {},
+): Promise<ApprovalListPage> {
+  const query = new URLSearchParams({ limit: String(options.limit ?? 10) });
+  if (status !== 'all') query.set('status', status);
+  if (options.cursor) query.set('cursor', options.cursor);
+  const payload = await request<{ data: Approval[]; hasNext?: boolean; nextCursor?: string | null }>(
+    GATEWAY_URL, `/v1/admin/approvals?${query}`, { signal: options.signal },
+  );
+  return { items: payload.data, hasNext: payload.hasNext === true, nextCursor: payload.nextCursor ?? undefined };
+}
+
 export async function listApprovals(
   status: 'pending' | 'approved' | 'executed' | 'rejected' | 'cancelled' | 'all' = 'pending',
   signal?: AbortSignal,
 ): Promise<Approval[]> {
-  const query = status === 'all' ? '' : `?status=${encodeURIComponent(status)}`;
-  return unwrap<Approval[]>(await request(GATEWAY_URL, `/v1/admin/approvals${query}`, { signal }));
+  const page = await listApprovalPage(status, { limit: 200, signal });
+  return page.items;
 }
 
 /**

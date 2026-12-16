@@ -1,4 +1,5 @@
 import type { ApprovalRequest } from '../types.js';
+import type { WorkflowBudgetStore } from './workflow-budget.js';
 
 export type WorkflowVisibility = 'private' | 'department' | 'tenant';
 export type WorkflowVersionStatus = 'draft' | 'in_review' | 'published' | 'rejected';
@@ -795,7 +796,7 @@ export function buildWorkflowPublishBranchCondition(
     + ` AND w.deleted_at IS NULL AND w.owner_id=${bind(actorUserId)})))`;
 }
 
-export interface WorkflowStore {
+export interface WorkflowStore extends WorkflowBudgetStore {
   /**
    * 写入工作流。
    *

@@ -14,6 +14,7 @@ import {
   resolveWorkflowResourceScope,
   workflowChecksum,
   workflowIdentityFromSnapshot,
+  workflowActor,
   type GatewayClient,
   type WorkflowApprovalPort,
   type WorkflowExecutionContext,
@@ -56,12 +57,12 @@ export interface ActivityDependencies {
 
 /**
  * 父运行没有 expiresAt 时（本次落库之前创建的运行），按
- * 「父创建时间 + 平台默认运行上限」算父的真实截止。
+ * 「父创建时间 + 父定义运行上限」算父的真实截止。
  *
  * 不能让子运行拿到比父更晚的期限 —— 父期限会形同失效。
  */
-function parentDeadlineFallback(parent: WorkflowRunRecord): string {
-  const limit = resolveLimits(undefined).timeoutMs;
+function parentDeadlineFallback(parent: WorkflowRunRecord, definition: WorkflowDefinition): string {
+  const limit = resolveLimits(definition.limits).timeoutMs;
   const created = Date.parse(parent.createdAt);
   const deadline = (Number.isFinite(created) ? created : Date.now()) + limit;
   return new Date(deadline).toISOString();
@@ -274,9 +275,9 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
         parentRunId: parent.id,
         depth,
         // 父运行的 expiresAt 为空（本次落库之前创建的运行）时，按
-        // 「父创建时间 + 平台默认上限」回落 —— 不能让子运行拿到比父更晚的期限，
+        // 「父创建时间 + 父定义运行上限」回落 —— 不能让子运行拿到比父更晚的期限，
         // 否则父期限形同失效。
-        expiresAt: parent.expiresAt ?? parentDeadlineFallback(parent),
+        expiresAt: parent.expiresAt ?? parentDeadlineFallback(parent, await runtime.definitionForTemporalRun(parent)),
         reuseParentLease: true,
         onLease: (lease) => { concurrencyToken = lease.token; },
       });
@@ -301,12 +302,16 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
           throw new WorkflowRuntimeError('subflow_recursive', '子流程父链存在循环');
         }
       }
-      const record = await deps.store.getWorkflowVersion(args.tenantId, args.targetWorkflowId, args.version);
+      const identity = workflowIdentityFromSnapshot(parent.tenantId, parent.initiatorId, parent.identitySnapshot);
+      const execution = await tokens.forIdentity(identity);
+      const actor = workflowActor(execution.identity);
+      const target = await deps.store.getWorkflow(args.tenantId, args.targetWorkflowId, actor);
+      if (!target) throw new WorkflowRuntimeError('subflow_not_found', '子流程目标不存在或当前身份不可见');
+      if (target.disabledAt) throw new WorkflowRuntimeError('workflow_disabled', '子流程目标已停用');
+      const record = await deps.store.getWorkflowVersion(args.tenantId, args.targetWorkflowId, args.version, actor);
       if (!record || record.status !== 'published') {
         throw new WorkflowRuntimeError('subflow_not_published', '子流程必须使用固定的已发布版本');
       }
-      const identity = workflowIdentityFromSnapshot(parent.tenantId, parent.initiatorId, parent.identitySnapshot);
-      const execution = await tokens.forIdentity(identity);
       const resources = await resolveWorkflowResourceScope(deps.store, deps.gateway, execution.identity, execution.accessToken);
       let concurrencyToken: string | undefined;
       const run = await runtime.start({
@@ -329,9 +334,9 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
         parentRunId: parent.id,
         depth,
         // 父运行的 expiresAt 为空（本次落库之前创建的运行）时，按
-        // 「父创建时间 + 平台默认上限」回落 —— 不能让子运行拿到比父更晚的期限，
+        // 「父创建时间 + 父定义运行上限」回落 —— 不能让子运行拿到比父更晚的期限，
         // 否则父期限形同失效。
-        expiresAt: parent.expiresAt ?? parentDeadlineFallback(parent),
+        expiresAt: parent.expiresAt ?? parentDeadlineFallback(parent, await runtime.definitionForTemporalRun(parent)),
         // 同上：子流程复用父运行的租约额度。
         reuseParentLease: true,
         onLease: (lease) => { concurrencyToken = lease.token; },

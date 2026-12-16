@@ -34,14 +34,14 @@ const ACTIVE_STATUSES: readonly WorkflowRunStatus[] = ['queued', 'running', 'wai
 
 /**
  * 源运行没有 expiresAt 时（本次落库之前创建的运行），按
- * 「源创建时间 + 平台默认运行上限」算它的真实截止。
+ * 「源创建时间 + 原定义运行上限」算它的真实截止。
  *
  * 与 Worker 侧子运行的 `parentDeadlineFallback` 同口径：
  * 没有兜底的话，恢复出来的运行会拿到一整段**新的**期限，
  * 源运行已经消耗掉的时间等于白给。
  */
-function recoveredDeadlineFallback(source: WorkflowRunRecord): string {
-  const limit = resolveLimits(undefined).timeoutMs;
+function recoveredDeadlineFallback(source: WorkflowRunRecord, definition: WorkflowDefinition): string {
+  const limit = resolveLimits(definition.limits).timeoutMs;
   const created = Date.parse(source.createdAt);
   const deadline = (Number.isFinite(created) ? created : Date.now()) + limit;
   return new Date(deadline).toISOString();
@@ -281,7 +281,7 @@ export abstract class WorkflowService {
     //     操作员显式要求重跑），但也不能把已经过去的期限传下去 ——
     //     那会让恢复出来的运行一出生就秒失败。此时不传 expiresAt，
     //     由运行期按「定义自己的时限」重开一段（超时用例里是 30 秒，不是 24 小时）。
-    const sourceDeadline = source.expiresAt ?? recoveredDeadlineFallback(source);
+    const sourceDeadline = source.expiresAt ?? recoveredDeadlineFallback(source, definition as WorkflowDefinition);
     const expiresAt = Date.parse(sourceDeadline) > Date.now() ? sourceDeadline : undefined;
     const run = await this.runtime.start({
       tenantId,

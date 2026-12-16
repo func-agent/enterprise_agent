@@ -223,7 +223,7 @@ describe('运行链收集与恢复期限', () => {
     expect(uncertain?.nodeId).toBe('write');
   });
 
-  it('恢复继承源运行的剩余期限：期限已过就明确拒绝，不给秒失败的运行', async () => {
+  it('底层运行创建保留传入期限；是否允许过期恢复由服务层决定', async () => {
     const runtime = new WorkflowRuntime({ store });
     const now = new Date().toISOString();
     expect(await store.insertWorkflowRun({

@@ -13,12 +13,14 @@
  * | 记票与状态迁移同一事务 | 409 的那一票其实已生效 |
  */
 import { describe, expect, it } from 'vitest';
+import { WorkflowRuntimeError } from '@eap/workflow-core';
 import { resolveTemplate } from '@eap/workflow-core/template';
 import { validateDefinition } from '@eap/workflow-core/validate';
 import { generateWebhookKeyPair, signWebhookPayload, verifyWebhookPayload } from '../packages/agent-core/src/workflow/webhook-signature.js';
 import { canAccessAssignedApproval, type Identity } from '../packages/platform-core/src/types.js';
-import { ApplicationFailure, ChildWorkflowFailure } from '@temporalio/workflow';
+import { ActivityFailure, ApplicationFailure, ChildWorkflowFailure } from '@temporalio/workflow';
 import { otherCallReservations, workflowSettlementFailure } from '../packages/workflow-worker/src/workflows.js';
+import { withWorkflowErrorCodes } from '../packages/workflow-worker/src/temporal-errors.js';
 import type { WorkflowNode } from '@eap/workflow-core/types';
 
 describe('循环体的 $ref 解析', () => {
@@ -198,6 +200,29 @@ describe('V2 二次评审回归', () => {
     );
     expect(workflowSettlementFailure(wrapped)).toBe(cause);
     expect(workflowSettlementFailure(cause)).toBe(cause);
+    const activity = new ActivityFailure(
+      'Activity task failed', 'createSubflowRun', '1',
+      'RETRY_STATE_MAXIMUM_ATTEMPTS_REACHED' as any, undefined, cause,
+    );
+    const nested = new ChildWorkflowFailure(
+      'default', { workflowId: 'eap-run-child', runId: 'temporal-run-id' } as any,
+      'eapWorkflowRun', 'RETRY_STATE_MAXIMUM_ATTEMPTS_REACHED' as any, activity,
+    );
+    expect(workflowSettlementFailure(nested)).toBe(cause);
+  });
+
+  it('Worker 注册处把领域错误码写进 ApplicationFailure，普通异常不变', async () => {
+    const ordinary = new Error('store unavailable');
+    const activities = withWorkflowErrorCodes({
+      ok: async (value: unknown) => value,
+      domain: async () => { throw new WorkflowRuntimeError('subflow_not_found', '目标不可见'); },
+      ordinary: async () => { throw ordinary; },
+    });
+    await expect(activities.ok('value')).resolves.toBe('value');
+    await expect(activities.domain()).rejects.toMatchObject({
+      type: 'subflow_not_found', nonRetryable: true, message: '目标不可见',
+    });
+    await expect(activities.ordinary()).rejects.toBe(ordinary);
   });
 
   it('单节点不预留自己的额度，并行节点只预留其他节点', () => {

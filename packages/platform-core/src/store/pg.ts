@@ -85,6 +85,13 @@ import {
   type WorkflowVisibility,
 } from './workflow.js';
 import {
+  PG_WORKFLOW_BUDGET_SCHEMA,
+  type WorkflowBudgetReservationRequest,
+  type WorkflowBudgetReservationResult,
+  type WorkflowBudgetSettlement,
+  invalidWorkflowBudgetAmounts,
+} from './workflow-budget.js';
+import {
   type LibraryAccessScope,
   type LibraryItem,
   type LibraryListOptions,
@@ -223,6 +230,7 @@ CREATE TABLE IF NOT EXISTS mcp_assertion_jti (
 );
 CREATE INDEX IF NOT EXISTS idx_mcp_jti_expires ON mcp_assertion_jti(expires_at);
 ${PG_WORKFLOW_SCHEMA}
+${PG_WORKFLOW_BUDGET_SCHEMA}
 `;
 
 export class PgMetadataStore implements MetadataStore {
@@ -334,6 +342,9 @@ export class PgMetadataStore implements MetadataStore {
         await addColumn('workflows', 'disabled_at', 'TIMESTAMPTZ');
         await addColumn('workflow_runs', 'parent_run_id', 'TEXT');
         await addColumn('workflow_runs', 'depth', 'INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0 AND depth <= 4)');
+        // 额度预留行的结算标记：结算后**保留行**并标记（重复结算、结算后同 attempt 再预留都幂等）。
+        // 存量库靠这条补列（CREATE TABLE IF NOT EXISTS 不会给已有表加列）。
+        await addColumn('workflow_budget_reservations', 'settled', 'INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0,1))');
         stage = 'library_trash_schema';
         await this.library.init(query);
         stage = 'COMMIT';
@@ -832,21 +843,59 @@ export class PgMetadataStore implements MetadataStore {
     };
   }
 
-  async listApprovals(filter: { tenantId?: string; status?: string; userId?: string; cursor?: string }): Promise<ApprovalRequest[]> {
+  async listApprovals(filter: {
+    tenantId?: string;
+    status?: string;
+    userId?: string;
+    access?: { userId: string; roles: string[] };
+    limit?: number;
+    cursor?: string;
+  }): Promise<ApprovalRequest[]> {
     const where: string[] = [];
     const args: unknown[] = [];
     if (filter.tenantId) { where.push(`tenant_id=$${args.length + 1}`); args.push(filter.tenantId); }
     if (filter.status) { where.push(`status=$${args.length + 1}`); args.push(filter.status); }
     if (filter.userId) { where.push(`user_id=$${args.length + 1}`); args.push(filter.userId); }
-    // 游标分页：`(created_at, id)` 键集。可见性过滤（按指派人）在上层做，
-    // 取全量页再过滤时必须能翻页，否则超过一页（200 条）时
-    // 指派给自己的老单子会被整页截断（永远看不见）。
+    if (filter.access) {
+      // 审批 args 列有**两种格式**（见 packApprovalArgs）：
+      //   旧：直接是业务 args（`{"assignment":{...}}`）；
+      //   新：`{"__v":2,"args":{"assignment":{...}},"identityScope":...,"authorizationEpoch":...}`。
+      // **工作流审批单一律是新格式**（HITL 写入时带 identityScope）。
+      //
+      // 可见性判定必须**先解包**再取 assignment：只查旧路径的话，新格式记录
+      // 因为「assignment 不存在」会命中「无指派 ⇒ 全部可见」那一支，
+      // 过滤对工作流审批单整体失效（谁都能看见别人被指派的审批单内容）。
+      const eff = "COALESCE(args->'args', args)";
+      const users = `CASE WHEN jsonb_typeof(${eff} #> '{assignment,userIds}')='array' THEN ${eff} #> '{assignment,userIds}' ELSE '[]'::jsonb END`;
+      const roles = `CASE WHEN jsonb_typeof(${eff} #> '{assignment,roles}')='array' THEN ${eff} #> '{assignment,roles}' ELSE '[]'::jsonb END`;
+      const hasUsers = `(jsonb_typeof(${eff} #> '{assignment,userIds}')='array' AND jsonb_array_length(${users})>0)`;
+      const hasRoles = `(jsonb_typeof(${eff} #> '{assignment,roles}')='array' AND jsonb_array_length(${roles})>0)`;
+      args.push(filter.access.userId);
+      const named = `EXISTS (SELECT 1 FROM jsonb_array_elements_text(${users}) AS assigned_user(value) WHERE assigned_user.value=$${args.length})`;
+      const roleValues = [...new Set(filter.access.roles)];
+      let roleMatched = 'FALSE';
+      if (roleValues.length > 0) {
+        const placeholders = roleValues.map((value) => { args.push(value); return `$${args.length}`; });
+        roleMatched = `EXISTS (SELECT 1 FROM jsonb_array_elements_text(${roles}) AS assigned_role(value)
+          WHERE assigned_role.value IN (${placeholders.join(',')}))`;
+      }
+      where.push(`(
+        ${eff}->'assignment' IS NULL OR ${eff}->'assignment'='null'::jsonb
+        OR (${eff} #>> '{assignment,mode}'='all' AND (NOT ${hasUsers} OR ${named}))
+        OR (COALESCE(${eff} #>> '{assignment,mode}','any')<>'all'
+          AND ((NOT ${hasUsers} AND NOT ${hasRoles}) OR ${named} OR ${roleMatched}))
+      )`);
+    }
     const cursor = parseWorkflowCursor(filter.cursor);
     if (cursor) {
       args.push(cursor.sortKey, cursor.id);
       where.push(`(created_at, id) < ($${args.length - 1}, $${args.length})`);
     }
-    const sql = `SELECT id FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY created_at DESC, id DESC LIMIT 200`;
+    const limit = filter.limit ?? 200;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 201) throw new TypeError('审批列表 limit 必须是 1–201 的整数');
+    args.push(limit);
+    const sql = `SELECT id FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+      ORDER BY created_at DESC, id DESC LIMIT $${args.length}`;
     const r = await this.pool.query(sql, args);
     const out: ApprovalRequest[] = [];
     for (const row of r.rows) {
@@ -1566,6 +1615,196 @@ export class PgMetadataStore implements MetadataStore {
       [id, tenantId, token ?? null],
     );
     return result.rowCount === 1;
+  }
+
+  async reserveWorkflowBudget(request: WorkflowBudgetReservationRequest): Promise<WorkflowBudgetReservationResult> {
+    const invalid = invalidWorkflowBudgetAmounts(request);
+    if (invalid) return { ok: false, code: 'invalid_budget_reservation', message: invalid };
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      // 根运行的状态**只做参考读**（不加 FOR UPDATE）：
+      // 计数的一致性由下面 workflow_run_budgets 那把行锁保证，
+      // 而锁根运行行会让所有并行迭代的额度预留都串行到同一行上。
+      const root = await client.query(
+        'SELECT status FROM workflow_runs WHERE tenant_id=$1 AND id=$2',
+        [request.tenantId, request.rootRunId],
+      );
+      if (!root.rows.length) {
+        await client.query('ROLLBACK');
+        return { ok: false, code: 'run_not_found', message: '运行树根运行不存在' };
+      }
+      if (!['queued', 'running', 'waiting_approval'].includes(root.rows[0].status)) {
+        await client.query('ROLLBACK');
+        return { ok: false, code: 'run_not_active', message: '运行树已进入终态，不能继续预留额度' };
+      }
+      await client.query(
+        'INSERT INTO workflow_run_budgets (tenant_id,root_run_id) VALUES ($1,$2) ON CONFLICT DO NOTHING',
+        [request.tenantId, request.rootRunId],
+      );
+      const locked = await client.query(
+        'SELECT steps,llm_calls,tool_calls FROM workflow_run_budgets WHERE tenant_id=$1 AND root_run_id=$2 FOR UPDATE',
+        [request.tenantId, request.rootRunId],
+      );
+      const budget = {
+        steps: Number(locked.rows[0].steps),
+        llm_calls: Number(locked.rows[0].llm_calls),
+        tool_calls: Number(locked.rows[0].tool_calls),
+      };
+      const found = await client.query(
+        `SELECT steps,llm_calls,tool_calls,settled FROM workflow_budget_reservations
+         WHERE tenant_id=$1 AND root_run_id=$2 AND run_id=$3 AND node_id=$4 AND attempt=$5`,
+        [request.tenantId, request.rootRunId, request.runId, request.nodeId, request.attempt],
+      );
+      const foundRow = found.rows[0];
+      const existing = foundRow ? {
+        steps: Number(foundRow.steps), llm_calls: Number(foundRow.llm_calls), tool_calls: Number(foundRow.tool_calls),
+        settled: Number(foundRow.settled),
+      } : undefined;
+      if (existing) {
+        // 已结算的预留：**额度已经按实际用量定案**，再预留就是空操作（幂等放行，不重复计数）。
+        if (existing.settled === 1) {
+          await client.query('COMMIT');
+          return { ok: true, remaining: {
+            steps: Math.max(0, request.limits.maxSteps - budget.steps),
+            llm: Math.max(0, request.limits.maxLlmCalls - budget.llm_calls),
+            tool: Math.max(0, request.limits.maxToolCalls - budget.tool_calls),
+          } };
+        }
+        if (existing.steps !== request.steps || existing.llm_calls !== request.llmCalls || existing.tool_calls !== request.toolCalls) {
+          await client.query('ROLLBACK');
+          return { ok: false, code: 'budget_reservation_conflict', message: '同一节点尝试的额度预留不一致' };
+        }
+        // 未结算的预留：额度还没定案，剩余量要把这一笔退回（否则调用方会少看一截）。
+        await client.query('COMMIT');
+        return { ok: true, remaining: {
+          steps: Math.max(0, request.limits.maxSteps - budget.steps + existing.steps),
+          llm: Math.max(0, request.limits.maxLlmCalls - budget.llm_calls + existing.llm_calls),
+          tool: Math.max(0, request.limits.maxToolCalls - budget.tool_calls + existing.tool_calls),
+        } };
+      }
+      const exhausted = [
+        { used: budget.steps, wanted: request.steps, limit: request.limits.maxSteps,
+          code: 'step_limit_exceeded', label: '步骤数' },
+        { used: budget.llm_calls, wanted: request.llmCalls, limit: request.limits.maxLlmCalls,
+          code: 'llm_call_limit_exceeded', label: 'LLM 调用次数' },
+        { used: budget.tool_calls, wanted: request.toolCalls, limit: request.limits.maxToolCalls,
+          code: 'tool_call_limit_exceeded', label: '工具调用次数' },
+      ].find((item) => item.used + item.wanted > item.limit);
+      if (exhausted) {
+        await client.query('ROLLBACK');
+        return { ok: false, code: exhausted.code,
+          message: `运行树${exhausted.label}超过上限 ${exhausted.limit}` };
+      }
+      await client.query(
+        `INSERT INTO workflow_budget_reservations
+         (tenant_id,root_run_id,run_id,node_id,attempt,steps,llm_calls,tool_calls) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+        [request.tenantId, request.rootRunId, request.runId, request.nodeId, request.attempt,
+          request.steps, request.llmCalls, request.toolCalls],
+      );
+      await client.query(
+        `UPDATE workflow_run_budgets SET steps=steps+$3,llm_calls=llm_calls+$4,tool_calls=tool_calls+$5
+         WHERE tenant_id=$1 AND root_run_id=$2`,
+        [request.tenantId, request.rootRunId, request.steps, request.llmCalls, request.toolCalls],
+      );
+      await client.query('COMMIT');
+      return { ok: true, remaining: {
+        steps: request.limits.maxSteps - budget.steps,
+        llm: request.limits.maxLlmCalls - budget.llm_calls,
+        tool: request.limits.maxToolCalls - budget.tool_calls,
+      } };
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async settleWorkflowBudget(request: WorkflowBudgetSettlement): Promise<void> {
+    const invalid = invalidWorkflowBudgetAmounts(request);
+    if (invalid) throw new TypeError(invalid);
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(
+        'SELECT root_run_id FROM workflow_run_budgets WHERE tenant_id=$1 AND root_run_id=$2 FOR UPDATE',
+        [request.tenantId, request.rootRunId],
+      );
+      const found = await client.query(
+        `SELECT steps,llm_calls,tool_calls,settled FROM workflow_budget_reservations
+         WHERE tenant_id=$1 AND root_run_id=$2 AND run_id=$3 AND node_id=$4 AND attempt=$5`,
+        [request.tenantId, request.rootRunId, request.runId, request.nodeId, request.attempt],
+      );
+      const foundRow = found.rows[0];
+      if (!foundRow) {
+        await client.query('COMMIT');
+        return;
+      }
+      // 重复结算是幂等的：已结算过就直接返回（不重复调整计数）。
+      if (Number(foundRow.settled) === 1) {
+        await client.query('COMMIT');
+        return;
+      }
+      const existing = {
+        steps: Number(foundRow.steps), llm_calls: Number(foundRow.llm_calls), tool_calls: Number(foundRow.tool_calls),
+      };
+      const steps = request.steps - existing.steps;
+      const llmCalls = request.llmCalls - existing.llm_calls;
+      const toolCalls = request.toolCalls - existing.tool_calls;
+      const updated = await client.query(
+        `UPDATE workflow_run_budgets SET steps=steps+$3,llm_calls=llm_calls+$4,tool_calls=tool_calls+$5
+         WHERE tenant_id=$1 AND root_run_id=$2 AND steps+$3>=0 AND llm_calls+$4>=0 AND tool_calls+$5>=0`,
+        [request.tenantId, request.rootRunId, steps, llmCalls, toolCalls],
+      );
+      if (updated.rowCount !== 1) throw new Error('运行树额度结算会破坏计数一致性');
+      // 预留行**保留**并标记已结算：删掉的话，同一 (run,node,attempt) 再来一次预留
+      // 会被当成新预留 → 计数被加第二遍（额度凭空少一半）。
+      await client.query(
+        `UPDATE workflow_budget_reservations
+         SET steps=$6,llm_calls=$7,tool_calls=$8,settled=1
+         WHERE tenant_id=$1 AND root_run_id=$2 AND run_id=$3 AND node_id=$4 AND attempt=$5`,
+        [request.tenantId, request.rootRunId, request.runId, request.nodeId, request.attempt,
+          request.steps, request.llmCalls, request.toolCalls],
+      );
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async getWorkflowBudget(tenantId: string, rootRunId: string): Promise<{
+    steps: number; llmCalls: number; toolCalls: number;
+  } | undefined> {
+    const result = await this.pool.query(
+      'SELECT steps,llm_calls,tool_calls FROM workflow_run_budgets WHERE tenant_id=$1 AND root_run_id=$2',
+      [tenantId, rootRunId],
+    );
+    if (!result.rows.length) return undefined;
+    const row = result.rows[0];
+    return {
+      steps: Number(row.steps), llmCalls: Number(row.llm_calls), toolCalls: Number(row.tool_calls),
+    };
+  }
+
+  async deleteWorkflowBudget(tenantId: string, rootRunId: string): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM workflow_budget_reservations WHERE tenant_id=$1 AND root_run_id=$2',
+        [tenantId, rootRunId]);
+      await client.query('DELETE FROM workflow_run_budgets WHERE tenant_id=$1 AND root_run_id=$2',
+        [tenantId, rootRunId]);
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async upsertWorkflowStepRun(tenantId: string, record: WorkflowStepRunRecord): Promise<boolean> {

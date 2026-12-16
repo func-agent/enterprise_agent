@@ -5,6 +5,7 @@ import {
   type Identity,
   type MetadataStore,
   type ToolSpec,
+  uuid,
 } from '@eap/platform-core';
 import { appendVerificationBlock, verifyAnswerCitations } from '../evidence.js';
 import {
@@ -350,6 +351,67 @@ export function createWorkflowNodeHandlers(
    */
   store: MetadataStore,
 ): Record<string, WorkflowNodeHandler> {
+  const observedHttp = async (context: WorkflowNodeExecutionContext) => {
+    const execution = executionContext(context);
+    const startedAt = Date.now();
+    const traceId = uuid();
+    let outcome: Awaited<ReturnType<typeof httpNode>> | undefined;
+    let failure: WorkflowNodeError | undefined;
+    try {
+      outcome = await httpNode(context);
+      return outcome;
+    } catch (error) {
+      failure = error instanceof WorkflowNodeError
+        ? error
+        : new WorkflowNodeError('node_execution_failed', String(error), { sideEffect: 'none' });
+      throw error;
+    } finally {
+      let target: URL | undefined;
+      try {
+        target = new URL(String(context.config.url ?? ''));
+      } catch {
+        target = undefined;
+      }
+      const method = String(context.config.method ?? 'GET').toUpperCase();
+      const status = outcome?.kind === 'success' ? outcome.output.status : undefined;
+      const detail = {
+        workflowId: context.run.workflowId,
+        runId: context.run.id,
+        nodeId: context.node.id,
+        attempt: context.attempt,
+        method,
+        host: target?.host,
+        httpStatus: status,
+        latencyMs: Date.now() - startedAt,
+        hasSecretRef: typeof context.config.secretRef === 'string' && context.config.secretRef.length > 0,
+      };
+      try {
+        await store.appendAudit({
+          id: uuid(), ts: new Date(startedAt).toISOString(), kind: 'tool',
+          tenantId: execution.identity.tenantId, userId: execution.identity.userId,
+          role: execution.identity.role, deptId: execution.identity.deptId, appId: execution.appId,
+          sessionId: context.run.id, traceId, tool: 'http.request', serverId: 'workflow-http',
+          status: failure ? 'error' : 'ok', reason: failure?.code ?? 'workflow.node.http', detail,
+        });
+      } catch (error) {
+        log.error('HTTP 节点审计写入失败', { runId: context.run.id, nodeId: context.node.id, error: String(error) });
+      }
+      try {
+        await store.appendTrace({
+          traceId, sessionId: context.run.id, tenantId: execution.identity.tenantId,
+          userId: execution.identity.userId, name: `workflow:http:${context.node.id}`,
+          ts: new Date(startedAt).toISOString(),
+          input: { method, host: target?.host },
+          output: { status, ok: outcome?.kind === 'success' ? outcome.output.ok : false, errorCode: failure?.code },
+          promptTokens: 0, completionTokens: 0, costUsd: 0,
+          metadata: { ...detail, runTraceId: context.run.traceId },
+        });
+      } catch (error) {
+        log.error('HTTP 节点 Trace 写入失败', { runId: context.run.id, nodeId: context.node.id, error: String(error) });
+      }
+    }
+  };
+
   const callTool = async (
     context: WorkflowNodeExecutionContext,
     spec: ToolSpec,
@@ -801,7 +863,7 @@ export function createWorkflowNodeHandlers(
     },
 
     'transform:1': transformNode,
-    'http:1': httpNode,
+    'http:1': observedHttp,
 
     'output:1': (context) => {
       const fields = context.config.fields ?? {};

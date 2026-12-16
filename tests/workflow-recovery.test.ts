@@ -86,15 +86,18 @@ describe('Temporal 人工检查点恢复', () => {
     status: 'failed' | 'interrupted',
     sideEffectUnknown = false,
     expiresAt?: string,
+    createdAt?: string,
+    timeoutMs = 86_400_000,
   ): Promise<WorkflowRunRecord> {
     const now = new Date().toISOString();
     const graph = definition();
+    graph.limits = { timeoutMs, approvalTimeoutMs: timeoutMs };
     const run: WorkflowRunRecord = {
       id, tenantId: 't-1', workflowId: 'wf-1', workflowVersion: 1,
       initiatorId: 'u-1', identitySnapshot: { role: 'employee', deptId: 'd-1' },
       input: { question: '恢复' }, mode: 'debug', status,
       definitionSnapshot: graph, definitionChecksum: 'checksum', traceId: `trace-${id}`,
-      lockVersion: 1, createdAt: now, startedAt: now, endedAt: now, updatedAt: now,
+      lockVersion: 1, createdAt: createdAt ?? now, startedAt: now, endedAt: now, updatedAt: now,
       expiresAt,
     };
     expect(await store.insertWorkflowRun(run)).toBe(true);
@@ -148,6 +151,18 @@ describe('Temporal 人工检查点恢复', () => {
     );
     const result = await instance.recoverRun('t-1', alive.id, identity, 'token');
     expect(result.run.expiresAt).toBe(alive.expiresAt);
+  });
+
+  it('无 expiresAt 的旧运行按原定义期限计算剩余时间，不回退到 24 小时', async () => {
+    const instance = service();
+    const source = await seedTerminalRun(
+      'run-legacy-deadline', 'failed', false, undefined, new Date(Date.now() - 30_000).toISOString(), 60_000,
+    );
+    const before = Date.now();
+    const result = await instance.recoverRun('t-1', source.id, identity, 'token');
+    const remaining = Date.parse(result.run.expiresAt!) - before;
+    expect(remaining).toBeGreaterThan(20_000);
+    expect(remaining).toBeLessThanOrEqual(31_000);
   });
 
   it('其他用户和管理员都不能代替发起人恢复', async () => {

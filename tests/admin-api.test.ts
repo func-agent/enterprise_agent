@@ -150,6 +150,36 @@ describe('管理接口授权与审批状态迁移', () => {
     expect(ids).not.toContain('by-admin');
   });
 
+  it('审批分页先过滤不可见记录，400 条新记录也挡不住最老的具名审批', async () => {
+    for (let index = 0; index < 400; index += 1) {
+      await store.createApproval({
+        id: `hidden-${String(index).padStart(3, '0')}`, tenantId: 't-1', userId: 'u-admin',
+        sessionId: 'console', traceId: `trace-hidden-${index}`, tool: 'workflow.review',
+        args: { assignment: { userIds: ['someone-else'], roles: [], mode: 'any' } },
+        reason: '测试', status: 'pending', createdAt: new Date(Date.now() - index * 1000).toISOString(),
+      });
+    }
+    for (const [id, secondsAgo] of [['assigned-old', 500], ['assigned-next', 400]] as const) {
+      await store.createApproval({
+        id, tenantId: 't-1', userId: 'u-admin', sessionId: 'console', traceId: `trace-${id}`,
+        tool: 'workflow.review',
+        args: { assignment: { userIds: ['u-manager'], roles: [], mode: 'all', requiredApprovals: 1 } },
+        reason: '测试', status: 'pending', createdAt: new Date(Date.now() - secondsAgo * 1000).toISOString(),
+      });
+    }
+    const firstResponse = await call('/v1/admin/approvals?status=pending&limit=1', 'manager');
+    const first = await firstResponse.json();
+    expect(firstResponse.status).toBe(200);
+    expect(first.data.map((item: { id: string }) => item.id)).toEqual(['assigned-next']);
+    expect(first.hasNext).toBe(true);
+    const secondResponse = await call(
+      `/v1/admin/approvals?status=pending&limit=1&cursor=${encodeURIComponent(first.nextCursor)}`, 'manager',
+    );
+    const second = await secondResponse.json();
+    expect(second.data.map((item: { id: string }) => item.id)).toEqual(['assigned-old']);
+    expect(second.hasNext).toBe(false);
+  });
+
   it('主管可以查看审批但不能读取平台策略', async () => {
     expect((await call('/v1/admin/approvals', 'manager')).status).toBe(200);
     expect((await call('/v1/admin/policies', 'manager')).status).toBe(403);
@@ -242,10 +272,20 @@ describe('管理接口授权与审批状态迁移', () => {
       status: 'pending',
       createdAt: new Date(Date.now() - 10 * 60_000).toISOString(),
     });
-    const res = await call('/v1/admin/approvals', 'manager');
-    expect(res.status).toBe(200);
-    const body = await res.json();
-    const ids = (body.data as { id: string }[]).map((a) => a.id);
+    const ids: string[] = [];
+    let cursor: string | undefined;
+    let pages = 0;
+    do {
+      const path = `/v1/admin/approvals?limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
+      const res = await call(path, 'manager');
+      expect(res.status).toBe(200);
+      const body = await res.json();
+      ids.push(...(body.data as { id: string }[]).map((item) => item.id));
+      cursor = body.nextCursor ?? undefined;
+      pages += 1;
+    } while (cursor);
+    expect(pages).toBe(2);
+    expect(new Set(ids).size).toBe(ids.length);
     expect(ids).toContain('mine-oldest');
   });
 

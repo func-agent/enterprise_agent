@@ -4,6 +4,7 @@ import type {
   WorkflowRunTransitionPatch,
   WorkflowStepRunRecord,
   WorkflowStore,
+  WorkflowBudgetReservationRequest,
 } from '@eap/platform-core';
 import { evaluateCondition } from './condition.js';
 import {
@@ -225,6 +226,11 @@ function iso(timestamp: number): string {
   return new Date(timestamp).toISOString();
 }
 
+interface TreeBudgetAllocation extends Omit<WorkflowBudgetReservationRequest, 'limits'> {
+  remaining: { steps: number; llm: number; tool: number };
+  settled: boolean;
+}
+
 /**
  * 收口挂起中的审批单：等待超时 → expired，运行取消 / 中断 → cancelled。
  *
@@ -327,25 +333,70 @@ function findMissingRequiredRefs(node: WorkflowNode, missingRefs: readonly strin
   return required.filter((ref) => missing.has(ref));
 }
 
+function mayWrite(node: WorkflowNode): boolean {
+  if (node.type === 'tool' || node.type === 'agent') return true;
+  if (node.type !== 'http') return false;
+  const config = isRecord(node.config) ? node.config : {};
+  return String(config.method ?? 'GET').toUpperCase() !== 'GET';
+}
+
+/** 循环节点的最大迭代次数（与运行期口径一致，见 workflow-worker 的 runLoop）。 */
+const LOOP_MAX_ITERATIONS = 100;
+/** 循环节点未声明 maxIterations 时的默认值（与运行期一致）。 */
+const LOOP_DEFAULT_ITERATIONS = 20;
+/** 树能容纳的运行数量上限（防止嵌套循环把树级步骤额度撑到无穷）。 */
+const TREE_RUN_CAPACITY_CAP = 1000;
+
+/**
+ * 定义的**展开系数**：这棵定义最多能展开出多少个子运行。
+ *
+ * 循环节点的每次迭代都是**独立运行**（各自有自己的 maxSteps），
+ * 所以树级步骤额度不能直接照搬单运行的 maxSteps ——
+ * 否则「每轮 50 步」会被压成「整棵树 50 步」，
+ * 20 条目 × 3 步的循环跑到第 17 轮就被拦（实测）。
+ *
+ * 口径：定义里所有循环节点的**实际可能迭代数**之积（**递归**含循环体里的循环）。
+ * 「实际可能迭代数」= min(maxIterations, items.length)：
+ * items 是字面量数组时按它算（`items: []` ⇒ 不展开 ⇒ 系数 0），
+ * items 是模板（运行时才知道）时按 maxIterations 算。
+ */
+function definitionExpansion(definition: WorkflowDefinition, depth = 0): number {
+  if (depth > 4) return 0;
+  let factor = 1;
+  for (const node of definition.nodes) {
+    if (node.type !== 'loop') continue;
+    const config = isRecord(node.config) ? node.config : {};
+    const maxIterations = typeof config.maxIterations === 'number' && Number.isInteger(config.maxIterations)
+      ? Math.max(1, Math.min(LOOP_MAX_ITERATIONS, config.maxIterations))
+      : LOOP_DEFAULT_ITERATIONS;
+    const iterations = Array.isArray(config.items)
+      ? Math.min(maxIterations, config.items.length)
+      : maxIterations;
+    const body = isRecord(config.body) ? config.body as unknown as WorkflowDefinition : undefined;
+    factor *= iterations * (body ? definitionExpansion(body, depth + 1) : 1);
+  }
+  return factor;
+}
+
 function abortReason(node: WorkflowNode, signal: AbortSignal): WorkflowNodeError {
   const reason = signal.reason;
   const code = reason instanceof WorkflowRuntimeError && reason.code === 'run_interrupted'
     ? 'run_interrupted'
     : 'run_cancelled';
-  const mayWrite = node.type === 'tool' || node.type === 'agent';
+  const write = mayWrite(node);
   return new WorkflowNodeError(code, code === 'run_interrupted' ? '运行已中断' : '运行已取消', {
-    sideEffect: mayWrite ? 'write' : ['llm', 'knowledge'].includes(node.type) ? 'read' : 'none',
-    requestSent: mayWrite,
+    sideEffect: write ? 'write' : ['llm', 'knowledge', 'http'].includes(node.type) ? 'read' : 'none',
+    requestSent: write,
     retryable: false,
     cause: reason,
   });
 }
 
 function timeoutReason(node: WorkflowNode): WorkflowNodeError {
-  const mayWrite = node.type === 'tool' || node.type === 'agent';
+  const write = mayWrite(node);
   return new WorkflowNodeError('node_timeout', `节点 ${node.id} 执行超时`, {
-    sideEffect: mayWrite ? 'write' : ['llm', 'knowledge'].includes(node.type) ? 'read' : 'none',
-    requestSent: mayWrite,
+    sideEffect: write ? 'write' : ['llm', 'knowledge', 'http'].includes(node.type) ? 'read' : 'none',
+    requestSent: write,
     // 超时是**运行时自己合成**的错误，不是处理器显式声明的可重试错误。
     // 处理器可能仍在执行（只是没返回），重放等于重复发起同一次外部调用，
     // 与 7.4「只有处理器显式抛出 retryable=true 且 sideEffect=read 才重试」的口径冲突。
@@ -387,10 +438,10 @@ function normalizeNodeError(error: unknown, node: WorkflowNode): WorkflowNodeErr
   if (error instanceof WorkflowRuntimeError) {
     return new WorkflowNodeError(error.code, error.message, { sideEffect: 'none', requestSent: false, cause: error });
   }
-  const mayWrite = node.type === 'tool' || node.type === 'agent';
+  const write = mayWrite(node);
   return new WorkflowNodeError('node_execution_failed', safeMessage(error), {
-    sideEffect: mayWrite ? 'write' : ['llm', 'knowledge'].includes(node.type) ? 'read' : 'none',
-    requestSent: mayWrite,
+    sideEffect: write ? 'write' : ['llm', 'knowledge', 'http'].includes(node.type) ? 'read' : 'none',
+    requestSent: write || node.type === 'http',
     retryable: false,
     cause: error,
   });
@@ -406,6 +457,9 @@ function normalizeUsage(value: number | undefined, field: string): number {
   return value;
 }
 
+/** 祖先链缓存的条目上限（防止长跑进程里无限增长）。 */
+const TREE_CHAIN_CACHE_MAX = 512;
+
 export class WorkflowRuntime {
   private readonly store: WorkflowStore;
   private readonly handlers: Readonly<Record<string, WorkflowNodeHandler>>;
@@ -417,6 +471,17 @@ export class WorkflowRuntime {
   private readonly concurrency: WorkflowConcurrencyPort;
   private readonly concurrencyLimits: WorkflowConcurrencyLimits;
   private readonly leases = new Map<string, WorkflowConcurrencyLease>();
+  /**
+   * 祖先链解析缓存（runId → 根运行 / 合并限额 / 树容量）。
+   *
+   * 父链与定义快照都是运行创建时定下、**不可变**的 ⇒ 算一次就够。
+   * 不缓存的话，每个节点执行都要重走一遍父链（几次运行行读取 + 祖先定义 JSON 解析）。
+   */
+  private readonly treeChainCache = new Map<string, {
+    rootId: string;
+    limits: ReturnType<typeof resolveLimits>;
+    capacity: number;
+  }>();
   /** 复用父租约的运行（循环迭代 / 子流程）：结束时不释放额度。 */
   private readonly reusedLeaseKeys = new Set<string>();
   private readonly starting = new Map<string, Promise<WorkflowRunRecord>>();
@@ -807,6 +872,105 @@ export class WorkflowRuntime {
     return version.definition as WorkflowDefinition;
   }
 
+  private async reserveTreeBudget(
+    run: WorkflowRunRecord,
+    definition: WorkflowDefinition,
+    nodeId: string,
+    attempt: number,
+    usage: { steps: number; llmCalls: number; toolCalls: number },
+    ownLimits: ReturnType<typeof resolveLimits>,
+  ): Promise<TreeBudgetAllocation> {
+    // 祖先链（根运行 / 合并限额 / 树容量）可以缓存：
+    // 父链与定义快照都是**运行创建时定下、不可变**的 ⇒ 算一次就够。
+    // 每个节点都重走一遍链 = 每个节点多几次运行行读取 + 祖先定义 JSON 解析。
+    const cached = this.treeChainCache.get(run.id);
+    let rootId: string;
+    let limits: ReturnType<typeof resolveLimits>;
+    let capacity: number;
+    if (cached) {
+      rootId = cached.rootId;
+      limits = cached.limits;
+      capacity = cached.capacity;
+    } else {
+      let root = run;
+      limits = ownLimits;
+      // 树能容纳多少个运行：链上每个运行的「1 + 展开系数」之积
+      // （+1 是这一层自己；展开系数是它能开出的子运行数）。
+      capacity = 1 + definitionExpansion(definition);
+      const visited = new Set<string>();
+      while (root.parentRunId) {
+        if (visited.has(root.id)) throw new WorkflowRuntimeError('invalid_run_state', '运行父链存在循环');
+        visited.add(root.id);
+        const parent = await this.store.getWorkflowRun(run.tenantId, root.parentRunId);
+        if (!parent) throw new WorkflowRuntimeError('invalid_run_state', '运行父链不完整');
+        const parentDefinition = await this.definitionForRun(parent);
+        const parentLimits = resolveLimits(parentDefinition.limits);
+        capacity *= 1 + definitionExpansion(parentDefinition);
+        limits = {
+          ...limits,
+          maxSteps: Math.min(limits.maxSteps, parentLimits.maxSteps),
+          maxLlmCalls: Math.min(limits.maxLlmCalls, parentLimits.maxLlmCalls),
+          maxToolCalls: Math.min(limits.maxToolCalls, parentLimits.maxToolCalls),
+        };
+        root = parent;
+      }
+      rootId = root.id;
+      capacity = Math.min(TREE_RUN_CAPACITY_CAP, Math.max(1, capacity));
+      if (this.treeChainCache.size >= TREE_CHAIN_CACHE_MAX) {
+        const oldest = this.treeChainCache.keys().next().value;
+        if (oldest) this.treeChainCache.delete(oldest);
+      }
+      this.treeChainCache.set(run.id, { rootId, limits, capacity });
+    }
+    // 树级**步骤**额度按树容量放宽：循环的每次迭代都是独立运行（各自 maxSteps），
+    // 直接用单运行的 maxSteps 会把「每轮 50 步」压成「整棵树 50 步」——
+    // 20 条目 × 3 步的循环跑到第 17 轮就被拦（实测）。
+    //
+    // 外部副作用额度（模型 / 工具调用）**不**放宽：那是整棵树共享的一份硬预算，
+    // 正是「两轮循环只能发一次外部调用」这条语义的落点。
+    const treeLimits = { ...limits, maxSteps: limits.maxSteps * capacity };
+    const reserved = await this.store.reserveWorkflowBudget({
+      tenantId: run.tenantId,
+      rootRunId: rootId,
+      runId: run.id,
+      nodeId,
+      attempt,
+      ...usage,
+      limits: treeLimits,
+    });
+    if (!reserved.ok) {
+      throw new WorkflowNodeError(reserved.code, reserved.message, {
+        sideEffect: 'none', requestSent: false, retryable: false,
+      });
+    }
+    return {
+      tenantId: run.tenantId,
+      rootRunId: rootId,
+      runId: run.id,
+      nodeId,
+      attempt,
+      ...usage,
+      remaining: reserved.remaining,
+      settled: false,
+    };
+  }
+
+  private async settleTreeBudget(
+    allocation: TreeBudgetAllocation | undefined,
+    usage: { steps: number; llmCalls: number; toolCalls: number },
+  ): Promise<void> {
+    if (!allocation || allocation.settled) return;
+    await this.store.settleWorkflowBudget({
+      tenantId: allocation.tenantId,
+      rootRunId: allocation.rootRunId,
+      runId: allocation.runId,
+      nodeId: allocation.nodeId,
+      attempt: allocation.attempt,
+      ...usage,
+    });
+    allocation.settled = true;
+  }
+
   private conditionBranch(node: WorkflowNode, context: ConditionContext): BranchKind {
     const expression = isRecord(node.config) ? node.config.condition : undefined;
     const evaluation = evaluateCondition(expression as ConditionExpr | undefined, context);
@@ -979,9 +1143,16 @@ export class WorkflowRuntime {
       // 不能把上一轮的证据当成这一轮的写副作用（见 7.4「没有发生调用，就不该计费」）。
       let handlerInvoked = false;
       let handlerCompleted = false;
+      let allocation: TreeBudgetAllocation | undefined;
+      let observedUsage: { steps: number; llmCalls: number; toolCalls: number } | undefined;
       try {
         let result: WorkflowNodeExecutionResult;
         let branch: BranchKind | undefined;
+        if (node.type === 'input' || node.type === 'condition') {
+          allocation = await this.reserveTreeBudget(run, args.definition, node.id, step.attempt, {
+            steps: resuming ? 0 : 1, llmCalls: 0, toolCalls: 0,
+          }, limits);
+        }
         if (node.type === 'input') {
           result = { kind: 'success', output: run.input as Record<string, unknown> };
         } else if (node.type === 'condition') {
@@ -1050,6 +1221,14 @@ export class WorkflowRuntime {
               sideEffect: 'none', requestSent: false,
             });
           }
+          const maxIterations = typeof config.maxIterations === 'number' && Number.isInteger(config.maxIterations)
+            ? Math.max(1, config.maxIterations)
+            : 5;
+          allocation = await this.reserveTreeBudget(run, args.definition, node.id, step.attempt, {
+            steps: resuming ? 0 : 1,
+            llmCalls: node.type === 'llm' ? 1 : node.type === 'agent' ? maxIterations : 0,
+            toolCalls: node.type === 'tool' || node.type === 'knowledge' ? 1 : node.type === 'agent' ? maxIterations : 0,
+          }, limits);
           // **每次调用都占额度，恢复执行同样要占** —— 否则反复 resume 可以无限超发外部调用。
           if (node.type === 'llm') {
             if (progress.llmCalls >= limits.maxLlmCalls) {
@@ -1096,8 +1275,8 @@ export class WorkflowRuntime {
             resuming,
             signal,
             remainingCalls: {
-              llm: Math.max(0, limits.maxLlmCalls - progress.llmCalls),
-              tool: Math.max(0, limits.maxToolCalls - progress.toolCalls),
+              llm: Math.min(Math.max(0, limits.maxLlmCalls - progress.llmCalls), allocation!.remaining.llm),
+              tool: Math.min(Math.max(0, limits.maxToolCalls - progress.toolCalls), allocation!.remaining.tool),
             },
             executionContext: args.executionContext,
             approvalId: step.approvalId,
@@ -1121,6 +1300,11 @@ export class WorkflowRuntime {
         progress.toolCalls += additionalToolCalls;
         step.llmCalls = (step.llmCalls ?? 0) + additionalLlmCalls;
         step.toolCalls = (step.toolCalls ?? 0) + additionalToolCalls;
+        observedUsage = {
+          steps: resuming ? 0 : 1,
+          llmCalls: result.kind === 'waiting_approval' ? 0 : additionalLlmCalls + (reservedCall === 'llm' ? 1 : 0),
+          toolCalls: result.kind === 'waiting_approval' ? 0 : additionalToolCalls + (reservedCall === 'tool' ? 1 : 0),
+        };
         if (progress.llmCalls > limits.maxLlmCalls) {
           throw new WorkflowNodeError('llm_call_limit_exceeded', `LLM 调用次数超过上限 ${limits.maxLlmCalls}`, {
             sideEffect: 'none', requestSent: false,
@@ -1146,6 +1330,7 @@ export class WorkflowRuntime {
             progress.toolCalls = Math.max(0, progress.toolCalls - 1);
             step.toolCalls = Math.max(0, (step.toolCalls ?? 1) - 1);
           }
+          await this.settleTreeBudget(allocation, observedUsage);
           if (resuming) {
             // 审批只能消费一次：恢复执行后不允许再次挂起，
             // 否则同一节点可以被反复 resume，无限次调用处理器而不受额度约束。
@@ -1158,6 +1343,7 @@ export class WorkflowRuntime {
           await this.persistExecutionStep(run, args.steps, step);
           return { kind: 'waiting_approval', step };
         }
+        await this.settleTreeBudget(allocation, observedUsage);
         if (!isRecord(result.output)) {
           throw new WorkflowNodeError('invalid_output', '节点输出必须是对象', {
             sideEffect: 'none', requestSent: false,
@@ -1211,6 +1397,11 @@ export class WorkflowRuntime {
         progress.toolCalls += failedToolCalls;
         step.llmCalls = (step.llmCalls ?? 0) + failedLlmCalls;
         step.toolCalls = (step.toolCalls ?? 0) + failedToolCalls;
+        await this.settleTreeBudget(allocation, observedUsage ?? {
+          steps: resuming ? 0 : 1,
+          llmCalls: failedLlmCalls + (reservedCall === 'llm' ? 1 : 0),
+          toolCalls: failedToolCalls + (reservedCall === 'tool' ? 1 : 0),
+        });
         // 已经调用过处理器的写节点，即使失败原因是「返回值不合法」，
         // 外部写操作也可能已经落地 —— 必须留 `side_effect_unknown`，
         // 否则恢复逻辑会误以为这次写是干净的可重放（见 8.3 安全恢复）。
@@ -1220,10 +1411,9 @@ export class WorkflowRuntime {
         // - 处理器未完成且明确 requestSent=false（如 401 执行前拒绝）→ 没有外部副作用；
         // - 处理器声明 sideEffect=none 但未排除已发请求 → 保守按结果不明处理；
         // - 处理器声明 sideEffect=read（只读工具）→ 明确没有写副作用，可按只读错误重试。
-        const mayHaveWritten = node.type === 'tool' || node.type === 'agent';
         const sideEffectUnknown = step.sideEffectUnknown
           || (error.sideEffect === 'write' && error.requestSent)
-          || (handlerInvoked && mayHaveWritten && (
+          || (handlerInvoked && mayWrite(node) && (
             handlerCompleted || (error.sideEffect === 'none' && error.requestSent)
           ));
         const repairRetry = error.code === 'invalid_output'
@@ -1341,17 +1531,35 @@ export class WorkflowRuntime {
     nodeId: string,
     output: Record<string, unknown>,
   ): Promise<WorkflowStepRunRecord> {
+    const run = await this.store.getWorkflowRun(tenantId, runId);
+    if (!run) throw new WorkflowRuntimeError('run_not_found', '运行不存在');
+    const definition = await this.definitionForRun(run);
+    const node = definition.nodes.find((item) => item.id === nodeId);
+    if (!node) throw new WorkflowRuntimeError('step_not_found', `节点 ${nodeId} 不在工作流定义中`);
     let step = await this.store.getWorkflowStepRun(tenantId, runId, nodeId);
     if (!step) throw new WorkflowRuntimeError('step_not_found', `节点 ${nodeId} 没有运行记录`);
     if (step.status === 'succeeded') return step;
     const now = iso(this.now());
+    let allocation: TreeBudgetAllocation | undefined;
     if (step.status === 'pending') {
+      allocation = await this.reserveTreeBudget(run, definition, nodeId, step.attempt, {
+        steps: 1, llmCalls: 0, toolCalls: 0,
+      }, resolveLimits(definition.limits));
       step = { ...step, status: 'running', startedAt: step.startedAt ?? now, updatedAt: now };
-      await this.persistStep(tenantId, step);
+      const steps = new Map((await this.store.listWorkflowStepRuns(tenantId, runId, { limit: STRUCTURE_LIMITS.maxNodes }))
+        .map((item) => [item.nodeId, item]));
+      await this.persistExecutionStep(run, steps, step);
+      await this.settleTreeBudget(allocation, { steps: 1, llmCalls: 0, toolCalls: 0 });
     }
     assertStepTransition(step.status, 'succeeded');
+    if (!isRecord(output)) throw new WorkflowRuntimeError('invalid_output', `节点 ${nodeId} 输出必须是对象`);
+    assertPayloadLimit(output, `节点 ${nodeId} 输出`, STRUCTURE_LIMITS.maxNodePayloadBytes, 'output_too_large');
+    const outputErrors = validateValue(output, getEffectiveOutputSchema(node, definition), `$.nodes.${nodeId}.output`);
+    if (outputErrors.length > 0) throw new WorkflowRuntimeError('invalid_output', outputErrors.join('；'));
     const completed = { ...step, status: 'succeeded' as const, output, endedAt: now, updatedAt: now };
-    await this.persistStep(tenantId, completed);
+    const steps = new Map((await this.store.listWorkflowStepRuns(tenantId, runId, { limit: STRUCTURE_LIMITS.maxNodes }))
+      .map((item) => [item.nodeId, item]));
+    await this.persistExecutionStep(run, steps, completed);
     return completed;
   }
 
@@ -1394,6 +1602,11 @@ export class WorkflowRuntime {
       }
       if (target === 'failed') {
         await this.closeTerminalSteps(run, options.code ?? 'run_failed', options.message ?? '运行失败');
+      }
+      // 根运行进入终态 ⇒ 整棵树结束 ⇒ **回收额度行**。
+      // 不回收的话 workflow_run_budgets 会随运行数单调增长（计数已无意义，只是白占空间）。
+      if (!run.parentRunId) {
+        await this.store.deleteWorkflowBudget?.(tenantId, run.id).catch(() => undefined);
       }
       return run;
     } finally {
@@ -1494,7 +1707,7 @@ export class WorkflowRuntime {
           errorCode: code,
           errorMessage: message,
           sideEffectUnknown: step.sideEffectUnknown
-            || (step.status === 'running' && (node?.type === 'tool' || node?.type === 'agent')),
+            || (step.status === 'running' && node !== undefined && mayWrite(node)),
           endedAt: iso(this.now()),
           updatedAt: iso(this.now()),
         });

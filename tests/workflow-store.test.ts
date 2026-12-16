@@ -231,6 +231,115 @@ function registerContract(backend: Backend): void {
       });
     });
 
+    it('审批可见性下推 SQL，角色、会签与游标页在两端一致', async () => {
+      const tenantId = `tenant-${randomUUID()}`;
+      for (let index = 0; index < 205; index += 1) {
+        await store.createApproval({
+          id: `hidden-${index}-${randomUUID()}`, tenantId, userId: 'requester', sessionId: 'run', traceId: `hidden-${index}`,
+          tool: 'workflow.review', reason: '不可见', status: 'pending',
+          createdAt: new Date(Date.parse(T3) + index).toISOString(),
+          args: { assignment: { userIds: ['other'], roles: [], mode: 'any' } },
+        });
+      }
+      for (const [id, createdAt, assignment] of [
+        ['role', T2, { userIds: [], roles: ['manager'], mode: 'any' }],
+        ['named', T1, { userIds: ['admin-1'], roles: [], mode: 'all' }],
+        ['legacy-all', T0, { userIds: [], roles: [], mode: 'all' }],
+      ] as const) {
+        await store.createApproval({
+          id: `${id}-${tenantId}`, tenantId, userId: 'requester', sessionId: 'run', traceId: id,
+          tool: 'workflow.review', reason: '可见', status: 'pending', createdAt, args: { assignment },
+        });
+      }
+      const access = { userId: 'admin-1', roles: ['manager'] };
+      const first = await store.listApprovals({ tenantId, access, limit: 2 });
+      expect(first.map((item) => item.id)).toEqual([`role-${tenantId}`, `named-${tenantId}`]);
+      const last = first.at(-1)!;
+      const second = await store.listApprovals({ tenantId, access, limit: 2,
+        cursor: formatWorkflowCursor(last.createdAt, last.id) });
+      expect(second.map((item) => item.id)).toEqual([`legacy-all-${tenantId}`]);
+      expect(await store.listApprovals({ tenantId, access: { userId: 'nobody', roles: [] }, limit: 10 }))
+        .toHaveLength(1);
+    });
+
+    it('审批可见性对「带 identityScope 的新格式」同样生效（工作流审批单就是这个格式）', async () => {
+      // 回归：可见性过滤原来只查旧路径（`args.assignment`），
+      // 而**工作流审批单一律是新格式**（`{__v, args:{assignment}, identityScope}`）——
+      // 新格式记录会被当成「没有指派」⇒ 对所有人可见 ⇒ 指派给别人的审批单内容被越权读到。
+      const tenantId = `tenant-${randomUUID()}`;
+      const identityScope = { role: 'employee', deptId: 'd-1', sensitivity: 'internal' as const };
+      await store.createApproval({
+        id: `new-named-${tenantId}`, tenantId, userId: 'requester', sessionId: 'run', traceId: 'new-named',
+        tool: 'workflow.review', reason: '指派给 admin-1', status: 'pending', createdAt: T1,
+        args: { assignment: { userIds: ['admin-1'], roles: [], mode: 'all' } },
+        identityScope,
+      });
+      await store.createApproval({
+        id: `new-other-${tenantId}`, tenantId, userId: 'requester', sessionId: 'run', traceId: 'new-other',
+        tool: 'workflow.review', reason: '指派给别人', status: 'pending', createdAt: T0,
+        args: { assignment: { userIds: ['someone-else'], roles: [], mode: 'all' } },
+        identityScope,
+      });
+      // 不可见身份两张都看不到
+      expect(await store.listApprovals({ tenantId, access: { userId: 'nobody', roles: [] }, limit: 10 }))
+        .toHaveLength(0);
+      // 被指派人只看得到自己的那一张
+      const visible = await store.listApprovals({ tenantId, access: { userId: 'admin-1', roles: [] }, limit: 10 });
+      expect(visible.map((item) => item.id)).toEqual([`new-named-${tenantId}`]);
+    });
+
+    it('额度结算幂等：重复结算与结算后同 attempt 再预留都不重复计数', async () => {
+      const tenantId = `tenant-${randomUUID()}`;
+      const seeded = await seed(store, tenantId);
+      const root = run(`run-${randomUUID()}`, seeded.workflow);
+      expect(await store.insertWorkflowRun(root)).toBe(true);
+      const request = {
+        tenantId, rootRunId: root.id, runId: root.id, attempt: 1,
+        steps: 1, llmCalls: 1, toolCalls: 0,
+        limits: { maxSteps: 10, maxLlmCalls: 2, maxToolCalls: 10 },
+      };
+      const first = await store.reserveWorkflowBudget({ ...request, nodeId: 'call-a' });
+      expect(first).toMatchObject({ ok: true });
+      // 实际一次外部调用都没发生 ⇒ 结算把预留退回
+      await store.settleWorkflowBudget({ ...request, nodeId: 'call-a', llmCalls: 0 });
+      expect(await store.getWorkflowBudget(tenantId, root.id)).toMatchObject({ llmCalls: 0 });
+      // 重复结算：幂等，不重复调整计数
+      await store.settleWorkflowBudget({ ...request, nodeId: 'call-a', llmCalls: 0 });
+      expect(await store.getWorkflowBudget(tenantId, root.id)).toMatchObject({ llmCalls: 0 });
+      // 结算后同一 (run,node,attempt) 再预留：幂等放行，**且不重复计数**
+      expect(await store.reserveWorkflowBudget({ ...request, nodeId: 'call-a' })).toMatchObject({ ok: true });
+      expect(await store.getWorkflowBudget(tenantId, root.id)).toMatchObject({ llmCalls: 0 });
+      // 额度仍是 2（两次预留各占 1）
+      expect(await store.reserveWorkflowBudget({ ...request, nodeId: 'call-b' })).toMatchObject({ ok: true });
+      expect(await store.reserveWorkflowBudget({ ...request, nodeId: 'call-c' })).toMatchObject({ ok: true });
+      expect(await store.reserveWorkflowBudget({ ...request, nodeId: 'call-d' }))
+        .toMatchObject({ code: 'llm_call_limit_exceeded' });
+    });
+
+    it('根运行预算在并发预留时原子生效，两端都不能越过上限', async () => {
+      const tenantId = `tenant-${randomUUID()}`;
+      const seeded = await seed(store, tenantId);
+      const root = run(`run-${randomUUID()}`, seeded.workflow);
+      expect(await store.insertWorkflowRun(root)).toBe(true);
+      const request = {
+        tenantId, rootRunId: root.id, runId: root.id, attempt: 1,
+        steps: 1, llmCalls: 1, toolCalls: 0,
+        limits: { maxSteps: 10, maxLlmCalls: 2, maxToolCalls: 10 },
+      };
+      const reserved = await Promise.all([0, 1, 2].map((index) => store.reserveWorkflowBudget({
+        ...request, nodeId: `call-${index}`,
+      })));
+      expect(reserved.filter((item) => item.ok)).toHaveLength(2);
+      expect(reserved.filter((item) => !item.ok)).toEqual([
+        expect.objectContaining({ code: 'llm_call_limit_exceeded' }),
+      ]);
+      const winner = reserved.findIndex((item) => item.ok);
+      await store.settleWorkflowBudget({ ...request, nodeId: `call-${winner}`, llmCalls: 0 });
+      await store.settleWorkflowBudget({ ...request, nodeId: `call-${winner}`, llmCalls: 0 });
+      expect(await store.reserveWorkflowBudget({ ...request, nodeId: 'call-3' }))
+        .toMatchObject({ ok: true });
+    });
+
     it('成本按指定 trace 聚合，不受最近审计条数限制', async () => {
       const tenantId = `tenant-${randomUUID()}`;
       const suffix = randomUUID();
