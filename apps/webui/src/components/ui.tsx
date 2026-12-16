@@ -175,11 +175,14 @@ export function Panel({
   extra,
   children,
   className = '',
+  bodyClassName = '',
 }: {
   title?: ReactNode;
   extra?: ReactNode;
   children: ReactNode;
   className?: string;
+  /** 面板正文的额外类名 —— 长列表页用它把正文变成可滚动区域。 */
+  bodyClassName?: string;
 }) {
   return (
     <section className={cn('border-border bg-card rounded-lg border shadow-sm', className)}>
@@ -189,7 +192,7 @@ export function Panel({
           {extra ? <div className="flex items-center gap-2">{extra}</div> : null}
         </header>
       ) : null}
-      <div className="p-4">{children}</div>
+      <div className={cn('p-4', bodyClassName)}>{children}</div>
     </section>
   );
 }

@@ -949,6 +949,26 @@ function registerContract(backend: Backend): void {
       }
       expect(seenTemplates).toHaveLength(3);
       expect(new Set(seenTemplates).size).toBe(3);
+
+      // 目录搜索（名称 / 描述模糊匹配）：模板市场页靠它做查询。
+      const searchTenant = `tenant-search-${randomUUID()}`;
+      expect(await store.upsertTenantWorkflowTemplate(searchTenant, {
+        ...template(`tpl-search-a-${randomUUID()}`, 'tenant', searchTenant),
+        name: '合同评审流程',
+        description: '带审批分支的合同评审',
+      })).toBe(true);
+      expect(await store.upsertTenantWorkflowTemplate(searchTenant, {
+        ...template(`tpl-search-b-${randomUUID()}`, 'tenant', searchTenant),
+        name: '费用报销流程',
+        description: '逐级审批的报销单',
+      })).toBe(true);
+      const byName = await store.listWorkflowTemplates(searchTenant, { q: '合同' });
+      expect(byName.map((row) => row.name)).toEqual(['合同评审流程']);
+      const byDescription = await store.listWorkflowTemplates(searchTenant, { q: '报销' });
+      expect(byDescription.map((row) => row.name)).toEqual(['费用报销流程']);
+      // 搜不到 ⇒ 空结果；搜索词里的 % 不当通配符
+      expect(await store.listWorkflowTemplates(searchTenant, { q: '不存在' })).toHaveLength(0);
+      expect(await store.listWorkflowTemplates(searchTenant, { q: '%' })).toHaveLength(0);
       const templateVersionPage = await store.listWorkflowTemplateVersions(tenantId, pagedTemplate.id, { limit: 2 });
       expect(templateVersionPage.map((row) => row.version)).toEqual([1, 2]);
       const templateVersionPage2 = await store.listWorkflowTemplateVersions(tenantId, pagedTemplate.id, {

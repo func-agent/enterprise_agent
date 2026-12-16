@@ -14,7 +14,7 @@ import type { Identity } from '../types';
 import { canManageWorkflowTemplate, canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { formatDateTime } from '../format';
 import { cn } from '../lib/utils';
-import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel } from '../components/ui';
+import { Badge, CursorPagination, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel } from '../components/ui';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
@@ -88,6 +88,17 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
   const [publishing, setPublishing] = useState<string | null>(null);
   const [draftTarget, setDraftTarget] = useState<WorkflowTemplateSummary | null>(null);
   const [workflows, setWorkflows] = useState<WorkflowSummary[]>([]);
+  // —— 分页与查询 ——
+  // 模板目录按 updatedAt 排序，条目会随发布/下架变动 ⇒ 用**游标**分页（服务端已支持），
+  // 不能用 offset：翻页途中有人改了模板，offset 会漏条/重条。
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(10);
+  const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
+  const [hasNext, setHasNext] = useState(false);
+  const [nextCursor, setNextCursor] = useState<string | undefined>();
+  const [query, setQuery] = useState('');
+  const [keyword, setKeyword] = useState('');
+  const cursor = cursors[page - 1];
   const userNames = useUserNames(templates.map((template) => template.createdBy));
   const isAdmin = canViewAdminPages(identity);
   const restricted = isIdentityRestricted(identity);
@@ -97,12 +108,14 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
     setError(null);
     try {
       const [page, workflowPage] = await Promise.all([
-        listWorkflowTemplates({ limit: 100 }, signal),
+        listWorkflowTemplates({ limit: pageSize, cursor, q: keyword || undefined }, signal),
         // 已安装副本用来提示「模板出了新版本」（见 12.3）——
         // 模板升级只生成新草稿，系统不自动同步，这里只做提示。
         listWorkflows({ limit: 100 }, signal),
       ]);
       setTemplates(page.items);
+      setHasNext(Boolean(page.nextCursor));
+      setNextCursor(page.nextCursor);
       setWorkflows(workflowPage.items);
     } catch (err) {
       if (signal?.aborted) return;
@@ -114,7 +127,25 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [onUnauthorized]);
+  }, [onUnauthorized, pageSize, cursor, keyword]);
+
+  /** 换查询词 / 每页条数 ⇒ 回到第一页（游标栈重置）。 */
+  const resetPages = useCallback(() => {
+    setPage(1);
+    setCursors([undefined]);
+    setHasNext(false);
+    setNextCursor(undefined);
+  }, []);
+
+  const goToPage = useCallback((target: number) => {
+    if (target > page) {
+      if (!nextCursor) return;
+      setCursors((current) => [...current.slice(0, page), nextCursor]);
+    } else {
+      setCursors((current) => current.slice(0, target));
+    }
+    setPage(target);
+  }, [page, nextCursor]);
 
   /**
    * 每个模板的已安装副本，以及其中有没有还停在旧版本的。
@@ -184,7 +215,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
   }, [load, onUnauthorized]);
 
   return (
-    <PageShell>
+    <PageShell className="workflow-list-shell flex h-full min-h-0 flex-col overflow-hidden">
       <PageHead
         title="模板市场"
         description="把已发布的工作流装成自己的草稿；模板只含流程结构，资源由你自己绑定"
@@ -209,9 +240,47 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
 
       {error ? <ErrorNotice title="模板加载失败" message={error} onRetry={() => void load()} /> : null}
 
-      <div className="mt-4 space-y-4">
+      {/*
+        查询与分页控件固定在顶部，**只有列表区滚动**：
+        workflows 这个 pane 是 overflow-hidden（外层不让滚），
+        列表不给自己的滚动容器的话，长列表会被裁掉且没有滚动条。
+      */}
+      <form
+        className="mt-4 flex shrink-0 flex-wrap items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          setKeyword(query.trim());
+          resetPages();
+        }}
+      >
+        <Input
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+          placeholder="按模板名称或描述搜索"
+          aria-label="搜索模板"
+          className="w-full sm:w-72"
+        />
+        <button type="submit" className="btn btn-primary btn-sm" disabled={loading}>搜索</button>
+        {keyword ? (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => {
+              setQuery('');
+              setKeyword('');
+              resetPages();
+            }}
+          >
+            清除
+          </button>
+        ) : null}
+      </form>
+
+      <div className="mt-3 flex min-h-0 flex-1 flex-col">
         <Panel
           title="模板目录"
+          className="flex min-h-0 flex-1 flex-col"
+          bodyClassName="min-h-0 flex-1 overflow-y-auto"
           extra={
             <span className="text-muted-foreground text-xs">
               平台模板对所有租户可见；租户模板只在本租户可见。V1 不开放第三方市场。
@@ -222,8 +291,10 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
             <Loading text="正在加载模板…" />
           ) : templates.length === 0 ? (
             <EmptyState
-              text="还没有可安装的模板"
-              hint="管理员可以把已发布的工作流发布为模板，其他成员就能从这里安装成自己的草稿。"
+              text={keyword ? `没有匹配「${keyword}」的模板` : '还没有可安装的模板'}
+              hint={keyword
+                ? '换个关键词，或清除搜索看全部模板。'
+                : '管理员可以把已发布的工作流发布为模板，其他成员就能从这里安装成自己的草稿。'}
             />
           ) : (
             <ul className="divide-border divide-y">
@@ -316,6 +387,19 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
             </ul>
           )}
         </Panel>
+
+        <div className="shrink-0">
+          <CursorPagination
+            page={page}
+            pageSize={pageSize}
+            itemCount={templates.length}
+            hasNext={hasNext}
+            onPageChange={goToPage}
+            onPageSizeChange={(value) => { setPageSize(value); resetPages(); }}
+            disabled={loading}
+            label="模板目录分页"
+          />
+        </div>
       </div>
 
       {installTarget && !restricted ? (

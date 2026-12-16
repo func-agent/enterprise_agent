@@ -102,6 +102,7 @@ import {
   type LibraryUsage,
 } from './library.js';
 import { PG_LIBRARY_SCHEMA, PgLibraryStore } from './library-pg.js';
+import { escapeLikePattern } from './library.js';
 
 export interface PgMetadataStoreOptions {
   connectTimeoutMs?: number;
@@ -1988,7 +1989,7 @@ export class PgMetadataStore implements MetadataStore {
 
   async listWorkflowTemplates(
     tenantId: string,
-    options?: { limit?: number; cursor?: string },
+    options?: { limit?: number; cursor?: string; q?: string },
   ): Promise<WorkflowTemplateRecord[]> {
     const where = ["deleted_at IS NULL", "(scope='platform' OR (scope='tenant' AND tenant_id=$1))"];
     const args: unknown[] = [tenantId];
@@ -1996,6 +1997,13 @@ export class PgMetadataStore implements MetadataStore {
     if (cursor) {
       args.push(cursor.sortKey, cursor.id);
       where.push(`(updated_at, id) < ($${args.length - 1}, $${args.length})`);
+    }
+    // 名称 / 描述模糊匹配（大小写不敏感）。搜索词里的 `%` / `_` 不当通配符。
+    const q = options?.q?.trim();
+    if (q) {
+      const pattern = `%${escapeLikePattern(q)}%`;
+      args.push(pattern, pattern);
+      where.push(`(name ILIKE $${args.length - 1} ESCAPE '\\' OR COALESCE(description,'') ILIKE $${args.length} ESCAPE '\\')`);
     }
     args.push(resolveWorkflowListLimit(options?.limit));
     const result = await this.pool.query(

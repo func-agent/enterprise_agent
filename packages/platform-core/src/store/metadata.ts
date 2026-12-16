@@ -23,6 +23,7 @@ import type { EvidenceRecord } from '../evidence.js';
 import { config } from '../config.js';
 import { evidenceCutoffIso } from '../evidence.js';
 import { sensitivitiesUpTo, type KnowledgeDocScope } from '../knowledge.js';
+import { escapeLikePattern } from './library.js';
 import {
   SQLITE_WORKFLOW_SCHEMA,
   assertWorkflowDepth,
@@ -2157,7 +2158,7 @@ export class SqliteMetadataStore implements MetadataStore {
 
   async listWorkflowTemplates(
     tenantId: string,
-    options?: { limit?: number; cursor?: string },
+    options?: { limit?: number; cursor?: string; q?: string },
   ): Promise<WorkflowTemplateRecord[]> {
     const where = ["deleted_at IS NULL", "(scope='platform' OR (scope='tenant' AND tenant_id=?))"];
     const args: unknown[] = [tenantId];
@@ -2165,6 +2166,14 @@ export class SqliteMetadataStore implements MetadataStore {
     if (cursor) {
       where.push('(updated_at, id) < (?, ?)');
       args.push(cursor.sortKey, cursor.id);
+    }
+    // 名称 / 描述模糊匹配（大小写不敏感）。SQLite 的 LIKE 对 ASCII 大小写不敏感，
+    // 中文按原样匹配 —— 命中与否取决于子串是否一致，够用。
+    const q = options?.q?.trim();
+    if (q) {
+      where.push('(name LIKE ? ESCAPE \'\\\' OR IFNULL(description,\'\') LIKE ? ESCAPE \'\\\')');
+      const pattern = `%${escapeLikePattern(q)}%`;
+      args.push(pattern, pattern);
     }
     args.push(resolveWorkflowListLimit(options?.limit));
     const rows = this.db.prepare(

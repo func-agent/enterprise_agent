@@ -257,6 +257,8 @@ export interface WorkflowListOptions {
    * 步骤用 `createdAt|nodeId`，版本类列表用纯数字版本号。
    */
   cursor?: string;
+  /** 名称 / 描述的模糊匹配词（大小写不敏感）。 */
+  q?: string;
 }
 
 /** 列表默认页大小。 */

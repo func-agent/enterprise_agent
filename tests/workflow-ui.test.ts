@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { canManageWorkflowTemplate } from '../apps/webui/src/permissions';
 import { identityDepartmentIds } from '../apps/webui/src/workflow/departments';
 import { nextFieldKey, renameFieldKey } from '../apps/webui/src/workflow/fields';
@@ -22,6 +24,30 @@ function streamedResponse(text: string, status = 200): Response {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+const repo = (rel: string) => fileURLToPath(new URL(`../${rel}`, import.meta.url));
+
+describe('模板市场页的列表契约', () => {
+  const page = readFileSync(repo('apps/webui/src/pages/WorkflowTemplatesPage.tsx'), 'utf8');
+
+  it('模板目录必须走游标分页，不许一次性把整本目录拉下来', () => {
+    // workflows 这个 pane 是 overflow-hidden（外层不让滚），
+    // 目录本身必须分页 —— 否则模板一多就既没有滚动条、也翻不到后面的模板。
+    expect(page).toContain('CursorPagination');
+    expect(page).toMatch(/cursors/);
+    expect(page).not.toMatch(/listWorkflowTemplates\(\{\s*limit:\s*100/);
+  });
+
+  it('列表区必须有自己的滚动容器，且外层要有界高', () => {
+    expect(page).toMatch(/overflow-y-auto/);
+    expect(page).toMatch(/h-full min-h-0/);
+  });
+
+  it('必须提供查询入口（名称 / 描述）', () => {
+    expect(page).toMatch(/搜索模板/);
+    expect(page).toMatch(/q:\s*keyword/);
+  });
 });
 
 describe('阶段 C 前端纯函数与事件流', () => {

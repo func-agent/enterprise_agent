@@ -235,7 +235,13 @@ export function workflowTemplateRoutes(options: WorkflowTemplateRouteOptions): R
   router.get('/', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const page = listOptions(req.query);
-    const data = await store.listWorkflowTemplates(identity.tenantId, page);
+    // 名称 / 描述模糊匹配（可选）。搜索词里的 `%` / `_` 由存储层转义。
+    const rawQuery = req.query.q;
+    const q = rawQuery === undefined ? undefined : String(rawQuery).trim();
+    if (q !== undefined && q.length > 200) {
+      throw new WorkflowHttpError(400, 'invalid_request', '搜索词过长');
+    }
+    const data = await store.listWorkflowTemplates(identity.tenantId, { ...page, q: q || undefined });
     const last = data.at(-1);
     res.json({
       data: data.map(templateSummary),

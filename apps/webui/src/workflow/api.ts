@@ -314,12 +314,13 @@ export async function recoverRun(runId: string): Promise<WorkflowRun> {
 
 /** 模板目录 —— 平台模板 + 本租户模板（跨租户的租户模板不可枚举）。 */
 export async function listWorkflowTemplates(
-  options: { limit?: number; cursor?: string } = {},
+  options: { limit?: number; cursor?: string; q?: string } = {},
   signal?: AbortSignal,
 ): Promise<WorkflowListPage<WorkflowTemplateSummary>> {
   const query = new URLSearchParams();
   if (options.limit) query.set('limit', String(options.limit));
   if (options.cursor) query.set('cursor', options.cursor);
+  if (options.q) query.set('q', options.q);
   const suffix = query.toString() ? `?${query.toString()}` : '';
   const payload = await request<{ data: WorkflowTemplateSummary[]; nextCursor?: string }>(
     AGENT_URL,
