@@ -18,8 +18,8 @@
 1. 读取不可变运行与定义快照，恢复已完成节点输出。
 2. 用 `requested_subject` 和服务客户端凭证换取原发起人的新短期 Token。
 3. 重新解析资源白名单，拒绝已撤权或属性不完整身份。
-4. 持久化节点输入与 running 状态，再调用处理器。
-5. 持久化输出、错误或 `side_effect_unknown`。写节点一旦结果不明，Temporal 自动重试不得越过这道门。
+4. 持久化节点输入与 running 状态；按根运行台账原子预留本次步骤及模型/工具额度，再调用处理器。
+5. 持久化输出、错误或 `side_effect_unknown`，按处理器实际发生的调用数结算预留；等待审批退回未发生的模型/工具调用。写节点（含可写 HTTP 方法）一旦结果不明，Temporal 自动重试不得越过这道门。
 
 Activity 的业务失败返回结构化结果；是否重试、走失败边或终止由 Temporal Workflow 决定，避免旧运行时与 Temporal 双重退避。
 
@@ -32,8 +32,13 @@ Activity 的业务失败返回结构化结果；是否重试、走失败边或�
 - 审批等待由 Temporal Timer 和审批查询 Activity 驱动，批准后自动续跑；并行流程可同时挂起多个审批节点。网关按 `approvalId` 通知 agent-core 发 Signal，调用者必须已记票，轮询保留为兜底。轮询间隔按「剩余时间 ÷ 剩余轮次」摊开，轮次由**事件预算**（3 万，单工作流历史上限 5 万）反推：固定间隔 + 平台允许的 30 天审批时限会打到 4 万以上事件，服务端终止工作流（不执行 catch）会让运行永远停在 `waiting_approval`。该口径通过 `patched('v2-approval-poll-budget')` 版本化。审批超时/过期按节点 `onError` 处理，默认关闭为失败运行并将审批单置为 `expired`，不能把失败步骤留在一个 `succeeded` 运行里。只要仍有任一等待审批步骤，运行投影就保持 `waiting_approval`，普通并行 Activity 不得把它提前改回 `running`。
 - 取消通过 Temporal Cancellation 传播；业务库先按现有状态机收口，历史不可改写。
 - 业务失败在数据库收尾后抛出 `ApplicationFailure`，让 Temporal Workflow Execution 本身进入 `FAILED`；普通 `Error` 只会造成 Workflow Task 失败并反复重试。取消继续抛出 `CancelledFailure`，保留 Temporal 取消语义。`ChildWorkflowFailure` 收口时展开其 `cause`，子流程的 `run_timeout` 等业务错误码不能退化成 `temporal_workflow_failed`。
+- 无 `expiresAt` 的旧运行按「创建时间 + 原定义 `timeoutMs`」推算剩余期限，不回退到平台默认 24 小时；已到期时仍允许按原定义重开一段。子运行的同类回落也读取父运行原定义。
 - Worker 崩溃后由 Temporal 重放，已成功节点不重复执行。`failed` / `interrupted` 可由原发起人创建检查点恢复运行，复用已成功与已跳过节点；任一步骤存在 `side_effect_unknown` 都在创建新运行前拒绝，不能用人工确认绕过。恢复继承源运行的**剩余**期限（源运行已到期则按定义自己的时限重开一段，超时是恢复的典型场景，不拒绝恢复）。「结果不明的写」沿 `parentRunId` 链查找，子运行列表必须翻页取全，超过上限按「查不到」处理，不放行恢复。
-- 子流程使用 Child Workflow 并固定版本；禁止递归，深度、输入输出和运行额度由父流程约束。循环迭代与子流程复用父租约，不额外占用户并发额度。
+- 子流程使用 Child Workflow 并固定已发布版本；按当前换取后的身份检查目标可见性，已删除或停用目标拒绝启动；禁止递归。循环迭代与子流程复用父租约，不额外占用户并发额度。
+- Worker 必须显式配置 `workflowThreadPoolSize`（默认 `max(4, cpu/2)`）：SDK 默认只有 2，一旦有工作流卡住（任务反复失败、无限重试）就占满线程池 ⇒ 其它工作流的 workflow task 排队 ⇒ 撞服务端 10 秒 task 超时 ⇒ 新运行的启动被拖十几秒。卡死的工作流**取消不掉**（取消要靠任务执行才生效），只能 terminate。
+- 同一根运行及其全部循环、子流程共享步骤、模型与工具额度。SQLite 使用 immediate 事务，PostgreSQL 使用行锁，预留与结算均为原子操作；子定义只能进一步收紧，并行子运行不能各自获得一整份父额度。
+  **步骤额度按「树容量」放宽**（容量 = 链上每个运行的「1 + 展开系数」之积，展开系数 = 定义里循环节点的**实际可能迭代数**之积，递归含循环体）：循环的每次迭代都是独立运行（各自 maxSteps），直接用单运行的 maxSteps 会把「每轮 50 步」压成「整棵树 50 步」，20 条目 × 3 步的循环跑到第 17 轮就被拦。**模型与工具额度不放大** —— 那是整棵树共享的一份硬预算。
+  预留行结算后**保留并标记 settled**（重复结算、结算后同 attempt 再预留都幂等，不重复计数）；根运行进入终态时回收额度行。循环、子流程与 Mock 的完成路径统一执行输出 Schema、64 KiB 节点输出及 1 MiB 运行状态校验。
 - 运行创建时固化 `expiresAt`。循环迭代与子流程继承父运行截止时间，并与自身 `timeoutMs` 取早；审批挂起也使用运行剩余时限。期限检查通过 `patched('v2-run-deadline')` 版本化。
 - Worker 必须设置 `shutdownGraceTime`（节点超时量级，30s~2min）：SDK 默认是 0，发版时收到 SIGTERM 立刻取消在途 Activity，在途写节点被打成「结果不明」，该运行再也无法按检查点恢复。部署侧（K8s `terminationGracePeriodSeconds`、Compose `stop_grace_period`）必须大于它。
 - agent-core 定时对账陈旧的非终态投影。Temporal 已关闭或不存在时，先释放租约，再复用统一终态收口关闭等待步骤与审批单；无令牌历史运行或释放被拒会在收口后立即重建 Redis 计数。扫描在数据库侧按 `updatedAt` 过滤并跨轮保存游标，租户与状态轮转；单轮默认最多查询 200 条，但不能让后续运行饥饿。游标页（往老处扫）与「最新一页」（兜底发现新迁入的陈旧运行）**都要扫**：用最新一页替换游标页会让游标被误判成「已扫完」而清空，陈旧运行超过两轮预算后第三页以后永远扫不到（运行永远停在 running，租约占到 TTL）。Temporal 查询失败按仍在运行处理，避免误收口。
@@ -45,7 +50,7 @@ Activity 的业务失败返回结构化结果；是否重试、走失败边或�
 | 节点 | 约束 |
 |---|---|
 | `transform` | 固定映射、文本模板、对象/数组操作；不执行任意脚本 |
-| `http` | 仅 HTTPS、部署侧主机白名单、凭证引用、响应大小与 Schema 限制；不经过网关的第三方数据也记录审计与 Trace |
+| `http` | 仅 HTTPS、部署侧主机白名单、凭证引用、响应大小与 Schema 限制；审计与 Trace 只记录方法、主机、状态码、错误码和耗时等元数据，不记正文、请求头、URL 路径/查询串或凭证。节点 Trace 通过 `runTraceId` 关联运行 |
 | `loop` | 有界数组迭代，限制次数与并发，输出逐元素结果；不形成无限 DAG 环 |
 | `subflow` | 固定工作流版本与输入映射，禁止递归，Child Workflow 执行 |
 
@@ -55,7 +60,7 @@ Webhook 的 `202` 只表示 Temporal 已受理触发执行，不表示业务运�
 
 ## 5. 人工任务与版本运营
 
-审批节点或签可指派用户/角色；会签必须具名指派，可要求意见与到期时间。服务端在审批列表和决定接口执行同一授权，未具名的历史会签失败关闭。记票时在数据库事务内锁审批单、重读票数并计算终态，前端隐藏按钮不是边界。不会给整个工作流永久审批背书。
+审批节点或签可指派用户/角色；会签必须具名指派，可要求意见与到期时间。服务端在审批列表和决定接口执行同一授权，未具名的历史会签失败关闭。列表在 SQLite/PostgreSQL 中先按指派人过滤，再做 `(createdAt,id)` 游标分页，不可见记录不占页大小；前端使用真正的服务端前后翻页。记票时在数据库事务内锁审批单、重读票数并计算终态，前端隐藏按钮不是边界。不会给整个工作流永久审批背书。
 
 版本能力包含历史列表、定义差异、复制旧版为新草稿、停用/启用、JSON 导入导出。回滚必须生成新草稿并重新审核，不改写已发布版本。
 
@@ -76,7 +81,7 @@ Keycloak 26.0 的 `requested_subject` 属于旧版 Token Exchange 能力，服�
 
 `workflows.ts` 中任何会改变 Activity、Timer、Signal、Child Workflow 等命令顺序的改动，发布前必须使用 Temporal patch（当前 TypeScript API 为 `patched()`，或保留兼容旧 Worker）并用真实历史做重放测试。只改 Activity 实现、REST API、数据库投影或对账逻辑不需要 Workflow patch，但仍须跑完整执行链验收。
 
-已经由旧代码产生、且没有 patch marker 的历史不能事后补一个 `patch()` 就恢复兼容。生产发布应先排空在途执行，或让旧 Worker 继续服务旧历史直至完成；若旧执行已因 nondeterminism / `TMPRL1100` 失败，对账只负责把投影收口为 `interrupted`，之后必须按外部副作用检查流程人工恢复，不能直接重启原执行。
+`patched()` 在旧历史中返回 false，因此新增逻辑必须与旧分支并存，不能只加一个 marker 就把旧命令路径删掉。当前 `v2-definition-ready-order` 保留旧 FIFO 拓扑，`v2-trigger-child-settlement` 保留旧触发器失败路径；`tests/fixtures/workflow-legacy-*.json` 是真实 Temporal 导出的历史，测试使用 `Worker.runReplayHistory` 原生重放，并通过移除兼容分支验证会得到 `TMPRL1100`。其它未版本化的结构性改动仍须先排空在途执行，或让旧 Worker 服务旧历史直至完成；若旧执行已因 nondeterminism / `TMPRL1100` 失败，对账只负责把投影收口为 `interrupted`，之后必须按外部副作用检查流程人工恢复，不能直接重启原执行。
 
 网关到 agent-core 的审批唤醒使用内部 `AGENT_API_ROOT`。Compose 与 Helm 必须显式指向 agent-core Service，不能使用容器内的 `127.0.0.1`；通知请求有独立超时，失败不改变审批结果，由 Worker 轮询兜底。
 

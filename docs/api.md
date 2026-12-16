@@ -236,7 +236,7 @@ POST /v1/mcp/call
 | GET | `/v1/admin/providers` | 厂商账号凭证视图（只含掩码与来源，**永不回传明文**） | admin / platform-admin |
 | PUT | `/v1/admin/providers/:provider` | 写账号凭证 `{ "account": "default", "apiKey": "sk-…" }`，立即生效；account 缺省为 default | admin / platform-admin |
 | DELETE | `/v1/admin/providers/:provider?account=default` | 删账号控制台凭证，回落到环境变量 / OAuth 凭证文件 | admin / platform-admin |
-| GET | `/v1/admin/approvals?status=` | HITL 审批单 | 任意登录用户；普通用户仅本人工单，审批角色可查看本租户全部 |
+| GET | `/v1/admin/approvals?status=&limit=&cursor=` | HITL 审批单；`limit` 为 1–200，返回 `data`、`hasNext`、`nextCursor` | 任意登录用户；普通用户仅本人且有权处理的工单，审批角色可查看本租户中有权处理的工单 |
 | PATCH | `/v1/admin/approvals/:id/assignees` | 为缺少具名审批人的历史会签补派 `{ "usernames": ["eap-manager"] }` | 审批角色；仅限本租户、启用且具有审批角色的用户，不得指派申请人 |
 | POST | `/v1/admin/approvals/:id/decide` | 审批 `{ "decision": "approved" \| "rejected" }` | 上述审批角色，限本租户且不得自审，只能处理一次 |
 | GET | `/v1/admin/traces?tenant_id=&trace_id=&limit=` | Trace 列表（支持按 trace 精确定位） | 同审计 |
@@ -282,7 +282,7 @@ POST /v1/mcp/call
 |---|---|---|
 | 谁能审批 | 角色 ∈ {admin, platform-admin, manager} | 其余角色（如 employee）永远只读 |
 | 审批谁的单 | `approval.userId !== identity.userId` | **不得审批自己发起的申请**（防自批） |
-| 能看到哪些单 | 审批角色看本租户全部；普通用户只看**自己发起**的 | 普通用户不会在列表里看到别人的工单 |
+| 能看到哪些单 | 审批角色看本租户中**指派匹配**的工单；普通用户只看**自己发起且指派匹配**的 | 不可见记录在 SQL 过滤阶段排除，不占用分页大小 |
 
 前端的判定在 `apps/webui/src/permissions.ts` 的 `canDecideApproval()`，
 对话页与审批中心共用；不可判定时显示「等待其他审批人处理」而不是给出按钮。
@@ -290,6 +290,7 @@ POST /v1/mcp/call
 重复审批一律拒绝（403 / 404 / 409），绕过前端直接调接口同样拦得住。
 历史会签缺少具名审批人时可通过 `PATCH …/assignees` 补派；存储层在事务内重新检查
 `pending`、会签模式和空指派，PostgreSQL 使用行锁，决定完成后到达的慢补派请求不能改写审批单。
+审批列表按 `(createdAt,id)` 倒序游标翻页。客户端请求下一页时带上次响应的 `nextCursor`；`hasNext=false` 表示没有更多可见记录。没有指派的旧单保持原可见性，缺少具名审批人的历史会签仍向审批角色展示以支持补派。
 
 ### 1.8 知识库接口（控制台「知识库」页）
 
