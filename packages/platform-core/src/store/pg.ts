@@ -2278,7 +2278,23 @@ export class PgMetadataStore implements MetadataStore {
     return result.rowCount === 1;
   }
 
-  async claimWebhookReceipt(tenantId: string, triggerId: string, bodyHash: string, receivedAt: string): Promise<boolean> {
+  async claimWebhookReceipt(
+    tenantId: string,
+    triggerId: string,
+    bodyHash: string,
+    receivedAt: string,
+    ttlMs?: number,
+  ): Promise<boolean> {
+    // 回执过期：**同一份正文超过 ttl 之后可以再次触发**。
+    // 回执表只增不减的话，「用同一份正文再触发一次」会被永久丢弃。
+    // 过期回执在认领时顺手清掉（不引入新表结构：received_at 已在表里）。
+    if (ttlMs !== undefined && Number.isFinite(ttlMs) && ttlMs > 0) {
+      const cutoff = new Date(Date.now() - ttlMs).toISOString();
+      await this.pool.query(
+        'DELETE FROM workflow_webhook_receipts WHERE tenant_id=$1 AND trigger_id=$2 AND received_at<$3',
+        [tenantId, triggerId, cutoff],
+      );
+    }
     const result = await this.pool.query(
       `INSERT INTO workflow_webhook_receipts (tenant_id,trigger_id,body_hash,received_at)
        VALUES ($1,$2,$3,$4) ON CONFLICT (tenant_id,trigger_id,body_hash) DO NOTHING`,

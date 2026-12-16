@@ -4,6 +4,7 @@ import { Router, type Request, type Response } from 'express';
 import {
   asyncHandler,
   canManageWorkflow,
+  config,
   uuid,
   type Identity,
   type MetadataStore,
@@ -30,6 +31,21 @@ function text(value: unknown, field: string, required = true): string {
     throw new WorkflowHttpError(400, 'invalid_request', `${field} 必须是非空字符串`);
   }
   return value.trim();
+}
+
+/**
+ * 可选的请求头（发送方自带的事件身份）。
+ *
+ * 只接受**短的可打印字符串**：这个值会参与事件身份的计算，
+ * 太长或带控制字符的都要挡掉（避免日志/存储被污染）。
+ */
+function optionalHeader(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 200) return undefined;
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+  return trimmed;
 }
 
 function workflowForTrigger(store: MetadataStore, identity: Identity, id: string) {
@@ -230,8 +246,26 @@ export function workflowWebhookRoutes(options: TriggerRouteOptions): Router {
     if (!input || typeof input !== 'object' || Array.isArray(input)) {
       throw new WorkflowHttpError(400, 'invalid_request', 'Webhook 正文必须是 JSON 对象');
     }
-    const eventId = createHash('sha256').update(raw).digest('hex');
-    if (!await options.store.claimWebhookReceipt(record.tenantId, record.id, eventId, new Date().toISOString())) {
+    // —— 事件身份 ——
+    //
+    // 用正文摘要当事件身份 ⇒ **正文相同的后续投递会被永久丢弃**
+    // （状态没变化的事件再发一次，平台当成了重投）。
+    // 口径：
+    //   · 发送方带 `x-eap-event-id`（它自己知道事件身份）⇒ 用它；
+    //     没有这个头的存量发送方仍按正文摘要（重投保护不变）；
+    //   · 回执有 TTL（默认 24h）：同一份正文超过 TTL 之后可以再次触发。
+    const senderEventId = optionalHeader(req.headers['x-eap-event-id']);
+    const eventId = senderEventId
+      ? createHash('sha256').update(`eap-eid:${senderEventId}`).digest('hex')
+      : createHash('sha256').update(raw).digest('hex');
+    const claimed = await options.store.claimWebhookReceipt(
+      record.tenantId,
+      record.id,
+      eventId,
+      new Date().toISOString(),
+      config.workflow.webhookReceiptTtlMs,
+    );
+    if (!claimed) {
       res.status(200).json({ data: { accepted: true, duplicate: true, eventId } });
       return;
     }

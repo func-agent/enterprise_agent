@@ -579,6 +579,14 @@ export const config = {
      * 默认按 CPU 给 `max(4, cpu/2)`：既压得住并发，也不至于把机器打满。
      */
     workflowThreadPoolSize: Math.max(0, positiveInt('WORKFLOW_THREAD_POOL_SIZE', 0)),
+    /**
+     * Webhook 投递回执的**存活时长**（毫秒，默认 24 小时）。
+     *
+     * 回执是「同一份投递只触发一次」的去重凭据：过期后清掉，
+     * 同一份正文才能再次触发（否则状态没变化的事件再发一次会被永久丢弃）。
+     * 发送方带 `x-eap-event-id` 时按事件身份去重，与正文无关。
+     */
+    webhookReceiptTtlMs: positiveInt('WORKFLOW_WEBHOOK_RECEIPT_TTL_MS', 86_400_000),
     /** 工作流 HTTP 节点允许访问的主机；默认空 = 全部拒绝。 */
     httpAllowedHosts: list('WORKFLOW_HTTP_ALLOWED_HOSTS', []),
   },

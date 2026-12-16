@@ -18,6 +18,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { createHmac } from 'node:crypto';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -36,7 +37,7 @@ import {
   type WorkflowRunRecord,
 } from '../packages/platform-core/src/index.js';
 import { collectRunChainSteps, findUncertainWriteInChain } from '../packages/agent-core/src/workflow/checkpoint.js';
-import { workflowTriggerRoutes } from '../packages/agent-core/src/workflow/trigger-routes.js';
+import { workflowTriggerRoutes, workflowWebhookRoutes } from '../packages/agent-core/src/workflow/trigger-routes.js';
 import { approvalPollIntervalMs } from '../packages/workflow-worker/src/approval-poll.js';
 import { findSourceChildRun } from '../packages/workflow-worker/src/source-child.js';
 
@@ -376,6 +377,109 @@ describe('触发器的手动启停要压过「随工作流停用」的标记', (
     expect(stored?.enabled).toBe(false);
     // 标记必须被清掉：否则工作流重新启用时会把用户手动关掉的触发器复活
     expect(stored?.config.disabledByWorkflow).toBeUndefined();
+  });
+});
+
+describe('Webhook 的事件身份：发送方事件 id 优先，回执有 TTL', () => {
+  let store: SqliteMetadataStore;
+  let server: ReturnType<express.Express['listen']>;
+  let baseUrl: string;
+  const started: string[] = [];
+
+  beforeEach(async () => {
+    started.length = 0;
+    store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    await store.upsertTenant({
+      id: tenantId, name: '测试租户', models: [], tools: [], knowledgeBases: [],
+      monthlyBudgetUsd: 10, monthlyTokenBudget: 1000, enabled: true,
+    });
+    await store.upsertWorkflow({
+      id: 'wf-1', tenantId, ownerId: 'u-1', name: 'Webhook', visibility: 'private',
+      createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+    });
+    const app = express();
+    app.use(express.json({ verify: (req, _res, buf) => { (req as any).rawBody = buf; } }));
+    app.use('/api/workflow-webhooks', workflowWebhookRoutes({
+      store,
+      service: {
+        startTrigger: async (_record: unknown, _input: unknown, eventId: string) => { started.push(eventId); },
+      } as never,
+    }));
+    server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await store.close();
+  });
+
+  async function deliver(body: string, headers: Record<string, string> = {}): Promise<{ status: number; json: any }> {
+    const now = Math.floor(Date.now() / 1000).toString();
+    // 存量 HMAC 口径的签名：`${timestamp}.${body}`
+    const signature = createHmac('sha256', Buffer.from('a'.repeat(64), 'hex'))
+      .update(`${now}.`).update(body).digest('hex');
+    const res = await fetch(`${baseUrl}/api/workflow-webhooks/trg-hook`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json', 'x-eap-timestamp': now, 'x-eap-signature': signature, ...headers,
+      },
+      body,
+    });
+    const text2 = await res.text();
+    let json: any = {};
+    try { json = JSON.parse(text2); } catch { json = { raw: text2.slice(0, 200) }; }
+    return { status: res.status, json };
+  }
+
+  beforeEach(async () => {
+    // Webhook 触发器（用测试用的共享密钥口径）
+    const now = new Date().toISOString();
+    await store.upsertWorkflowTrigger({
+      id: 'trg-hook', tenantId, workflowId: 'wf-1', kind: 'webhook', enabled: true,
+      config: { path: '/trg-hook' },
+      verificationKey: 'a'.repeat(64),
+      createdBy: 'u-1', createdAt: now, updatedAt: now,
+    });
+  });
+
+  it('带 x-eap-event-id 时按事件身份去重：同一事件重投被挡，不同事件即使正文相同也能再触发', async () => {
+    const body = JSON.stringify({ question: '状态没变' });
+    const first = await deliver(body, { 'x-eap-event-id': 'evt-1' });
+    expect(first.status).toBe(202);
+    // 同一事件 id 重投 ⇒ 去重
+    const repeat = await deliver(body, { 'x-eap-event-id': 'evt-1' });
+    expect(repeat.status).toBe(200);
+    expect(repeat.json.data.duplicate).toBe(true);
+    // **正文相同但事件 id 不同** ⇒ 不是重投，应当再次触发
+    const other = await deliver(body, { 'x-eap-event-id': 'evt-2' });
+    expect(other.status).toBe(202);
+    expect(other.json.data.duplicate).toBe(false);
+    expect(started).toHaveLength(2);
+  });
+
+  it('不带事件 id 的存量发送方仍按正文去重（重投保护不变）', async () => {
+    const body = JSON.stringify({ question: '重投' });
+    expect((await deliver(body)).status).toBe(202);
+    const repeat = await deliver(body);
+    expect(repeat.status).toBe(200);
+    expect(repeat.json.data.duplicate).toBe(true);
+    expect(started).toHaveLength(1);
+  });
+
+  it('回执有 TTL：过期后同一份正文可以再次触发', async () => {
+    const body = JSON.stringify({ question: '过期后再来' });
+    expect((await deliver(body)).status).toBe(202);
+    expect((await deliver(body)).json.data.duplicate).toBe(true);
+    // 把回执的 received_at 改到 TTL 之前 ⇒ 下一次认领会清掉它
+    const store2 = store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } };
+    store2.db.prepare("UPDATE workflow_webhook_receipts SET received_at=? WHERE trigger_id='trg-hook'")
+      .run(new Date(Date.now() - 10 * 86_400_000).toISOString());
+    const again = await deliver(body);
+    expect(again.status).toBe(202);
+    expect(again.json.data.duplicate).toBe(false);
   });
 });
 

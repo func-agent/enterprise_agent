@@ -1074,7 +1074,19 @@ export interface WorkflowStore extends WorkflowBudgetStore {
   getWorkflowTrigger(tenantId: string, id: string): Promise<WorkflowTriggerRecord | undefined>;
   listWorkflowTriggers(tenantId: string, workflowId?: string): Promise<WorkflowTriggerRecord[]>;
   deleteWorkflowTrigger(tenantId: string, id: string): Promise<boolean>;
-  claimWebhookReceipt(tenantId: string, triggerId: string, bodyHash: string, receivedAt: string): Promise<boolean>;
+  /**
+   * 认领一次 Webhook 投递（返回 true = 首次投递）。
+   *
+   * `ttlMs` 给定时：**超过该时长的回执会被清掉** ⇒ 同一份正文在 TTL 之后可以再次触发。
+   * 不给 = 永不过期（老口径）。
+   */
+  claimWebhookReceipt(
+    tenantId: string,
+    triggerId: string,
+    bodyHash: string,
+    receivedAt: string,
+    ttlMs?: number,
+  ): Promise<boolean>;
   /**
    * 撤回幂等回执 —— 启动运行**失败**时调用。
    *

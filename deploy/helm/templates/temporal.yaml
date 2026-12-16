@@ -148,6 +148,11 @@ spec:
               value: {{ .Values.supportLayer.temporal.namespace | quote }}
             - name: TEMPORAL_TASK_QUEUE
               value: {{ .Values.supportLayer.temporal.taskQueue | quote }}
+            # 工作流线程池（0 = 按 CPU 取 max(4, cpu/2)）。SDK 默认只有 2：
+            # 有工作流卡住（任务反复失败、无限重试）就占满线程池 ⇒ 其它工作流的
+            # workflow task 排队 ⇒ 撞 Temporal 服务端 10 秒 task 超时 ⇒ 新运行启动被拖十几秒。
+            - name: WORKFLOW_THREAD_POOL_SIZE
+              value: {{ .Values.appLayer.workflowWorker.workflowThreadPoolSize | default 0 | quote }}
             - name: TEMPORAL_API_KEY
               valueFrom:
                 secretKeyRef:

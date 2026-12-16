@@ -370,6 +370,9 @@ appLayer:
     # 关停宽限（秒）：必须大于 Worker 的 shutdownGraceTime（上限 2 分钟），
     # 否则 K8s 到点 SIGKILL，在途节点被硬杀 ⇒ 写节点落成「结果不明」。
     terminationGracePeriodSeconds: 150
+    # 工作流线程池（0 = 按 CPU 取 max(4, cpu/2)）：SDK 默认只有 2，
+    # 卡死的工作流会占满线程池，把新运行的启动拖十几秒。
+    workflowThreadPoolSize: 0
     resources:
       requests:
         cpu: "500m"
