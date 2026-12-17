@@ -39,7 +39,7 @@ describe('资料空间增量迁移', () => {
       db.exec(BASELINE_MIGRATION.scripts.sqlite);
       const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, { appliedBy: 'library-test' });
       expect(result.adopted).toEqual(['0001_baseline']);
-      expect(result.plan.pending.map((definition) => definition.id)).toEqual(['0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills']);
+      expect(result.plan.pending.map((definition) => definition.id)).toEqual(['0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled']);
       expect(isEmptyDiff(diffSchemas(buildExpectedSqliteSchema(MIGRATIONS), introspectSqliteSchema(db)))).toBe(true);
     } finally {
       db.close();
@@ -53,7 +53,7 @@ describe('资料空间增量迁移', () => {
       db.exec(LIBRARY_SPACE_MIGRATION.scripts.sqlite);
       const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, { appliedBy: 'library-test' });
       expect(result.adopted).toEqual(['0001_baseline', '0002_library_space']);
-      expect(result.plan.pending.map((definition) => definition.id)).toEqual(['0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills']);
+      expect(result.plan.pending.map((definition) => definition.id)).toEqual(['0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled']);
       const columns = db.prepare('PRAGMA table_info(library_items)').all() as { name: string }[];
       expect(columns.some((column) => column.name === 'deleted_at')).toBe(true);
       const index = db.prepare("SELECT sql FROM sqlite_master WHERE name='idx_library_sibling_name_active'").get() as { sql: string };
@@ -73,7 +73,7 @@ describe('资料空间增量迁移', () => {
     const db = new Database(file);
     try {
       const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, { appliedBy: 'library-test' });
-      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled']);
       expect(result.plan.pending).toEqual([]);
     } finally {
       db.close();

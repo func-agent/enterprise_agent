@@ -2,7 +2,6 @@ import { useState } from 'react';
 import {
   Activity,
   BookOpen,
-  BookOpenCheck,
   Bot,
   ChevronUp,
   Files,
@@ -47,7 +46,6 @@ export const TABS = [
   { key: 'chat', label: '工作任务', icon: MessagesSquare },
   { key: 'approvals', label: '审批中心', icon: ShieldCheck },
   { key: 'workflows', label: '工作流', icon: Workflow },
-  { key: 'skills', label: '技能', icon: BookOpenCheck },
   { key: 'knowledge', label: '知识库', icon: BookOpen },
   { key: 'library', label: '资料空间', icon: Files },
   { key: 'tools', label: '工具目录', icon: LayoutGrid },
@@ -62,9 +60,7 @@ export type TabKey = (typeof TABS)[number]['key'];
 
 const ADMIN_TAB_KEYS = new Set<TabKey>(['providers', 'models', 'budget', 'audit']);
 const PLATFORM_ADMIN_TAB_KEYS = new Set<TabKey>(['users']);
-// 「技能」放在**工作空间**组：技能人人可读（只看已发布），只是**管理**仅平台管理员 ——
-// 放在「管理与运维」组会被 canViewAdminPages 整组隐藏，普通员工根本看不到技能。
-const WORKSPACE_KEYS = new Set<TabKey>(['chat', 'knowledge', 'library', 'approvals', 'tools', 'workflows', 'skills']);
+const WORKSPACE_KEYS = new Set<TabKey>(['chat', 'knowledge', 'library', 'approvals', 'tools', 'workflows']);
 
 export function canAccessTab(identity: Identity, tab: TabKey): boolean {
   if (PLATFORM_ADMIN_TAB_KEYS.has(tab)) return canManageUsers(identity);

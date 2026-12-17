@@ -38,7 +38,6 @@ import { endOidcSession, finishOidcLogin, isOidcCallback, refreshOidcToken, type
 const ChatPage = lazy(() => import('./pages/ChatPage').then((m) => ({ default: m.ChatPage })));
 const ApprovalsPage = lazy(() => import('./pages/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage })));
 const WorkflowsPage = lazy(() => import('./pages/WorkflowsPage').then((m) => ({ default: m.WorkflowsPage })));
-const SkillsPage = lazy(() => import('./pages/SkillsPage').then((m) => ({ default: m.SkillsPage })));
 const KnowledgePage = lazy(() => import('./pages/KnowledgePage').then((m) => ({ default: m.KnowledgePage })));
 const LibraryPage = lazy(() => import('./pages/LibraryPage').then((m) => ({ default: m.LibraryPage })));
 const ToolsPage = lazy(() => import('./pages/ToolsPage').then((m) => ({ default: m.ToolsPage })));
@@ -445,9 +444,6 @@ function Console() {
             {visited.has('workflows') ? (
               /* 工作流页内部自行管理滚动（编辑器画布需要占满高度），外层不滚动。 */
               pane('workflows', <WorkflowsPage identity={auth.identity} onUnauthorized={onUnauthorized} />, false)
-            ) : null}
-            {visited.has('skills') ? (
-              pane('skills', <SkillsPage identity={auth.identity} onUnauthorized={onUnauthorized} />)
             ) : null}
             {visited.has('knowledge') ? (
               pane('knowledge', <KnowledgePage identity={auth.identity} onUnauthorized={onUnauthorized} />)

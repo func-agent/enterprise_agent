@@ -47,11 +47,6 @@ export function canViewAdminPages(identity: Identity): boolean {
   return !isIdentityRestricted(identity) && ADMIN_ROLES.has(identity.role);
 }
 
-/** 技能管理仅平台管理员（产品决定：技能的创建/发布是平台级动作）。 */
-export function canManageSkills(identity: Identity): boolean {
-  return !isIdentityRestricted(identity) && identity.role === 'platform-admin';
-}
-
 export function canManageUsers(identity: Identity): boolean {
   return !isIdentityRestricted(identity) && identity.role === 'platform-admin';
 }

@@ -6,7 +6,6 @@
  */
 import {
   config,
-  type SkillCatalogEntry,
   createLogger,
   extractEvidenceCitations,
   uuid,
@@ -55,23 +54,6 @@ export const AGENT_SYSTEM_PROMPT = `你是企业 AI Agent 助手，服务于企�
  * **只在开关打开时拼进去** —— 默认关闭时不该让模型看到「必须标注 evidence ID」
  * 的要求（没有签发方，模型只能编）。
  */
-/**
- * 拼装对话系统提示。
- *
- * 技能目录段（`<skills-system>`）接在基础提示之后 —— **只做显示**：
- * 模型看得到有哪些技能，但取不到正文（正文要显式调用技能接口）。
- */
-export function buildAgentSystemContent(options: {
-  evidenceEnabled?: boolean;
-  skillPrompt?: string;
-}): string {
-  const base = options.evidenceEnabled === false
-    ? AGENT_SYSTEM_PROMPT
-    : AGENT_SYSTEM_PROMPT + EVIDENCE_SYSTEM_PROMPT;
-  const skillPrompt = (options.skillPrompt ?? '').trim();
-  return skillPrompt ? `${base}\n\n${skillPrompt}` : base;
-}
-
 export const EVIDENCE_SYSTEM_PROMPT = `
 ## 来源标注（强制）
 - 文档类结论的依据必须来自 knowledge.search 的返回内容，并按 evidence:<ID> 形式标注来源 ID。
@@ -89,8 +71,6 @@ export interface RunOptions {
   maxIterations?: number;
   /** 客户端断开时中断本次运行（仅流式路径使用） */
   signal?: AbortSignal;
-  /** 技能目录段（`<skills-system>`）—— 只做显示，模型看得到技能但取不到正文。 */
-  skillCatalogPrompt?: string;
 }
 
 /**
@@ -170,25 +150,6 @@ export class AgentRuntime {
 
   async loadTools(token: string): Promise<ToolSpec[]> {
     return this.gateway.listTools(token);
-  }
-
-  /**
-   * 装载**技能目录**（只做显示）。
-   *
-   * 与官方 AgentScope 的 `Toolkit.getSkillsPrompt()` 同构：目录段里只有
-   * name / description / location，模型**看得到**有哪些技能，
-   * 但**取不到正文** —— 正文要显式走技能接口（本期不开放自动加载）。
-   *
-   * 目录拉不到时**不影响对话**（降级为「没有技能」），不因技能功能拖垮对话。
-   */
-  async loadSkillCatalog(token: string): Promise<{ data: SkillCatalogEntry[]; prompt: string }> {
-    if (!config.agent.skillCatalogEnabled) return { data: [], prompt: '' };
-    try {
-      return await this.gateway.listSkillCatalog(token);
-    } catch (err) {
-      log.warn('技能目录读取失败，本次对话不带技能目录', { error: String(err) });
-      return { data: [], prompt: '' };
-    }
   }
 
   /** 兼容工具管理接口；对话运行使用 loadTools 返回的独立快照。 */
@@ -287,16 +248,12 @@ export class AgentRuntime {
       this.opts.maxHistoryMessages ?? 32,
       this.opts.maxHistoryChars ?? 32_000,
     );
-    // 技能目录段（官方 AgentScope 同构）：只暴露 name/description/location，
-    // 模型能看到有哪些技能，但正文取不到（只做显示）。
-    const systemContent = buildAgentSystemContent({
-      evidenceEnabled: config.evidence.enabled,
-      skillPrompt: opts.skillCatalogPrompt,
-    });
     const messages: any[] = [
       {
         role: 'system',
-        content: systemContent,
+        content: config.evidence.enabled
+          ? AGENT_SYSTEM_PROMPT + EVIDENCE_SYSTEM_PROMPT
+          : AGENT_SYSTEM_PROMPT,
       },
       ...history
         .filter((m) => m.role !== 'system')
