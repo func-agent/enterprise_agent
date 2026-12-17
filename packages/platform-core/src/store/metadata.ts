@@ -442,6 +442,13 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
    *   更宽会漏召回，更窄会误拒。不传 = 全量（**行为不变**）。
    */
   listKnowledgeDocs(tenantId: string, scope?: KnowledgeDocScope): Promise<KnowledgeDoc[]>;
+  /**
+   * 按 id 取单篇知识文档（租户内）。
+   *
+   * 引用核验 / 证据签发 / 改写前查重只需要**命中那几篇**，
+   * 不要为此把整个租户的知识表拉进内存（全量列表在高文档量时放大内存与延迟）。
+   */
+  getKnowledgeDoc(tenantId: string, id: string): Promise<KnowledgeDoc | undefined>;
 
   // 资料空间
   listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage>;
@@ -1253,7 +1260,8 @@ export class SqliteMetadataStore implements MetadataStore {
   }
 
   async listTraces(filter: { tenantId?: string; limit?: number; traceId?: string }): Promise<TraceRecord[]> {
-    const limit = Math.min(filter.limit ?? 100, 1000);
+    // 口径与审计列表一致：非数字回落默认、负数归零（SQLite 负数 LIMIT = 不限制）、上限 1000
+    const limit = clampAuditLimit(filter.limit);
     const where: string[] = [];
     const args: unknown[] = [];
     if (filter.tenantId) { where.push('tenant_id=?'); args.push(filter.tenantId); }
@@ -2319,6 +2327,23 @@ export class SqliteMetadataStore implements MetadataStore {
       ownerId: r.owner_id,
       updatedAt: r.updated_at,
     }));
+  }
+
+  async getKnowledgeDoc(tenantId: string, id: string): Promise<KnowledgeDoc | undefined> {
+    const r = this.db
+      .prepare('SELECT * FROM knowledge_docs WHERE tenant_id=? AND id=?')
+      .get(tenantId, id) as any;
+    if (!r) return undefined;
+    return {
+      id: r.id,
+      tenantId: r.tenant_id,
+      deptId: r.dept_id,
+      title: r.title,
+      content: r.content,
+      sensitivity: r.sensitivity,
+      ownerId: r.owner_id,
+      updatedAt: r.updated_at,
+    };
   }
 
   async listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage> {

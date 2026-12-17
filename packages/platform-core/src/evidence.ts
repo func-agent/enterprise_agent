@@ -106,6 +106,13 @@ export interface CitationContext {
   emptyResult?: boolean;
   /** 签发时工具调用是否报错。 */
   toolError?: boolean;
+  /**
+   * **本次运行**内签发过的证据 ID 全集。
+   *
+   * 不传 = 不做本轮限定（既有行为）；传了则只认本轮签发过的 ID ——
+   * 对话路径没有 workflow runId 可绑定，靠它挡住「从历史里抄上一轮的 evidence ID」。
+   */
+  allowedEvidenceIds?: ReadonlySet<string>;
 }
 
 /** 引用被拒的原因 —— 每一种都要能说清「凭什么」。 */
@@ -120,6 +127,8 @@ export type CitationRejection =
   | 'session_mismatch'
   /** 跨运行引用。 */
   | 'run_mismatch'
+  /** 不是本轮签发的证据（从历史消息里抄来的旧 ID）。 */
+  | 'not_issued_this_turn'
   /** 文档已被删除。 */
   | 'doc_deleted'
   /** 文档当前对该调用方不可见（ACL 变了：降密 / 换部门）。 */
@@ -173,6 +182,10 @@ export function validateEvidenceCitation(
   }
   if (record.runId && context.runId && record.runId !== context.runId) {
     return { valid: false, reason: 'run_mismatch' };
+  }
+  // 本轮限定：只认本次运行签发的证据（对话路径没有 runId，靠这条挡住旧 ID 复用）
+  if (context.allowedEvidenceIds && !context.allowedEvidenceIds.has(record.id)) {
+    return { valid: false, reason: 'not_issued_this_turn' };
   }
   if (record.toolError) return { valid: false, reason: 'tool_error' };
   if (record.emptyResult) return { valid: false, reason: 'empty_result' };

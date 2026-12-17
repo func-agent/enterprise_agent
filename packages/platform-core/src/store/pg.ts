@@ -988,7 +988,8 @@ export class PgMetadataStore implements MetadataStore {
   }
 
   async listTraces(filter: { tenantId?: string; limit?: number; traceId?: string }): Promise<TraceRecord[]> {
-    const limit = Math.min(filter.limit ?? 100, 1000);
+    // 与 SQLite 侧同一归一（负数/非数字会直接让 PG 报错，必须挡住）
+    const limit = clampAuditLimit(filter.limit);
     const where: string[] = [];
     const args: unknown[] = [];
     if (filter.tenantId) { where.push(`tenant_id=$${args.length + 1}`); args.push(filter.tenantId); }
@@ -2154,6 +2155,25 @@ export class PgMetadataStore implements MetadataStore {
       ownerId: row.owner_id,
       updatedAt: new Date(row.updated_at).toISOString(),
     }));
+  }
+
+  async getKnowledgeDoc(tenantId: string, id: string): Promise<KnowledgeDoc | undefined> {
+    const r = await this.pool.query(
+      'SELECT * FROM knowledge_docs WHERE tenant_id=$1 AND id=$2',
+      [tenantId, id],
+    );
+    const row = r.rows[0];
+    if (!row) return undefined;
+    return {
+      id: row.id,
+      tenantId: row.tenant_id,
+      deptId: row.dept_id,
+      title: row.title,
+      content: row.content,
+      sensitivity: row.sensitivity,
+      ownerId: row.owner_id,
+      updatedAt: new Date(row.updated_at).toISOString(),
+    };
   }
 
   async listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage> {

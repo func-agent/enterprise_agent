@@ -454,6 +454,25 @@ export class LlmRouter {
       bucket.completionTokens += completionTokens;
       attemptUsage.set(model, bucket);
     };
+    /**
+     * 失败出口补记已累计的用量（`requests: 0`）。
+     *
+     * 厂商对每次请求都计费：前面已成功的尝试、被丢弃的空回复重试，
+     * 在这次请求整体失败时同样发生了费用 —— 不补记，台账就会在故障时段系统性少记。
+     */
+    const recordAttemptUsageOnFailure = async (): Promise<void> => {
+      for (const [model, usage] of attemptUsage) {
+        await this.budget.record(
+          identity,
+          req.appId,
+          model,
+          usage.promptTokens,
+          usage.completionTokens,
+          computeCost(model, usage.promptTokens, usage.completionTokens),
+          { requests: 0 },
+        );
+      }
+    };
 
     for (let i = 0; i < targets.length; i++) {
       const target = targets[i];
@@ -567,6 +586,8 @@ export class LlmRouter {
               provider: target.provider,
               error: String(err),
             });
+            // 已吐过增量就意味着上游已开始计费：把此前累计的用量补记上再上抛
+            await recordAttemptUsageOnFailure();
             throw err;
           }
           lastError = err instanceof ProviderError ? err : new ProviderError(String(err), 502, true, target.provider);
@@ -674,6 +695,9 @@ export class LlmRouter {
       appId: req.appId,
       detail: { failover },
     });
+
+    // 全部目标失败：此前已成功的尝试（空回复重试等）仍要记账
+    await recordAttemptUsageOnFailure();
 
     throw new ProviderError(
       `所有 Failover 目标均失败：${lastError?.message ?? '未知错误'}`,

@@ -409,7 +409,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           if (CLEARANCE[targetSensitivity] > clearance) {
             return errorResult('文档密级高于当前用户密级，已拒绝写入。');
           }
-          const existing = (await store.listKnowledgeDocs(ctx.tenant_id)).find((d) => d.id === id);
+          const existing = await store.getKnowledgeDoc(ctx.tenant_id, id);
           if (existing && CLEARANCE[existing.sensitivity] > clearance) {
             return errorResult(`文档 ${id} 的密级高于当前用户密级，无权改写。`);
           }

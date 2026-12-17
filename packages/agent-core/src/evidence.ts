@@ -41,6 +41,7 @@ export const REJECTION_TEXT: Record<CitationRejection, string> = {
   user_mismatch: '跨用户引用',
   session_mismatch: '跨会话引用',
   run_mismatch: '跨运行引用',
+  not_issued_this_turn: '不是本次对话轮次内检索到的来源（旧证据 ID 不能复用）',
   doc_deleted: '文档已被删除',
   doc_not_visible: '文档当前对该用户不可见（部门或密级已变化）',
   stale_knowledge_version: '文档已更新，引用的是旧版本',
@@ -68,16 +69,19 @@ export async function verifyAnswerCitations(params: {
   identity: Identity;
   sessionId?: string;
   runId?: string;
+  /** 本次运行签发过的证据 ID 全集（对话路径靠它挡住旧 ID 复用）。 */
+  allowedEvidenceIds?: ReadonlySet<string>;
 }): Promise<CitationVerification> {
   const ids = extractEvidenceCitations(params.answer);
   if (!ids.length) return { citations: [] };
 
-  // 文档现读 —— 一次取全，避免每条引用都扫一遍知识库。
-  const docs = await params.store.listKnowledgeDocs(params.identity.tenantId);
-  const docById = new Map(docs.map((d) => [d.id, d]));
-
   const citations = await resolveEvidenceCitations(params.answer, async (id) => {
     const record = await params.store.getEvidence(id);
+    // 文档现读 —— **只取这一条引用指向的那篇**（以前一次把整个知识表拉进内存）
+    const doc = record
+      ? await params.store.getKnowledgeDoc(params.identity.tenantId, record.docId)
+      : undefined;
+    const docById = new Map(doc ? [[doc.id, doc]] : []);
     return {
       record,
       context: buildCitationContext({
@@ -85,6 +89,7 @@ export async function verifyAnswerCitations(params: {
         identity: params.identity,
         sessionId: params.sessionId,
         runId: params.runId,
+        allowedEvidenceIds: params.allowedEvidenceIds,
         docById,
       }),
     };
@@ -104,6 +109,7 @@ function buildCitationContext(input: {
   identity: Identity;
   sessionId?: string;
   runId?: string;
+  allowedEvidenceIds?: ReadonlySet<string>;
   docById: Map<string, { id: string; tenantId: string; deptId: string; sensitivity: string; updatedAt: string }>;
 }): CitationContext {
   const { identity, docById } = input;
@@ -123,6 +129,7 @@ function buildCitationContext(input: {
     userId: identity.userId,
     sessionId: input.sessionId,
     runId: input.runId,
+    allowedEvidenceIds: input.allowedEvidenceIds,
     docExists: !!doc,
     docVersion: doc?.updatedAt,
     docVisible: doc

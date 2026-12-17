@@ -16,7 +16,7 @@ import {
   uuid,
 } from '@eap/platform-core';
 import { authMiddleware, requireIdentity, AuthService } from '@eap/auth-middleware';
-import { GatewayClient } from './gateway-client.js';
+import { GatewayClient, GatewayRequestError, publicErrorText } from './gateway-client.js';
 import { Toolkit } from './toolkit.js';
 import { HitlManager } from './hitl.js';
 import { AgentRuntime } from './runtime.js';
@@ -107,6 +107,21 @@ async function main() {
     res.json({ ok: true, service: 'agent-core', ts: new Date().toISOString() });
   });
 
+  // 就绪探针：存储不可用 ⇒ 503（此前只有恒 200 的 /healthz，依赖挂了仍判就绪）
+  app.get('/readyz', async (_req, res) => {
+    let storeOk = true;
+    try {
+      await store.listTenants();
+    } catch {
+      storeOk = false;
+    }
+    res.status(storeOk ? 200 : 503).json({
+      ok: storeOk,
+      service: 'agent-core',
+      checks: { store: storeOk ? 'ok' : 'unavailable' },
+    });
+  });
+
   app.use(authMiddleware(auth));
 
   /** 工具目录 */
@@ -115,7 +130,10 @@ async function main() {
       const specs = await runtime.loadTools(req.rawToken!);
       res.json({ data: specs, count: specs.length });
     } catch (err: any) {
-      res.status(500).json({ error: err?.message ?? '拉取工具目录失败' });
+      log.warn('拉取工具目录失败', { error: String(err?.message ?? err) });
+      res.status(500).json({
+        error: err instanceof GatewayRequestError ? publicErrorText(err) : '拉取工具目录失败',
+      });
     }
   }));
 
@@ -151,15 +169,22 @@ async function main() {
     } else {
       sessionId = uuid();
       const now = new Date().toISOString();
-      await store.createSession({
-        id: sessionId,
-        tenantId: identity.tenantId,
-        userId: identity.userId,
-        title: message.slice(0, 40),
-        createdAt: now,
-        updatedAt: now,
-        appId: body.appId,
-      });
+      try {
+        await store.createSession({
+          id: sessionId,
+          tenantId: identity.tenantId,
+          userId: identity.userId,
+          title: message.slice(0, 40),
+          createdAt: now,
+          updatedAt: now,
+          appId: body.appId,
+        });
+      } catch (err) {
+        // 极少数情况（并发提交同一 id）会撞主键：若该会话已存在且属于本人，继续用；
+        // 否则原样抛出，不把存储层的 SQL 错误文本回给客户端。
+        const existing = await store.getSession(sessionId);
+        if (!existing || !hasSessionAccess(existing, identity)) throw err;
+      }
     }
 
     let releaseRun: () => void;
@@ -173,6 +198,13 @@ async function main() {
       throw err;
     }
 
+    // 客户端断开 ⇒ 立刻停止 ReAct 循环，避免关页面后仍跑满迭代、照常消耗额度
+    const controller = new AbortController();
+    const onClose = () => {
+      if (!res.writableFinished) controller.abort();
+    };
+    res.on('close', onClose);
+
     try {
       // 每次对话加载本次运行专属的工具快照，避免并发会话互相覆盖。
       const tools = await runtime.loadTools(req.rawToken!);
@@ -185,6 +217,7 @@ async function main() {
         appId: body.appId,
         model: body.model,
         tools,
+        signal: controller.signal,
       });
 
       await store.updateSession(sessionId, { updatedAt: new Date().toISOString() });
@@ -196,9 +229,20 @@ async function main() {
         trace_id: result.traceId,
       });
     } catch (err: any) {
-      log.error('对话失败', { sessionId, error: String(err?.stack ?? err) });
-      res.status(500).json({ error: err?.message ?? '对话失败', session_id: sessionId });
+      log.error('对话失败', {
+        sessionId,
+        error: String(err?.stack ?? err),
+        ...(err instanceof GatewayRequestError ? { responseBody: err.responseBody } : {}),
+      });
+      if (!res.headersSent && !res.writableEnded) {
+        // 网关错误只回固定文案（内部拓扑/凭据状态不回给终端用户）；其它错误保持原有语义
+        res.status(500).json({
+          error: err instanceof GatewayRequestError ? publicErrorText(err) : (err?.message ?? '对话失败'),
+          session_id: sessionId,
+        });
+      }
     } finally {
+      res.off('close', onClose);
       releaseRun();
     }
   }));
@@ -212,7 +256,7 @@ async function main() {
   // 出网唯一出口守卫（与网关同口径）：生产形态漏配 EGRESS_PROXY_URL 就拒绝启动 ——
   // 工作流的 http 节点也要出网，绕过代理就等于绕过唯一出口。
   assertEgressProxyConfigured();
-  app.listen(config.agent.port, config.agent.host, () => {
+  const server = app.listen(config.agent.port, config.agent.host, () => {
     log.info('agent-core 已启动', {
       url: `http://${config.agent.host}:${config.agent.port}`,
       gateway: config.gateway.openaiBaseUrl,
@@ -220,14 +264,43 @@ async function main() {
   });
 
   const shutdown = async () => {
-    reconciler.stop();
-    workflowEvents.close();
-    await workflows.close();
-    await store.close();
-    process.exit(0);
+    try {
+      // 先停接新连接并排空在途请求（含 AG-UI 流式对话），最多等 10 秒
+      await drainServer(server, 10_000);
+      reconciler.stop();
+      workflowEvents.close();
+      await workflows.close();
+      await store.close();
+    } catch (err) {
+      log.error('关停过程出错，强制退出', { error: String(err) });
+    } finally {
+      process.exit(0);
+    }
   };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+
+  // 进程级兜底：漏网的 rejection 记日志后继续服务，
+  // 避免一次偶发异常把整个 agent-core（含工作流 API）带下线。
+  process.on('unhandledRejection', (reason) => {
+    log.error('未处理的 Promise rejection', { error: String(reason), stack: reason instanceof Error ? reason.stack : undefined });
+  });
+}
+
+/** 停止接收新连接并等待在途请求排空，超时后强制放行（关停链必须有上界）。 */
+async function drainServer(server: import('node:http').Server, timeoutMs: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      log.warn('关停排空超时，强制关闭连接');
+      resolve();
+    }, timeoutMs);
+    timer.unref?.();
+    server.close(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+    server.closeIdleConnections?.();
+  });
 }
 
 main().catch((err) => {

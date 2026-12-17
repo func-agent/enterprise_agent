@@ -37,6 +37,21 @@ export class GatewayRequestError extends Error {
   }
 }
 
+/**
+ * 面向终端用户的错误文案。
+ *
+ * 网关响应体里可能带内部拓扑/凭据状态（例如「openai 账号 default 未配置可用凭证」、
+ * 「TEI 嵌入服务不可达（TEI_BASE_URL=…）」、上游厂商 4xx 正文）——
+ * 这些只进日志（`responseBody`），**不回给终端用户**。
+ */
+export function publicErrorText(err: GatewayRequestError): string {
+  if (err.code === 'invalid_tool_arguments') return '模型返回的工具参数无法解析';
+  if (err.code === 'missing_token' || err.code === 'invalid_token') return '登录状态已失效，请重新登录';
+  if (err.status === 401 || err.status === 403) return '当前身份无权执行该操作';
+  if (err.status === 429) return '模型服务繁忙，请稍后再试';
+  return '模型服务调用失败，请稍后重试';
+}
+
 export class GatewayClient {
   constructor(private readonly apiRoot: string) {}
 
@@ -64,7 +79,7 @@ export class GatewayClient {
     if (!res.ok) {
       const text = await res.text().catch(() => '');
       throw new GatewayRequestError(
-        `拉取工具目录失败 HTTP ${res.status}: ${text.slice(0, 200)}`,
+        `拉取工具目录失败 HTTP ${res.status}`,
         res.status,
         text.slice(0, 2000),
         gatewayErrorCode(text),
@@ -116,7 +131,7 @@ export class GatewayClient {
       const text = await res.text().catch(() => '');
       log.warn('网关拒绝请求', { status: res.status, body: text.slice(0, 300) });
       throw new GatewayRequestError(
-        `网关调用失败 HTTP ${res.status}: ${text.slice(0, 300)}`,
+        `网关调用失败 HTTP ${res.status}`,
         res.status,
         text.slice(0, 2000),
         gatewayErrorCode(text),
@@ -173,7 +188,7 @@ export class GatewayClient {
     if (typeof json.ok !== 'boolean') {
       const text = JSON.stringify(json).slice(0, 2000);
       throw new GatewayRequestError(
-        `工具调用失败 HTTP ${res.status}: ${text.slice(0, 300)}`,
+        `工具调用失败 HTTP ${res.status}`,
         res.status,
         text,
         gatewayErrorCode(text),
@@ -211,7 +226,7 @@ export class GatewayClient {
       workflow?: WorkflowGatewayContext;
       signal?: AbortSignal;
     },
-    onDelta: (delta: AgentStreamDelta) => void,
+    onDelta: (delta: AgentStreamDelta) => void | Promise<void>,
   ): Promise<AgentChatResponse> {
     const res = await fetch(this.url('/v1/chat/completions'), {
       method: 'POST',
@@ -231,7 +246,12 @@ export class GatewayClient {
     if (!res.ok || !res.body) {
       const text = await res.text().catch(() => '');
       log.warn('网关拒绝流式请求', { status: res.status, body: text.slice(0, 300) });
-      throw new Error(`网关流式调用失败 HTTP ${res.status}: ${text.slice(0, 300)}`);
+      throw new GatewayRequestError(
+        `网关流式调用失败 HTTP ${res.status}`,
+        res.status,
+        text.slice(0, 2000),
+        gatewayErrorCode(text),
+      );
     }
 
     const reader = res.body.getReader();
@@ -243,18 +263,19 @@ export class GatewayClient {
     let traceId: string | undefined;
     const toolAcc = new Map<number, { id: string; name: string; args: string }>();
 
-    const handle = (payload: any) => {
+    const handle = async (payload: any) => {
       if (payload?.error) {
         const message = typeof payload.error === 'string'
           ? payload.error
           : payload.error.message ?? JSON.stringify(payload.error);
-        throw new Error(`网关流式调用失败：${message}`);
+        // 上游错误正文只进 responseBody（日志用），message 保持可对外
+        throw new GatewayRequestError('网关流式调用失败', 502, message, 'gateway_stream_error');
       }
       const choice = payload?.choices?.[0];
       const delta = choice?.delta;
       if (typeof delta?.content === 'string' && delta.content) {
         content += delta.content;
-        onDelta({ contentDelta: delta.content });
+        await onDelta({ contentDelta: delta.content });
       }
       for (const tc of delta?.tool_calls ?? []) {
         const index = Number.isInteger(tc?.index) ? tc.index : 0;
@@ -263,7 +284,7 @@ export class GatewayClient {
         if (tc?.function?.name) acc.name = tc.function.name;
         if (tc?.function?.arguments) acc.args += tc.function.arguments;
         toolAcc.set(index, acc);
-        onDelta({
+        await onDelta({
           toolCallDelta: {
             index,
             id: tc?.id,
@@ -296,7 +317,7 @@ export class GatewayClient {
         } catch {
           continue;
         }
-        handle(payload);
+        await handle(payload);
       }
     }
 

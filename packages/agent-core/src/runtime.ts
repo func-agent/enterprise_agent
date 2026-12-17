@@ -7,6 +7,7 @@
 import {
   config,
   createLogger,
+  extractEvidenceCitations,
   uuid,
   type Identity,
   type MessageRecord,
@@ -95,7 +96,8 @@ export type AgentRunEvent =
   | { type: 'done'; result: AgentResult }
   | { type: 'error'; error: string };
 
-export type AgentEventEmitter = (event: AgentRunEvent) => void;
+/** 事件回调可以是异步的（SSE 写出要等背压排空）；同步回调的返回值一律忽略。 */
+export type AgentEventEmitter = (event: AgentRunEvent) => unknown;
 
 export function selectHistoryWindow(
   history: MessageRecord[],
@@ -179,7 +181,11 @@ export class AgentRuntime {
    * **核验失败不阻断回答** —— 首版只做提示、不硬阻断：
    * 拿不到核验结论时宁可原样返回，也不把用户的答案吞掉。
    */
-  private async verifyCitations(answer: string, opts: RunOptions): Promise<string> {
+  private async verifyCitations(
+    answer: string,
+    opts: RunOptions,
+    allowedEvidenceIds?: ReadonlySet<string>,
+  ): Promise<string> {
     if (!config.evidence.enabled) return answer;
     try {
       const verification = await verifyAnswerCitations({
@@ -187,6 +193,7 @@ export class AgentRuntime {
         store: this.store,
         identity: opts.identity,
         sessionId: opts.sessionId,
+        allowedEvidenceIds,
       });
       return appendVerificationBlock(answer, verification.block);
     } catch (err) {
@@ -215,22 +222,25 @@ export class AgentRuntime {
    * 补发整段会导致正文重复；内容对不上（`final` 不是 `base` 的前缀）时
    * **宁可不发** —— 也不往客户端塞一段对不上的文字。
    */
-  private emitFinalSuffix(
+  private async emitFinalSuffix(
     emit: AgentEventEmitter | undefined,
     base: string,
     final: string,
-  ): void {
+  ): Promise<void> {
     if (!emit) return;
     if (final === base) return;
     if (!final.startsWith(base)) return;
     const suffix = final.slice(base.length);
     if (!suffix) return;
-    emit({ type: 'text_delta', delta: suffix });
+    await emit({ type: 'text_delta', delta: suffix });
   }
 
   private async execute(opts: RunOptions, emit?: AgentEventEmitter): Promise<AgentResult> {
     const traceId = uuid().replace(/-/g, '');
     const maxIterations = opts.maxIterations ?? this.opts.maxIterations;
+    // **本轮**签发的证据 ID 全集：只认它们，挡住「从历史消息里抄上一轮的 evidence:<id>」
+    // （对话路径没有 workflow runId 可绑定，见 platform-core/evidence.ts 的本轮限定）。
+    const turnEvidenceIds = new Set<string>();
 
     // —— 组装上下文
     const history = selectHistoryWindow(
@@ -286,7 +296,7 @@ export class AgentRuntime {
         ctx.iteration = iteration;
         // 客户端断开时立刻停下，避免继续消耗模型额度
         if (opts.signal?.aborted) throw new Error('请求已取消（客户端已断开）');
-        emit?.({ type: 'iteration', iteration });
+        await emit?.({ type: 'iteration', iteration });
         await this.middleware.before(ctx);
 
         const chatArgs = {
@@ -297,10 +307,12 @@ export class AgentRuntime {
           appId: opts.appId,
           signal: opts.signal,
         };
-        const resp = emit
-          ? await this.gateway.streamChat(opts.token, chatArgs, (d) => {
+        const resp = await (async () => {
+          try {
+            return emit
+              ? await this.gateway.streamChat(opts.token, chatArgs, async (d) => {
               if (d.contentDelta) {
-                emit({ type: 'text_delta', delta: d.contentDelta });
+                await emit({ type: 'text_delta', delta: d.contentDelta });
               }
               if (d.toolCallDelta) {
                 const t = d.toolCallDelta;
@@ -319,7 +331,7 @@ export class AgentRuntime {
                 const cur = toolCallAcc.get(t.index)!;
                 if (t.name && !cur.announced) {
                   cur.announced = true;
-                  emit({
+                  await emit({
                     type: 'tool_call_start',
                     toolCallId: cur.id,
                     name: cur.name,
@@ -327,16 +339,27 @@ export class AgentRuntime {
                   });
                 }
                 if (t.argumentsDelta) {
-                  emit({ type: 'tool_call_args', toolCallId: cur.id, delta: t.argumentsDelta });
+                  await emit({ type: 'tool_call_args', toolCallId: cur.id, delta: t.argumentsDelta });
                 }
               }
             })
-          : await this.gateway.chat(opts.token, chatArgs);
+              : await this.gateway.chat(opts.token, chatArgs);
+          } catch (err) {
+            // 流中途失败也要把已发出的工具调用收口 —— 否则前端永远停在「工具执行中」
+            if (emit) {
+              for (const acc of toolCallAcc.values()) {
+                if (acc.announced) await emit({ type: 'tool_call_end', toolCallId: acc.id });
+              }
+              toolCallAcc.clear();
+            }
+            throw err;
+          }
+        })();
 
         // 工具调用分片收口：逐个发 TOOL_CALL_END
         if (emit) {
           for (const acc of toolCallAcc.values()) {
-            emit({ type: 'tool_call_end', toolCallId: acc.id });
+            if (acc.announced) await emit({ type: 'tool_call_end', toolCallId: acc.id });
           }
           toolCallAcc.clear();
         }
@@ -344,9 +367,9 @@ export class AgentRuntime {
         // —— 无工具调用 → 最终答案
         if (!resp.toolCalls.length) {
           const raw = resp.content;
-          const content = await this.verifyCitations(raw, opts);
+          const content = await this.verifyCitations(raw, opts, turnEvidenceIds);
           // 核验块是流结束后才算出来的 → **必须补发**，否则界面看不到【来源核验】。
-          this.emitFinalSuffix(emit, raw, content);
+          await this.emitFinalSuffix(emit, raw, content);
           const result: AgentResult = {
             content,
             iterations: iteration,
@@ -394,7 +417,7 @@ export class AgentRuntime {
               args: tc.arguments,
               reason: `工具 ${tc.name} 属于敏感写操作，按平台规则需人工确认后执行`,
             });
-            emit?.({
+            await emit?.({
               type: 'approval_pending',
               toolCallId: tc.id,
               approvalId: approval.id,
@@ -402,7 +425,7 @@ export class AgentRuntime {
               args: tc.arguments,
             });
             const decision = await this.hitl.wait(approval.id, this.opts.approvalTimeoutMs, opts.signal);
-            emit?.({ type: 'approval_decided', toolCallId: tc.id, decision });
+            await emit?.({ type: 'approval_decided', toolCallId: tc.id, decision });
             if (decision !== 'approved') {
               const msg =
                 decision === 'rejected'
@@ -411,7 +434,7 @@ export class AgentRuntime {
                     ? `工具 ${tc.name} 所属运行已取消，未执行。请根据该结果继续回答。`
                     : `工具 ${tc.name} 的人工审批超时，未执行。请根据该结果继续回答。`;
               // 工具已被否决同样要回一个结果事件 —— 否则前端会一直挂在「等待工具返回」态
-              emit?.({ type: 'tool_result', toolCallId: tc.id, ok: false, output: msg });
+              await emit?.({ type: 'tool_result', toolCallId: tc.id, ok: false, output: msg });
               messages.push({ role: 'tool', tool_call_id: tc.id, content: msg });
               toolCallTrace.push({ name: tc.name, args: tc.arguments, ok: false, output: msg });
               continue;
@@ -438,7 +461,8 @@ export class AgentRuntime {
           const toolMessage = rawToolMessage.length > maxToolChars
             ? `${rawToolMessage.slice(0, maxToolChars)}\n…（工具结果过长，已截断）`
             : rawToolMessage;
-          emit?.({ type: 'tool_result', toolCallId: tc.id, ok: outcome.ok, output: toolMessage });
+          for (const evidenceId of extractEvidenceCitations(rawToolMessage)) turnEvidenceIds.add(evidenceId);
+          await emit?.({ type: 'tool_result', toolCallId: tc.id, ok: outcome.ok, output: toolMessage });
           messages.push({ role: 'tool', tool_call_id: tc.id, content: toolMessage });
           toolCallTrace.push({
             name: tc.name,
@@ -475,9 +499,9 @@ export class AgentRuntime {
             .filter((t) => t.ok)
             .map((t, i) => `${i + 1}. ${t.name}：${(t.output ?? '').slice(0, 300)}`)
             .join('\n');
-      const finalContent = await this.verifyCitations(rawFinalContent, opts);
+      const finalContent = await this.verifyCitations(rawFinalContent, opts, turnEvidenceIds);
       // 同上：达到最大轮次时算出来的核验块也要补发（否则最后一段正文缺核验块）。
-      this.emitFinalSuffix(emit, rawFinalContent, finalContent);
+      await this.emitFinalSuffix(emit, rawFinalContent, finalContent);
 
       await this.store.appendMessage({
         id: uuid(),

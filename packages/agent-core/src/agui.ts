@@ -23,6 +23,7 @@ import type { Request, Response } from 'express';
 import { createLogger, uuid, type Identity, type MetadataStore } from '@eap/platform-core';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { AgentRunEvent, AgentRuntime } from './runtime.js';
+import { GatewayRequestError, publicErrorText } from './gateway-client.js';
 import { hasSessionAccess } from './session-auth.js';
 import { SessionConflictError, SessionLifecycle } from './session-lifecycle.js';
 
@@ -109,6 +110,36 @@ export class AguiSseWriter {
       this.closed = true;
       return false;
     }
+  }
+
+  /**
+   * 带背压的写出：`res.write()` 返回 false 时等缓冲区排空（或连接关闭）再继续。
+   *
+   * 不处理背压时，慢客户端 + 高速产出会把帧无上限堆在 Node 侧缓冲里。
+   */
+  async writeAsync(ev: AguiEvent): Promise<boolean> {
+    if (this.closed || this.res.writableEnded) {
+      this.closed = true;
+      return false;
+    }
+    let ok = true;
+    try {
+      ok = this.res.write(`data: ${JSON.stringify(ev)}\n\n`);
+    } catch {
+      this.closed = true;
+      return false;
+    }
+    if (ok) return true;
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        this.res.off('drain', done);
+        this.res.off('close', done);
+        resolve();
+      };
+      this.res.once('drain', done);
+      this.res.once('close', done);
+    });
+    return !this.closed;
   }
 
   ping(): boolean {
@@ -406,10 +437,10 @@ export function createAguiHandler(deps: AguiDeps) {
       const heartbeat = setInterval(() => writer.ping(), 15_000);
       heartbeat.unref();
 
-      const emit = (ev: AgentRunEvent) => {
+      const emit = async (ev: AgentRunEvent) => {
         if (writer.isClosed) return;
         for (const out of mapper.map(ev)) {
-          if (!writer.write(out)) return;
+          if (!(await writer.writeAsync(out))) return;
         }
       };
 
@@ -440,8 +471,15 @@ export function createAguiHandler(deps: AguiDeps) {
         if (controller.signal.aborted) {
           log.info('AG-UI 运行被客户端中断', { sessionId, runId });
         } else {
-          log.error('AG-UI 运行失败', { sessionId, runId, error: msg });
-          writer.write({ type: 'RUN_ERROR', message: msg, code: 'agent_error' });
+          log.error('AG-UI 运行失败', {
+            sessionId,
+            runId,
+            error: msg,
+            ...(err instanceof GatewayRequestError ? { responseBody: err.responseBody } : {}),
+          });
+          // 网关错误只回固定文案 —— 响应体里的内部拓扑/凭据状态不回给终端用户
+          const safe = err instanceof GatewayRequestError ? publicErrorText(err) : msg;
+          writer.write({ type: 'RUN_ERROR', message: safe, code: 'agent_error' });
         }
       } finally {
         clearInterval(heartbeat);

@@ -158,8 +158,9 @@ export const config = {
     /**
      * 开发模式：允许使用本地 HS256 签发的 dev token。
      * 生产必须为 false —— 真实凭证只允许来自 Keycloak。
+     * 默认 false：漏配变量时不能静默打开开发登录入口（本地开发显式设 true）。
      */
-    devMode: bool('AUTH_DEV_MODE', true),
+    devMode: bool('AUTH_DEV_MODE', false),
     devSecret: env('AUTH_DEV_SECRET', 'dev-only-insecure-secret-change-me'),
     /**
      * 服务账号客户端凭据 —— 组件间内部调用（agent-core / MCP Hub 回调网关）用。

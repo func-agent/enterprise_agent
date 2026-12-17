@@ -512,9 +512,11 @@ export class McpRegistry {
     // 不能采信命中自带的字段（那是 MCP Server 自己说的）。
     const docs = new Map<string, EvidenceDocState>();
     if (input.hits.length) {
-      const list = await this.store.listKnowledgeDocs(tenantId);
-      const wanted = new Set(input.hits.map((h) => h.docId));
-      const selected = list.filter((d) => wanted.has(d.id));
+      // 只取命中指向的那几篇（以前是把整个租户的知识表拉回来再过滤）
+      const wanted = [...new Set(input.hits.map((h) => h.docId))];
+      const selected = (await Promise.all(
+        wanted.map((id) => this.store.getKnowledgeDoc(tenantId, id)),
+      )).filter((d): d is NonNullable<typeof d> => Boolean(d));
       const hashed = await Promise.all(
         selected.map(async (doc) => ({
           id: doc.id,
