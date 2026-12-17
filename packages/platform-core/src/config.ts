@@ -531,6 +531,16 @@ export const config = {
   },
 
   agent: {
+    /**
+     * 技能目录是否注入对话系统提示（只做显示：模型看得到技能清单，取不到正文）。
+     * 对齐官方 AgentScope 的 `Toolkit.getSkillsPrompt()`。
+     */
+    skillCatalogEnabled: bool('AGENT_SKILL_CATALOG_ENABLED', true),
+    /**
+     * 是否允许模型**自行读取技能正文**（官方 AgentScope 的 `builtInSkillTool`）。
+     * 本期不开放（只做显示），保留开关以便后续按租户灰度。
+     */
+    skillAutoInvoke: bool('AGENT_SKILL_AUTO_INVOKE', false),
     port: num('AGENT_PORT', 8090),
     /** 监听地址 —— 默认只绑回环；容器化部署时由 compose 显式设为 0.0.0.0 */
     host: env('AGENT_HOST', '127.0.0.1'),

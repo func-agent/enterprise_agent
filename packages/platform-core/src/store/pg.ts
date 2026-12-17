@@ -103,6 +103,14 @@ import {
 } from './library.js';
 import { PG_LIBRARY_SCHEMA, PgLibraryStore } from './library-pg.js';
 import { escapeLikePattern } from './library.js';
+import {
+  resolveSkillListLimit,
+  SKILL_POSTGRES_DDL,
+  skillFromRow,
+  type SkillRecord,
+  type SkillScope,
+  type SkillStatus,
+} from './skill.js';
 
 export interface PgMetadataStoreOptions {
   connectTimeoutMs?: number;
@@ -232,6 +240,7 @@ CREATE TABLE IF NOT EXISTS mcp_assertion_jti (
 CREATE INDEX IF NOT EXISTS idx_mcp_jti_expires ON mcp_assertion_jti(expires_at);
 ${PG_WORKFLOW_SCHEMA}
 ${PG_WORKFLOW_BUDGET_SCHEMA}
+${SKILL_POSTGRES_DDL}
 `;
 
 export class PgMetadataStore implements MetadataStore {
@@ -2012,6 +2021,119 @@ export class PgMetadataStore implements MetadataStore {
       args,
     );
     return result.rows.map(mapWorkflowTemplateRow);
+  }
+
+  // ── 技能（Skills）─────────────────────────────────────────────────
+  // 可见性：平台级技能跨租户可见；租户级技能只本租户可见。
+  // 管理面（visibility='all'）只有平台管理员会用到（assertAdmin 之后）。
+
+  async listSkills(filter: {
+    visibility?: 'tenant' | 'all';
+    tenantId?: string;
+    scope?: SkillScope;
+    status?: SkillStatus;
+    skillId?: string;
+    q?: string;
+    limit?: number;
+  }): Promise<SkillRecord[]> {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (filter.visibility !== 'all') {
+      where.push("(scope='platform' OR tenant_id=$1)");
+      args.push(filter.tenantId ?? '');
+    }
+    if (filter.scope) {
+      where.push('scope=$1');
+      args.push(filter.scope);
+    }
+    if (filter.status) {
+      where.push('status=$1');
+      args.push(filter.status);
+    }
+    if (filter.skillId) {
+      where.push('skill_id=$1');
+      args.push(filter.skillId);
+    }
+    if (filter.q) {
+      where.push("(name LIKE $1 ESCAPE '\\' OR description LIKE $2 ESCAPE '\\')");
+      const pattern = `%${escapeLikePattern(filter.q)}%`;
+      args.push(pattern, pattern);
+    }
+    const limitPlaceholder = `$${args.length + 1}`;
+    args.push(resolveSkillListLimit(filter.limit));
+    const sql = `SELECT * FROM skills ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ${limitPlaceholder}`;
+    const r = await this.pool.query(sql, args);
+    return r.rows.map((row) => skillFromRow(row as Record<string, unknown>));
+  }
+
+  async getSkill(id: string): Promise<SkillRecord | undefined> {
+    const r = await this.pool.query('SELECT * FROM skills WHERE id=$1', [id]);
+    const row = r.rows[0] as Record<string, unknown> | undefined;
+    return row ? skillFromRow(row) : undefined;
+  }
+
+  async listSkillVersions(skillId: string): Promise<SkillRecord[]> {
+    const r = await this.pool.query('SELECT * FROM skills WHERE skill_id=$1 ORDER BY version DESC', [skillId]);
+    return r.rows.map((row) => skillFromRow(row as Record<string, unknown>));
+  }
+
+  async createSkill(record: SkillRecord): Promise<SkillRecord> {
+    await this.pool.query(
+      `INSERT INTO skills (id,skill_id,tenant_id,scope,name,description,version,status,body_md,
+         allowed_tools,sensitivity,created_by,created_at,updated_at,published_at,published_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+      [
+        record.id, record.skillId, record.tenantId, record.scope, record.name, record.description,
+        record.version, record.status, record.bodyMd, JSON.stringify(record.allowedTools),
+        record.sensitivity, record.createdBy, record.createdAt, record.updatedAt,
+        record.publishedAt ?? null, record.publishedBy ?? null,
+      ],
+    );
+    return record;
+  }
+
+  /** 发布某个版本：同技能的其它已发布版本自动归档（同一技能同时只有一个 published）。 */
+  async publishSkill(id: string, actorId: string, now: string): Promise<SkillRecord | undefined> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const r = await client.query('SELECT * FROM skills WHERE id=$1', [id]);
+      const row = r.rows[0] as Record<string, unknown> | undefined;
+      if (!row) {
+        await client.query('ROLLBACK');
+        return undefined;
+      }
+      const skillId = String(row.skill_id);
+      await client.query(
+        "UPDATE skills SET status='archived', updated_at=$1 WHERE skill_id=$2 AND status='published' AND id<>$3",
+        [now, skillId, id],
+      );
+      await client.query(
+        "UPDATE skills SET status='published', published_at=$1, published_by=$2, updated_at=$3 WHERE id=$4",
+        [now, actorId, now, id],
+      );
+      const updated = await client.query('SELECT * FROM skills WHERE id=$1', [id]);
+      await client.query('COMMIT');
+      return skillFromRow(updated.rows[0] as Record<string, unknown>);
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async archiveSkill(id: string, now: string): Promise<boolean> {
+    const r = await this.pool.query(
+      "UPDATE skills SET status='archived', updated_at=$1 WHERE id=$2 AND status<>'archived'",
+      [now, id],
+    );
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  async deleteSkill(id: string): Promise<boolean> {
+    const r = await this.pool.query('DELETE FROM skills WHERE id=$1', [id]);
+    return (r.rowCount ?? 0) > 0;
   }
 
   async upsertTenantWorkflowTemplateVersion(
