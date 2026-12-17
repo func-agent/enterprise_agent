@@ -58,14 +58,12 @@ const MIGRATIONS_SRC = 'packages/platform-core/src/store/migrations';
  *
  * 目前有：
  *  · 平台配置（`config.ts`）—— 它**没有自己的 import**；
- *  · 技能模块（`store/skill.ts`）—— 迁移 0007 从它 import 技能表的 DDL 常量
- *    （**单一来源**：init() 的实时建表与迁移脚本必须是同一份文本，
- *    否则结构 diff 引擎会报「多表/少表」）。它只有 `import type`（编译期擦除），
- *    所以搬一份就够，不需要把整个 `src` 树搬过来。
+ *  · （曾有 `store/skill.ts` —— 已移除：迁移 0007 改成**自包含**的内联 DDL，
+ *    不再从目录外 import，否则独立编译的迁移子进程会 ERR_MODULE_NOT_FOUND。
+ *    一致性改由 `tests/skill-migration-parity.test.ts` 守住。）
  */
 const EXTRA_SOURCES = [
   'packages/platform-core/src/config.ts',
-  'packages/platform-core/src/store/skill.ts',
 ];
 
 /** 递归列出目录下的 `.ts` 文件。 */
