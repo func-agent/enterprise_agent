@@ -1,7 +1,7 @@
 /**
  * Agent → 网关客户端。所有模型调用与工具调用都必须经过 agentgateway（单一收口，见 2.2 设计原则）。
  */
-import { createLogger, type ToolSpec } from '@eap/platform-core';
+import { createLogger, type SkillCatalogEntry, type ToolSpec } from '@eap/platform-core';
 
 const log = createLogger('agent:gateway-client');
 
@@ -72,6 +72,30 @@ export class GatewayClient {
   }
 
   /** 拉取租户工具目录 */
+  /**
+   * 技能目录（运行面，只读）。
+   *
+   * 返回的 `prompt` 是**与官方 AgentScope `Toolkit.getSkillsPrompt()` 同构**的
+   * `<skills-system>` 段 —— 目录里只有 name/description/location，
+   * 模型**看得到**技能存在，但**取不到正文**（正文要显式调用技能接口）。
+   */
+  async listSkillCatalog(token: string): Promise<{ data: SkillCatalogEntry[]; prompt: string }> {
+    const res = await fetch(this.url('/v1/skills/catalog'), {
+      method: 'GET',
+      headers: this.headers(token),
+    });
+    if (!res.ok) {
+      throw new GatewayRequestError(
+        '技能目录读取失败',
+        res.status,
+        (await res.text().catch(() => '')).slice(0, 500),
+        'skill_catalog_failed',
+      );
+    }
+    const payload = (await res.json()) as { data?: SkillCatalogEntry[]; prompt?: string };
+    return { data: payload.data ?? [], prompt: payload.prompt ?? '' };
+  }
+
   async listTools(token: string): Promise<ToolSpec[]> {
     const res = await fetch(this.url('/v1/mcp/tools'), {
       headers: this.headers(token),
