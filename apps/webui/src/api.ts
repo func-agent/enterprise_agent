@@ -216,7 +216,14 @@ function appendDetails(message: string, detail: unknown): string {
 
 function extractError(payload: unknown, status: number): { message: string; code?: string } {
   if (typeof payload === 'string' && payload.trim()) {
-    return { message: payload.trim() };
+    const text = payload.trim();
+    // 非 JSON 正文（nginx 413/502 的 HTML 错误页、纯文本）不整段塞进 toast：
+    // 看起来像标记语言或超长时只给状态码文案。
+    const looksLikeMarkup = /^<(!doctype|html|head|body)\b/i.test(text) || text.startsWith('<!');
+    if (looksLikeMarkup || text.length > 300) {
+      return { message: `请求失败（HTTP ${status}）` };
+    }
+    return { message: text };
   }
   if (payload && typeof payload === 'object') {
     const rec = payload as Record<string, unknown>;
