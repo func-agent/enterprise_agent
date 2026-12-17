@@ -201,6 +201,52 @@ export interface RedisWorkflowConcurrencyOptions {
   maxConnectRetries?: number;
 }
 
+/**
+ * 建连一个 Redis 客户端（工作流并发租约与跨副本会话互斥共用，各自按需传入/复用）。
+ * 连接不通时**快速失败**而不是无限重连。
+ */
+export async function connectRedisClient(
+  url: string,
+  options: RedisWorkflowConcurrencyOptions = {},
+): Promise<RedisWorkflowClient> {
+  const { createClient } = await import('redis');
+  const maxRetries = positive(options.maxConnectRetries, 3);
+  const client = createClient({
+    url,
+    socket: {
+      connectTimeout: positive(options.connectTimeoutMs, 5_000),
+      // 连接不通时**快速失败**而不是无限重连：
+      // 无限重连会让 agent-core 的启动永远挂起 —— 既不监听 HTTP，也不走失败退出，
+      // 整个进程（包括聊天与会话）被 Redis 可用性绑架且无法被编排系统发现。
+      reconnectStrategy: (retries: number) => (
+        retries >= maxRetries
+          ? new Error(`Redis 连接失败，已重试 ${retries} 次`)
+          : Math.min(200 * (retries + 1), 2_000)
+      ),
+    },
+  }) as unknown as RedisWorkflowClient;
+  client.on('error', (error) => log.warn('工作流 Redis 连接错误', { error: String(error) }));
+  const initTimeoutMs = positive(options.initTimeoutMs, 25_000);
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      client.connect(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`工作流 Redis 初始化总超时（${initTimeoutMs}ms）`)),
+          initTimeoutMs,
+        );
+      }),
+    ]);
+  } catch (error) {
+    client.destroy();
+    throw error;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+  return client;
+}
+
 export class RedisWorkflowConcurrencyPort implements RebuildableWorkflowConcurrencyPort {
   private readonly prefix: string;
   private readonly leaseTtlMs: number;
@@ -234,41 +280,7 @@ export class RedisWorkflowConcurrencyPort implements RebuildableWorkflowConcurre
   }
 
   static async connect(url: string, options: RedisWorkflowConcurrencyOptions = {}): Promise<RedisWorkflowConcurrencyPort> {
-    const { createClient } = await import('redis');
-    const maxRetries = positive(options.maxConnectRetries, 3);
-    const client = createClient({
-      url,
-      socket: {
-        connectTimeout: positive(options.connectTimeoutMs, 5_000),
-        // 连接不通时**快速失败**而不是无限重连：
-        // 无限重连会让 agent-core 的启动永远挂起 —— 既不监听 HTTP，也不走失败退出，
-        // 整个进程（包括聊天与会话）被 Redis 可用性绑架且无法被编排系统发现。
-        reconnectStrategy: (retries: number) => (
-          retries >= maxRetries
-            ? new Error(`Redis 连接失败，已重试 ${retries} 次`)
-            : Math.min(200 * (retries + 1), 2_000)
-        ),
-      },
-    }) as unknown as RedisWorkflowClient;
-    client.on('error', (error) => log.warn('工作流 Redis 连接错误', { error: String(error) }));
-    const initTimeoutMs = positive(options.initTimeoutMs, 25_000);
-    let timer: NodeJS.Timeout | undefined;
-    try {
-      await Promise.race([
-        client.connect(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error(`工作流 Redis 初始化总超时（${initTimeoutMs}ms）`)),
-            initTimeoutMs,
-          );
-        }),
-      ]);
-    } catch (error) {
-      client.destroy();
-      throw error;
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    const client = await connectRedisClient(url, options);
     return new RedisWorkflowConcurrencyPort(client, options);
   }
 

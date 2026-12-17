@@ -27,7 +27,7 @@ import { SessionConflictError, SessionLifecycle } from './session-lifecycle.js';
 import { agentErrorHandler } from './error-handler.js';
 import { TemporalWorkflowService } from './workflow/temporal-service.js';
 import { WorkflowReconciler } from './workflow/reconciler.js';
-import { RedisWorkflowConcurrencyPort } from './workflow/redis-concurrency.js';
+import { connectRedisClient, RedisWorkflowConcurrencyPort, type RedisWorkflowClient } from './workflow/redis-concurrency.js';
 import { workflowRoutes, workflowRunRoutes } from './workflow/routes.js';
 import { workflowTemplateRoutes } from './workflow/template-routes.js';
 import { runRoutes } from './workflow/run-routes.js';
@@ -57,17 +57,17 @@ async function main() {
   // 撤权判定接上同一份权威源（平台库）—— 网关与 Agent Core 必须用同一个口径，
   // 否则「网关拒了、Agent 没拒」就会留下旁路。
   const auth = new AuthService({ epochSource: epochSourceFromStore(store) });
-  const lifecycle = new SessionLifecycle();
-  const workflowConcurrency = config.cache.kind === 'redis'
-    ? await RedisWorkflowConcurrencyPort.connect(config.cache.redisUrl, {
-        connectTimeoutMs: config.cache.redisConnectTimeoutMs,
-        initTimeoutMs: config.cache.redisInitTimeoutMs,
-        maxConnectRetries: config.cache.redisMaxConnectRetries,
-      })
-    : undefined;
   if (config.cache.kind !== 'redis') {
     throw new Error('Temporal 工作流要求 CACHE_KIND=redis，不能在 API 与 Worker 之间使用进程内租约');
   }
+  // 工作流并发租约与会话互斥共用同一个 Redis 客户端（跨副本一致）
+  const redisClient: RedisWorkflowClient = await connectRedisClient(config.cache.redisUrl, {
+    connectTimeoutMs: config.cache.redisConnectTimeoutMs,
+    initTimeoutMs: config.cache.redisInitTimeoutMs,
+    maxConnectRetries: config.cache.redisMaxConnectRetries,
+  });
+  const lifecycle = new SessionLifecycle(redisClient);
+  const workflowConcurrency = new RedisWorkflowConcurrencyPort(redisClient);
   const workflows = new TemporalWorkflowService({
     store,
     gateway,
@@ -189,7 +189,7 @@ async function main() {
 
     let releaseRun: () => void;
     try {
-      releaseRun = lifecycle.acquireRun(sessionId);
+      releaseRun = await lifecycle.acquireRunAsync(sessionId);
     } catch (err) {
       if (err instanceof SessionConflictError) {
         res.status(409).json({ error: err.message, session_id: sessionId });

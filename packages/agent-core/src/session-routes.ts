@@ -46,7 +46,7 @@ export function sessionRoutes(store: MetadataStore, lifecycle: SessionLifecycle)
 
     let releaseDeletion: () => void;
     try {
-      releaseDeletion = lifecycle.acquireDeletion(id);
+      releaseDeletion = await lifecycle.acquireDeletionAsync(id);
     } catch (err) {
       if (err instanceof SessionConflictError) {
         res.status(409).json({ error: err.message });

@@ -398,7 +398,7 @@ export function createAguiHandler(deps: AguiDeps) {
 
     let releaseRun: () => void;
     try {
-      releaseRun = lifecycle.acquireRun(sessionId);
+      releaseRun = await lifecycle.acquireRunAsync(sessionId);
     } catch (err) {
       if (err instanceof SessionConflictError) {
         res.status(409).json({ error: err.message });
