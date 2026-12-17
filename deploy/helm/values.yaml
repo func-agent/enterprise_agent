@@ -183,6 +183,8 @@ identityLayer:
       userAdminClientSecret: CHANGE_ME_gateway_user_admin_secret
       serviceClientId: eap-agent
       serviceClientSecret: CHANGE_ME_agent_client_secret
+      # RAGFlow 单点登录客户端（授权码流程）—— compose 的 realm 里也有这个客户端
+      ragflowClientSecret: CHANGE_ME_ragflow_client_secret
     realm:
       name: enterprise
       # realm JSON 由 chart 内的 configmap 模板提供，生产建议改为外部托管

@@ -5,6 +5,7 @@
   "displayNameHtml": "企业级 AI Agent 平台 用户 Keycloak 登录",
   "loginTheme": "eap",
   "sslRequired": "none",
+  "passwordPolicy": "length(10) and upperCase(1) and lowerCase(1) and digits(1) and notUsername(undefined)",
   "registrationAllowed": false,
   "loginWithEmailAllowed": true,
   "duplicateEmailsAllowed": false,
