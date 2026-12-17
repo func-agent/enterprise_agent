@@ -601,6 +601,17 @@ export function adminRoutes(ctx: AppContext): Router {
       });
       return;
     }
+    // 意图审计先行：安全策略变更一旦生效就影响所有请求，先留痕再落库
+    try {
+      await auditAdmin(req, 'policy.replace.intent', {
+        count: policies.length,
+        deletedBuiltinIds: declared,
+      });
+    } catch (error) {
+      log.error('策略变更意图审计写入失败，拒绝本次变更', { error: String(error) });
+      res.status(503).json({ error: 'audit_unavailable', message: '审计服务不可用，本次策略变更未执行，请稍后重试' });
+      return;
+    }
     let persistence: 'object-store' | 'object-store+file';
     try {
       ({ persistence } = await ctx.policy.replaceAndPersist(policies, declared, ctx.objects));
@@ -1168,6 +1179,11 @@ export function adminRoutes(ctx: AppContext): Router {
       ...(comment ? { comment } : {}),
       at: now,
     };
+    // ⚠ 这里**不做**「意图审计先行」：
+    //    审批决定的**主痕迹**是 `approval_votes` 与审批单本身（始终落库、不可丢），
+    //    审计事件表只是次级日志；把审计失败变成 500 只会让审批人以为没生效
+    //    （重试还会撞 409 重复计票），两边对不上账。既有语义保留。
+
     // 票数与终态必须在持锁事务里计算，不能使用事务外的旧快照。
     const { recorded, transitioned } = await ctx.store.recordApprovalVoteAndTransition(
       identity.tenantId,
@@ -1212,6 +1228,10 @@ export function adminRoutes(ctx: AppContext): Router {
     let executed: { ok: boolean; message: string } | undefined;
     if (finalStatus === 'approved' && !workflowRun &&
         (approval.tool === KB_UPSERT_TOOL || approval.tool === KB_DELETE_TOOL)) {
+      // ⚠ 这里**不做**「意图审计先行」：
+      //    审批决定此时**已经生效**（approval_votes + 审批单本身是主痕迹），
+      //    审计事件表只是次级日志。把审计失败变成 503 会让审批人以为没生效
+      //    （重试还会撞 409 重复计票）—— 与既有语义一致：审计失败只记日志。
       executed = await executeApprovedKnowledgeWrite(ctx, approval, identity.userId);
       try {
         await auditAdmin(req, executed.ok ? 'knowledge.write.executed' : 'knowledge.write.failed', {
@@ -1221,7 +1241,7 @@ export function adminRoutes(ctx: AppContext): Router {
           message: executed.message,
         });
       } catch (error) {
-        log.warn('知识库写入审计写入失败，但写入已执行', { approvalId: id, error: String(error) });
+        log.error('知识库写入审计写入失败，但写入已执行（主痕迹在审批单与 votes 表）', { approvalId: id, error: String(error) });
       }
     }
 

@@ -148,7 +148,13 @@ export class McpRegistry {
     const tenant = await this.store.getTenant(identity.tenantId);
     const all = await this.allTools();
     if (!tenant || !tenant.enabled) return [];
-    if (tenant.tools.length === 0) return all;
+    if (tenant.tools.length === 0) {
+      // **空白名单的口径**：
+      //  · 单租户模式（本地 / 演示）⇒ 给全部工具（否则本地栈一个工具都用不了）；
+      //  · 多租户模式 ⇒ **不给任何工具**（最小权限）——
+      //    「没配白名单」不等于「要全部」，否则未配置的新租户一上线就拿到全部工具。
+      return config.auth.singleTenantMode ? all : [];
+    }
     const allowed = new Set(tenant.tools);
     return all.filter((t) => allowed.has(t.name) || allowed.has(t.serverId));
   }
