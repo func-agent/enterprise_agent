@@ -89,3 +89,11 @@ jobs:
         run: |
           helm lint deploy/helm
           helm template eap deploy/helm > /dev/null
+          # 生产覆盖层也要能渲染 —— 生产口径（EAP_ENVIRONMENT / 断言密钥 / 探针）不能只在默认 values 下成立
+          helm template eap deploy/helm -f deploy/helm/values.production.yaml > /dev/null
+      # compose 是本地与演示的主路径：它的环境变量与挂载改动此前没有任何门禁
+      - name: Validate compose file
+        run: docker compose -f deploy/compose/docker-compose.yml config > /dev/null
+      # 备份/恢复入口：计划模式只打印目标，不动数据
+      - name: Backup/restore plan check
+        run: bash scripts/backup.sh --plan

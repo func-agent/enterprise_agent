@@ -23,6 +23,13 @@ data:
         # 与 LIBRARY_MAX_FILE_BYTES（默认 16MB）对齐；nginx 默认 1m 会把资料上传 413 掉
         client_max_body_size 20m;
 
+        # —— 安全响应头（点击劫持面：控制台承载审批 / 删除 / 导出）——
+        # ⚠ 子块里的 add_header 会覆盖父块继承 ⇒ 静态资源块也要重复一遍。
+        add_header X-Frame-Options "DENY" always;
+        add_header X-Content-Type-Options "nosniff" always;
+        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+        add_header Content-Security-Policy "frame-ancestors 'none'" always;
+
         location = /healthz {
             access_log off;
             default_type text/plain;

@@ -1,0 +1,72 @@
+# —— 生产环境覆盖层（Production overlay）——
+#
+# 用途：把 `values.yaml` 的开发默认值换成**生产口径**，并在 CI 里被渲染 + 断言。
+#
+# ## 为什么单独一份
+#
+# 默认 values 里有一批「本地/演示」取向的默认值（单副本、无 TLS、出网白名单是演示厂商）。
+# 生产部署如果只 `helm install deploy/helm`，很容易把这些默认值带进集群 ——
+# 于是「部署成功、口径却是本地」。这份覆盖层把关键项显式钉死，
+# CI 用 `-f values.production.yaml` 渲染并断言渲染结果符合生产口径。
+#
+# ## 使用
+#
+#   helm upgrade --install eap deploy/helm -f deploy/helm/values.production.yaml \
+#     --set identityLayer.keycloak.publicUrl=https://sso.example.com \
+#     --set ingress.host=eap.example.com
+#
+# ⚠ 密钥一律用 `secrets.existingSecret` 注入，不要把真值写进本文件。
+
+global:
+  # 生产口径（EAP_ENVIRONMENT）：出网代理、内部 MCP 断言、生产准入判据都按它生效
+  environment: production
+
+ingress:
+  enabled: true
+  className: nginx
+  host: eap.example.com
+  tls:
+    enabled: true
+    secretName: eap-ingress-tls
+
+securityLayer:
+  envoy:
+    enabled: true
+    # —— 生产出网白名单：只留实际用到的厂商域名（其余一律拒绝）
+    allowedHosts:
+      - api.openai.com
+      - dashscope.aliyuncs.com
+      - api.deepseek.com
+      - open.bigmodel.cn
+      - api.minimaxi.com
+
+identityLayer:
+  keycloak:
+    publicUrl: https://sso.example.com
+    webClientId: eap-webui
+    realm:
+      name: enterprise
+      # 生产建议用企业统一身份治理流程维护 realm（见 7.1）：
+      # externalSecret 指向自己的 Secret；留空则用 chart 内置 realm
+      externalSecret: ""
+
+appLayer:
+  gateway:
+    # 网关多副本 ⇒ 策略必须落库/对象存储（第二轮已修），一致性由对象存储 + 轮询同步保证
+    replicaCount: 2
+  agentCore:
+    # 会话互斥跨副本已由 Redis 租约保证（第三轮已修），仍保持单副本以省资源
+    replicaCount: 1
+  workflowWorker:
+    replicaCount: 1
+    terminationGracePeriodSeconds: 150
+
+secrets:
+  # —— 密钥**不写这里**：用 existingSecret 注入（见 values.yaml 注释）
+  existingSecret: ""
+  credentialMasterKey:
+    existingSecret: ""
+    key: credential-master-key
+    value: ""
+  # 内部 MCP 身份断言密钥：占位值以 CHANGE_ME 开头，生产准入会判成 blocker
+  mcpInternalAssertionKeys: '{"eap-internal-mcp":"CHANGE_ME_mcp_internal_assertion_key_32"}'
