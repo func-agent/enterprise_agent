@@ -331,6 +331,7 @@ describe('管理接口接入策略引擎', () => {
     store = new SqliteMetadataStore(':memory:');
     await store.init();
     audits = [];
+    auditFails = false;
     policy = new PolicyEngine();
     const ctx = {
       store,
@@ -483,6 +484,24 @@ describe('管理接口接入策略引擎', () => {
     expect(policy.list().some((p) => p.id === 'deny-write-tools-without-approval')).toBe(false);
     // 其余内置策略仍在
     expect(policy.list().some((p) => p.id === 'deny-confidential-egress')).toBe(true);
+  });
+
+  it('审计不可用时策略替换被拒（意图审计先行，不静默生效）', async () => {
+    auditFails = true;
+    const res = await call('/v1/admin/policies', 'admin', {
+      method: 'PUT',
+      body: JSON.stringify({
+        // 用一条**不会把管理员自己挡在门外**的策略（deny 只作用于 llm/chat）
+        policies: [
+          ...policy.list(),
+          { id: 'deny-llm-chat', effect: 'deny', action: { service: 'llm', operation: 'chat' }, enabled: true },
+        ],
+        deletedBuiltinIds: [],
+      }),
+    });
+    expect(res.status).toBe(503);
+    // 策略**没有**被替换（审计先行 ⇒ 失败即拒）
+    expect(policy.list().some((p) => p.id === 'deny-llm-chat')).toBe(false);
   });
 
   it('合法策略替换可以生效', async () => {
