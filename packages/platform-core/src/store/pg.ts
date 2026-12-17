@@ -2038,28 +2038,32 @@ export class PgMetadataStore implements MetadataStore {
   }): Promise<SkillRecord[]> {
     const where: string[] = [];
     const args: unknown[] = [];
+    // ⚠ 占位符编号必须**按实际入参顺序**递增 —— 写死 $1 在多条件时会错位
+    //   （PG 报 “could not determine data type of parameter $N”）。
+    const nextPlaceholder = (): string => `$${args.length + 1}`;
     if (filter.visibility !== 'all') {
-      where.push("(scope='platform' OR tenant_id=$1)");
+      where.push(`(scope='platform' OR tenant_id=${nextPlaceholder()})`);
       args.push(filter.tenantId ?? '');
     }
     if (filter.scope) {
-      where.push('scope=$1');
+      where.push(`scope=${nextPlaceholder()}`);
       args.push(filter.scope);
     }
     if (filter.status) {
-      where.push('status=$1');
+      where.push(`status=${nextPlaceholder()}`);
       args.push(filter.status);
     }
     if (filter.skillId) {
-      where.push('skill_id=$1');
+      where.push(`skill_id=${nextPlaceholder()}`);
       args.push(filter.skillId);
     }
     if (filter.q) {
-      where.push("(name LIKE $1 ESCAPE '\\' OR description LIKE $2 ESCAPE '\\')");
+      const first = args.length + 1;
+      where.push(`(name LIKE $${first} ESCAPE '\\' OR description LIKE $${first + 1} ESCAPE '\\')`);
       const pattern = `%${escapeLikePattern(filter.q)}%`;
       args.push(pattern, pattern);
     }
-    const limitPlaceholder = `$${args.length + 1}`;
+    const limitPlaceholder = nextPlaceholder();
     args.push(resolveSkillListLimit(filter.limit));
     const sql = `SELECT * FROM skills ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ${limitPlaceholder}`;
     const r = await this.pool.query(sql, args);
