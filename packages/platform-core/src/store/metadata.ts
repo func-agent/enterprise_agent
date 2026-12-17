@@ -25,6 +25,14 @@ import { evidenceCutoffIso, retentionCutoffIso, retentionCutoffMonth } from '../
 import { sensitivitiesUpTo, type KnowledgeDocScope } from '../knowledge.js';
 import { escapeLikePattern } from './library.js';
 import {
+  resolveSkillListLimit,
+  SKILL_SQLITE_DDL,
+  skillFromRow,
+  type SkillRecord,
+  type SkillScope,
+  type SkillStatus,
+} from './skill.js';
+import {
   SQLITE_WORKFLOW_SCHEMA,
   assertWorkflowDepth,
   assertWorkflowLockVersion,
@@ -525,6 +533,28 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   purgeExpiredUsage(now: number, retentionDays?: number): Promise<number>;
   /** 清理**长期未活跃**会话的消息（会话本身保留，历史为空）。 */
   purgeExpiredSessionMessages(now: number, retentionDays?: number): Promise<number>;
+
+  // ── 技能（Skills）─────────────────────────────────────────────────
+  /**
+   * 列出技能。`visibility: 'tenant'`（默认）= 平台级 + 本租户可见；
+   * `'all'` 只给管理面（平台管理员）用。
+   */
+  listSkills(filter: {
+    visibility?: 'tenant' | 'all';
+    tenantId?: string;
+    scope?: SkillScope;
+    status?: SkillStatus;
+    skillId?: string;
+    q?: string;
+    limit?: number;
+  }): Promise<SkillRecord[]>;
+  getSkill(id: string): Promise<SkillRecord | undefined>;
+  listSkillVersions(skillId: string): Promise<SkillRecord[]>;
+  createSkill(record: SkillRecord): Promise<SkillRecord>;
+  /** 发布某版本：同技能的其它已发布版本自动归档。 */
+  publishSkill(id: string, actorId: string, now: string): Promise<SkillRecord | undefined>;
+  archiveSkill(id: string, now: string): Promise<boolean>;
+  deleteSkill(id: string): Promise<boolean>;
   /** 按归属 / 文档列出证据记录。 */
   listEvidence(filter: {
     tenantId?: string;
@@ -662,6 +692,7 @@ CREATE TABLE IF NOT EXISTS mcp_assertion_jti (
 CREATE INDEX IF NOT EXISTS idx_mcp_jti_expires ON mcp_assertion_jti(expires_at);
 ${SQLITE_WORKFLOW_SCHEMA}
 ${SQLITE_WORKFLOW_BUDGET_SCHEMA}
+${SKILL_SQLITE_DDL}
 `;
 
 export class SqliteMetadataStore implements MetadataStore {
@@ -2196,6 +2227,117 @@ export class SqliteMetadataStore implements MetadataStore {
       `SELECT * FROM workflow_templates WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT ?`,
     ).all(...args);
     return rows.map(mapWorkflowTemplateRow);
+  }
+
+  // ── 技能（Skills）─────────────────────────────────────────────────
+  // 可见性：平台级技能跨租户可见；租户级技能只本租户可见。
+  // 管理面（visibility='all'）只有平台管理员会用到（assertAdmin 之后）。
+
+  async listSkills(filter: {
+    visibility?: 'tenant' | 'all';
+    tenantId?: string;
+    scope?: SkillScope;
+    status?: SkillStatus;
+    skillId?: string;
+    q?: string;
+    limit?: number;
+  }): Promise<SkillRecord[]> {
+    const where: string[] = [];
+    const args: unknown[] = [];
+    if (filter.visibility !== 'all') {
+      where.push("(scope='platform' OR tenant_id=?)");
+      args.push(filter.tenantId ?? '');
+    }
+    if (filter.scope) {
+      where.push('scope=?');
+      args.push(filter.scope);
+    }
+    if (filter.status) {
+      where.push('status=?');
+      args.push(filter.status);
+    }
+    if (filter.skillId) {
+      where.push('skill_id=?');
+      args.push(filter.skillId);
+    }
+    if (filter.q) {
+      where.push("(name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')");
+      const pattern = `%${escapeLikePattern(filter.q)}%`;
+      args.push(pattern, pattern);
+    }
+    args.push(resolveSkillListLimit(filter.limit));
+    const sql = `SELECT * FROM skills ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ?`;
+    const rows = this.db.prepare(sql).all(...args) as Record<string, unknown>[];
+    return rows.map((row) => skillFromRow(row));
+  }
+
+  async getSkill(id: string): Promise<SkillRecord | undefined> {
+    const row = this.db.prepare('SELECT * FROM skills WHERE id=?').get(id) as Record<string, unknown> | undefined;
+    return row ? skillFromRow(row) : undefined;
+  }
+
+  async listSkillVersions(skillId: string): Promise<SkillRecord[]> {
+    const rows = this.db
+      .prepare('SELECT * FROM skills WHERE skill_id=? ORDER BY version DESC')
+      .all(skillId) as Record<string, unknown>[];
+    return rows.map((row) => skillFromRow(row));
+  }
+
+  async createSkill(record: SkillRecord): Promise<SkillRecord> {
+    this.db
+      .prepare(
+        `INSERT INTO skills (id,skill_id,tenant_id,scope,name,description,version,status,body_md,
+           allowed_tools,sensitivity,created_by,created_at,updated_at,published_at,published_by)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        record.id,
+        record.skillId,
+        record.tenantId,
+        record.scope,
+        record.name,
+        record.description,
+        record.version,
+        record.status,
+        record.bodyMd,
+        JSON.stringify(record.allowedTools),
+        record.sensitivity,
+        record.createdBy,
+        record.createdAt,
+        record.updatedAt,
+        record.publishedAt ?? null,
+        record.publishedBy ?? null,
+      );
+    return record;
+  }
+
+  /** 发布某个版本：同技能的其它已发布版本自动归档（同一技能同时只有一个 published）。 */
+  async publishSkill(id: string, actorId: string, now: string): Promise<SkillRecord | undefined> {
+    return this.db.transaction(() => {
+      const row = this.db.prepare('SELECT * FROM skills WHERE id=?').get(id) as Record<string, unknown> | undefined;
+      if (!row) return undefined;
+      const skillId = String(row.skill_id);
+      this.db
+        .prepare("UPDATE skills SET status='archived', updated_at=? WHERE skill_id=? AND status='published' AND id<>?")
+        .run(now, skillId, id);
+      this.db
+        .prepare("UPDATE skills SET status='published', published_at=?, published_by=?, updated_at=? WHERE id=?")
+        .run(now, actorId, now, id);
+      const updated = this.db.prepare('SELECT * FROM skills WHERE id=?').get(id) as Record<string, unknown>;
+      return skillFromRow(updated);
+    })();
+  }
+
+  async archiveSkill(id: string, now: string): Promise<boolean> {
+    const result = this.db
+      .prepare("UPDATE skills SET status='archived', updated_at=? WHERE id=? AND status<>'archived'")
+      .run(now, id);
+    return result.changes > 0;
+  }
+
+  async deleteSkill(id: string): Promise<boolean> {
+    const result = this.db.prepare('DELETE FROM skills WHERE id=?').run(id);
+    return result.changes > 0;
   }
 
   async upsertTenantWorkflowTemplateVersion(
