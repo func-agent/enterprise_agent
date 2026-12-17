@@ -10,6 +10,7 @@ import {
   identityIsRestricted,
   identityMissingAttributes,
   type Identity,
+  type ObjectStore,
 } from '@eap/platform-core';
 import { CelEngine } from './cel.js';
 
@@ -172,13 +173,42 @@ const sameAsDefault = (p: Policy, d: Policy): boolean =>
   canonical(p.action ?? null) === canonical(d.action ?? null) &&
   canonical(p.resource ?? null) === canonical(d.resource ?? null);
 
+/** 策略文档在对象存储里的 key（跨网关副本共享的唯一事实来源）。 */
+export const POLICY_OBJECT_KEY = 'policy/active.json';
+
 export class PolicyEngine {
   private policies: Policy[] = [];
+  private deletedBuiltinIds: string[] = [];
+  /** 当前生效文档的稳定摘要 —— 用于跨副本同步时判断「有没有变化」。 */
+  private signature = '';
   private readonly cel = new CelEngine();
 
   constructor() {
     this.policies = [...DEFAULT_POLICIES];
     this.loadFromFile();
+    this.signature = this.buildSignature(this.policies, this.deletedBuiltinIds);
+  }
+
+  private buildSignature(policies: Policy[], deletedBuiltinIds: string[]): string {
+    return canonical({ policies, deletedBuiltinIds: [...deletedBuiltinIds].sort() });
+  }
+
+  /**
+   * 把一份持久化文档（策略列表 + 显式删除的内置策略）合并到当前策略：
+   * 被文档改过的用文档版本；显式删除的内置策略不再由默认值复活；其余用内置默认。
+   */
+  private applyDocument(fromDoc: Policy[], deletedBuiltinIds: unknown): void {
+    const overrides = new Map(fromDoc.map((p) => [p.id, p]));
+    const deleted = new Set(Array.isArray(deletedBuiltinIds) ? deletedBuiltinIds.map(String) : []);
+    const merged = DEFAULT_POLICIES
+      .filter((d) => !deleted.has(d.id) || overrides.has(d.id))
+      .map((d) => overrides.get(d.id) ?? d);
+    const custom = fromDoc.filter((p) => !DEFAULT_POLICIES.some((d) => d.id === p.id));
+    this.policies = [...merged, ...custom];
+    this.deletedBuiltinIds = DEFAULT_POLICIES
+      .filter((d) => deleted.has(d.id) && !overrides.has(d.id))
+      .map((d) => d.id);
+    this.signature = this.buildSignature(this.policies, this.deletedBuiltinIds);
   }
 
   private loadFromFile() {
@@ -193,23 +223,81 @@ export class PolicyEngine {
         policies?: Policy[];
         deletedBuiltinIds?: string[];
       };
-      const fromFile = raw.policies ?? [];
-      const overrides = new Map(fromFile.map((p) => [p.id, p]));
-      const deleted = new Set(Array.isArray(raw.deletedBuiltinIds) ? raw.deletedBuiltinIds : []);
-      // 被文件改过的用文件版本；显式删除的内置策略不再由默认值复活。
-      const merged = DEFAULT_POLICIES
-        .filter((d) => !deleted.has(d.id) || overrides.has(d.id))
-        .map((d) => overrides.get(d.id) ?? d);
-      const custom = fromFile.filter((p) => !DEFAULT_POLICIES.some((d) => d.id === p.id));
-      this.policies = [...merged, ...custom];
+      this.applyDocument(raw.policies ?? [], raw.deletedBuiltinIds);
       log.info('策略已加载', { file, count: this.policies.length });
     } catch (err) {
       log.error('策略文件解析失败，使用内置默认策略', { file, error: String(err) });
     }
   }
 
+  /**
+   * 从对象存储加载策略（启动时调用）—— 跨网关副本共享、重启不丢。
+   *
+   * 之前策略只写本机 `POLICY_FILE`（且 Helm/Compose 都没配），结果是：
+   * 改策略只影响接到请求的那一个副本，重启后回到内置默认。
+   * 对象存储（Compose/Helm 都配了 MinIO）是天然的共享落点。
+   */
+  async loadFromStore(objects: ObjectStore): Promise<void> {
+    try {
+      if (!(await objects.exists(POLICY_OBJECT_KEY))) {
+        log.info('对象存储中尚无策略文档，沿用当前策略', { count: this.policies.length });
+        return;
+      }
+      const raw = JSON.parse((await objects.get(POLICY_OBJECT_KEY)).toString('utf8')) as {
+        policies?: Policy[];
+        deletedBuiltinIds?: string[];
+      };
+      this.applyDocument(raw.policies ?? [], raw.deletedBuiltinIds);
+      log.info('策略已从对象存储加载', { count: this.policies.length });
+    } catch (err) {
+      // 对象存储不可用/文档解析失败都不阻断启动（沿用当前策略：文件或内置默认），但必须留日志
+      log.error('策略未能从对象存储加载，沿用当前策略', { error: String(err) });
+    }
+  }
+
+  /**
+   * 周期同步：其它副本提交了新策略时，把本副本内存里的策略换成最新（返回是否发生变化）。
+   * 读失败只记日志，不改变当前生效策略。
+   */
+  async syncFromStore(objects: ObjectStore): Promise<boolean> {
+    try {
+      if (!(await objects.exists(POLICY_OBJECT_KEY))) return false;
+      const raw = JSON.parse((await objects.get(POLICY_OBJECT_KEY)).toString('utf8')) as {
+        policies?: Policy[];
+        deletedBuiltinIds?: string[];
+      };
+      const next = raw.policies ?? [];
+      const nextDeleted = Array.isArray(raw.deletedBuiltinIds) ? raw.deletedBuiltinIds.map(String) : [];
+      // 先算合并后的签名，不改变当前状态 —— 没变化就什么都不做
+      const overrides = new Map(next.map((p) => [p.id, p]));
+      const deletedSet = new Set(nextDeleted);
+      const merged = DEFAULT_POLICIES
+        .filter((d) => !deletedSet.has(d.id) || overrides.has(d.id))
+        .map((d) => overrides.get(d.id) ?? d);
+      const custom = next.filter((p) => !DEFAULT_POLICIES.some((d) => d.id === p.id));
+      const nextPolicies = [...merged, ...custom];
+      const nextDeletedList = DEFAULT_POLICIES
+        .filter((d) => deletedSet.has(d.id) && !overrides.has(d.id))
+        .map((d) => d.id);
+      if (this.buildSignature(nextPolicies, nextDeletedList) === this.signature) return false;
+      this.policies = nextPolicies;
+      this.deletedBuiltinIds = nextDeletedList;
+      this.signature = this.buildSignature(nextPolicies, nextDeletedList);
+      log.info('策略已同步（来自其它副本）', { count: this.policies.length });
+      return true;
+    } catch (err) {
+      log.warn('策略同步失败（沿用当前策略）', { error: String(err) });
+      return false;
+    }
+  }
+
   list(): Policy[] {
     return this.policies;
+  }
+
+  /** 当前显式删除的内置策略（供写回文档时保留声明）。 */
+  deletedBuiltins(): string[] {
+    return [...this.deletedBuiltinIds];
   }
 
   /**
@@ -235,6 +323,42 @@ export class PolicyEngine {
     // 先持久化再切换运行时：写盘失败时，当前进程继续使用旧策略。
     this.persistToFile(policies, deleted);
     this.policies = policies;
+    this.deletedBuiltinIds = deleted;
+    this.signature = this.buildSignature(policies, deleted);
+  }
+
+  /**
+   * 写入控制台提交的策略：**先落对象存储**（跨副本共享、重启不丢），再切内存，
+   * 配置了 `POLICY_FILE` 时再顺带写文件镜像。
+   *
+   * 对象存储写失败**直接抛错**（API 返回 5xx，不切内存），
+   * 不再出现「运行时生效但没持久化、提交返回 200」的静默丢失。
+   */
+  async replaceAndPersist(
+    policies: Policy[],
+    deletedBuiltinIds: string[] | undefined,
+    objects: ObjectStore,
+  ): Promise<{ persistence: 'object-store' | 'object-store+file' }> {
+    const ids = new Set(policies.map((p) => p.id));
+    const deleted = deletedBuiltinIds
+      ? [...deletedBuiltinIds]
+      : DEFAULT_POLICIES.filter((d) => !ids.has(d.id)).map((d) => d.id);
+    const document = JSON.stringify({ policies, deletedBuiltinIds: deleted }, null, 2);
+    await objects.put(POLICY_OBJECT_KEY, document, 'application/json');
+    let persistence: 'object-store' | 'object-store+file' = 'object-store';
+    if (config.policy.policyFile) {
+      try {
+        this.persistToFile(policies, deleted);
+        persistence = 'object-store+file';
+      } catch (err) {
+        // 对象存储已是权威落点；文件只是镜像，写失败记 warn 不阻断
+        log.warn('策略文件镜像写入失败（对象存储已保存）', { error: String(err) });
+      }
+    }
+    this.policies = policies;
+    this.deletedBuiltinIds = deleted;
+    this.signature = this.buildSignature(policies, deleted);
+    return { persistence };
   }
 
   /** 把当前策略原子写回策略文件；没有配置策略文件时静默跳过。 */

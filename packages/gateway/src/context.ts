@@ -140,6 +140,12 @@ export async function createContext(): Promise<AppContext> {
     });
   }
   const policy = new PolicyEngine();
+  // 策略落对象存储（跨副本共享、重启不丢）：启动时加载 + 周期同步其它副本的修改
+  await policy.loadFromStore(objects);
+  const policySyncTimer = setInterval(() => {
+    void policy.syncFromStore(objects);
+  }, Math.max(500, config.policy.syncIntervalMs));
+  policySyncTimer.unref?.();
   const guardrails = new GuardrailService();
   const budget = new BudgetService(store, cache);
   const audit = new AuditService(store, objects, guardrails);

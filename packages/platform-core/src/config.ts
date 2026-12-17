@@ -362,8 +362,10 @@ export const config = {
   },
 
   policy: {
-    /** Cedar/CEL 策略文件路径 */
+    /** Cedar/CEL 策略文件路径（可选，仅本机镜像） */
     policyFile: env('POLICY_FILE', ''),
+    /** 跨副本策略同步轮询间隔（毫秒） */
+    syncIntervalMs: positiveInt('POLICY_SYNC_INTERVAL_MS', 5000),
     /** 策略求值模式：enforce（默认拒绝）/ permissive */
     defaultDecision: env('POLICY_DEFAULT_DECISION', 'enforce') as 'enforce' | 'permissive',
   },

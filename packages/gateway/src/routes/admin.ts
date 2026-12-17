@@ -601,12 +601,24 @@ export function adminRoutes(ctx: AppContext): Router {
       });
       return;
     }
-    ctx.policy.replaceAll(policies, declared);
+    let persistence: 'object-store' | 'object-store+file';
+    try {
+      ({ persistence } = await ctx.policy.replaceAndPersist(policies, declared, ctx.objects));
+    } catch (err) {
+      // 持久化失败 ⇒ 不切内存、不回 200：宁可拒绝这次修改，也不留「重启就丢」的假生效
+      log.error('策略持久化失败', { error: String(err) });
+      res.status(500).json({
+        error: 'policy_persist_failed',
+        message: '策略持久化失败，本次修改未生效；请检查对象存储后重试',
+      });
+      return;
+    }
     await auditAdmin(req, 'policy.replace', {
       count: policies.length,
       deletedBuiltinIds: declared,
+      persistence,
     });
-    res.json({ data: ctx.policy.list() });
+    res.json({ data: ctx.policy.list(), persistence });
   }));
 
   // —— 虚拟模型与路由

@@ -52,6 +52,11 @@ describe('管理接口授权与审批状态迁移', () => {
         reconstruct: async () => ({ events: [], traces: [] }),
       },
       policy,
+      objects: {
+        put: async (key: string) => ({ key, etag: 'test' }),
+        exists: async () => false,
+        get: async () => Buffer.from(''),
+      },
       router: { listVirtualModels: async () => [] },
       mcp: {
         call: async () => {
@@ -339,6 +344,11 @@ describe('管理接口接入策略引擎', () => {
         reconstruct: async () => ({ events: [], traces: [] }),
       },
       policy,
+      objects: {
+        put: async (key: string) => ({ key, etag: 'test' }),
+        exists: async () => false,
+        get: async () => Buffer.from(''),
+      },
       router: { listVirtualModels: async () => [] },
       providers: { describe: () => [] },
       credentials: { list: () => [] },
