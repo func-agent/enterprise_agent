@@ -72,7 +72,10 @@ async function redisReachable(url: string): Promise<boolean> {
 
 async function resolveExternal(): Promise<{ pg?: string; redis?: string }> {
   const result: { pg?: string; redis?: string } = {};
-  if (!process.env.WORKFLOW_TEST_POSTGRES_URL) {
+  // —— 环境变量**已给**时：依赖可用，直接采用（不要再探测、更不要报「未探测到」的告警）
+  if (process.env.WORKFLOW_TEST_POSTGRES_URL) {
+    result.pg = process.env.WORKFLOW_TEST_POSTGRES_URL;
+  } else {
     for (const url of PG_CANDIDATES) {
       if (await pgReachable(url)) {
         process.env.WORKFLOW_TEST_POSTGRES_URL = url;
@@ -81,7 +84,9 @@ async function resolveExternal(): Promise<{ pg?: string; redis?: string }> {
       }
     }
   }
-  if (!process.env.WORKFLOW_TEST_REDIS_URL) {
+  if (process.env.WORKFLOW_TEST_REDIS_URL) {
+    result.redis = process.env.WORKFLOW_TEST_REDIS_URL;
+  } else {
     for (const url of REDIS_CANDIDATES) {
       if (await redisReachable(url)) {
         process.env.WORKFLOW_TEST_REDIS_URL = url;
