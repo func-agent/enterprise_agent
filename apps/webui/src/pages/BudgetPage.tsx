@@ -3,7 +3,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { errorMessage, fetchBudget } from '../api';
+import { errorMessage, fetchBudget, ApiError } from '../api';
 import type { BudgetSummary } from '../types';
 import { formatNumber, formatTokens, formatUsd } from '../format';
 import { EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel, UsageBar } from '../components/ui';
@@ -21,7 +21,7 @@ export function BudgetPage({ onUnauthorized }: { onUnauthorized: () => void }) {
     } catch (err) {
       const message = errorMessage(err);
       setError(message);
-      if (message.includes('登录') || message.includes('失效')) onUnauthorized();
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
     } finally {
       setLoading(false);
     }

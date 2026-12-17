@@ -1,6 +1,4 @@
 import {
-  ComposerAddAttachment,
-  ComposerAttachments,
   UserMessageAttachments,
 } from "./attachment";
 import { MarkdownText } from "./markdown-text";
@@ -172,13 +170,14 @@ const ThreadWelcome: FC = () => {
 const Composer: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => {
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
-      <ComposerPrimitive.AttachmentDropzone asChild>
-        <div
-          data-slot="aui_composer-shell"
-          className="bg-background focus-within:border-ring/75 focus-within:ring-ring/20 data-[dragging=true]:border-ring data-[dragging=true]:bg-accent/50 flex w-full flex-col gap-2 rounded-(--composer-radius) border p-(--composer-padding) transition-shadow focus-within:ring-2 data-[dragging=true]:border-dashed"
-        >
-          <ComposerAttachments />
-          <ComposerPrimitive.Input
+      {/* 附件能力尚未接入（无 AttachmentAdapter，后端也只接受字符串 content）——
+          这里不放 AttachmentDropzone / ComposerAttachments / 附件按钮：
+          否则「+」或拖拽文件会静默失败。 */}
+      <div
+        data-slot="aui_composer-shell"
+        className="bg-background focus-within:border-ring/75 focus-within:ring-ring/20 data-[dragging=true]:border-ring data-[dragging=true]:bg-accent/50 flex w-full flex-col gap-2 rounded-(--composer-radius) border p-(--composer-padding) transition-shadow focus-within:ring-2 data-[dragging=true]:border-dashed"
+      >
+        <ComposerPrimitive.Input
             placeholder="描述你的问题或需求…"
             className="aui-composer-input placeholder:text-muted-foreground/80 max-h-40 min-h-14 w-full resize-none bg-transparent px-1.75 py-1 text-sm leading-6 outline-none"
             rows={1}
@@ -186,9 +185,8 @@ const Composer: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => {
             autoFocus
             aria-label="消息输入框"
           />
-          <ComposerAction modelSelector={modelSelector} />
-        </div>
-      </ComposerPrimitive.AttachmentDropzone>
+        <ComposerAction modelSelector={modelSelector} />
+      </div>
       <p className="text-muted-foreground px-1 text-center text-xs">AI 生成内容仅供参考，请核对重要信息</p>
     </ComposerPrimitive.Root>
   );
@@ -198,7 +196,6 @@ const ComposerAction: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) =>
   return (
     <div className="aui-composer-action-wrapper relative flex items-center justify-between gap-2">
       <div className="flex min-w-0 items-center gap-2">
-        <ComposerAddAttachment />
         {modelSelector}
       </div>
       <div className="flex shrink-0 items-center gap-2">

@@ -56,7 +56,11 @@ interface AuthState {
 function restoreAuth(): AuthState | null {
   const token = getToken();
   if (!token) return null;
-  if (isTokenExpired()) return null;
+  if (isTokenExpired()) {
+    // 过期就把残留的令牌/身份键一并清掉（以前只返回 null，旧令牌与身份一直留在 localStorage）
+    clearAuth();
+    return null;
+  }
   const raw = getStoredIdentity();
   if (!raw) {
     clearAuth();
@@ -475,6 +479,15 @@ function Console() {
 }
 
 export default function App() {
+  // 多标签页：另一标签页登录/登出会写同一份 localStorage ——
+  // 令牌或身份被换掉后，本页若继续用旧身份操作就会串号；直接重载按新身份重渲染。
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === 'eap.token' || e.key === 'eap.identity') window.location.reload();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
   return (
     <ToastProvider>
       <Console />

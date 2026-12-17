@@ -298,6 +298,15 @@ export async function finishOidcLogin(config: OidcConfig): Promise<OidcLoginResu
     throw new Error('令牌交换失败');
   }
 
+  // OIDC nonce 校验：授权请求带了 nonce ⇒ ID Token 里必须原样带回（防令牌注入/重放）
+  if (stored.nonce && payload.id_token) {
+    const idClaims = decodeJwtPayload(payload.id_token) as Record<string, unknown>;
+    if (typeof idClaims.nonce === 'string' && idClaims.nonce !== stored.nonce) {
+      clearStoredVerifier();
+      throw new Error('登录 nonce 校验失败，请重新发起登录');
+    }
+  }
+
   clearStoredVerifier();
 
   const claims = decodeJwtPayload(payload.access_token);

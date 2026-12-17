@@ -5,7 +5,7 @@
  * 有变化才推帧（见 packages/agent-core/src/workflow/events.ts）。
  * 终态（done）后服务端主动收尾，前端据此停止订阅。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Ban, Check, PlayCircle, RefreshCw } from 'lucide-react';
 import { ApiError, decideApproval, errorMessage } from '../api';
 import type { Identity } from '../types';
@@ -268,14 +268,19 @@ export function WorkflowRunPage({
   }, [definition]);
 
   /* ---------------- 动作 ---------------- */
+  // 请求序号：并发刷新（轮询 + 手动刷新）或已切到另一次运行时，过期响应不得覆盖新状态
+  const refreshSeq = useRef(0);
   const refresh = useCallback(async (): Promise<WorkflowRun | undefined> => {
+    const seq = ++refreshSeq.current;
     setError(null);
     try {
       const [current, stepList] = await Promise.all([getRun(runId), listRunSteps(runId)]);
+      if (seq !== refreshSeq.current) return undefined;
       setRun(current);
       setSteps(stepList);
       return current;
     } catch (err) {
+      if (seq !== refreshSeq.current) return undefined;
       if (err instanceof ApiError && err.status === 401) {
         onUnauthorized();
         return undefined;

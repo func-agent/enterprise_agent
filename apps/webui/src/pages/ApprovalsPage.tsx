@@ -64,7 +64,7 @@ export function ApprovalsPage({
         setForbidden(true);
       } else {
         setError(message);
-        if (message.includes('登录') || message.includes('失效')) onUnauthorized();
+        if (err instanceof ApiError && err.status === 401) onUnauthorized();
       }
     } finally {
       setLoading(false);

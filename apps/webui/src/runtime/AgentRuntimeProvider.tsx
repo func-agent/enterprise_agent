@@ -241,10 +241,17 @@ export function AgentRuntimeProvider({
     upsertThreadSummary(threadId, messages);
   }, [runtime, upsertThreadSummary]);
 
+  /** 中止当前会话在飞的运行（切走/新建会话时）——不中止的话流式内容会写进新会话。 */
+  const abortRunning = useCallback(() => {
+    const thread = runtime.thread as unknown as { abortRun?: () => void };
+    thread.abortRun?.();
+  }, [runtime]);
+
   const switchThread = useCallback(
     (threadId: string, forceLoad = false) => {
       if (!forceLoad && threadId === currentThreadIdRef.current) return;
       if (threadId !== currentThreadIdRef.current) {
+        abortRunning();
         persistCurrentThread();
         setCurrentThreadId(threadId);
         onSessionChange?.(threadId);
@@ -277,10 +284,11 @@ export function AgentRuntimeProvider({
           if (!cached || cached.messages.length === 0) runtime.thread.reset([]);
         });
     },
-    [persistCurrentThread, runtime, setCurrentThreadId, onSessionChange],
+    [abortRunning, persistCurrentThread, runtime, setCurrentThreadId, onSessionChange],
   );
 
   const createThread = useCallback(() => {
+    abortRunning();
     persistCurrentThread();
     const threadId = newSessionId();
     threadsRef.current.set(threadId, { id: threadId, messages: [] });
@@ -288,7 +296,7 @@ export function AgentRuntimeProvider({
     setCurrentThreadId(threadId);
     runtime.thread.reset([]);
     onSessionChange?.(threadId);
-  }, [persistCurrentThread, runtime, setCurrentThreadId, onSessionChange]);
+  }, [abortRunning, persistCurrentThread, runtime, setCurrentThreadId, onSessionChange]);
 
   const deleteThread = useCallback(
     (threadId: string) => {

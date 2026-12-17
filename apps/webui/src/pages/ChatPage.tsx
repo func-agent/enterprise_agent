@@ -133,12 +133,14 @@ export function ChatPage({
   const selectedModel = modelSelections.get(activeId) ?? '';
 
   const loadApprovals = useCallback(async (): Promise<void> => {
+    if (!isActive) return; // 后台标签页不轮询
     try {
       setApprovals(await listApprovals('pending'));
-    } catch {
-      /* 轮询失败静默处理，避免打扰 */
+    } catch (err) {
+      // 401 要及时回到登录；其余错误静默（轮询失败不打扰）
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
     }
-  }, []);
+  }, [isActive, onUnauthorized]);
 
   useEffect(() => {
     void loadApprovals();
@@ -214,10 +216,12 @@ export function ChatPage({
     });
   }, [activeId]);
 
-  const visibleApprovals = useMemo(() => {
-    const scoped = approvals.filter((approval) => approval.sessionId === activeId);
-    return scoped.length > 0 ? scoped : approvals;
-  }, [approvals, activeId]);
+  // 只显示**当前会话**的待审批 —— 此前没有本会话待审批时会回退显示其它会话的单子，
+  // 用户在 A 会话里点「批准」实际批的是 B 会话里的一次工具调用。
+  const visibleApprovals = useMemo(
+    () => approvals.filter((approval) => approval.sessionId === activeId),
+    [approvals, activeId],
+  );
 
   return (
     <AgentRuntimeProvider sessionId={activeId} model={selectedModel || undefined} onSessionChange={onSessionChange} loadHistory={loadHistory}>

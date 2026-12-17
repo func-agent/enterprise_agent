@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ApiError,
   createKnowledgeDoc,
   deleteKnowledgeDoc,
   errorMessage,
@@ -155,6 +156,12 @@ export function KnowledgePage({
   const [deptFilter, setDeptFilter] = useState('');
   const [sensFilter, setSensFilter] = useState('');
   const [keyword, setKeyword] = useState('');
+  // 关键词防抖：每键一次列表请求既浪费也会让结果闪动
+  const [debouncedKeyword, setDebouncedKeyword] = useState('');
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedKeyword(keyword), 300);
+    return () => window.clearTimeout(timer);
+  }, [keyword]);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [pagination, setPagination] = useState({ page: 1, pageSize: 10, total: 0, totalPages: 0 });
@@ -185,7 +192,7 @@ export function KnowledgePage({
       const result = await listKnowledgeDocs({
         deptId: deptFilter || undefined,
         sensitivity: sensFilter || undefined,
-        q: keyword.trim() || undefined,
+        q: debouncedKeyword.trim() || undefined,
         page,
         pageSize,
       });
@@ -196,11 +203,11 @@ export function KnowledgePage({
     } catch (err) {
       const message = errorMessage(err);
       setError(message);
-      if (message.includes('登录') || message.includes('失效')) onUnauthorized();
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
     } finally {
       setLoading(false);
     }
-  }, [deptFilter, sensFilter, keyword, page, pageSize, onUnauthorized]);
+  }, [deptFilter, sensFilter, debouncedKeyword, page, pageSize, onUnauthorized]);
 
   useEffect(() => {
     void load();

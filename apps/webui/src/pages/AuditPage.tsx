@@ -7,6 +7,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
 import { Download, RefreshCw } from 'lucide-react';
 import {
+  ApiError,
   downloadAuditCsv,
   errorMessage,
   fetchAuditPage,
@@ -203,6 +204,16 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   );
 
   /**
+   * 筛选防抖：文本输入每键都会改 `filters`，直接触发请求等于每键打一次后端；
+   * 300ms 内的连续输入只发最后一次。翻页（cursor）不等防抖。
+   */
+  const [debouncedFilters, setDebouncedFilters] = useState(filters);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedFilters(filters), 300);
+    return () => window.clearTimeout(timer);
+  }, [filters]);
+
+  /**
    * 时间输入的合法性提示。
    *
    * 时间框是自由文本（原来的 `datetime-local` 在部分浏览器里排版不可控），
@@ -221,7 +232,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
     setError(null);
     try {
       const result = await fetchAuditPage({
-        ...filters,
+        ...debouncedFilters,
         limit: PAGE_SIZE,
         cursor: cursor ?? undefined,
       });
@@ -230,11 +241,11 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
     } catch (err) {
       const message = errorMessage(err);
       setError(message);
-      if (message.includes('登录') || message.includes('失效')) onUnauthorized();
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
     } finally {
       setLoading(false);
     }
-  }, [filters, cursor, onUnauthorized]);
+  }, [debouncedFilters, cursor, onUnauthorized]);
 
   useEffect(() => {
     void load();
@@ -250,7 +261,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
       const message = errorMessage(err);
       setTracesError(message);
       setTraces([]);
-      if (message.includes('登录') || message.includes('失效')) onUnauthorized();
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
     } finally {
       setTracesLoading(false);
     }

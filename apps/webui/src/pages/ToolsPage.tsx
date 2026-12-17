@@ -3,7 +3,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { errorMessage, fetchMcpHealth, listMcpTools } from '../api';
+import { errorMessage, fetchMcpHealth, listMcpTools, ApiError } from '../api';
 import type { GatewayTool, McpServerHealth } from '../types';
 import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel } from '../components/ui';
 import { sensitivityLabel, sensitivityTone } from '../format';
@@ -24,7 +24,7 @@ export function ToolsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
     } catch (err) {
       const message = errorMessage(err);
       setError(message);
-      if (message.includes('登录') || message.includes('失效')) onUnauthorized();
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
     } finally {
       setLoading(false);
     }

@@ -96,6 +96,7 @@ export function WorkflowsPage({ identity, onUnauthorized }: WorkflowsPageProps) 
   if (route.kind === 'run') {
     return (
       <WorkflowRunPage
+        key={route.runId}
         workflowId={route.workflowId}
         runId={route.runId}
         identity={identity}
