@@ -13,6 +13,9 @@
 global:
   # 时区
   tz: Asia/Shanghai
+  # 运行环境口径（写入 EAP_ENVIRONMENT）：**必须是 production**。
+  # 非 production 时：内部 MCP 明文信任 __ctx、出网代理校验跳过、生产准入判据放松。
+  environment: production
   # 全局拉取镜像的 Secret
   imagePullSecrets: []
   # 存储类（留空使用集群默认 StorageClass）
@@ -518,6 +521,11 @@ secrets:
     existingSecret: ""
     key: "credential-master-key"
     value: ""
+  # —— 内部 MCP 身份断言密钥（JSON：{"eap-internal-mcp":"<≥32 字符随机密钥>"}）——
+  # 生产必须由 Secret 流程覆盖；下方占位值以 CHANGE_ME 开头，生产准入会判成 blocker。
+  # 注入方式：挂到 /run/eap/mcp-internal-keys.json（0600），并设 MCP_INTERNAL_ASSERTION_KEYS_FILE。
+  mcpInternalAssertionKeys: '{"eap-internal-mcp":"CHANGE_ME_mcp_internal_assertion_key_32"}'
+  mcpInternalAssertionKeysFile: /run/eap/mcp-internal-keys.json
 
 # —— Pod 安全上下文基线
 podSecurityContext:

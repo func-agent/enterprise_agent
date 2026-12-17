@@ -284,6 +284,8 @@ case "${1:-start}" in
     echo "──────────────────────────────────────────────"
     if [ -n "$FAILED" ]; then
       echo "启动失败，以下服务端口未就绪：${FAILED}" >&2
+      # 回收本次已拉起的残留进程 —— 否则它们占着端口，下次 start 会被 require_port_free 拒绝
+      stop_all
       echo "当前状态：本机旧实例已停止（stop_all），新实例未就绪，整个栈现在处于停止状态" >&2
       echo "请查看 data/logs/*.log 定位原因（常见：旧进程占着端口）" >&2
       exit 1

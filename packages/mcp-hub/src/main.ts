@@ -284,33 +284,65 @@ async function main() {
   //    没配 → 保持现状（明文），但**生产环境拒绝启动**（见 `resolveInternalAssertion`）。
   const internalAssertion = resolveInternalAssertion(storeReplayGuard(store));
 
-  await startMcpHttpServer({
-    name: 'eap-knowledge',
-    version: '1.0.0',
-    port: Number(process.env.MCP_KNOWLEDGE_PORT ?? 8091),
-    tools: createKnowledgeTools(store, { infinity, tei }),
-    assertion: internalAssertion,
-  });
-
-  await startMcpHttpServer({
-    name: 'eap-chatbi',
-    version: '1.0.0',
-    port: Number(process.env.MCP_CHATBI_PORT ?? 8092),
-    tools: createChatbiTools(chatbiDb),
-    assertion: internalAssertion,
-  });
-
-  await startMcpHttpServer({
-    name: 'eap-business',
-    version: '1.0.0',
-    port: Number(process.env.MCP_BUSINESS_PORT ?? 8093),
-    tools: createBusinessTools(),
-    assertion: internalAssertion,
-  });
+  const servers = [
+    await startMcpHttpServer({
+      name: 'eap-knowledge',
+      version: '1.0.0',
+      port: Number(process.env.MCP_KNOWLEDGE_PORT ?? 8091),
+      tools: createKnowledgeTools(store, { infinity, tei }),
+      assertion: internalAssertion,
+    }),
+    await startMcpHttpServer({
+      name: 'eap-chatbi',
+      version: '1.0.0',
+      port: Number(process.env.MCP_CHATBI_PORT ?? 8092),
+      tools: createChatbiTools(chatbiDb),
+      assertion: internalAssertion,
+    }),
+    await startMcpHttpServer({
+      name: 'eap-business',
+      version: '1.0.0',
+      port: Number(process.env.MCP_BUSINESS_PORT ?? 8093),
+      tools: createBusinessTools(),
+      assertion: internalAssertion,
+    }),
+  ];
 
   // 报**实际**引擎（store.kind），与网关的启动日志口径一致 ——
   // 三者共用同一份元数据，日志里出现不同引擎就说明配错了。
   log.info('MCP Hub 全部就绪', { dataDir, store: store.kind });
+
+  // —— 优雅关停：滚动更新时先把在途工具调用排空，再关存储连接。
+  //    之前没有信号处理 ⇒ SIGTERM 直接硬切，在途调用与 PG 连接都不收尾。
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    log.info('正在关闭 MCP Hub');
+    try {
+      await Promise.all(servers.map((srv) => new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 10_000);
+        timer.unref?.();
+        srv.close(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+        srv.closeIdleConnections?.();
+      })));
+      await store.close();
+    } catch (err) {
+      log.error('关停过程出错，强制退出', { error: String(err) });
+    } finally {
+      process.exit(0);
+    }
+  };
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+
+  // 进程级兜底：漏网 rejection 记日志后继续服务，避免一次偶发异常让三个 server 同时下线
+  process.on('unhandledRejection', (reason) => {
+    log.error('未处理的 Promise rejection', { error: String(reason), stack: reason instanceof Error ? reason.stack : undefined });
+  });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

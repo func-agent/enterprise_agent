@@ -755,7 +755,8 @@ services:
       AUTH_SINGLE_TENANT_MODE: ${AUTH_SINGLE_TENANT_MODE:-true}
       AUTH_DEFAULT_TENANT_ID: ${AUTH_DEFAULT_TENANT_ID:-t-default}
       # —— 存储
-      STORE_KIND: ${STORE_KIND:-metadata}
+      # 默认与 Helm 对齐用 postgres：四容器共用同一份 SQLite 文件会撞 SQLITE_BUSY
+      STORE_KIND: ${STORE_KIND:-postgres}
       STORE_SQLITE_PATH: /app/data/platform.db
       POSTGRES_URL: postgres://${POSTGRES_USER:-eap}:${POSTGRES_PASSWORD:-CHANGE_ME_postgres_password}@postgres:5432/${POSTGRES_DB:-eap}
       PG_CONNECT_TIMEOUT_MS: ${PG_CONNECT_TIMEOUT_MS:-5000}
@@ -824,7 +825,7 @@ services:
       - eap_data
       - eap_ops
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 10
@@ -879,7 +880,8 @@ services:
       AUTH_DEV_MODE: ${AUTH_DEV_MODE:-false}
       AUTH_SINGLE_TENANT_MODE: ${AUTH_SINGLE_TENANT_MODE:-true}
       AUTH_DEFAULT_TENANT_ID: ${AUTH_DEFAULT_TENANT_ID:-t-default}
-      STORE_KIND: ${STORE_KIND:-metadata}
+      # 默认与 Helm 对齐用 postgres：四容器共用同一份 SQLite 文件会撞 SQLITE_BUSY
+      STORE_KIND: ${STORE_KIND:-postgres}
       STORE_SQLITE_PATH: /app/data/platform.db
       POSTGRES_URL: postgres://${POSTGRES_USER:-eap}:${POSTGRES_PASSWORD:-CHANGE_ME_postgres_password}@postgres:5432/${POSTGRES_DB:-eap}
       PG_CONNECT_TIMEOUT_MS: ${PG_CONNECT_TIMEOUT_MS:-5000}
@@ -910,7 +912,7 @@ services:
       - eap_app
       - eap_ops
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8090/readyz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
       interval: 15s
       timeout: 5s
       retries: 10
@@ -941,7 +943,8 @@ services:
       LOG_LEVEL: ${LOG_LEVEL:-info}
       EAP_ENVIRONMENT: ${EAP_ENVIRONMENT:-local}
       EAP_DATA_DIR: /app/data
-      STORE_KIND: ${STORE_KIND:-metadata}
+      # 默认与 Helm 对齐用 postgres：四容器共用同一份 SQLite 文件会撞 SQLITE_BUSY
+      STORE_KIND: ${STORE_KIND:-postgres}
       STORE_SQLITE_PATH: /app/data/platform.db
       POSTGRES_URL: postgres://${POSTGRES_USER:-eap}:${POSTGRES_PASSWORD:-CHANGE_ME_postgres_password}@postgres:5432/${POSTGRES_DB:-eap}
       PG_CONNECT_TIMEOUT_MS: ${PG_CONNECT_TIMEOUT_MS:-5000}
@@ -1014,7 +1017,8 @@ services:
       #    { "eap-internal-mcp": "<共享密钥>" }，权限 0600。
       MCP_INTERNAL_ASSERTION_KEYS_FILE: ${MCP_INTERNAL_ASSERTION_KEYS_FILE:+/run/eap/mcp-internal-keys.json}
       CHATBI_DB_PATH: /app/data/chatbi.db
-      STORE_KIND: ${STORE_KIND:-metadata}
+      # 默认与 Helm 对齐用 postgres：四容器共用同一份 SQLite 文件会撞 SQLITE_BUSY
+      STORE_KIND: ${STORE_KIND:-postgres}
       STORE_SQLITE_PATH: /app/data/platform.db
       POSTGRES_URL: postgres://${POSTGRES_USER:-eap}:${POSTGRES_PASSWORD:-CHANGE_ME_postgres_password}@postgres:5432/${POSTGRES_DB:-eap}
       PG_CONNECT_TIMEOUT_MS: ${PG_CONNECT_TIMEOUT_MS:-5000}

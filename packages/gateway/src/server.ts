@@ -65,6 +65,26 @@ export function createServer(ctx: AppContext) {
     });
   });
 
+  // 就绪探针：与存活探针分开 —— /healthz 恒 200（进程活着，依赖降级只体现在字段里），
+  // /readyz 反映依赖：存储不可用 ⇒ 503（摘流量）；缓存降级到进程内 ⇒ 200 但标注 degraded。
+  app.get('/readyz', async (_req, res) => {
+    let storeOk = true;
+    try {
+      await ctx.store.listTenants();
+    } catch {
+      storeOk = false;
+    }
+    const cache = ctx.cache.health();
+    res.status(storeOk ? 200 : 503).json({
+      ok: storeOk,
+      service: 'agentgateway',
+      checks: {
+        store: storeOk ? 'ok' : 'unavailable',
+        cache: cache.status,
+      },
+    });
+  });
+
   // 其余全部走鉴权中间件（见 4.1 自研鉴权中间件）
   const auth = authMiddleware(ctx.auth);
   app.use(authRoutes());

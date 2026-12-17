@@ -45,6 +45,22 @@ const DEMO_DOCS = [
   },
 ];
 
+/** 停止接收新连接并等待在途请求排空，超时后强制放行（关停链必须有上界）。 */
+async function drainServer(server: import('node:http').Server, timeoutMs: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(() => {
+      log.warn('关停排空超时，强制关闭连接');
+      resolve();
+    }, timeoutMs);
+    timer.unref?.();
+    server.close(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+    server.closeIdleConnections?.();
+  });
+}
+
 async function main() {
   // 9.3 网络要求：生产环境商业 API 出网必须经 Envoy 唯一出口，漏配则拒绝启动
   assertEgressProxyConfigured();
@@ -97,7 +113,7 @@ async function main() {
   }
 
   const app = createServer(ctx);
-  app.listen(config.gateway.port, config.gateway.host, () => {
+  const server = app.listen(config.gateway.port, config.gateway.host, () => {
     log.info('agentgateway 已启动', {
       url: `http://${config.gateway.host}:${config.gateway.port}`,
       openaiBaseUrl: config.gateway.openaiBaseUrl,
@@ -111,20 +127,29 @@ async function main() {
 
   const shutdown = async () => {
     log.info('正在关闭 agentgateway');
-    ctx.epochReconciler.stop();
-    // 关停前把限速窗口里攒下的汇总刷出来 —— 否则最后几条 rejection
-    // 只有计数没有日志，人一关进程就再也看不到它们了。
-    ctx.rejections.flush();
-    ctx.rejections.dispose();
-    await ctx.clients.closeAll();
-    ctx.providers.stop();
-    await ctx.credentials.stop();
-    await ctx.cache.close();
-    await ctx.store.close();
-    process.exit(0);
+    try {
+      ctx.epochReconciler.stop();
+      // 关停前把限速窗口里攒下的汇总刷出来 —— 否则最后几条 rejection
+      // 只有计数没有日志，人一关进程就再也看不到它们了。
+      ctx.rejections.flush();
+      ctx.rejections.dispose();
+      // 先停止接收新连接并排空在途请求（含流式响应），最多等 10 秒 ——
+      // 直接 process.exit 会把正在流式返回的对话硬切。
+      await drainServer(server, 10_000);
+      await ctx.clients.closeAll();
+      ctx.providers.stop();
+      await ctx.credentials.stop();
+      await ctx.cache.close();
+      await ctx.store.close();
+    } catch (err) {
+      log.error('关停过程出错，强制退出', { error: String(err) });
+    } finally {
+      process.exit(0);
+    }
   };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  // 只挂一次：重复 SIGTERM 不重复执行关停链
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
 
   // 进程级兜底：Node ≥15 对未处理 rejection 默认是 throw，会直接终结网关进程。
   // 路由层已用 asyncHandler 把异步异常交给全局错误中间件，这里只兜住

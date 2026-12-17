@@ -81,6 +81,10 @@ storageClassName: {{ $sc | quote }}
 
 {{/* 应用层共享存储与内网能力配置；仅在 app namespace 的 Deployment 中引用 */}}
 {{- define "eap.appEnv" -}}
+# 生产口径开关：缺了它 gateway/agent-core/mcp-hub/worker 会落回 'local'
+# —— 出网代理、内部 MCP 断言等生产守卫与准入判据全部静默失效。
+- name: EAP_ENVIRONMENT
+  value: {{ .Values.global.environment | default "production" | quote }}
 - name: STORE_KIND
   value: "postgres"
 - name: POSTGRES_URL

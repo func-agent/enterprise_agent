@@ -126,6 +126,9 @@ spec:
       # 否则 K8s 在宽限期到点后直接 SIGKILL，在途节点 Activity 被硬杀
       # ⇒ 写节点落成「结果不明」，该运行再也无法按检查点恢复（只能人工对账）。
       terminationGracePeriodSeconds: {{ .Values.appLayer.workflowWorker.terminationGracePeriodSeconds | default 150 }}
+      # 与网关一致的 Pod/容器安全基线（此前漏配 ⇒ Pod 级 runAsNonRoot 不生效）
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
       {{- include "eap.imagePullSecrets" . | nindent 6 }}
       containers:
         - name: workflow-worker
@@ -133,6 +136,8 @@ spec:
           imagePullPolicy: IfNotPresent
           env:
             {{- include "eap.appEnv" . | nindent 12 }}
+            - name: MCP_INTERNAL_ASSERTION_KEYS_FILE
+              value: {{ .Values.secrets.mcpInternalAssertionKeysFile | default "/run/eap/mcp-internal-keys.json" | quote }}
             - name: EAP_DATA_DIR
               value: "/app/data"
             - name: GATEWAY_API_ROOT
@@ -181,12 +186,25 @@ spec:
                   key: keycloak-service-client-secret
             - name: AUTH_DEV_MODE
               value: "false"
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
           resources:
             {{- toYaml .Values.appLayer.workflowWorker.resources | nindent 12 }}
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: mcp-assertion-keys
+              mountPath: {{ .Values.secrets.mcpInternalAssertionKeysFile | default "/run/eap/mcp-internal-keys.json" }}
+              subPath: mcp-internal-assertion-keys
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir: {}
+        - name: mcp-assertion-keys
+          secret:
+            secretName: {{ .Values.secrets.existingSecret | default (printf "%s-secret" (include "eap.fullname" .)) }}
+            items:
+              - key: mcp-internal-assertion-keys
+                path: mcp-internal-assertion-keys
+            defaultMode: 0400
 {{- end }}

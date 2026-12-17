@@ -146,10 +146,14 @@ export async function createContext(): Promise<AppContext> {
   // 审计归档保留期清理：之前 retentionDays 只被存下来、没有任何地方读取，
   // 归档目录会一直涨。这里起一个低频任务把过期归档真正清掉。
   const archivePurgeTimer = setInterval(() => {
-    void audit.purgeExpiredArchives().catch(() => undefined);
+    void audit.purgeExpiredArchives().catch((err) => {
+      log.warn('审计归档保留期清理失败（本轮跳过，下轮重试）', { error: String(err) });
+    });
   }, 6 * 60 * 60 * 1000);
   archivePurgeTimer.unref?.();
-  void audit.purgeExpiredArchives().catch(() => undefined);
+  void audit.purgeExpiredArchives().catch((err) => {
+    log.warn('审计归档保留期清理失败（启动时）', { error: String(err) });
+  });
   const tracing = new TracingService(store, {
     otlpEndpoint: config.observability.otlpEndpoint,
     publicKey: config.observability.langfusePublicKey,
