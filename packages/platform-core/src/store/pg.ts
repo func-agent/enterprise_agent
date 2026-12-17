@@ -18,7 +18,7 @@ import type {
   VirtualModel,
   WorkflowApprovalVote,
 } from '../types.js';
-import { evidenceCutoffIso, type EvidenceRecord } from '../evidence.js';
+import { evidenceCutoffIso, retentionCutoffIso, retentionCutoffMonth, type EvidenceRecord } from '../evidence.js';
 import { sensitivitiesUpTo, type KnowledgeDocScope } from '../knowledge.js';
 import {
   clampAuditLimit,
@@ -2404,6 +2404,37 @@ export class PgMetadataStore implements MetadataStore {
     const existing = await this.getEvidence(record.id);
     if (!existing) throw new Error('证据记录写入失败');
     return existing;
+  }
+
+  async purgeExpiredAuditEvents(now: number, retentionDays?: number): Promise<number> {
+    const cutoff = retentionCutoffIso(now, retentionDays, config.security.auditRetentionDays);
+    if (!cutoff) return 0;
+    const r = await this.pool.query('DELETE FROM audit_events WHERE ts < $1::timestamptz', [cutoff]);
+    return r.rowCount ?? 0;
+  }
+
+  async purgeExpiredTraces(now: number, retentionDays?: number): Promise<number> {
+    const cutoff = retentionCutoffIso(now, retentionDays, config.security.traceRetentionDays);
+    if (!cutoff) return 0;
+    const r = await this.pool.query('DELETE FROM traces WHERE ts < $1::timestamptz', [cutoff]);
+    return r.rowCount ?? 0;
+  }
+
+  async purgeExpiredUsage(now: number, retentionDays?: number): Promise<number> {
+    const cutoff = retentionCutoffMonth(now, retentionDays, config.security.usageRetentionDays);
+    if (!cutoff) return 0;
+    const r = await this.pool.query('DELETE FROM usage WHERE month < $1', [cutoff]);
+    return r.rowCount ?? 0;
+  }
+
+  async purgeExpiredSessionMessages(now: number, retentionDays?: number): Promise<number> {
+    const cutoff = retentionCutoffIso(now, retentionDays, config.security.sessionMessageRetentionDays);
+    if (!cutoff) return 0;
+    const r = await this.pool.query(
+      'DELETE FROM messages WHERE session_id IN (SELECT id FROM sessions WHERE updated_at < $1::timestamptz)',
+      [cutoff],
+    );
+    return r.rowCount ?? 0;
   }
 
   async purgeExpiredEvidence(now: number, retentionDays?: number): Promise<number> {

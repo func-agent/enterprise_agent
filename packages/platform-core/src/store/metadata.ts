@@ -21,7 +21,7 @@ import type {
 } from '../types.js';
 import type { EvidenceRecord } from '../evidence.js';
 import { config } from '../config.js';
-import { evidenceCutoffIso } from '../evidence.js';
+import { evidenceCutoffIso, retentionCutoffIso, retentionCutoffMonth } from '../evidence.js';
 import { sensitivitiesUpTo, type KnowledgeDocScope } from '../knowledge.js';
 import { escapeLikePattern } from './library.js';
 import {
@@ -517,6 +517,14 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
    * **所有已迁移的库都报「checksum 不一致」**）⇒ 这里接受全表扫描。
    */
   purgeExpiredEvidence(now: number, retentionDays?: number): Promise<number>;
+  /** 清理超过保留期的**审计事件行**（对象存储归档另有保留期，两边同口径）。 */
+  purgeExpiredAuditEvents(now: number, retentionDays?: number): Promise<number>;
+  /** 清理超过保留期的 Trace 记录。 */
+  purgeExpiredTraces(now: number, retentionDays?: number): Promise<number>;
+  /** 清理超过保留期的用量聚合（按月）。 */
+  purgeExpiredUsage(now: number, retentionDays?: number): Promise<number>;
+  /** 清理**长期未活跃**会话的消息（会话本身保留，历史为空）。 */
+  purgeExpiredSessionMessages(now: number, retentionDays?: number): Promise<number>;
   /** 按归属 / 文档列出证据记录。 */
   listEvidence(filter: {
     tenantId?: string;
@@ -2590,6 +2598,32 @@ export class SqliteMetadataStore implements MetadataStore {
     const cutoff = evidenceCutoffIso(now, retentionDays);
     if (!cutoff) return 0;
     return this.db.prepare('DELETE FROM evidence_records WHERE created_at < ?').run(cutoff).changes;
+  }
+
+  async purgeExpiredAuditEvents(now: number, retentionDays?: number): Promise<number> {
+    const cutoff = retentionCutoffIso(now, retentionDays, config.security.auditRetentionDays);
+    if (!cutoff) return 0;
+    return this.db.prepare('DELETE FROM audit_events WHERE ts < ?').run(cutoff).changes;
+  }
+
+  async purgeExpiredTraces(now: number, retentionDays?: number): Promise<number> {
+    const cutoff = retentionCutoffIso(now, retentionDays, config.security.traceRetentionDays);
+    if (!cutoff) return 0;
+    return this.db.prepare('DELETE FROM traces WHERE ts < ?').run(cutoff).changes;
+  }
+
+  async purgeExpiredUsage(now: number, retentionDays?: number): Promise<number> {
+    const cutoff = retentionCutoffMonth(now, retentionDays, config.security.usageRetentionDays);
+    if (!cutoff) return 0;
+    return this.db.prepare('DELETE FROM usage WHERE month < ?').run(cutoff).changes;
+  }
+
+  async purgeExpiredSessionMessages(now: number, retentionDays?: number): Promise<number> {
+    const cutoff = retentionCutoffIso(now, retentionDays, config.security.sessionMessageRetentionDays);
+    if (!cutoff) return 0;
+    return this.db
+      .prepare('DELETE FROM messages WHERE session_id IN (SELECT id FROM sessions WHERE updated_at < ?)')
+      .run(cutoff).changes;
   }
 
   /**

@@ -160,6 +160,26 @@ export async function createContext(): Promise<AppContext> {
   void audit.purgeExpiredArchives().catch((err) => {
     log.warn('审计归档保留期清理失败（启动时）', { error: String(err) });
   });
+  // —— 库内留存清理：审计 / Trace / 用量此前**只增不减**（对象存储归档有保留期，
+  //    库里没有）⇒ 主库随时间单调膨胀，且「审计留存 N 天」只在归档层成立。
+  //    这里按天清理一次，口径与归档一致（同一份 AUDIT_RETENTION_DAYS 等配置）。
+  const retentionPurgeTimer = setInterval(() => {
+    void (async () => {
+      const now = Date.now();
+      const [audit, traces, usage] = await Promise.all([
+        store.purgeExpiredAuditEvents(now),
+        store.purgeExpiredTraces(now),
+        store.purgeExpiredUsage(now),
+      ]);
+      if (audit || traces || usage) {
+        log.info('已清理超过保留期的审计/Trace/用量记录', { audit, traces, usage });
+      }
+    })().catch((err) => {
+      log.warn('留存期清理失败（本轮跳过，下轮重试）', { error: String(err) });
+    });
+  }, 24 * 60 * 60 * 1000);
+  retentionPurgeTimer.unref?.();
+
   const tracing = new TracingService(store, {
     otlpEndpoint: config.observability.otlpEndpoint,
     publicKey: config.observability.langfusePublicKey,

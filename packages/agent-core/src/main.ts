@@ -83,6 +83,17 @@ async function main() {
   // 对账：把库里的投影和 Temporal 里的执行真相对齐。
   // 没有它，「Temporal 里已结束、库里还是 running」的运行会**永久**占着并发租约
   // （TTL 30 天）—— 用户额度被锁一个月，审批单也永远 pending。
+  // —— 会话消息留存：只截断**送进模型**的历史窗口，存储侧此前**永久保留**。
+  //    长期不活跃的会话，其消息按保留期清理（会话本身保留）。
+  const messageRetentionTimer = setInterval(() => {
+    void store.purgeExpiredSessionMessages(Date.now())
+      .then((removed) => {
+        if (removed) log.info('已清理过期会话消息', { removed });
+      })
+      .catch((err) => log.warn('会话消息清理失败（本轮跳过，下轮重试）', { error: String(err) }));
+  }, 24 * 60 * 60 * 1000);
+  messageRetentionTimer.unref?.();
+
   const reconciler = new WorkflowReconciler({
     store,
     temporal: {

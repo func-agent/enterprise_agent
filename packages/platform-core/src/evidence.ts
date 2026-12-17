@@ -45,6 +45,24 @@ import { config } from './config.js';
  *
  * ⚠ `created_at` 在两端都是 **TEXT**（ISO 8601 UTC）⇒ 字符串比较即时间比较 ✓
  */
+/**
+ * 通用保留期截止时间（ISO 字符串）。
+ *
+ * 与 `evidenceCutoffIso` 同口径，但**不绑定证据**：审计、Trace、消息清理共用。
+ * `retentionDays` 缺省时用调用方给的默认值；非正数 ⇒ 不清理（返回 undefined）。
+ */
+export function retentionCutoffIso(now: number, retentionDays: number | undefined, fallbackDays: number): string | undefined {
+  const days = retentionDays ?? fallbackDays;
+  if (!Number.isFinite(days) || days <= 0) return undefined;
+  return new Date(now - days * 86_400_000).toISOString();
+}
+
+/** 保留期截止月份（`YYYY-MM`）—— 用量按月聚合，按月比较。 */
+export function retentionCutoffMonth(now: number, retentionDays: number | undefined, fallbackDays: number): string | undefined {
+  const cutoff = retentionCutoffIso(now, retentionDays, fallbackDays);
+  return cutoff ? cutoff.slice(0, 7) : undefined;
+}
+
 export function evidenceCutoffIso(now: number, retentionDays?: number): string | undefined {
   const days = retentionDays ?? config.evidence.retentionDays;
   if (!Number.isFinite(days) || days <= 0) return undefined;

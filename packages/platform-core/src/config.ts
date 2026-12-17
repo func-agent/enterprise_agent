@@ -612,6 +612,12 @@ export const config = {
     maxBodyBytes: num('SECURITY_MAX_BODY_BYTES', 8 * 1024 * 1024),
     /** 审计归档保留天数（见 8.4） */
     auditRetentionDays: num('AUDIT_RETENTION_DAYS', 90),
+    /** Trace 记录保留期（天） */
+    traceRetentionDays: num('TRACE_RETENTION_DAYS', 30),
+    /** 用量聚合保留期（天，按月比较） */
+    usageRetentionDays: num('USAGE_RETENTION_DAYS', 400),
+    /** 会话消息保留期（天；按会话最后活跃时间判定） */
+    sessionMessageRetentionDays: num('SESSION_MESSAGE_RETENTION_DAYS', 180),
   },
 } as const;
 
