@@ -150,6 +150,10 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
     const cancellation = deps.activityContext?.cancellationSignal ?? Context.current().cancellationSignal;
     const abort = () => controller.abort(cancellation.reason);
     cancellation.addEventListener('abort', abort);
+    // 取消可能发生在 activity 任务已派发、函数尚未开始之间 ——
+    // 已中止的 AbortSignal 不会再触发监听器，必须当场检查，否则取消后仍会把节点跑完
+    // （对 HTTP 写节点就是取消后仍然发出外部写请求）。
+    if (cancellation.aborted) abort();
     const heartbeat = setInterval(() => {
       if (deps.activityContext) deps.activityContext.heartbeat({ nodeId: args.nodeId, attempt: step.attempt });
       else Context.current().heartbeat({ nodeId: args.nodeId, attempt: step.attempt });
