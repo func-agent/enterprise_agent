@@ -381,6 +381,30 @@ describe('技能网关接口', () => {
     await call(`/v1/skills/${data.id}`, 'platform', { method: 'DELETE' });
   });
 
+  it('普通用户能读**已发布**技能详情；草稿详情对普通用户 404', async () => {
+    const created = await call('/v1/skills', 'platform', {
+      method: 'POST',
+      body: JSON.stringify({ name: '详情可见性技能', description: '验证详情读取权限', bodyMd: '# 正文详情' }),
+    });
+    const { data } = (await created.json()) as { data: { id: string } };
+
+    // 草稿态：普通用户读不到
+    const draftAsEmployee = await call(`/v1/skills/${data.id}`, 'employee');
+    expect(draftAsEmployee.status).toBe(404);
+    // 平台管理员读得到（含草稿）
+    const draftAsAdmin = await call(`/v1/skills/${data.id}`, 'platform');
+    expect(draftAsAdmin.status).toBe(200);
+
+    // 发布后：普通用户能读到详情（含正文）
+    await call(`/v1/skills/${data.id}/publish`, 'platform', { method: 'POST' });
+    const published = await call(`/v1/skills/${data.id}`, 'employee');
+    expect(published.status).toBe(200);
+    const payload = (await published.json()) as { data: { bodyMd: string } };
+    expect(payload.data.bodyMd).toContain('# 正文详情');
+
+    await call(`/v1/skills/${data.id}`, 'platform', { method: 'DELETE' });
+  });
+
   it('工具白名单只接受真实存在的工具', async () => {
     const bad = await call('/v1/skills', 'platform', {
       method: 'POST',

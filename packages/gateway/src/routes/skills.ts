@@ -206,13 +206,16 @@ export function skillRoutes(ctx: AppContext): Router {
   }));
 
   router.get('/v1/skills/:id', asyncHandler(async (req: Request, res: Response) => {
-    if (!assertPlatformAdmin(req, res)) return;
+    // —— **读**与**写**分开：普通用户可以打开**已发布且可见**的技能详情（只读）；
+    //    草稿、未发布、以及不可见的技能对普通用户一律 404（不泄露存在性）。
+    const identity = requireIdentity(req);
     const record = await ctx.store.getSkill(String(req.params.id ?? ''));
-    if (!record) {
-      res.status(404).json({ error: 'skill_not_found', message: '技能不存在' });
+    const isPlatformAdmin = identity.role === 'platform-admin';
+    if (!record || (!isPlatformAdmin && (record.status !== 'published' || !visibleTo(record, identity)))) {
+      res.status(404).json({ error: 'skill_not_found', message: '技能不存在或未发布' });
       return;
     }
-    const versions = await ctx.store.listSkillVersions(record.skillId);
+    const versions = isPlatformAdmin ? await ctx.store.listSkillVersions(record.skillId) : [];
     res.json({
       data: {
         ...toCatalogEntry(record),

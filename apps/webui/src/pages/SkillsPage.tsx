@@ -57,6 +57,7 @@ export function SkillsPage({
   const [forbidden, setForbidden] = useState(false);
   const [q, setQ] = useState('');
   const [editor, setEditor] = useState<{ id: string | null; detail: SkillDetail | null } | null>(null);
+  const [viewer, setViewer] = useState<SkillDetail | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<SkillSummary | null>(null);
 
@@ -95,6 +96,16 @@ export function SkillsPage({
       setBusy(null);
     }
   }, [load, onUnauthorized, toast]);
+
+  /** 只读查看（普通用户）：打开已发布且可见的技能详情。 */
+  const view = useCallback(async (id: string): Promise<void> => {
+    try {
+      setViewer(await getSkill(id));
+    } catch (err) {
+      toast.push(errorMessage(err), 'error');
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
+    }
+  }, [onUnauthorized, toast]);
 
   const openEditor = useCallback(async (id: string | null): Promise<void> => {
     try {
@@ -218,7 +229,14 @@ export function SkillsPage({
                         </button>
                       </div>
                     ) : (
-                      <span className="text-xs text-muted-foreground">仅查看</span>
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
+                        onClick={() => void view(skill.id)}
+                      >
+                        <BookOpenCheck className="h-3 w-3" />
+                        查看
+                      </button>
                     )}
                   </td>
                 </tr>
@@ -227,6 +245,10 @@ export function SkillsPage({
           </table>
         ) : null}
       </Panel>
+
+      {viewer ? (
+        <SkillViewer detail={viewer} onClose={() => setViewer(null)} />
+      ) : null}
 
       {editor ? (
         <SkillEditor
@@ -269,6 +291,44 @@ export function SkillsPage({
         </Dialog>
       ) : null}
     </PageShell>
+  );
+}
+
+/** 只读技能详情（普通用户用）：看得到名称、描述、正文与工具白名单，但改不了。 */
+function SkillViewer({ detail, onClose }: { detail: SkillDetail; onClose: () => void }) {
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent className="max-w-3xl">
+        <DialogHeader>
+          <DialogTitle>{detail.name}</DialogTitle>
+          <DialogDescription>
+            {detail.description}（v{detail.version} · {detail.scope === 'platform' ? '平台级' : '租户级'}
+            {detail.publishedAt ? ` · 发布于 ${detail.publishedAt.slice(0, 10)}` : ''}）
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="flex flex-col gap-3">
+          {detail.allowedTools.length ? (
+            <div className="text-xs text-muted-foreground">
+              可用工具：{detail.allowedTools.join('、')}
+            </div>
+          ) : null}
+          <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted/30 p-3 text-xs">
+            {detail.bodyMd.trim()}
+          </pre>
+        </div>
+
+        <DialogFooter>
+          <button
+            type="button"
+            className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent"
+            onClick={onClose}
+          >
+            关闭
+          </button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
