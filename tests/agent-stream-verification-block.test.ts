@@ -81,6 +81,8 @@ function makeStore(opts: { evidenceExists?: boolean } = {}): MetadataStore {
     appendMessage: async () => undefined,
     getEvidence: async (id: string) =>
       exists && id === EVIDENCE_ID ? (evidenceRecord as never) : undefined,
+    getKnowledgeDoc: async (_tenant: string, id: string) =>
+      id === knowledgeDoc.id ? (knowledgeDoc as never) : undefined,
     listKnowledgeDocs: async () => [knowledgeDoc as never],
   } as unknown as MetadataStore;
 }
@@ -92,18 +94,40 @@ function makeStore(opts: { evidenceExists?: boolean } = {}): MetadataStore {
  * 补发的那一段就会被算错。
  */
 function makeGateway(text: string) {
+  // 第一轮先发起一次检索工具调用 —— 本轮签发的证据 ID 才会被记入「本轮可引用集合」；
+  // 第二轮才吐最终答案（带 evidence:<ID> 引用）。
+  const toolCall = { id: 'c1', name: 'knowledge_search', arguments: {} };
+  const evidenceBlock =
+    '【可引用来源】引用时请按 evidence:<ID> 形式标注依据；只有这里列出的 ID 才会被核验通过。\n' +
+    `- evidence:${EVIDENCE_ID} 《员工手册》（来源 doc-1）`;
+  let round = 0;
   return {
-    chat: async () => ({ content: text, toolCalls: [], promptTokens: 0, completionTokens: 0 }),
+    chat: async () => {
+      round++;
+      if (round === 1) return { content: '', toolCalls: [toolCall], promptTokens: 0, completionTokens: 0 };
+      return { content: text, toolCalls: [], promptTokens: 0, completionTokens: 0 };
+    },
     streamChat: async (
       _token: string,
       _opts: unknown,
-      onDelta: (delta: { contentDelta?: string }) => void,
+      onDelta: (delta: Record<string, unknown>) => void,
     ) => {
+      round++;
+      if (round === 1) {
+        onDelta({ toolCallDelta: { index: 0, id: 'c1', name: 'knowledge_search', argumentsDelta: '{}' } });
+        return { content: '', toolCalls: [toolCall], promptTokens: 0, completionTokens: 0 };
+      }
       const half = Math.ceil(text.length / 2);
       onDelta({ contentDelta: text.slice(0, half) });
       onDelta({ contentDelta: text.slice(half) });
       return { content: text, toolCalls: [], promptTokens: 0, completionTokens: 0 };
     },
+    callTool: async () => ({
+      ok: true,
+      content: `检索到年假规则。\n\n${evidenceBlock}`,
+      traceId: 'tr',
+      httpStatus: 200,
+    }),
   };
 }
 

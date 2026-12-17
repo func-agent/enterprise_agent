@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { GatewayClient } from '../packages/agent-core/src/gateway-client.js';
+import { GatewayClient, GatewayRequestError } from '../packages/agent-core/src/gateway-client.js';
 
 describe('GatewayClient 流式错误处理', () => {
   let server: Server;
@@ -28,6 +28,23 @@ describe('GatewayClient 流式错误处理', () => {
     await expect(client.streamChat('token', {
       model: 'smart-model',
       messages: [{ role: 'user', content: 'hi' }],
-    }, () => undefined)).rejects.toThrow('upstream exploded');
+    }, () => undefined)).rejects.toThrow('网关流式调用失败');
+  });
+
+  it('上游错误正文不写进 message（只进 responseBody，供日志定位）', async () => {
+    const client = new GatewayClient(baseUrl);
+    let caught: unknown;
+    try {
+      await client.streamChat('token', {
+        model: 'smart-model',
+        messages: [{ role: 'user', content: 'hi' }],
+      }, () => undefined);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(GatewayRequestError);
+    const err = caught as GatewayRequestError;
+    expect(err.message).not.toContain('upstream exploded');
+    expect(err.responseBody).toContain('upstream exploded');
   });
 });

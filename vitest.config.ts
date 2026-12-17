@@ -23,6 +23,8 @@ export default defineConfig({
   },
   test: {
     include: ['tests/**/*.test.ts'],
+    // 测试固定按开发模式跑（见 tests/setup.ts）；生产默认值已改为 false
+    setupFiles: ['tests/setup.ts'],
     environment: 'node',
     testTimeout: 20_000,
     hookTimeout: 20_000,
