@@ -62,7 +62,9 @@ export type TabKey = (typeof TABS)[number]['key'];
 
 const ADMIN_TAB_KEYS = new Set<TabKey>(['providers', 'models', 'budget', 'audit']);
 const PLATFORM_ADMIN_TAB_KEYS = new Set<TabKey>(['users']);
-const WORKSPACE_KEYS = new Set<TabKey>(['chat', 'knowledge', 'library', 'approvals', 'tools', 'workflows']);
+// 「技能」放在**工作空间**组：技能人人可读（只看已发布），只是**管理**仅平台管理员 ——
+// 放在「管理与运维」组会被 canViewAdminPages 整组隐藏，普通员工根本看不到技能。
+const WORKSPACE_KEYS = new Set<TabKey>(['chat', 'knowledge', 'library', 'approvals', 'tools', 'workflows', 'skills']);
 
 export function canAccessTab(identity: Identity, tab: TabKey): boolean {
   if (PLATFORM_ADMIN_TAB_KEYS.has(tab)) return canManageUsers(identity);

@@ -177,14 +177,21 @@ export function skillRoutes(ctx: AppContext): Router {
 
   // ── 管理面：仅平台管理员 ────────────────────────────────────────
   router.get('/v1/skills', asyncHandler(async (req: Request, res: Response) => {
-    if (!assertPlatformAdmin(req, res)) return;
     try {
+      const identity = requireIdentity(req);
+      const isPlatformAdmin = identity.role === 'platform-admin';
       const scope = typeof req.query.scope === 'string' ? (req.query.scope as SkillScope) : undefined;
-      const status = typeof req.query.status === 'string' ? (req.query.status as SkillStatus) : undefined;
       const q = typeof req.query.q === 'string' ? req.query.q : undefined;
       const skillId = typeof req.query.skill_id === 'string' ? req.query.skill_id : undefined;
+      // —— **读**与**写**分开的口径（技能人人可读、管理员才能改）：
+      //    平台管理员：全部技能（含草稿），可按状态过滤；
+      //    普通用户：只看得到**已发布**且**可见**（平台级 + 本租户）的技能。
+      const status = isPlatformAdmin
+        ? (typeof req.query.status === 'string' ? (req.query.status as SkillStatus) : undefined)
+        : 'published';
       const records = await ctx.store.listSkills({
-        visibility: 'all',
+        visibility: isPlatformAdmin ? 'all' : 'tenant',
+        tenantId: identity.tenantId,
         scope,
         status,
         q,
