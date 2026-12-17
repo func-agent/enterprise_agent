@@ -192,7 +192,9 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
       async handler(args) {
         const ctx = ctxFrom(args);
         const query = String(args.query ?? '');
-        const topK = Math.min(Number(args.topK ?? 5), 20);
+        // 上下界都归一（负数会让 slice(0, -N) 返回几乎全部候选；NaN 回落默认 5）
+        const rawTopK = Number(args.topK ?? 5);
+        const topK = Number.isFinite(rawTopK) ? Math.min(20, Math.max(1, Math.trunc(rawTopK))) : 5;
 
         // —— 召回前过滤（tenant / 部门 / 密级）
         const clearance = CLEARANCE[ctx.sensitivity];

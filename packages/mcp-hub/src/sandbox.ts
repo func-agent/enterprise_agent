@@ -59,15 +59,47 @@ const Database = require('better-sqlite3');
 })();
 `;
 
-/** 在 worker 中执行只读 SQL，带超时 */
+/** 沙箱限额（导出以便测试调整与复位） */
+export const SANDBOX_LIMITS = {
+  /** 全局并发上限（每次调用会新起一个 worker 线程，每个最多 128MB） */
+  maxConcurrent: Math.max(1, Number(process.env.CHATBI_SQL_MAX_CONCURRENCY ?? 4) || 4),
+  /** 单用户每分钟最多查询次数（滑动窗口，防并发脚本打爆线程池） */
+  maxPerUserPerMinute: Math.max(1, Number(process.env.CHATBI_SQL_MAX_PER_USER_PER_MINUTE ?? 20) || 20),
+};
+let activeSqlWorkers = 0;
+const perUserHistory = new Map<string, number[]>();
+/** 仅测试用：清空并发计数与限流窗口 */
+export function resetSandboxLimitsForTest(): void {
+  activeSqlWorkers = 0;
+  perUserHistory.clear();
+}
+
+/** 在 worker 中执行只读 SQL，带超时与并发/频率限制 */
 export async function runReadOnlySql(
   dbPath: string,
   sql: string,
   timeoutMs = 5000,
   maxRows = 1000,
+  actor?: string,
 ): Promise<SqlExecResult> {
   const check = validateReadOnly(sql);
   if (!check.ok) return { ok: false, columns: [], rows: [], error: check.error };
+
+  // —— 用户级滑动窗口限流：单个已认证用户不能靠并发脚本把 mcp-hub 拖垮
+  if (actor) {
+    const now = Date.now();
+    const history = (perUserHistory.get(actor) ?? []).filter((ts) => now - ts < 60_000);
+    if (history.length >= SANDBOX_LIMITS.maxPerUserPerMinute) {
+      perUserHistory.set(actor, history);
+      return { ok: false, columns: [], rows: [], error: '查询过于频繁，请稍后再试' };
+    }
+    history.push(now);
+    perUserHistory.set(actor, history);
+  }
+  if (activeSqlWorkers >= SANDBOX_LIMITS.maxConcurrent) {
+    return { ok: false, columns: [], rows: [], error: 'SQL 沙箱繁忙，请稍后再试' };
+  }
+  activeSqlWorkers += 1;
 
   if (!existsSync(dbPath)) {
     return { ok: false, columns: [], rows: [], error: `数据库不存在：${dbPath}` };
@@ -85,6 +117,7 @@ export async function runReadOnlySql(
     const finish = (r: SqlExecResult) => {
       if (settled) return;
       settled = true;
+      activeSqlWorkers = Math.max(0, activeSqlWorkers - 1);
       clearTimeout(timer);
       void worker.terminate();
       resolve(r);

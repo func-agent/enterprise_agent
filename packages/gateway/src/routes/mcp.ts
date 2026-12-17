@@ -57,7 +57,10 @@ export function mcpRoutes(ctx: AppContext): Router {
         })),
       });
     } catch (err: any) {
-      res.status(401).json({ error: err?.message });
+      // 内部错误（存储 / MCP 客户端故障）不是 401：之前统一报 401 且原样回显 err.message，
+      // 客户端会误以为登录失效，还可能把内部主机名/地址带出去。
+      log.error('工具目录获取失败', { error: String(err) });
+      res.status(500).json({ error: 'mcp_catalog_unavailable', message: '工具目录获取失败，请稍后重试' });
     }
   }));
 
@@ -107,7 +110,8 @@ export function mcpRoutes(ctx: AppContext): Router {
       });
     } catch (err: any) {
       log.error('工具调用异常', { serverId, toolName, error: String(err) });
-      res.status(500).json({ error: err?.message ?? '工具调用异常' });
+      // 原始消息只进日志，回给客户端固定文案
+      res.status(500).json({ error: 'mcp_tool_call_failed', message: '工具调用异常' });
     }
   }));
 

@@ -299,7 +299,14 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       res.status(400).json({ error: 'bad_request', message: '检索词不能为空' });
       return;
     }
-    const topK = Math.min(Number(req.body?.topK ?? 5), 20);
+    // topK 必须显式校验上下界：负数会让「条数上限」失效（slice(0, -N) 返回几乎全部候选），
+    // 非数字经 JSON 序列化变 null 后由 MCP 参数校验拒绝，用户只会看到含糊的「检索失败」
+    const rawTopK = req.body?.topK;
+    const topK = rawTopK === undefined || rawTopK === null ? 5 : Number(rawTopK);
+    if (!Number.isInteger(topK) || topK < 1 || topK > 20) {
+      res.status(400).json({ error: 'bad_request', message: 'topK 必须是 1–20 的整数' });
+      return;
+    }
 
     // 管理员可跨部门检索：把租户内所有部门作为额外范围传给 MCP 工具
     let deptScope: string[] | undefined;
