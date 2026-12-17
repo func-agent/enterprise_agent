@@ -199,6 +199,59 @@ describe('技能存储：版本、发布与可见性', () => {
   });
 });
 
+// ── PostgreSQL 端（同构，且覆盖**多条件占位符**）────────────────────
+
+describe('技能存储 · PostgreSQL 端', () => {
+  const pgUrl = process.env.WORKFLOW_TEST_POSTGRES_URL;
+  const dbName = 'eap_skill_test';
+
+  it.skipIf(!pgUrl)('多条件过滤（可见性 + 状态 + 关键词）在 PG 上正确', async () => {
+    const { Client } = await import('pg');
+    const { PgMetadataStore } = await import('../packages/platform-core/src/store/pg.js');
+    // postgres:// 不是 WHATWG URL 能解析的 scheme ⇒ 直接按路径换库名
+    const adminUrl = pgUrl!.replace(/\/[^/]*$/, '/postgres');
+    const admin = new Client({ connectionString: adminUrl });
+    await admin.connect();
+    try {
+      await admin.query(`DROP DATABASE IF EXISTS ${dbName}`);
+      await admin.query(`CREATE DATABASE ${dbName}`);
+    } finally {
+      await admin.end();
+    }
+    const store = new PgMetadataStore(pgUrl!.replace(/\/[^/]*$/, `/${dbName}`));
+    try {
+      await store.init();
+      const now = new Date().toISOString();
+      await store.createSkill({
+        id: 'pg-1', skillId: 'pg-skill-1', tenantId: '__platform__', scope: 'platform',
+        name: 'PG 技能', description: '用于 PG 端断言', version: 1, status: 'published',
+        bodyMd: '# 正文', allowedTools: [], sensitivity: 'internal',
+        createdBy: 'u-admin', createdAt: now, updatedAt: now,
+      });
+      await store.createSkill({
+        id: 'pg-2', skillId: 'pg-skill-2', tenantId: 't-1', scope: 'tenant',
+        name: 'PG 草稿', description: '不该被普通用户看到', version: 1, status: 'draft',
+        bodyMd: '# 正文', allowedTools: [], sensitivity: 'internal',
+        createdBy: 'u-admin', createdAt: now, updatedAt: now,
+      });
+
+      // 多条件同时命中（PG 占位符必须按入参顺序递增）
+      const visible = await store.listSkills({
+        visibility: 'tenant', tenantId: 't-1', status: 'published', q: 'PG',
+      });
+      expect(visible.map((row) => row.id)).toEqual(['pg-1']);
+
+      const drafts = await store.listSkills({ visibility: 'all', status: 'draft' });
+      expect(drafts.map((row) => row.id)).toEqual(['pg-2']);
+
+      const byId = await store.listSkills({ visibility: 'all', skillId: 'pg-skill-1' });
+      expect(byId.map((row) => row.id)).toEqual(['pg-1']);
+    } finally {
+      await store.close();
+    }
+  });
+});
+
 // ── 网关路由 ─────────────────────────────────────────────────────
 
 describe('技能网关接口', () => {
@@ -304,6 +357,28 @@ describe('技能网关接口', () => {
     expect(payload.data.bodyMd).toContain('# 步骤');
     expect(payload.data.document).toContain('name: 合同初审');
     expect(audits.some((event) => event.reason === 'skill.read')).toBe(true);
+  });
+
+  it('普通用户只读得到**已发布**的技能（草稿不可见）；平台管理员能读到全部（含草稿）', async () => {
+    const created = await call('/v1/skills', 'platform', {
+      method: 'POST',
+      body: JSON.stringify({ name: '可见性技能', description: '验证读权限', bodyMd: '# 正文' }),
+    });
+    const { data } = (await created.json()) as { data: { id: string } };
+
+    // 草稿态：普通用户看不到，平台管理员看得到
+    const asEmployee = (await (await call('/v1/skills', 'employee')).json()) as { data: { id: string }[] };
+    expect(asEmployee.data.map((entry) => entry.id)).not.toContain(data.id);
+    const asAdmin = (await (await call('/v1/skills', 'platform')).json()) as { data: { id: string }[] };
+    expect(asAdmin.data.map((entry) => entry.id)).toContain(data.id);
+
+    // 发布后：普通用户看得到
+    await call(`/v1/skills/${data.id}/publish`, 'platform', { method: 'POST' });
+    const afterPublish = (await (await call('/v1/skills', 'employee')).json()) as { data: { id: string }[] };
+    expect(afterPublish.data.map((entry) => entry.id)).toContain(data.id);
+
+    // 清理：删除这条技能
+    await call(`/v1/skills/${data.id}`, 'platform', { method: 'DELETE' });
   });
 
   it('工具白名单只接受真实存在的工具', async () => {
