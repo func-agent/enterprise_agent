@@ -159,7 +159,13 @@ async function main() {
 
   // ChatBI 演示库
   const chatbiDb = process.env.CHATBI_DB_PATH ?? `${dataDir}/chatbi.db`;
-  seedChatbiDatabase(chatbiDb);
+  // 播种**必须显式开关**：生产启动自动落一份演示销售数据 = 数据污染 + 合规噪音。
+  // 本地演示用 CHATBI_SEED_DEMO=true 打开。
+  if ((process.env.CHATBI_SEED_DEMO ?? 'false').toLowerCase() === 'true') {
+    seedChatbiDatabase(chatbiDb);
+  } else {
+    log.info('未开启 CHATBI_SEED_DEMO，跳过 ChatBI 演示数据播种', { dbPath: chatbiDb });
+  }
 
   // 知识库元数据存储 —— 必须与网关用同一份（STORE_KIND 切换 PG / SQLite），
   // 否则 MCP 侧看到的知识库与网关侧不一致。
@@ -284,6 +290,7 @@ async function main() {
   //    没配 → 保持现状（明文），但**生产环境拒绝启动**（见 `resolveInternalAssertion`）。
   const internalAssertion = resolveInternalAssertion(storeReplayGuard(store));
 
+  const chatbiEnabled = (process.env.CHATBI_ENABLED ?? 'false').toLowerCase() === 'true';
   const servers = [
     await startMcpHttpServer({
       name: 'eap-knowledge',
@@ -292,13 +299,17 @@ async function main() {
       tools: createKnowledgeTools(store, { infinity, tei }),
       assertion: internalAssertion,
     }),
-    await startMcpHttpServer({
-      name: 'eap-chatbi',
-      version: '1.0.0',
-      port: Number(process.env.MCP_CHATBI_PORT ?? 8092),
-      tools: createChatbiTools(chatbiDb),
-      assertion: internalAssertion,
-    }),
+    // ChatBI 查数工具操作的是**一份共享库**（无租户/部门维度）⇒ 默认不注册，
+    // 需要时用 CHATBI_ENABLED=true 显式打开（本地演示栈在 compose 里显式打开）。
+    ...(chatbiEnabled
+      ? [await startMcpHttpServer({
+        name: 'eap-chatbi',
+        version: '1.0.0',
+        port: Number(process.env.MCP_CHATBI_PORT ?? 8092),
+        tools: createChatbiTools(chatbiDb),
+        assertion: internalAssertion,
+      })]
+      : []),
     await startMcpHttpServer({
       name: 'eap-business',
       version: '1.0.0',
