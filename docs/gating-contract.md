@@ -58,6 +58,28 @@
 | 知识检索 | 不适用 · 检索后端由部署配置决定，不按意图分流 | 必须 · 租户工具白名单 · `tests/knowledge.test.ts` | 不适用 · 检索是只读操作 | 必须 · 召回前按密级过滤，受限身份仅全员非涉密 · `tests/knowledge.test.ts`、`tests/identity-admission.test.ts` | 必须 · 本地与 Infinity 都按部门范围过滤，返回后复核受限边界 · `tests/knowledge.test.ts`、`tests/identity-admission.test.ts` | 必须 · 检索后端请求发出前过统一目标守卫 · `tests/egress-target-guard.test.ts` | 必须 · 服务端签发、按 ID 复核、片段下钻；默认开（2026-12-10 用户拍板） · `tests/evidence.test.ts`、`tests/evidence-eval.test.ts` | 不适用 · 检索无中断恢复语义 |
 | 出站调用 | 不适用 · 目标由模型路由或部署配置决定，不在出口层重新判意图 | 必须 · 租户模型白名单在 Provider 调用前执行 · `tests/tenant-model-allowlist.test.ts` | 不适用 · 出站响应本身不是人工审批节点 | 必须 · 策略、护栏与不可关闭的路由兜底共同防止涉密外发 · `tests/confidential-egress-gate.test.ts`、`tests/guardrails.test.ts` | 不适用 · 出网目标不按部门分流；受限身份由身份准入门控处理 · `tests/identity-admission.test.ts` | 必须 · 外部目标走代理，内网 OTLP 直连；Provider 按实际注册地址而非名称分类 · `tests/egress-proxy.test.ts`、`tests/egress-target-guard.test.ts`、`tests/identity-admission.test.ts` | 不适用 · 出站响应不是自动可引用事实，首版不覆盖无工具支撑的 `public_web` | 不适用 · 单次出站请求没有运行恢复语义 |
 
+## 2.1 技能（Skills）接口的门控（2026-12-17 新增）
+
+| 路径 | 门控 | 审计 |
+| --- | --- | --- |
+| `GET /v1/skills`（管理面列表） | **平台管理员** + 身份属性已确认 + 策略（service=admin） | — |
+| `GET /v1/skills/:id`（含版本历史） | 同上 | — |
+| `POST /v1/skills` | 同上 | `skill.created` |
+| `PUT /v1/skills/:id` | 同上 | `skill.updated` |
+| `POST /v1/skills/:id/publish` | 同上 | `skill.published` |
+| `POST /v1/skills/:id/archive` | 同上 | `skill.archived` |
+| `DELETE /v1/skills/:id` | 同上 | `skill.deleted` |
+| `GET /v1/skills/catalog`（运行面目录） | 登录即可；只看**已发布**且**可见**（平台级 + 本租户） | — |
+| `GET /v1/skills/:id/content`（运行面正文） | 登录即可；**只给已发布且可见的**；受限身份不得取未确认密级的技能 | `skill.read` |
+
+补充约定：
+
+- **只做显示**：运行期把目录段（`<skills-system>`）注入对话系统提示，
+  但**不注册** `Skill` 工具 ⇒ 模型看得到技能清单、**取不到正文**；
+  自动加载需显式打开 `AGENT_SKILL_AUTO_INVOKE`（默认关）。
+- 技能正文是**作者提供的不可信输入**：注入时按「资料」而非「指令」处理。
+- 技能声明的工具白名单**只收窄不扩权**，其中的写操作仍走既有 HITL 审批链。
+
 ## 3. 复核与收口记录
 
 早期 11 条缺口已分别由第一至二十批处理。后续复核记录如下；每条只保留当前处理与直接判据：
@@ -120,6 +142,7 @@
 | 知识可见性、本地与 Infinity 受限检索、受限管理员删除 | `tests/identity-admission.test.ts`、`tests/evidence.test.ts` |
 | 身份字段格式、多租户准入、Provider 名称欺骗与外部 MCP 硬门禁 | `tests/identity-admission.test.ts`、`tests/auth.test.ts`、`tests/oidc-identity.test.ts` |
 | 受限管理与审批权限、前端操作隐藏 | `tests/admin-api.test.ts`、`tests/approval-permissions.test.ts` |
+| 技能的 SKILL.md 解析/渲染、目录段同构、版本发布语义、可见性与接口门控 | `tests/skill-playbook.test.ts` |
 | 审批身份范围、撤权 epoch、故障关闭与旧审批兼容 | `tests/approval-write-scope.test.ts`、`tests/approval-epoch.test.ts` |
 | 出网目标、OTLP 内外网分流、自定义 Provider | `tests/egress-target-guard.test.ts`、`tests/egress-proxy.test.ts` |
 | 涉密文本不可通过开关出网 | `tests/confidential-egress-gate.test.ts` |
