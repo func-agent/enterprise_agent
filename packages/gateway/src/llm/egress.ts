@@ -60,12 +60,17 @@ async function resolveProxyAgent(proxyUrl: string): Promise<unknown> {
  * @param init  与 fetch 相同的请求参数
  */
 export async function egressFetch(url: string, init: RequestInit = {}, allowPrivateDirect = false): Promise<Response> {
-  if (allowPrivateDirect && isPrivateProviderHost(new URL(url).hostname)) return fetch(url, init);
+  // 直连分支一律禁止跟随重定向（`redirect: 'manual'`）：
+  // 应用层白名单只校验**初始** URL，内网自建端点返回 302 到外部地址时，
+  // 默认跟随会把请求不经代理、不经白名单直接送出去（绕过唯一出口）。
+  // 3xx 响应交给调用方按非 2xx 处理（fail-closed）。
+  const noFollow: RequestInit = { ...init, redirect: 'manual' };
+  if (allowPrivateDirect && isPrivateProviderHost(new URL(url).hostname)) return fetch(url, noFollow);
   const proxyUrl = config.gateway.egressProxyUrl?.trim();
   if (!proxyUrl) {
     // 未配置出网代理：本地开发形态直接出网。
     // 生产环境由 gateway 启动守卫拦截（见 assertEgressProxyConfigured）。
-    return fetch(url, init);
+    return fetch(url, noFollow);
   }
   const agent = await resolveProxyAgent(proxyUrl);
   const undici = await import('undici');

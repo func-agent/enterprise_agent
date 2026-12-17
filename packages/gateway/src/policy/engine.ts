@@ -259,8 +259,34 @@ export class PolicyEngine {
     }
   }
 
-  /** 判断某条策略的主体/动作/资源是否匹配 */
-  private matches(p: Policy, ctx: PolicyContext): boolean {
+  /**
+   * 校验一条策略条件表达式能否编译 —— 策略写入前调用，编译失败直接拒收。
+   *
+   * 不校验就落盘的话，一条写错语法的 deny 规则会**静默永不命中**
+   * （以前求值失败按「不命中」处理），管理员在预览里也看不出规则是坏的。
+   *
+   * @returns 错误信息；能编译则返回 undefined
+   */
+  validate(policies: Policy[]): { id: string; error: string }[] {
+    const issues: { id: string; error: string }[] = [];
+    for (const p of policies) {
+      if (!p.condition) continue;
+      try {
+        this.cel.compile(p.condition);
+      } catch (err) {
+        issues.push({ id: p.id, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return issues;
+  }
+
+  /**
+   * 判断某条策略的主体/动作/资源是否匹配。
+   *
+   * 返回 `'error'` 表示主体/动作/资源都匹配、但条件表达式求值抛错 ——
+   * 由 `evaluate` 按 effect 决定口径（deny 必须 fail-closed 按命中处理）。
+   */
+  private matches(p: Policy, ctx: PolicyContext): boolean | 'error' {
     const { identity } = ctx;
     if (p.principal) {
       if (p.principal.tenant && p.principal.tenant !== identity.tenantId) return false;
@@ -315,9 +341,12 @@ export class PolicyEngine {
         });
         if (!ok) return false;
       } catch (err) {
-        // 条件求值失败 —— 保守处理：不命中
-        log.error('策略条件求值失败，按不命中处理', { policy: p.id, error: String(err) });
-        return false;
+        // 条件求值失败：**不能统一按「不命中」处理** ——
+        // 对 allow 策略，不命中是保守的（enforce 模式下默认拒绝）；
+        // 对 deny 策略恰恰相反，不命中等于这条 deny 永远失效（fail-open）。
+        // 这里只上报，由 evaluate 依据 effect 分别定性。
+        log.error('策略条件求值失败', { policy: p.id, effect: p.effect, error: String(err) });
+        return 'error';
       }
     }
     return true;
@@ -338,10 +367,18 @@ export class PolicyEngine {
 
     for (const p of policies) {
       if (!p.enabled) continue;
-      if (!this.matches(p, ctx)) continue;
+      const m = this.matches(p, ctx);
+      // allow 策略求值失败按不命中（enforce 模式下等于拒绝，仍然保守）；
+      // deny 策略求值失败必须按**命中**（fail-closed）—— 安全策略宁可误拦，不能静默放行。
+      if (m === false) continue;
+      if (m === 'error' && p.effect !== 'deny') continue;
       if (p.effect === 'deny') {
         matchedDeny.push(p.id);
-        if (p.description) matchedDenyDesc.push(p.description);
+        if (m === 'error') {
+          matchedDenyDesc.push(p.description ? `${p.description}（条件求值失败，按命中处理）` : '条件求值失败，按命中处理');
+        } else if (p.description) {
+          matchedDenyDesc.push(p.description);
+        }
       } else {
         matchedAllow.push(p.id);
         if (p.description) matchedAllowDesc.push(p.description);

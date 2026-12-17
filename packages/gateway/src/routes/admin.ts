@@ -542,6 +542,17 @@ export function adminRoutes(ctx: AppContext): Router {
       return;
     }
     const policies = raw as Policy[];
+    // 条件表达式必须能编译：写错语法的 deny 规则落盘后会静默永不命中
+    // （以前求值失败按「不命中」处理）⇒ 写入前直接拒收。
+    const conditionIssues = ctx.policy.validate(policies);
+    if (conditionIssues.length > 0) {
+      res.status(400).json({
+        error: 'invalid_policy',
+        message: `策略条件表达式无法编译：${conditionIssues.map((i) => `${i.id}（${i.error}）`).join('；')}`,
+        issues: conditionIssues,
+      });
+      return;
+    }
     // 删除内置策略必须**显式声明**：只提交自定义策略不再等于「把内置策略全删了」。
     // 内置策略里包含涉密出网拦截这类护栏，静默删除是最难发现的安全事故。
     const declared = Array.isArray(req.body?.deletedBuiltinIds)
@@ -1212,18 +1223,21 @@ export function adminRoutes(ctx: AppContext): Router {
   router.get('/v1/admin/traces', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const identity = requireIdentity(req);
+    // tenant_id 只接受字符串（数组形态 `?tenant_id=a&tenant_id=b` 会让 PG 参数绑定报错）
     const tenantId =
       identity.role === 'platform-admin'
-        ? (req.query.tenant_id as string | undefined)
+        ? queryText(req.query.tenant_id)
         : identity.tenantId;
+    // limit 必须校验：NaN / 小数会让存储层报错（500），负数在 SQLite 上等于「不限制」
+    const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+      res.status(400).json({ error: 'invalid_pagination', message: 'limit 必须是 1–1000 的整数' });
+      return;
+    }
     // 支持按 trace 精确定位：审计页点开一条 Trace 后要能只捞出这一条链路
     const traceId = queryText(req.query.trace_id);
     res.json({
-      data: await ctx.store.listTraces({
-        tenantId,
-        traceId,
-        limit: Number(req.query.limit ?? 100),
-      }),
+      data: await ctx.store.listTraces({ tenantId, traceId, limit }),
     });
   }));
 

@@ -118,10 +118,33 @@ type Expr =
   | { kind: 'binary'; op: string; left: Expr; right: Expr }
   | { kind: 'ternary'; cond: Expr; yes: Expr; no: Expr };
 
+/**
+ * 表达式语法嵌套深度上限。
+ *
+ * 递归下降解析器对深层嵌套（`((((…))))` / `!!!!…` / `----…`）会一路递归到栈上限，
+ * 打爆调用栈。策略表达式由管理员写入、按请求求值 —— 解析阶段必须封顶，
+ * 超限按解析错误处理（在策略写入时就会被拒，不会落盘）。
+ */
+const MAX_PARSE_DEPTH = 64;
+
 class Parser {
   private pos = 0;
+  private depth = 0;
 
   constructor(private readonly tokens: Token[]) {}
+
+  /** 进入一层递归：超过上限直接抛错，保证栈深有界。 */
+  private guard<T>(fn: () => T): T {
+    if (++this.depth > MAX_PARSE_DEPTH) {
+      this.depth--;
+      throw new Error(`CEL 表达式嵌套过深（超过 ${MAX_PARSE_DEPTH} 层）`);
+    }
+    try {
+      return fn();
+    } finally {
+      this.depth--;
+    }
+  }
 
   private peek(): Token {
     return this.tokens[this.pos];
@@ -156,6 +179,10 @@ class Parser {
   }
 
   private parseTernary(): Expr {
+    return this.guard(() => this.parseTernaryInner());
+  }
+
+  private parseTernaryInner(): Expr {
     const cond = this.parseOr();
     if (this.match('?')) {
       const yes = this.parseTernary();
@@ -183,10 +210,12 @@ class Parser {
   }
 
   private parseNot(): Expr {
-    if (this.match('!')) {
-      return { kind: 'unary', op: '!', operand: this.parseNot() };
-    }
-    return this.parseComparison();
+    return this.guard(() => {
+      if (this.match('!')) {
+        return { kind: 'unary', op: '!', operand: this.parseNot() };
+      }
+      return this.parseComparison();
+    });
   }
 
   private parseComparison(): Expr {
@@ -235,10 +264,12 @@ class Parser {
   }
 
   private parseUnary(): Expr {
-    if (this.match('-')) {
-      return { kind: 'unary', op: '-', operand: this.parseUnary() };
-    }
-    return this.parsePostfix();
+    return this.guard(() => {
+      if (this.match('-')) {
+        return { kind: 'unary', op: '-', operand: this.parseUnary() };
+      }
+      return this.parsePostfix();
+    });
   }
 
   private parsePostfix(): Expr {

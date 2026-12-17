@@ -164,8 +164,15 @@ export function startMcpHttpServer(opts: {
     // 要求它们带断言只会让协议握手失败。
     // 而工具**只能**通过 `tools/call` 被调用 —— 其它 method 到不了工具处理器。
     if (opts.assertion) {
-      const envelope = (req.body ?? {}) as Record<string, unknown>;
-      if (envelope.method === 'tools/call') {
+      // JSON-RPC 批量请求（body 是数组）**同样**要逐条校验：
+      // 只认单个信封时，`envelope.method` 对数组恒为 undefined ⇒ 整批 `tools/call`
+      // 绕过断言、直接带着请求方伪造的 `__ctx` 进工具处理器（SDK 支持批量分发）。
+      const rawBody: unknown = req.body ?? {};
+      const batch = Array.isArray(rawBody);
+      const envelopes = (batch ? rawBody : [rawBody]) as unknown[];
+      for (const item of envelopes) {
+        const envelope = (item ?? {}) as Record<string, unknown>;
+        if (envelope.method !== 'tools/call') continue;
         const params = (envelope.params ?? {}) as Record<string, unknown>;
         const args = (params.arguments ?? {}) as Record<string, unknown>;
         try {
@@ -187,7 +194,6 @@ export function startMcpHttpServer(opts: {
           delete args[MCP_ASSERTION_PARAM];
           params.arguments = args;
           envelope.params = params;
-          req.body = envelope;
         } catch (err) {
           const problem = err instanceof McpAssertionError ? err.problem : 'malformed';
           log.warn('MCP 身份断言校验失败', { server: opts.name, problem });
@@ -201,6 +207,8 @@ export function startMcpHttpServer(opts: {
           return;
         }
       }
+      // 校验全部通过后回写（逐条对象已被就地修改；批量时数组本身也改了）。
+      req.body = batch ? envelopes : envelopes[0];
     }
 
     const server = new McpServer({ name: opts.name, version: opts.version });
