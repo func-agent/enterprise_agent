@@ -3,6 +3,9 @@
 > 只读审查，未改代码。第一轮见 `docs/platform-audit-2026-12-16.md`（第二～五节的 21 条已全部修复；
 > 第六节 List 出「未覆盖」范围，本轮就是按那份清单 + 第一轮之后新增的配置/部署面重新过一遍）。
 > 每条标注 **读码**（代码/配置层面确认）/ **假设**（需要补证据）。
+>
+> **2026-12-17 更新**：本文第二～三节的 10 条已全部修复，交付记录见 `docs/ui-consistency-fixes.md` 第三十五节，
+> 回归用例在 `tests/platform-audit-round2-fixes.test.ts`（12 条）。
 
 ## 一、本轮覆盖
 
@@ -75,9 +78,9 @@
 
 ### R2-6【中低】`agent-core` 的会话运行互斥是**进程内内存**，`replicaCount>1` 时失效
 
-- **证据**：`packages/agent-core/src/session-lifecycle.ts:5-30` `running: Map` / `deleting: Set` 只在单进程内生效；`/api/chat` 用 `lifecycle.acquireRun(sessionId)` 做「同会话并发拒绝」与「删除中 409」（`agent-core/src/main.ts:170-183`）；Helm `values.yaml:356` `agentCore.replicaCount: 1`（当前默认单副本，但值可调）
-- **触发**：把 agent-core 扩到 2 副本后，同一会话的两个并发请求分别落到两个 Pod ⇒ 互斥失效，双份 ReAct 运行同时写同一会话历史与工具副作用。
-- **危害**：当前默认 1 副本不会触发；一旦横向扩容立刻变成数据竞争/重复执行。属于「扩容即踩」的隐性约束，没有写进准入检查或文档。
+- **证据**：`packages/agent-core/src/session-lifecycle.ts:5-30` `running: Map` / `deleting: Set` 只在单进程内生效；`/api/chat` 用 `lifecycle.acquireRun(sessionId)` 维护「运行中的会话」并在 `DELETE /api/sessions/:id` 时检查（`agent-core/src/main.ts:170-183`、`session-routes.ts:49`）；Helm `values.yaml:356` `agentCore.replicaCount: 1`（当前默认单副本，但值可调）
+- **触发**：把 agent-core 扩到 2 副本后，会话在副本 A 上跑到一半，删除请求落到副本 B ⇒ B 看不到 A 的运行标记，直接把会话删掉（用户在跑的 ReAct 继续往已删会话写消息）；反过来 B 正在删、A 又接受新运行也会撞上。（注：同会话**并发运行**本就是允许的，本模块保证的是「运行 ↔ 删除」互斥。）
+- **危害**：当前默认 1 副本不会触发；一旦横向扩容立刻变成「运行被删/双写」的竞态。属于「扩容即踩」的隐性约束，没有写进准入检查或文档。
 - **最小修复**：互斥放 Redis（`redis-concurrency` 已有连接/Lua 脚手架可复用）或 DB 唯一行；或生产准入/Helm values 明确钉死 1 副本并在 `docs/operations.md` 写清。
 
 ### R2-7【低中】`/v1/mcp/tools` 把所有异常都报成 401 并回显 `err.message`；`/v1/mcp/call` 500 同样回显内部消息
