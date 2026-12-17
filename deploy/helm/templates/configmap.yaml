@@ -20,6 +20,9 @@ data:
         root  /usr/share/nginx/html;
         index index.html;
 
+        # 与 LIBRARY_MAX_FILE_BYTES（默认 16MB）对齐；nginx 默认 1m 会把资料上传 413 掉
+        client_max_body_size 20m;
+
         location = /healthz {
             access_log off;
             default_type text/plain;

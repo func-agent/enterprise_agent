@@ -27,7 +27,7 @@
  * （记录已过期），但要让使用者知道。
  */
 import { pathToFileURL } from 'node:url';
-import { createMetadataStore } from '@eap/platform-core';
+import { config, createMetadataStore, evidenceCutoffIso } from '@eap/platform-core';
 
 interface Args {
   dryRun: boolean;
@@ -57,9 +57,10 @@ export function parseArgs(argv: string[]): Args {
 }
 
 /** 渲染清理报告。 */
-export function renderPurgeReport(removed: number, dryRun: boolean): string {
+export function renderPurgeReport(removed: number, dryRun: boolean, retentionDays?: number): string {
   const mode = dryRun ? '（预演，未实际删除）' : '';
-  return `证据记录清理${mode}：删除 ${removed} 条过期记录。`;
+  const window = retentionDays !== undefined ? `（保留期 ${retentionDays} 天）` : '';
+  return `证据记录清理${mode}${window}：删除 ${removed} 条过期记录。`;
 }
 
 async function main(): Promise<void> {
@@ -67,18 +68,19 @@ async function main(): Promise<void> {
   const store = createMetadataStore();
   await store.init();
   try {
+    // 实际保留期：显式参数优先，否则用配置里的同一份默认值（与真正清理同一口径）
+    const retentionDays = args.retentionDays ?? config.evidence.retentionDays;
     if (args.dryRun) {
-      // —— 预演：只报数量，不删。
+      // —— 预演：只报数量，不删。**必须与实际清理使用同一个截止计算**（evidenceCutoffIso），
+      //    否则不带 --retention-days 时会恒报「删除 0 条」，与真实行为相反。
       const all = await store.listEvidence({});
-      const cutoff = args.retentionDays
-        ? new Date(Date.now() - args.retentionDays * 24 * 60 * 60 * 1000).toISOString()
-        : undefined;
+      const cutoff = evidenceCutoffIso(Date.now(), args.retentionDays);
       const expired = cutoff ? all.filter((r) => r.createdAt < cutoff).length : 0;
-      process.stdout.write(renderPurgeReport(expired, true) + '\n');
+      process.stdout.write(renderPurgeReport(expired, true, retentionDays) + '\n');
       return;
     }
     const removed = await store.purgeExpiredEvidence(Date.now(), args.retentionDays);
-    process.stdout.write(renderPurgeReport(removed, false) + '\n');
+    process.stdout.write(renderPurgeReport(removed, false, retentionDays) + '\n');
   } finally {
     await store.close();
   }

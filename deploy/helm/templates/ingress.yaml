@@ -14,10 +14,12 @@ metadata:
   labels:
     {{- include "eap.labels" . | nindent 4 }}
     app.kubernetes.io/component: ingress
-  {{- with .Values.ingress.annotations }}
   annotations:
+    # 资料上传上限 16MB —— 与 webui nginx 的 client_max_body_size 对齐
+    nginx.ingress.kubernetes.io/proxy-body-size: "20m"
+    {{- with .Values.ingress.annotations }}
     {{- toYaml . | nindent 4 }}
-  {{- end }}
+    {{- end }}
 spec:
   ingressClassName: {{ .Values.ingress.className }}
   {{- if .Values.ingress.tls.enabled }}
