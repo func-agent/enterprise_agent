@@ -107,6 +107,8 @@ import {
   resolveSkillListLimit,
   SKILL_POSTGRES_DDL,
   skillFromRow,
+  skillWherePostgres,
+  type SkillFilter,
   type SkillRecord,
   type SkillScope,
   type SkillStatus,
@@ -2027,47 +2029,24 @@ export class PgMetadataStore implements MetadataStore {
   // 可见性：平台级技能跨租户可见；租户级技能只本租户可见。
   // 管理面（visibility='all'）只有平台管理员会用到（assertAdmin 之后）。
 
-  async listSkills(filter: {
-    visibility?: 'tenant' | 'all';
-    tenantId?: string;
-    scope?: SkillScope;
-    status?: SkillStatus;
-    skillId?: string;
-    q?: string;
-    limit?: number;
-  }): Promise<SkillRecord[]> {
-    const where: string[] = [];
-    const args: unknown[] = [];
-    // ⚠ 占位符编号必须**按实际入参顺序**递增 —— 写死 $1 在多条件时会错位
-    //   （PG 报 “could not determine data type of parameter $N”）。
-    const nextPlaceholder = (): string => `$${args.length + 1}`;
-    if (filter.visibility !== 'all') {
-      where.push(`(scope='platform' OR tenant_id=${nextPlaceholder()})`);
-      args.push(filter.tenantId ?? '');
-    }
-    if (filter.scope) {
-      where.push(`scope=${nextPlaceholder()}`);
-      args.push(filter.scope);
-    }
-    if (filter.status) {
-      where.push(`status=${nextPlaceholder()}`);
-      args.push(filter.status);
-    }
-    if (filter.skillId) {
-      where.push(`skill_id=${nextPlaceholder()}`);
-      args.push(filter.skillId);
-    }
-    if (filter.q) {
-      const first = args.length + 1;
-      where.push(`(name LIKE $${first} ESCAPE '\\' OR description LIKE $${first + 1} ESCAPE '\\')`);
-      const pattern = `%${escapeLikePattern(filter.q)}%`;
-      args.push(pattern, pattern);
-    }
-    const limitPlaceholder = nextPlaceholder();
-    args.push(resolveSkillListLimit(filter.limit));
-    const sql = `SELECT * FROM skills ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ${limitPlaceholder}`;
+  async listSkills(filter: SkillFilter & { limit?: number; offset?: number }): Promise<SkillRecord[]> {
+    const { clause, args } = skillWherePostgres(filter);
+    const limit = resolveSkillListLimit(filter.limit);
+    const offset = Math.max(0, Math.trunc(filter.offset ?? 0));
+    const limitPlaceholder = `$${args.length + 1}`;
+    const offsetPlaceholder = `$${args.length + 2}`;
+    args.push(limit, offset);
+    const sql = `SELECT * FROM skills ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}`;
     const r = await this.pool.query(sql, args);
     return r.rows.map((row) => skillFromRow(row as Record<string, unknown>));
+  }
+
+  /** 技能条数（与 listSkills 同一套过滤条件）。 */
+  async countSkills(filter: SkillFilter): Promise<number> {
+    const { clause, args } = skillWherePostgres(filter);
+    const sql = `SELECT count(*) AS total FROM skills ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''}`;
+    const r = await this.pool.query(sql, args);
+    return Number(r.rows[0]?.total ?? 0);
   }
 
   async getSkill(id: string): Promise<SkillRecord | undefined> {

@@ -23,6 +23,7 @@
  *    且其中的写操作仍走既有 HITL 审批链。
  */
 import type { SensitivityLevel } from '../types.js';
+import { escapeLikePattern } from './library.js';
 
 /** 技能作用域：平台级跨租户可见，租户级只本租户可见。 */
 export type SkillScope = 'platform' | 'tenant';
@@ -172,6 +173,81 @@ Skills are packages of domain expertise that extend your capabilities.
 **Skill names are NOT callable functions.** You cannot call a skill directly by its name.
 ${skillsXml}
 </skills-system>`;
+}
+
+/** 技能列表的过滤条件（两端共用）。 */
+export interface SkillFilter {
+  /** `tenant` = 平台级 + 本租户可见；`all` = 全部（管理面）。 */
+  visibility?: 'tenant' | 'all';
+  tenantId?: string;
+  scope?: SkillScope;
+  status?: SkillStatus;
+  skillId?: string;
+  /** 名称/描述模糊匹配（大小写不敏感，`%`/`_` 按字面量处理）。 */
+  q?: string;
+}
+
+/** SQLite 版过滤子句（`?` 占位）。 */
+export function skillWhereSqlite(filter: SkillFilter): { clause: string[]; args: unknown[] } {
+  const clause: string[] = [];
+  const args: unknown[] = [];
+  if (filter.visibility !== 'all') {
+    clause.push("(scope='platform' OR tenant_id=?)");
+    args.push(filter.tenantId ?? '');
+  }
+  if (filter.scope) {
+    clause.push('scope=?');
+    args.push(filter.scope);
+  }
+  if (filter.status) {
+    clause.push('status=?');
+    args.push(filter.status);
+  }
+  if (filter.skillId) {
+    clause.push('skill_id=?');
+    args.push(filter.skillId);
+  }
+  if (filter.q) {
+    clause.push("(name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')");
+    const pattern = `%${escapeLikePattern(filter.q)}%`;
+    args.push(pattern, pattern);
+  }
+  return { clause, args };
+}
+
+/**
+ * PostgreSQL 版过滤子句（`$n` 占位）。
+ *
+ * ⚠ 占位符编号必须**按实际入参顺序**递增 —— 写死 `$1` 在多条件时会错位，
+ * PG 报 “could not determine data type of parameter $N”。
+ */
+export function skillWherePostgres(filter: SkillFilter): { clause: string[]; args: unknown[] } {
+  const clause: string[] = [];
+  const args: unknown[] = [];
+  const next = (): string => `$${args.length + 1}`;
+  if (filter.visibility !== 'all') {
+    clause.push(`(scope='platform' OR tenant_id=${next()})`);
+    args.push(filter.tenantId ?? '');
+  }
+  if (filter.scope) {
+    clause.push(`scope=${next()}`);
+    args.push(filter.scope);
+  }
+  if (filter.status) {
+    clause.push(`status=${next()}`);
+    args.push(filter.status);
+  }
+  if (filter.skillId) {
+    clause.push(`skill_id=${next()}`);
+    args.push(filter.skillId);
+  }
+  if (filter.q) {
+    const first = args.length + 1;
+    clause.push(`(name LIKE $${first} ESCAPE '\\' OR description LIKE $${first + 1} ESCAPE '\\')`);
+    const pattern = `%${escapeLikePattern(filter.q)}%`;
+    args.push(pattern, pattern);
+  }
+  return { clause, args };
 }
 
 /** 数据库行 → 技能记录（两端共用；`allowed_tools` 是 JSON 文本）。 */

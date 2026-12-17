@@ -135,7 +135,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  const existingRes = await fetch(`${GATEWAY}/v1/skills?limit=200`, { headers: { authorization: `Bearer ${token}` } });
+  const existingRes = await fetch(`${GATEWAY}/v1/skills?pageSize=200`, { headers: { authorization: `Bearer ${token}` } });
   const existing = (await existingRes.json()) as { data?: { id: string; name: string }[] };
   const byName = new Map((existing.data ?? []).map((item) => [item.name, item.id]));
 

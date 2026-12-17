@@ -189,16 +189,32 @@ export function skillRoutes(ctx: AppContext): Router {
       const status = isPlatformAdmin
         ? (typeof req.query.status === 'string' ? (req.query.status as SkillStatus) : undefined)
         : 'published';
-      const records = await ctx.store.listSkills({
-        visibility: isPlatformAdmin ? 'all' : 'tenant',
+      const filter = {
+        visibility: isPlatformAdmin ? ('all' as const) : ('tenant' as const),
         tenantId: identity.tenantId,
         scope,
         status,
         q,
         skillId,
-        limit: resolveSkillListLimit(Number(req.query.limit ?? 100) || undefined),
+      };
+      // 分页口径与知识库 / 资料空间一致（page + pageSize + total）
+      const page = Math.max(1, Math.trunc(Number(req.query.page ?? 1) || 1));
+      const pageSize = resolveSkillListLimit(Number(req.query.pageSize ?? 20) || undefined);
+      const total = await ctx.store.countSkills(filter);
+      const records = await ctx.store.listSkills({
+        ...filter,
+        limit: pageSize,
+        offset: (page - 1) * pageSize,
       });
-      res.json({ data: records.map(toCatalogEntry) });
+      res.json({
+        data: records.map(toCatalogEntry),
+        pagination: {
+          page,
+          pageSize,
+          total,
+          totalPages: Math.max(1, Math.ceil(total / pageSize)),
+        },
+      });
     } catch (err) {
       log.error('技能列表读取失败', { error: String(err) });
       res.status(500).json({ error: 'skill_list_failed', message: '技能列表读取失败' });

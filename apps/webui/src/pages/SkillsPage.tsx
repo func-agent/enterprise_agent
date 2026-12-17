@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { BookOpenCheck, Download, Pencil, Plus, Power, Trash2, Upload } from 'lucide-react';
+import {
+  BookOpenCheck,
+  Download,
+  Pencil,
+  Plus,
+  Power,
+  RefreshCw,
+  Search,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import {
   ApiError,
   archiveSkill,
@@ -17,12 +27,14 @@ import {
   Badge,
   EmptyState,
   ErrorNotice,
-  ForbiddenNotice,
   Loading,
   PageHead,
   PageShell,
+  Pagination,
   Panel,
 } from '../components/ui';
+import { Input, Textarea } from '../components/ui/input';
+import { Select } from '../components/ui/select';
 import {
   Dialog,
   DialogContent,
@@ -41,6 +53,10 @@ import { canManageSkills } from '../permissions';
  * 契约一致（见 `docs/agentscope-comparison.md`）：将来导出成目录即可直接喂给官方实现。
  * 运行期只做**显示**：技能目录会进对话的系统提示（模型看得到名称与描述），
  * 但正文取不到（自动加载本期不开）。
+ *
+ * 样式口径与知识库 / 资料空间 / 工作流页**完全一致**：
+ * `btn btn-ghost` / `btn btn-primary` / `btn btn-sm` 按钮类、`.table` + `.table-wrap` 表格、
+ * `Input` / `Select` 组件、`Panel extra` 放计数与筛选、`Pagination` 分页。
  */
 export function SkillsPage({
   identity,
@@ -52,32 +68,39 @@ export function SkillsPage({
   const toast = useToast();
   const canManage = useMemo(() => canManageSkills(identity), [identity]);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
+  const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 });
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [q, setQ] = useState('');
+  const [statusFilter, setStatusFilter] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [forbidden, setForbidden] = useState(false);
-  const [q, setQ] = useState('');
   const [editor, setEditor] = useState<{ id: string | null; detail: SkillDetail | null } | null>(null);
   const [viewer, setViewer] = useState<SkillDetail | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<SkillSummary | null>(null);
 
+  const hasFilters = Boolean(q.trim() || statusFilter);
+
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     setError(null);
     try {
-      setSkills(await listSkills({ q: q.trim() || undefined }));
-      setForbidden(false);
+      const result = await listSkills({
+        q: q.trim() || undefined,
+        status: statusFilter || undefined,
+        page,
+        pageSize,
+      });
+      setSkills(result.data);
+      setPagination(result.pagination);
     } catch (err) {
-      if (err instanceof ApiError && err.status === 403) {
-        setForbidden(true);
-      } else {
-        setError(errorMessage(err));
-      }
+      setError(errorMessage(err));
       if (err instanceof ApiError && err.status === 401) onUnauthorized();
     } finally {
       setLoading(false);
     }
-  }, [onUnauthorized, q]);
+  }, [onUnauthorized, page, pageSize, q, statusFilter]);
 
   useEffect(() => {
     void load();
@@ -117,133 +140,181 @@ export function SkillsPage({
     }
   }, [onUnauthorized, toast]);
 
-  if (forbidden) {
-    return (
-      <PageShell>
-        <PageHead title="技能" description="做法卡：给 Agent 的领域操作指引" />
-        <ForbiddenNotice message="技能管理仅平台管理员可用" />
-      </PageShell>
-    );
-  }
+  const resetFilters = useCallback((): void => {
+    setQ('');
+    setStatusFilter('');
+    setPage(1);
+  }, []);
 
   return (
     <PageShell>
       <PageHead
         title="技能"
         description="做法卡：给 Agent 的领域操作指引（正文用 SKILL.md 格式，对齐官方 AgentScope）"
-        actions={canManage ? (
-          <button
-            type="button"
-            className="inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent"
-            onClick={() => void openEditor(null)}
-          >
-            <Plus className="h-4 w-4" />
-            新建技能
-          </button>
-        ) : undefined}
+        actions={
+          <>
+            <button type="button" className="btn btn-ghost" onClick={() => void load()} disabled={loading}>
+              <RefreshCw className={loading ? 'size-4 animate-spin' : 'size-4'} aria-hidden="true" />
+              刷新
+            </button>
+            {canManage ? (
+              <button type="button" className="btn btn-primary" onClick={() => void openEditor(null)}>
+                <Plus className="size-4" aria-hidden="true" />
+                新建技能
+              </button>
+            ) : null}
+          </>
+        }
       />
 
-      {error ? <ErrorNotice message={error} /> : null}
+      {error ? <ErrorNotice message={error} onRetry={() => void load()} /> : null}
 
       <Panel
-        title="技能列表"
-        bodyClassName="p-0"
-        extra={(
-          <input
-            className="h-8 rounded-md border border-border bg-background px-2 text-sm"
-            placeholder="按名称/描述搜索"
-            value={q}
-            onChange={(event) => setQ(event.target.value)}
-          />
-        )}
+        title={
+          <span className="flex items-center gap-2">
+            <BookOpenCheck className="text-primary size-4" aria-hidden="true" />
+            技能列表
+          </span>
+        }
+        extra={<span className="text-muted-foreground text-xs whitespace-nowrap">共 {pagination.total} 个</span>}
       >
-        {loading ? <Loading /> : null}
-        {!loading && skills.length === 0 ? (
-          <EmptyState
-            text="还没有技能"
-            hint="技能是给 Agent 的「做法卡」：一段领域指引 + 可选的工具白名单。发布后即出现在对话的技能目录里。"
-          />
+        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+          <div className="relative min-w-0 flex-1 sm:min-w-52">
+            <Search
+              className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2"
+              aria-hidden="true"
+            />
+            <Input
+              className="ps-9"
+              value={q}
+              onChange={(event) => { setQ(event.target.value); setPage(1); }}
+              placeholder="搜索名称或描述"
+              aria-label="技能关键字过滤"
+            />
+          </div>
+          {canManage ? (
+            <Select
+              className="sm:w-32"
+              value={statusFilter}
+              onChange={(event) => { setStatusFilter(event.target.value); setPage(1); }}
+              aria-label="按状态过滤"
+            >
+              <option value="">全部状态</option>
+              <option value="published">已发布</option>
+              <option value="draft">草稿</option>
+              <option value="archived">已归档</option>
+            </Select>
+          ) : null}
+          {hasFilters ? (
+            <button type="button" className="btn btn-ghost" onClick={resetFilters}>重置</button>
+          ) : null}
+        </div>
+
+        {loading ? <Loading text="技能列表加载中…" /> : null}
+
+        {!loading && !error ? (
+          skills.length === 0 ? (
+            <EmptyState
+              text={hasFilters ? '没有符合筛选条件的技能' : '还没有技能'}
+              hint={hasFilters
+                ? '尝试重置筛选条件。'
+                : '技能是给 Agent 的「做法卡」：一段领域指引 + 可选的工具白名单。发布后即出现在对话的技能目录里。'}
+            />
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead>
+                  <tr>
+                    <th>名称</th>
+                    <th>作用域</th>
+                    <th>版本</th>
+                    <th>描述</th>
+                    <th className="text-end">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {skills.map((skill) => (
+                    <tr key={skill.id}>
+                      <td>
+                        <span className="inline-flex min-h-6 items-center truncate text-sm font-medium">
+                          {skill.name}
+                        </span>
+                      </td>
+                      <td>
+                        <Badge tone={skill.scope === 'platform' ? 'primary' : 'neutral'}>
+                          {skill.scope === 'platform' ? '平台级' : '租户级'}
+                        </Badge>
+                      </td>
+                      <td className="td-nowrap">v{skill.version}</td>
+                      <td className="text-muted-foreground max-w-md truncate">{skill.description}</td>
+                      <td>
+                        <div className="flex flex-wrap items-center justify-end gap-1">
+                          {canManage ? (
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => void openEditor(skill.id)}
+                              >
+                                <Pencil className="size-3.5" aria-hidden="true" />
+                                编辑
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                disabled={busy === skill.id}
+                                onClick={() => void act(skill.id, () => publishSkill(skill.id), '技能已发布')}
+                              >
+                                <Power className="size-3.5" aria-hidden="true" />
+                                发布
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                disabled={busy === skill.id}
+                                onClick={() => void act(skill.id, () => archiveSkill(skill.id), '技能已下线')}
+                              >
+                                下线
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm text-destructive hover:text-destructive"
+                                disabled={busy === skill.id}
+                                onClick={() => setDeleting(skill)}
+                              >
+                                <Trash2 className="size-3.5" aria-hidden="true" />
+                                删除
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm"
+                              onClick={() => void view(skill.id)}
+                            >
+                              <BookOpenCheck className="size-3.5" aria-hidden="true" />
+                              查看
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
         ) : null}
-        {!loading && skills.length > 0 ? (
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-border text-left text-xs text-muted-foreground">
-                <th className="px-3 py-2 font-medium">名称</th>
-                <th className="px-3 py-2 font-medium">作用域</th>
-                <th className="px-3 py-2 font-medium">版本</th>
-                <th className="px-3 py-2 font-medium">描述</th>
-                <th className="px-3 py-2 font-medium">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {skills.map((skill) => (
-                <tr key={skill.id} className="border-b border-border/60 last:border-0">
-                  <td className="px-3 py-2">
-                    <div className="flex items-center gap-2">
-                      <BookOpenCheck className="h-4 w-4 text-muted-foreground" />
-                      <span className="font-medium">{skill.name}</span>
-                    </div>
-                  </td>
-                  <td className="px-3 py-2">
-                    <Badge tone={skill.scope === 'platform' ? 'primary' : 'neutral'}>
-                      {skill.scope === 'platform' ? '平台级' : '租户级'}
-                    </Badge>
-                  </td>
-                  <td className="px-3 py-2">v{skill.version}</td>
-                  <td className="max-w-md truncate px-3 py-2 text-muted-foreground">{skill.description}</td>
-                  <td className="px-3 py-2">
-                    {canManage ? (
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
-                          onClick={() => void openEditor(skill.id)}
-                        >
-                          <Pencil className="h-3 w-3" />
-                          编辑
-                        </button>
-                        <button
-                          type="button"
-                          className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
-                          disabled={busy === skill.id}
-                          onClick={() => void act(skill.id, () => publishSkill(skill.id), '技能已发布')}
-                        >
-                          <Power className="h-3 w-3" />
-                          发布
-                        </button>
-                        <button
-                          type="button"
-                          className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50"
-                          disabled={busy === skill.id}
-                          onClick={() => void act(skill.id, () => archiveSkill(skill.id), '技能已下线')}
-                        >
-                          下线
-                        </button>
-                        <button
-                          type="button"
-                          className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs text-destructive hover:bg-accent"
-                          onClick={() => setDeleting(skill)}
-                        >
-                          <Trash2 className="h-3 w-3" />
-                          删除
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs hover:bg-accent"
-                        onClick={() => void view(skill.id)}
-                      >
-                        <BookOpenCheck className="h-3 w-3" />
-                        查看
-                      </button>
-                    )}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        ) : null}
+
+        <Pagination
+          page={page}
+          pageSize={pageSize}
+          total={pagination.total}
+          onPageChange={setPage}
+          onPageSizeChange={(value) => { setPageSize(value); setPage(1); }}
+          disabled={busy !== null}
+          label="技能列表分页"
+        />
       </Panel>
 
       {viewer ? (
@@ -274,14 +345,14 @@ export function SkillsPage({
             <DialogFooter>
               <button
                 type="button"
-                className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent"
+                className="btn btn-ghost"
                 onClick={() => setDeleting(null)}
               >
                 取消
               </button>
               <button
                 type="button"
-                className="rounded-md bg-destructive px-3 py-1.5 text-sm text-destructive-foreground"
+                className="btn btn-danger"
                 onClick={() => void act(deleting.id, () => deleteSkill(deleting.id), '技能已删除').then(() => setDeleting(null))}
               >
                 确认删除
@@ -309,23 +380,17 @@ function SkillViewer({ detail, onClose }: { detail: SkillDetail; onClose: () => 
 
         <div className="flex flex-col gap-3">
           {detail.allowedTools.length ? (
-            <div className="text-xs text-muted-foreground">
+            <div className="text-muted-foreground text-xs">
               可用工具：{detail.allowedTools.join('、')}
             </div>
           ) : null}
-          <pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted/30 p-3 text-xs">
+          <pre className="bg-muted/30 max-h-96 overflow-auto whitespace-pre-wrap rounded-md border border-border p-3 text-xs">
             {detail.bodyMd.trim()}
           </pre>
         </div>
 
         <DialogFooter>
-          <button
-            type="button"
-            className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent"
-            onClick={onClose}
-          >
-            关闭
-          </button>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>关闭</button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -412,67 +477,41 @@ function SkillEditor({
         <div className="flex flex-col gap-3">
           <label className="flex flex-col gap-1 text-sm">
             <span className="text-muted-foreground">名称（模型看到的技能名）</span>
-            <input
-              className="h-9 rounded-md border border-border bg-background px-2 text-sm"
-              value={name}
-              maxLength={64}
-              onChange={(event) => setName(event.target.value)}
-            />
+            <Input value={name} maxLength={64} onChange={(event) => setName(event.target.value)} />
           </label>
           <label className="flex flex-col gap-1 text-sm">
             <span className="text-muted-foreground">描述（决定模型会不会用到它，≤200 字）</span>
-            <textarea
-              className="min-h-16 rounded-md border border-border bg-background px-2 py-1 text-sm"
-              value={description}
-              maxLength={200}
-              onChange={(event) => setDescription(event.target.value)}
-            />
+            <Textarea rows={3} value={description} maxLength={200} onChange={(event) => setDescription(event.target.value)} />
           </label>
           <label className="flex flex-col gap-1 text-sm">
             <span className="text-muted-foreground">正文（Markdown）</span>
-            <textarea
-              className="min-h-64 rounded-md border border-border bg-background px-2 py-1 font-mono text-xs"
-              value={bodyMd}
-              onChange={(event) => setBodyMd(event.target.value)}
-            />
+            <Textarea rows={12} className="font-mono text-xs" value={bodyMd} onChange={(event) => setBodyMd(event.target.value)} />
           </label>
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+          <div className="text-muted-foreground flex items-center gap-2 text-xs">
             <button
               type="button"
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:bg-accent"
+              className="btn btn-ghost btn-sm"
               onClick={() => {
                 const raw = window.prompt('粘贴 SKILL.md 原文（frontmatter + 正文）');
                 if (raw) importDocument(raw);
               }}
             >
-              <Upload className="h-3 w-3" />
+              <Upload className="size-3.5" aria-hidden="true" />
               导入 SKILL.md
             </button>
-            <button
-              type="button"
-              className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 hover:bg-accent"
-              onClick={exportDocument}
-            >
-              <Download className="h-3 w-3" />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={exportDocument}>
+              <Download className="size-3.5" aria-hidden="true" />
               导出 SKILL.md
             </button>
-            {detail ? (
-              <span>当前版本 v{detail.version}（{detail.versions.length} 个版本）</span>
-            ) : null}
+            {detail ? <span>当前版本 v{detail.version}（{detail.versions.length} 个版本）</span> : null}
           </div>
         </div>
 
         <DialogFooter>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>取消</button>
           <button
             type="button"
-            className="rounded-md border border-border px-3 py-1.5 text-sm hover:bg-accent"
-            onClick={onClose}
-          >
-            取消
-          </button>
-          <button
-            type="button"
-            className="rounded-md bg-primary px-3 py-1.5 text-sm text-primary-foreground disabled:opacity-50"
+            className="btn btn-primary"
             disabled={saving || !name.trim() || !description.trim()}
             onClick={() => void save()}
           >

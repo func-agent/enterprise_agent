@@ -28,6 +28,8 @@ import {
   resolveSkillListLimit,
   SKILL_SQLITE_DDL,
   skillFromRow,
+  skillWhereSqlite,
+  type SkillFilter,
   type SkillRecord,
   type SkillScope,
   type SkillStatus,
@@ -539,15 +541,9 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
    * 列出技能。`visibility: 'tenant'`（默认）= 平台级 + 本租户可见；
    * `'all'` 只给管理面（平台管理员）用。
    */
-  listSkills(filter: {
-    visibility?: 'tenant' | 'all';
-    tenantId?: string;
-    scope?: SkillScope;
-    status?: SkillStatus;
-    skillId?: string;
-    q?: string;
-    limit?: number;
-  }): Promise<SkillRecord[]>;
+  listSkills(filter: SkillFilter & { limit?: number; offset?: number }): Promise<SkillRecord[]>;
+  /** 技能条数（与 listSkills 同一套过滤条件）。 */
+  countSkills(filter: SkillFilter): Promise<number>;
   getSkill(id: string): Promise<SkillRecord | undefined>;
   listSkillVersions(skillId: string): Promise<SkillRecord[]>;
   createSkill(record: SkillRecord): Promise<SkillRecord>;
@@ -2233,42 +2229,21 @@ export class SqliteMetadataStore implements MetadataStore {
   // 可见性：平台级技能跨租户可见；租户级技能只本租户可见。
   // 管理面（visibility='all'）只有平台管理员会用到（assertAdmin 之后）。
 
-  async listSkills(filter: {
-    visibility?: 'tenant' | 'all';
-    tenantId?: string;
-    scope?: SkillScope;
-    status?: SkillStatus;
-    skillId?: string;
-    q?: string;
-    limit?: number;
-  }): Promise<SkillRecord[]> {
-    const where: string[] = [];
-    const args: unknown[] = [];
-    if (filter.visibility !== 'all') {
-      where.push("(scope='platform' OR tenant_id=?)");
-      args.push(filter.tenantId ?? '');
-    }
-    if (filter.scope) {
-      where.push('scope=?');
-      args.push(filter.scope);
-    }
-    if (filter.status) {
-      where.push('status=?');
-      args.push(filter.status);
-    }
-    if (filter.skillId) {
-      where.push('skill_id=?');
-      args.push(filter.skillId);
-    }
-    if (filter.q) {
-      where.push("(name LIKE ? ESCAPE '\\' OR description LIKE ? ESCAPE '\\')");
-      const pattern = `%${escapeLikePattern(filter.q)}%`;
-      args.push(pattern, pattern);
-    }
-    args.push(resolveSkillListLimit(filter.limit));
-    const sql = `SELECT * FROM skills ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ?`;
-    const rows = this.db.prepare(sql).all(...args) as Record<string, unknown>[];
+  async listSkills(filter: SkillFilter & { limit?: number; offset?: number }): Promise<SkillRecord[]> {
+    const { clause, args } = skillWhereSqlite(filter);
+    const limit = resolveSkillListLimit(filter.limit);
+    const offset = Math.max(0, Math.trunc(filter.offset ?? 0));
+    const sql = `SELECT * FROM skills ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`;
+    const rows = this.db.prepare(sql).all(...args, limit, offset) as Record<string, unknown>[];
     return rows.map((row) => skillFromRow(row));
+  }
+
+  /** 技能条数（与 listSkills 同一套过滤条件）。 */
+  async countSkills(filter: SkillFilter): Promise<number> {
+    const { clause, args } = skillWhereSqlite(filter);
+    const sql = `SELECT count(*) AS total FROM skills ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''}`;
+    const row = this.db.prepare(sql).get(...args) as { total: number };
+    return Number(row.total);
   }
 
   async getSkill(id: string): Promise<SkillRecord | undefined> {

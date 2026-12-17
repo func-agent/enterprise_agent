@@ -405,16 +405,21 @@ export interface SkillInput {
 }
 
 export async function listSkills(
-  params: { q?: string; scope?: string; status?: string } = {},
+  params: { q?: string; scope?: string; status?: string; page?: number; pageSize?: number } = {},
   signal?: AbortSignal,
-): Promise<SkillSummary[]> {
+): Promise<{ data: SkillSummary[]; pagination: { page: number; pageSize: number; total: number; totalPages: number } }> {
   const query = new URLSearchParams();
   if (params.q) query.set('q', params.q);
   if (params.scope) query.set('scope', params.scope);
   if (params.status) query.set('status', params.status);
+  if (params.page) query.set('page', String(params.page));
+  if (params.pageSize) query.set('pageSize', String(params.pageSize));
   const suffix = query.toString() ? `?${query.toString()}` : '';
-  const payload = await request<{ data: SkillSummary[] }>(GATEWAY_URL, `/v1/skills${suffix}`, { signal });
-  return payload.data;
+  return request<{ data: SkillSummary[]; pagination: { page: number; pageSize: number; total: number; totalPages: number } }>(
+    GATEWAY_URL,
+    `/v1/skills${suffix}`,
+    { signal },
+  );
 }
 
 export async function getSkill(id: string, signal?: AbortSignal): Promise<SkillDetail> {
