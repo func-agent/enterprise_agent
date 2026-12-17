@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Activity,
   BookOpen,
+  BookOpenCheck,
   Bot,
   ChevronUp,
   Files,
@@ -46,6 +47,7 @@ export const TABS = [
   { key: 'chat', label: '工作任务', icon: MessagesSquare },
   { key: 'approvals', label: '审批中心', icon: ShieldCheck },
   { key: 'workflows', label: '工作流', icon: Workflow },
+  { key: 'skills', label: '技能', icon: BookOpenCheck },
   { key: 'knowledge', label: '知识库', icon: BookOpen },
   { key: 'library', label: '资料空间', icon: Files },
   { key: 'tools', label: '工具目录', icon: LayoutGrid },

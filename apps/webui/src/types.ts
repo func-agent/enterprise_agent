@@ -222,6 +222,36 @@ export interface AgentModel {
   enabled: boolean;
 }
 
+/** 技能（Skill）—— 对齐官方 AgentScope 的 SKILL.md 契约。 */
+export interface SkillSummary {
+  id: string;
+  skillId: string;
+  name: string;
+  description: string;
+  version: number;
+  scope: 'platform' | 'tenant';
+  allowedTools: string[];
+}
+
+export interface SkillVersion {
+  id: string;
+  version: number;
+  status: 'draft' | 'published' | 'archived';
+  updatedAt: string;
+  publishedAt: string | null;
+  publishedBy: string | null;
+}
+
+export interface SkillDetail extends SkillSummary {
+  bodyMd: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  publishedAt: string | null;
+  publishedBy: string | null;
+  versions: SkillVersion[];
+}
+
 export type ProviderProtocol = 'openai' | 'anthropic';
 export type ProviderAuthMode = 'auto' | 'bearer' | 'x-api-key';
 
