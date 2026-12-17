@@ -94,6 +94,14 @@ export const MCP_ASSERTION_PARAM = '__assertion';
 export const MCP_INTERNAL_ASSERTION_AUDIENCE = 'eap-internal-mcp';
 
 /**
+ * 内部服务（mcp-hub）向网关转发**真实调用者身份**时用的断言 audience。
+ *
+ * 与内部 MCP 断言共用同一份内部密钥，但 audience 不同 ⇒ 断言不能跨用途重放
+ * （发给 MCP Server 的断言不能拿来冒充网关 actor，反之亦然）。
+ */
+export const GATEWAY_ACTOR_ASSERTION_AUDIENCE = 'eap-gateway';
+
+/**
  * **启动守卫**：生产环境必须给内部 MCP 配断言密钥，否则**拒绝启动**。
  *
  * ## 为什么内部 MCP 也要这道门（门控契约 §3 第 10 条）

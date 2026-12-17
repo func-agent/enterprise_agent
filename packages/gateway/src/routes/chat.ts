@@ -7,7 +7,15 @@ import {
   asyncHandler,
   config,
   createLogger,
+  GATEWAY_ACTOR_ASSERTION_AUDIENCE,
+  McpAssertionError,
+  parseSensitivityLevel,
+  resolveInternalAssertionSecret,
+  storeReplayGuard,
+  verifyMcpAssertion,
   type ChatMessage,
+  type Identity,
+  type McpAssertionIdentity,
 } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
@@ -33,6 +41,90 @@ export function requestedChatToolNames(value: unknown): Set<string> | undefined 
     names.add(name);
   }
   return names;
+}
+
+/**
+ * 把 mcp-hub 通过断言转发的**真实调用者**还原成网关身份。
+ *
+ * 服务账号令牌只证明「请求来自平台内部服务」；要按真实用户的租户做模型白名单、
+ * 预算记账与审计归因，必须看 `x-eap-actor-assertion`（内部密钥签、独立 audience）。
+ * 生产环境**不接受**明文 `x-eap-actor-claims`；本地开发（未配断言密钥）才允许。
+ */
+export function identityFromActorAssertion(actor: McpAssertionIdentity): Identity {
+  const sensitivity = parseSensitivityLevel(actor.sensitivity) ?? 'internal';
+  return {
+    tenantId: actor.tenantId,
+    userId: actor.userId,
+    role: actor.role,
+    deptId: actor.deptId,
+    scopes: [],
+    sensitivity,
+    claims: { dept_ids: Array.isArray(actor.deptIds) ? actor.deptIds : [], actor_forwarded: true },
+    missingAttributes: Array.isArray(actor.missingAttributes) ? actor.missingAttributes : [],
+  };
+}
+
+export async function resolveRequestIdentity(
+  req: Request,
+  ctx: AppContext,
+): Promise<{ identity: Identity } | { error: { status: number; code: string; message: string } }> {
+  const tokenIdentity = requireIdentity(req);
+  const assertion = req.headers['x-eap-actor-assertion'];
+  const claimsHeader = req.headers['x-eap-actor-claims'];
+
+  if (typeof assertion === 'string' && assertion.trim()) {
+    const resolved = resolveInternalAssertionSecret(config.mcp.internalAssertionKeysFile);
+    if (!resolved.ok) {
+      log.error('收到调用者身份断言但网关未配置内部断言密钥', { message: resolved.message });
+      return {
+        error: { status: 500, code: 'actor_assertion_unavailable', message: '网关未配置内部断言密钥，无法校验调用者身份' },
+      };
+    }
+    try {
+      const actor = await verifyMcpAssertion(assertion.trim(), {
+        audience: GATEWAY_ACTOR_ASSERTION_AUDIENCE,
+        secrets: resolved.secrets,
+        replayGuard: storeReplayGuard(ctx.store),
+      });
+      return { identity: identityFromActorAssertion(actor) };
+    } catch (err) {
+      const problem = err instanceof McpAssertionError ? err.problem : 'malformed';
+      log.warn('调用者身份断言校验失败', { problem });
+      return { error: { status: 401, code: 'invalid_actor_assertion', message: '调用者身份校验失败' } };
+    }
+  }
+
+  if (typeof claimsHeader === 'string' && claimsHeader.trim()) {
+    if ((process.env.EAP_ENVIRONMENT ?? 'local') === 'production') {
+      return { error: { status: 401, code: 'invalid_actor_assertion', message: '生产环境不接受明文调用者身份头' } };
+    }
+    try {
+      const parsed = JSON.parse(Buffer.from(claimsHeader.trim(), 'base64url').toString('utf8')) as Partial<McpAssertionIdentity>;
+      if (
+        typeof parsed.tenantId !== 'string' ||
+        typeof parsed.userId !== 'string' ||
+        typeof parsed.role !== 'string' ||
+        typeof parsed.deptId !== 'string'
+      ) {
+        throw new Error('缺少身份字段');
+      }
+      return {
+        identity: identityFromActorAssertion({
+          tenantId: parsed.tenantId,
+          userId: parsed.userId,
+          role: parsed.role,
+          deptId: parsed.deptId,
+          deptIds: Array.isArray(parsed.deptIds) ? parsed.deptIds : [],
+          sensitivity: parseSensitivityLevel(parsed.sensitivity) ?? 'internal',
+          missingAttributes: Array.isArray(parsed.missingAttributes) ? parsed.missingAttributes : [],
+        }),
+      };
+    } catch {
+      return { error: { status: 401, code: 'invalid_actor_assertion', message: '调用者身份头格式错误' } };
+    }
+  }
+
+  return { identity: tokenIdentity };
 }
 
 export function chatRoutes(ctx: AppContext): Router {
@@ -64,12 +156,20 @@ export function chatRoutes(ctx: AppContext): Router {
         })),
       });
     } catch (err: any) {
-      res.status(401).json({ error: err?.message });
+      log.error('模型列表获取失败', { error: String(err) });
+      res.status(500).json({ error: 'models_unavailable', message: '模型列表获取失败，请稍后重试' });
     }
   }));
 
   router.post('/v1/chat/completions', asyncHandler(async (req: Request, res: Response) => {
-    const identity = requireIdentity(req);
+    const resolvedIdentity = await resolveRequestIdentity(req, ctx);
+    if ('error' in resolvedIdentity) {
+      res.status(resolvedIdentity.error.status).json({
+        error: { message: resolvedIdentity.error.message, type: 'invalid_request_error', code: resolvedIdentity.error.code },
+      });
+      return;
+    }
+    const identity = resolvedIdentity.identity;
     const body = req.body ?? {};
     let workflow: ReturnType<typeof workflowContextFromHeaders>;
     try {
@@ -335,7 +435,14 @@ export function chatRoutes(ctx: AppContext): Router {
    * 只走内网 TEI，不经过任何商业大模型 API。
    */
   router.post('/v1/embeddings', asyncHandler(async (req: Request, res: Response) => {
-    const identity = requireIdentity(req);
+    const resolvedIdentity = await resolveRequestIdentity(req, ctx);
+    if ('error' in resolvedIdentity) {
+      res.status(resolvedIdentity.error.status).json({
+        error: { message: resolvedIdentity.error.message, type: 'invalid_request_error', code: resolvedIdentity.error.code },
+      });
+      return;
+    }
+    const identity = resolvedIdentity.identity;
     const body = req.body ?? {};
     const model = String(body.model ?? 'embedding-model');
     const input = body.input;

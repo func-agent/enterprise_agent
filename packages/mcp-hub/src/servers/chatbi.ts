@@ -12,7 +12,8 @@
 import { z } from 'zod';
 import { readFileSync, existsSync } from 'node:fs';
 import { errorResult, textResult, type McpToolDef } from '../server-base.js';
-import { callGateway } from '../gateway-client.js';
+import { callGateway, GatewayCallError } from '../gateway-client.js';
+import { identityFromCtx } from '../client.js';
 import { runReadOnlySql } from '../sandbox.js';
 import { ctxFrom, ctxRestrictionReason } from './knowledge.js';
 import METRIC_DICTIONARY_DATA from './metrics.json' with { type: 'json' };
@@ -139,6 +140,17 @@ export function createChatbiTools(dbPath: string): McpToolDef[] {
         const caliber = String(args.caliber ?? '下单口径');
         if (!question) return errorResult('问题不能为空');
 
+        const actor = identityFromCtx({
+          tenant_id: ctx.tenant_id,
+          user_id: ctx.user_id,
+          role: ctx.role,
+          dept_id: ctx.dept_id,
+          dept_ids: ctx.dept_ids,
+          sensitivity: ctx.sensitivity,
+          missing_attributes: ctx.missing_attributes,
+        });
+        if (!actor) return errorResult('调用者身份不完整，拒绝发起 Text2SQL');
+
         let sql: string | undefined;
         let llmError: string | undefined;
         try {
@@ -147,16 +159,18 @@ export function createChatbiTools(dbPath: string): McpToolDef[] {
             system: TEXT2SQL_SYSTEM,
             user: buildPrompt(question, caliber),
             maxTokens: 800,
-            tenantId: ctx.tenant_id,
+            actor,
           });
           sql = extractSql(llm.content);
           if (!sql) llmError = `模型未返回可执行 SQL：${llm.content.slice(0, 200)}`;
         } catch (err: any) {
-          return errorResult(`Text2SQL 调用失败：${err?.message ?? err}`);
+          // 网关错误只回固定文案；细节已在 gateway-client 里记日志
+          const message = err instanceof GatewayCallError ? err.message : '模型服务调用失败，请稍后重试';
+          return errorResult(`Text2SQL 调用失败：${message}`);
         }
         if (!sql) return errorResult(llmError ?? 'SQL 生成失败');
 
-        const exec = await runReadOnlySql(dbPath, sql, 5000);
+        const exec = await runReadOnlySql(dbPath, sql, 5000, 1000, `${ctx.tenant_id}:${ctx.user_id}`);
         if (!exec.ok) return errorResult(`SQL 执行被拒绝或失败：${exec.error}`);
 
         const chart = buildChart(exec.rows, question);
@@ -207,7 +221,14 @@ export function createChatbiTools(dbPath: string): McpToolDef[] {
       async handler(args) {
         const restrictionReason = ctxRestrictionReason(ctxFrom(args));
         if (restrictionReason) return errorResult(restrictionReason);
-        const exec = await runReadOnlySql(dbPath, String(args.sql ?? ''), 5000);
+        const ctx = ctxFrom(args);
+        const exec = await runReadOnlySql(
+          dbPath,
+          String(args.sql ?? ''),
+          5000,
+          1000,
+          `${ctx.tenant_id}:${ctx.user_id}`,
+        );
         if (!exec.ok) return errorResult(exec.error ?? 'SQL 执行失败');
         return textResult(
           exec.rows.length
