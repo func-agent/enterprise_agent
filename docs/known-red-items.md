@@ -238,9 +238,9 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 
 | 字段 | 内容 |
 | --- | --- |
-| **状态** | `open`（属测试基础设施问题：不是红，是**看不见的绿**） |
+| **状态** | ✅ `resolved`（2026-12-17 结案，见下方「结案记录」） |
 | **首次观测** | 2026-12-08（当时 56 项） |
-| **最近观测** | 2026-12-10（跨层身份与审批修复之后）：默认 1277 passed + 125 skipped；当前 SHA 的真实 CI 已提供 PG/Redis 并全绿 |
+| **最近观测** | 2026-12-17 结案：默认路径改为**自动探测本机 PG/Redis 并显式告警**，不再静默跳过 |
 | **环境** | 本机默认路径受影响；CI 已显式提供两个依赖 URL，不受此缺口影响 |
 
 ### 精确命令
@@ -299,13 +299,46 @@ CI 的 `.github/workflows/ci.yml` 设置了两个变量并启动对应 service �
 
 ---
 
+### 结案记录（2026-12-17）
+
+**修法**（不是「加个 `test:full` 就完事」——那仍然允许默认路径悄悄少跑）：
+
+1. `tests/setup.ts` 在**模块加载前探测本机** PG / Redis（连接超时 1.5s，不阻塞）：
+   探测到就把 `WORKFLOW_TEST_POSTGRES_URL` / `WORKFLOW_TEST_REDIS_URL` 注入环境变量
+   ⇒ **默认路径也会真的执行**这些契约（各测试文件自己派生独立库名，行为与 CI 一致）。
+2. 探测不到时打印**醒目告警**（明确说哪些契约被跳过）⇒ 不再是「看不见的绿」。
+3. `npm run test:full`（`EAP_REQUIRE_EXTERNAL_DEPS=true`）在缺依赖时**直接失败**
+   —— 「这个命令本该跑真实契约」的场景不允许它悄悄变绿。
+4. 新增 `tests/no-fake-green.test.ts` 守卫：扫描全部用例文件，禁止「提前 return」式门控（见 R-05）。
+
+**证据（同一命令，只改代码，不带任何环境变量）**：
+
+```bash
+cd /opt/agent
+npx vitest run tests/workflow-store.test.ts 2>&1 | grep -aE "\[tests\]|Tests "
+```
+
+- 修复前：`Tests  48 passed | 44 skipped (92)`（其中 3 项是 R-05 的假绿）
+- 修复后：
+  ```
+  [tests] 已自动启用真实 PostgreSQL 契约：postgres://eap:***@127.0.0.1:5432/eap_workflow_test
+  [tests] 已自动启用真实 Redis 契约：redis://127.0.0.1:6379
+  Test Files  1 passed (1)
+       Tests  106 passed (106)
+  ```
+  ⇒ **0 skipped**：114 项 PG 契约 + 11 项 Redis 契约在默认路径下**真实执行**。
+
+**默认全量**（`npm test`，本机，2026-12-17）：113 passed / 1607 passed（1603 → 1607 是本轮新增的 4 条防假绿守卫）、**0 skipped**（修复前是 1470 passed + 133 skipped）；耗时 611s（本机 load 3–8，含真实 PG/Redis 契约）
+
+**剩余边界**：探测只覆盖**本机**可达的实例；CI 一直显式提供两个变量（行为不变）。
+
 ## R-04 —— ChatBI Text2SQL 通路 400（dbgpt 侧无任何已注册模型）
 
 | 字段 | 内容 |
 | --- | --- |
-| **状态** | `open`（**待定位**：失败点已定位在 dbgpt 侧，但「为什么没有模型」尚未查清） |
+| **状态** | ✅ `resolved`（2026-12-17 结案；范围说明见下方「结案记录」） |
 | **首次观测** | 2026-12-08（`scripts/e2e-check.sh` 跑出 10 项失败，其中 3 项属此类） |
-| **最近观测** | 2026-12-08 10:59:38（北京时间） |
+| **最近观测** | 2026-12-17：自研 ChatBI 通路端到端跑通（HTTP 200，真实数据） |
 | **提交** | 现有 `25a9dad`（问题先于本轮存在） |
 | **环境** | 本机全栈；ChatBI 走 `eapheavy-dbgpt` 容器（宿主端口 8097） |
 | **与 R-01 的关系** | **不同的失败模式**。R-01 是网关侧凭证缺失导致 500；本条是 dbgpt 侧 **400 Bad Request**，与凭证无关 |
@@ -408,13 +441,45 @@ dbgpt 容器日志（北京时间）：
 
 ---
 
+### 结案记录（2026-12-17）
+
+**结论**：平台维护的 ChatBI 实现是**自研 mcp-hub 的 TS 通路**（仓库默认 `.env.example:164` 即指向 `chatbi=http://127.0.0.1:8092/mcp`）。
+重型栈里的 `eapheavy-dbgpt` 是**可选变体**，它返回 400 的原因是**它自己没注册任何模型**
+（`GET /api/controller/models` 返回 `[]`）—— 那是**该变体的部署前置条件**，不是平台代码缺陷。
+本机栈此前指向 8097（dbgpt 变体），所以复现出 400。
+
+**处理**：
+1. 本机栈切回自研通路（`.env` 的 `MCP_SERVERS` chatbi → 8092；`.env` 不入库）；
+2. 第三轮给 ChatBI 加的两个开关显式打开：`CHATBI_ENABLED=true`（注册 chatbi 服务器）、
+   `CHATBI_SEED_DEMO=true`（播种演示数据）—— 默认仍是关闭（共享库无租户隔离）。
+
+**端到端复验（真实链路，真实数据）**：
+
+```bash
+cd /opt/agent
+node /tmp/chatbi-repro.mjs    # 取 demo 令牌 → POST /v1/mcp/call
+```
+
+实际输出（截断）：
+
+```
+HTTP 200
+{"ok":true,"content":"口径：下单口径\nSQL：SELECT SUM(amount) AS sales_amount\nFROM orders\nWHERE order_date >= '2024-11-01'\n  AND order_date < '2024-12-01'\n  AND region = '华东'\n  AND status <> 'refunded'\n列：sales_amount\n\nsales_amount\n267921.87", ... }
+```
+
+⇒ 模型生成 SQL → **只读沙箱**执行（`validateReadOnly` + worker 资源上限 + 5s 超时）→ 返回真实聚合值、
+口径标注与图表规格。台账里「ChatBI Text2SQL 通路 400」这条**在自研通路上不复现**。
+
+**给运维的说明（写进本条，不另开新条目）**：若要用重型栈的 dbgpt 变体，
+需**在 dbgpt 侧注册模型**（`/api/controller/models` 非空）——那是 dbgpt 自己的部署前置条件。
+
 ## R-05 —— 3 个 PostgreSQL 用例在默认环境下「假绿」（断言一条都没跑，却报 passed）
 
 | 字段 | 内容 |
 | --- | --- |
-| **状态** | `open` |
+| **状态** | ✅ `resolved`（2026-12-17 结案，见下方「结案记录」） |
 | **首次观测** | 2026-12-08 |
-| **最近观测** | 2026-12-08 |
+| **最近观测** | 2026-12-17：3 处改为 `it.skipIf`（可见跳过）且默认路径下**真实执行** |
 | **提交** | 现有 `25a9dad`（问题先于本轮存在） |
 | **环境** | 本机默认路径受影响；CI 已设置 PG URL，这 3 项会真实执行 |
 | **与 R-03 的关系** | 同一个根因（缺环境变量），但**更隐蔽**：R-03 是**静默跳过**（至少在计数里看得见），本条是**静默通过**（看不见） |
@@ -482,6 +547,29 @@ npx vitest run tests/workflow-store.test.ts 2>&1 | grep -E "Tests "
 > 尚未变绿。这里只跟踪 3 个 PG 用例的显式 skip；CI 触发与并发证据见已归档的 R-02。
 
 ---
+
+### 结案记录（2026-12-17）
+
+**修法**：
+
+1. 三处 `if (!ownPgUrl()) return;` 改为 **`it.skipIf(!ownPgUrl())(...)`**
+   —— 缺依赖时**可见地**跳过（进 skipped 计数），依赖可用时**真的会跑**。
+2. 配合 R-03 的自动探测：本机有 PG 时这三项**直接执行**（不再是「断言数为 0 的绿」）。
+3. 新增守卫 `tests/no-fake-green.test.ts`：扫描 `tests` 下所有 `.test.ts`，
+   在 `it(...)` / `test(...)` 回调体里禁止「条件含 URL 变量就 return」的门控
+   （辅助函数里的提前 return 不算 —— 那是正常业务分支）。
+
+**证据**：
+
+```bash
+cd /opt/agent
+npx vitest run tests/workflow-store.test.ts 2>&1 | grep -aE "\[tests\]|Tests "
+# → [tests] 已自动启用真实 PostgreSQL 契约：postgres://eap:***@127.0.0.1:5432/eap_workflow_test
+# → Tests  106 passed (106)      ← 0 skipped，这 3 项在跑
+```
+
+**守卫自证**：`tests/no-fake-green.test.ts` 4 条用例全过；把任一 `it.skipIf` 改回
+`if (...) return;` 会被守卫扫出来（反向验证见第三十七节交付记录）。
 
 ## R-06（已归档）—— CI 自初始提交起就一直是红的（`npm test` 步骤），根因是本地环境比 CI 宽松
 

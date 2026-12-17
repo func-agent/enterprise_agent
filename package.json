@@ -30,7 +30,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "./scripts/e2e-check.sh",
-    "token": "tsx scripts/issue-token.ts"
+    "token": "tsx scripts/issue-token.ts",
+    "test:full": "EAP_REQUIRE_EXTERNAL_DEPS=true vitest run"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",

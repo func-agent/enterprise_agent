@@ -2294,8 +2294,9 @@ describe('老库补列迁移', () => {
     }
   });
 
-  it('PostgreSQL：init() 补列后可以正常写入缺失引用', async () => {
-    if (!ownPgUrl()) return; // 未提供专用测试库时跳过。
+  // 缺库时**显式跳过**（台账 R-05）：以前是函数体内提前 return —— vitest 记成 passed，
+  // 断言一条都没跑，属于「看不见的绿」。
+  it.skipIf(!ownPgUrl())('PostgreSQL：init() 补列后可以正常写入缺失引用', async () => {
     const client = new Client({ connectionString: ownPgUrl()! });
     await client.connect();
     try {
@@ -2316,8 +2317,7 @@ describe('老库补列迁移', () => {
     }
   });
 
-  it('PostgreSQL：多副本并发及重复 init() 均成功，幂等约束仍然有效', async () => {
-    if (!ownPgUrl()) return;
+  it.skipIf(!ownPgUrl())('PostgreSQL：多副本并发及重复 init() 均成功，幂等约束仍然有效', async () => {
     await dropWorkflowTables(ownPgUrl()!);
     const first = new PgMetadataStore(ownPgUrl()!);
     const second = new PgMetadataStore(ownPgUrl()!);
@@ -2340,8 +2340,7 @@ describe('老库补列迁移', () => {
     }
   });
 
-  it('PostgreSQL：幂等唯一索引建不上时 init() 必须报错，不能静默吞掉 23505', async () => {
-    if (!ownPgUrl()) return; // 未提供专用测试库时跳过。
+  it.skipIf(!ownPgUrl())('PostgreSQL：幂等唯一索引建不上时 init() 必须报错，不能静默吞掉 23505', async () => {
     const client = new Client({ connectionString: ownPgUrl()! });
     await client.connect();
     try {
