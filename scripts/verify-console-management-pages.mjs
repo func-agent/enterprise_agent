@@ -48,6 +48,33 @@ async function assertDescriptionLayout(page) {
   assert(layouts.every((layout) => !['auto', 'scroll'].includes(layout.overflowX)), '页面说明不应使用滚动条');
 }
 
+/**
+ * 页头左基线断言 —— **说明行必须与标题文字左对齐**。
+ *
+ * 页头第一行是「导航开关 + 标题」，标题被开关顶右 36px（size-7 + gap-2）；
+ * 下面两行说明若从容器最左起排，就会比标题**偏左 36px** —— 肉眼看到的就是
+ * 「标题和页面头几行没对齐」。共享 `PageHead` 已用 `md:ps-9` 补上这 36px，
+ * 这里逐页守住它，防止以后有人改样式时又飘回去。
+ */
+async function assertHeadAlignment(page) {
+  const layout = await page.locator('.page-head:visible').evaluate((head) => {
+    const inkX = (element) => {
+      if (!element || !element.firstChild) return null;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return Math.round(range.getBoundingClientRect().x);
+    };
+    const title = head.querySelector('h1');
+    const lines = [...head.querySelectorAll('p')];
+    return { title: inkX(title), lines: lines.map(inkX) };
+  });
+  assert(layout, '页面标题区应包含标题与说明');
+  assert(layout.lines.length >= 2, '页头应有主旨行与补充行两行');
+  for (const line of layout.lines) {
+    assert(line !== null && Math.abs(line - layout.title) < 1, '页面说明行应与标题文字左对齐');
+  }
+}
+
 async function login(page, username, password) {
   await page.goto(CONSOLE_URL, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.login-card', { timeout: 20000 });
@@ -81,6 +108,7 @@ try {
   await admin.getByRole('heading', { name: '厂商接入与凭证', exact: true }).waitFor();
   await assertTitleActions(admin);
   await assertDescriptionLayout(admin);
+  await assertHeadAlignment(admin);
   const firstProvider = admin.locator('.provider-card:visible').first();
   await firstProvider.waitFor();
   assert.equal(await admin.locator('.model-card:not(.provider-card):visible').count(), 0);
@@ -111,6 +139,7 @@ try {
   await admin.getByRole('heading', { name: '模型与路由', exact: true }).waitFor();
   await assertTitleActions(admin);
   await assertDescriptionLayout(admin);
+  await assertHeadAlignment(admin);
   await admin.locator('.model-card:visible').first().waitFor();
   assert.equal(await admin.locator('.provider-card:visible').count(), 0);
   assert.equal(await admin.locator('.page input[type="password"]:visible').count(), 0);
@@ -125,6 +154,7 @@ try {
   await admin.getByRole('heading', { name: '厂商接入与凭证', exact: true }).waitFor();
   await assertTitleActions(admin);
   await assertDescriptionLayout(admin);
+  await assertHeadAlignment(admin);
   await admin.locator('.provider-card:visible').first().waitFor();
   console.log('通过：两个管理页面可双向跳转');
 
@@ -138,6 +168,7 @@ try {
     await admin.getByRole('heading', { name: label, exact: true }).waitFor();
     await assertTitleActions(admin);
     await assertDescriptionLayout(admin);
+  await assertHeadAlignment(admin);
     const paginationLabel = paginationLabels[label];
     if (paginationLabel) {
       const pager = admin.getByRole('navigation', { name: paginationLabel, exact: true });
