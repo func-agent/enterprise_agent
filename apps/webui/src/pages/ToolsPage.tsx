@@ -61,7 +61,8 @@ export function ToolsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
     <PageShell>
       <PageHead
         title="工具目录"
-        description="查看当前租户可用的 MCP 工具：服务健康、人工确认、数据范围与密级。"
+        subtitle="查看当前租户可用的 MCP 工具。"
+        description="含服务健康、人工确认、数据范围与密级。"
         actions={
           <button type="button" className="btn btn-ghost" onClick={() => void load()}>
             <RefreshCw className="size-4" />刷新

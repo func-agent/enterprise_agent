@@ -150,7 +150,8 @@ export function SkillsPage({
     <PageShell>
       <PageHead
         title="技能"
-        description="做法卡：给 Agent 的领域操作指引（正文用 SKILL.md 格式，对齐官方 AgentScope）"
+        subtitle="做法卡：给 Agent 的领域操作指引。"
+        description="正文用 SKILL.md 格式，对齐官方 AgentScope。"
         actions={
           <>
             <button type="button" className="btn btn-ghost" onClick={() => void load()} disabled={loading}>

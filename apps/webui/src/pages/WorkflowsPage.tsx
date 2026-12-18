@@ -332,7 +332,8 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
     <PageShell className="workflow-list-shell flex h-full min-h-0 flex-col overflow-hidden">
       <PageHead
         title="工作流"
-        description="把企业流程编排成可发布、可审计的 AI 工作流"
+        subtitle="把企业流程编排成可发布、可审计的 AI 工作流。"
+        description="节点可绑定工具、知识与审批，发布后由平台调度执行。"
         actions={
           <>
             <button type="button" className="btn btn-ghost" onClick={() => void load()} disabled={loading}>

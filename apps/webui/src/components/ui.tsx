@@ -169,6 +169,36 @@ export function ForbiddenNotice({ message = '需要管理员权限' }: { message
   );
 }
 
+/**
+ * 警告级提示（受限只读、待人工留意等）。
+ *
+ * 与 `ErrorNotice` 同一套提示语义位，区别只是配色：失败用 destructive，
+ * 「能看但不能改」这类状态用 warning。之前各页手搓 `border-warning-border
+ * bg-warning-surface …` 的写法散在多处，这里收敛成一个组件。
+ */
+export function WarningNotice({
+  title = '请注意',
+  message,
+  className = '',
+}: {
+  title?: string;
+  message: string;
+  className?: string;
+}) {
+  return (
+    <div
+      role="alert"
+      className={cn(
+        'border-warning-border bg-warning-surface text-warning flex flex-col gap-0.5 rounded-lg border px-4 py-3 text-sm',
+        className,
+      )}
+    >
+      <strong className="font-medium">{title}</strong>
+      <span>{message}</span>
+    </div>
+  );
+}
+
 /** 卡片容器 */
 export function Panel({
   title,
