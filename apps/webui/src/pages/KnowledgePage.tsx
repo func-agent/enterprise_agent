@@ -530,7 +530,8 @@ export function KnowledgePage({
                         <Fragment key={doc.id}>
                           <tr className={`row-clickable ${selectedId === doc.id && detailSource === 'list' ? 'row-expanded' : ''}`}>
                             <td>
-                              <button type="button" className="max-w-64 text-start font-medium hover:text-primary" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
+                              {/* 标题按钮补 `min-h-6`（24px）：单行文字只有 20px 高，够不到触控下限 */}
+                              <button type="button" className="max-w-64 min-h-6 text-start font-medium hover:text-primary" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
                                 <span className="line-clamp-2">{doc.title}</span>
                               </button>
                               <div className="text-muted-foreground mt-0.5 text-xs">{doc.contentLength} 字</div>

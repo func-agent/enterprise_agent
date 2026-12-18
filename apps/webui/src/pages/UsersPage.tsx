@@ -217,10 +217,13 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
                           <td><Badge tone={user.enabled ? 'success' : 'warning'}>{user.enabled ? '已启用' : '已停用'}</Badge></td>
                           <td>
                             <div className="flex flex-wrap items-center gap-1">
-                              <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => { setActionError(null); setEditor({ user }); }}><Pencil className="size-3.5" />编辑</button>
-                              <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => { setActionError(null); setConfirming({ action: 'reset', user }); }}><KeyRound className="size-3.5" />重置密码</button>
-                              <button type="button" className="btn btn-ghost btn-sm" title={self && user.enabled ? '不能停用当前登录账号' : lastAdmin ? '不能停用最后一个平台管理员' : undefined} disabled={busy !== null || (self && user.enabled) || lastAdmin} onClick={() => void toggleEnabled(user)}><Power className="size-3.5" />{user.enabled ? '停用' : '启用'}</button>
-                              <button type="button" className="btn btn-ghost btn-sm text-destructive" title={self ? '不能删除当前登录账号' : lastAdmin ? '不能删除最后一个平台管理员' : '删除用户'} aria-label={`删除用户 ${user.username}`} disabled={busy !== null || self || lastAdmin} onClick={() => { setActionError(null); setConfirming({ action: 'delete', user }); }}><Trash2 className="size-3.5" />删除</button>
+                              {/* 行内是**纯图标**按钮：图标 14px + py-1 8px = 22px，差 2px 到不了触控下限，
+                                  补 `min-h-6`（24px）—— 与资料空间 / 技能 / 模型 / 知识库页同一口径。
+                                  可访问名放在 aria-label 上（脚本按角色+名字定位，不要改回可见文字）。 */}
+                              <button type="button" className="btn btn-ghost btn-sm min-h-6" title="编辑用户" aria-label="编辑" disabled={busy !== null} onClick={() => { setActionError(null); setEditor({ user }); }}><Pencil aria-hidden="true" className="size-3.5" /></button>
+                              <button type="button" className="btn btn-ghost btn-sm min-h-6" title="重置密码" aria-label="重置密码" disabled={busy !== null} onClick={() => { setActionError(null); setConfirming({ action: 'reset', user }); }}><KeyRound aria-hidden="true" className="size-3.5" /></button>
+                              <button type="button" className="btn btn-ghost btn-sm min-h-6" title={self && user.enabled ? '不能停用当前登录账号' : lastAdmin ? '不能停用最后一个平台管理员' : user.enabled ? '停用用户' : '启用用户'} aria-label={user.enabled ? '停用' : '启用'} disabled={busy !== null || (self && user.enabled) || lastAdmin} onClick={() => void toggleEnabled(user)}><Power aria-hidden="true" className="size-3.5" /></button>
+                              <button type="button" className="btn btn-ghost btn-sm min-h-6 text-destructive hover:text-destructive" title={self ? '不能删除当前登录账号' : lastAdmin ? '不能删除最后一个平台管理员' : '删除用户'} aria-label={`删除用户 ${user.username}`} disabled={busy !== null || self || lastAdmin} onClick={() => { setActionError(null); setConfirming({ action: 'delete', user }); }}><Trash2 aria-hidden="true" className="size-3.5" /></button>
                             </div>
                           </td>
                         </tr>
