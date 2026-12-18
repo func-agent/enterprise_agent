@@ -283,6 +283,8 @@
 | `scripts/verify-console-composer-shortcuts.mjs` | 输入框快捷键与提示位置浏览器验收（10 处断言） | 只覆盖 Chromium | 全通过 | ❌ |
 | `scripts/verify-console-touch-targets.mjs` | **R3 真实渲染尺寸检查**（20 项断言 = 10 个侧栏页签 × 触控目标/字号两项）：读 `getComputedStyle` 的真实字号与 `getBoundingClientRect` 的真实触控目标尺寸 | **不覆盖弹窗、抽屉、下拉菜单里的元素**（要交互才出现）；**不覆盖窄屏断点**；侧栏导轨按 WCAG 2.5.8「等效控件」**条件式**豁免（当页找不到达标的 `sidebar-trigger` 就照常判失败）；行内 `a` 按行内例外放过 | **20/20 通过**（2026-12-08 实测，10 个页签全绿） | ✅ —— 反向验证 4 组全部实测变红（见下） |
 | `scripts/check-production-readiness.mjs` | **生产准入检查**（B7）：拉网关 `/readiness` 报告并打印成可读的表，**有 blocker → 退出码 1**，**拿不到报告 → 退出码 2** | **拉的是网关的实时报告**，网关本身起不来时用不了（那种情况由启动守卫负责报错）；不校验部署编排文件；**浏览器 HTTPS / 出网白名单**两条判据尚未纳入（**示例密钥**一条已于 2026-12-09 补齐，会以 blocker 形式让本脚本退出码 1） | **实测**：正常形态 0 blocker（退出码 0）；危险生产配置 3 blocker（退出码 1） | ✅ —— 判定逻辑的正反对照在 `tests/production-readiness.test.ts`；端到端两种形态都实测过 |
+| `scripts/verify-console-layout-baseline.mjs` | **控制台布局几何基线**（12 个页面 × 4 档宽度 = 48 条）：把每页的标题文字左基线、**每行说明**的左基线、首个内容块左缘、侧边栏右缘、滚动容器内容宽度、横向溢出量与 `scrollbar-gutter` 计算值记下来，与 `tests/fixtures/console-layout-baseline.json` 比对（容差 1px） | 比的是**几何**不是像素 —— 页面内容是活的（文档列表、用户数、时间戳每次都变），按像素比必然天天红；**不覆盖窄屏下没有页头的页面**（聊天页窄屏走另一套布局）；不覆盖非默认主题 | 全通过 | ✅ —— **反向验证实测**：给页头说明行加 `ps-9`（左移 36px）⇒ 立刻报「第 N 行说明与标题文字左缘不一致（308 / 272）」变红；改回后全绿 |
+| `scripts/verify-console-skill-model.mjs` | **真实模型验证「技能只做显示」**（6 处断言）：目录接口返回 `<skills-system>`、目录里**没有正文**、真实对话里模型**知道技能存在**（回答里点名它）、模型**取不到正文** | 必须用 **internal 密级**账号（confidential 身份会被 `deny-confidential-egress` 策略拦住 —— 那是策略故意 fail-closed，不算失败）；不覆盖 `AGENT_SKILL_AUTO_INVOKE` 打开后的自动加载 | 全通过 | ✅ —— 反向验证：把 `skills-system` 段从请求里去掉后，「模型知道技能存在」一条必红 |
 | `scripts/capture-console-pages.mjs` | 页面截图采集 | **不是断言型门禁**，只产出截图供人工看 | 未在 CI | — （截图无判据） |
 
 ---
