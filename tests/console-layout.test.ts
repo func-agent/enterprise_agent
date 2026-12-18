@@ -75,6 +75,20 @@ describe('控制台页头布局门禁', () => {
     expect(body).not.toContain('sm:col-span-full md:ps-9');
   });
 
+  it('页面滚动容器必须固定预留滚动条位置（跨页左缘一致的前提）', async () => {
+    const css = await readFile(repo('apps/webui/src/styles.css'), 'utf8');
+    // 不预留的话，「这页能不能滚」会改变内容区宽度，而 PageShell 是 mx-auto 居中的 ——
+    // 居中后的左缘跟着差半个滚动条宽（≈5px），长列表的页（知识库）就比放得下的页更靠左。
+    expect(css).toContain('scrollbar-gutter: stable');
+    const app = await readFile(repo('apps/webui/src/App.tsx'), 'utf8');
+    expect(app).toContain('scroll-pane');
+  });
+
+  it('反向对照：不预留滚动条位置时这条判据必须失败', () => {
+    const withoutGutter = 'h-full min-h-0 flex-1 overflow-y-auto';
+    expect(withoutGutter).not.toContain('scroll-pane');
+  });
+
   it('浏览器验收脚本逐页断言「页头与内容块共用同一条左基线」', async () => {
     const source = await readFile(repo('scripts/verify-console-management-pages.mjs'), 'utf8');
     expect(source).toContain('assertHeadAlignment');
@@ -83,6 +97,10 @@ describe('控制台页头布局门禁', () => {
     expect(source).toContain('getBoundingClientRect');
     // 除说明行外，还要断言标题与页面内容块同基线。
     expect(source).toContain('页头标题应与页面内容块左对齐');
+    // 还要跨页比对：各页页头左基线必须一致（这是之前漏掉的那一维）。
+    expect(source).toContain('assertSameLeftEdge');
+    expect(source).toContain('各页页头左基线应一致');
+    expect(source).toContain('scrollbar-gutter: stable');
   });
 
   it('反向对照：断言被删掉时这条判据必须失败', () => {

@@ -330,6 +330,18 @@ body {
   background: transparent;
 }
 
+/*
+ * 页面滚动容器：固定预留滚动条位置。
+ *
+ * 不预留的话，「这一页能不能滚」会改变内容区宽度（经典滚动条占 10px），
+ * 而 PageShell 是 `mx-auto max-w-[90rem]` 居中的 —— 居中后的左缘跟着差
+ * 半个滚动条宽（≈5px）。表现就是：同一个窗口里，知识库（长列表、要滚）
+ * 比技能（放得下、不滚）离左边更近，页头和卡片整体左移一点点。
+ */
+.scroll-pane {
+  scrollbar-gutter: stable;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;

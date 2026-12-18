@@ -370,7 +370,7 @@ function Console() {
     <div
       className={
         activeTab === key
-          ? `h-full min-h-0 flex-1 ${scroll ? 'overflow-y-auto' : 'overflow-hidden'}`
+          ? `h-full min-h-0 flex-1 scroll-pane ${scroll ? 'overflow-y-auto' : 'overflow-hidden'}`
           : 'hidden'
       }
     >
