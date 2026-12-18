@@ -393,6 +393,55 @@ describe('Keycloak 用户服务', () => {
     expect(roleScans).toBe(scansAfterFirst);
   });
 
+  it('改角色后列表**立刻**反映新角色（角色映射快照在写操作后立即失效）', async () => {
+    // 角色映射是 30 秒 TTL 的快照。不主动失效的话：管理员改完角色，
+    // 列表最长 30 秒还显示旧角色 —— 界面看着像「保存没生效」（浏览器验收脚本
+    // `verify-console-user-admin.mjs` 就是卡在这个等待上超时）。
+    let realmRoles = [{ id: 'role-employee', name: 'employee' }];
+    const raw = {
+      id: 'user-1', username: 'zhangsan', email: 'x@example.com', firstName: '三', lastName: '张', enabled: true,
+      attributes: { role: ['employee'], tenant_id: ['t-1'], dept_id: ['dept-general'], sensitivity: ['internal'] },
+    };
+    const fetchImpl = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      const rawBody = init?.body ? String(init.body) : '';
+      const body = rawBody.startsWith('{') || rawBody.startsWith('[') ? JSON.parse(rawBody) : undefined;
+      if (url.includes('/protocol/openid-connect/token')) return Response.json({ access_token: 'token', expires_in: 300 });
+      if (url.includes('/users/user-1/logout')) return new Response(null, { status: 204 });
+      if (url.endsWith('/users/user-1/role-mappings/realm')) {
+        if (method === 'GET') return Response.json(realmRoles);
+        if (method === 'POST') realmRoles = [...realmRoles, ...body];
+        if (method === 'DELETE') {
+          const removed = new Set(body.map((role: { id: string }) => role.id));
+          realmRoles = realmRoles.filter((role) => !removed.has(role.id));
+        }
+        return new Response(null, { status: 204 });
+      }
+      const roleMembers = url.match(/\/roles\/([^/]+)\/users\?/);
+      if (roleMembers) return Response.json(realmRoles.some((role) => role.name === roleMembers[1]) ? [raw] : []);
+      if (url.endsWith('/roles/manager')) return Response.json({ id: 'role-manager', name: 'manager' });
+      if (url.includes('/users?username=zhangsan')) return Response.json([raw]);
+      if (url.endsWith('/users/user-1') && method === 'PUT') { Object.assign(raw, body); return new Response(null, { status: 204 }); }
+      if (url.endsWith('/users/user-1')) return Response.json(raw);
+      if (url.endsWith('/users?first=0&max=200')) return Response.json([raw]);
+      throw new Error(`未处理的请求 ${method} ${url}`);
+    };
+    const service = new KeycloakUserService({
+      baseUrl: 'http://keycloak', realm: 'enterprise', clientId: 'eap-gateway', clientSecret: 'secret',
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+    expect((await service.list())[0].role).toBe('employee');
+    await service.update('user-1', {
+      email: 'x@example.com', firstName: '三', lastName: '张', role: 'manager', tenantId: 't-1',
+      deptId: 'dept-finance', sensitivity: 'internal',
+    });
+    // 不等 TTL：紧接着取列表，必须已经是新角色与新部门。
+    const after = await service.list();
+    expect(after[0].role).toBe('manager');
+    expect(after[0].deptId).toBe('dept-finance');
+  });
+
   it('目录快照有 TTL 缓存且并发调用共用一次全量扫描（防惊群）', async () => {
     const all = Array.from({ length: 3 }, (_, index) => ({
       id: `user-${index}`,
