@@ -7,15 +7,12 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen,
   Eye,
   FileText,
-  Files,
   Info,
   Plus,
   RefreshCw,
   Search,
-  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -304,20 +301,6 @@ export function KnowledgePage({
     return [...set].sort();
   }, [docs]);
 
-  const stat = useMemo(
-    () => ({
-      total: pagination.total,
-      current: docs.length,
-      confidential: docs.filter((d) => d.sensitivity === 'confidential').length,
-    }),
-    [docs, pagination.total],
-  );
-
-  const overview = [
-    { label: '可见文档', value: stat.total, hint: '当前权限与筛选范围', icon: BookOpen },
-    { label: '本页文档', value: stat.current, hint: `每页最多 ${pageSize} 篇`, icon: Files },
-    { label: '本页机密文档', value: stat.confidential, hint: '仅统计当前列表', icon: ShieldCheck },
-  ];
   const hasFilters = Boolean(deptFilter || sensFilter || keyword);
 
   const resetFilters = () => {
@@ -346,8 +329,7 @@ export function KnowledgePage({
     <PageShell>
       <PageHead
         title="知识库"
-        subtitle="管理知识文档，验证 Agent 检索效果。"
-        description="按部门与密级隔离，写入和删除需审批。"
+        description="管理知识文档，验证 Agent 检索效果（按部门与密级隔离，写入与删除需审批）。"
         actions={
           <>
             <button type="button" className="btn btn-ghost" onClick={() => void load()}>
@@ -371,26 +353,6 @@ export function KnowledgePage({
             : '当前角色为只读。写入与删除仅限管理员，且需经审批后生效。'}
         </div>
       ) : null}
-
-      <div className="mb-5 grid gap-3 sm:grid-cols-3">
-        {overview.map((item) => {
-          const Icon = item.icon;
-          return (
-            <div key={item.label} className="border-border bg-card flex items-center gap-3 rounded-lg border p-4 shadow-sm">
-              <span className="bg-primary/10 text-primary flex size-10 shrink-0 items-center justify-center rounded-lg">
-                <Icon className="size-5" aria-hidden="true" />
-              </span>
-              <div className="min-w-0">
-                <div className="flex items-baseline gap-2">
-                  <span className="text-2xl font-semibold tabular-nums">{item.value}</span>
-                  <span className="text-xs font-medium">{item.label}</span>
-                </div>
-                <p className="text-muted-foreground mt-0.5 text-xs">{item.hint}</p>
-              </div>
-            </div>
-          );
-        })}
-      </div>
 
       <Panel title="检索验证" className="mb-5">
         <p className="text-muted-foreground mb-3 text-sm">输入问题，快速验证文档能否被 Agent 检索到。</p>

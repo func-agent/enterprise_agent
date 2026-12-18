@@ -507,26 +507,9 @@ body {
     @apply border-destructive/30 bg-destructive/5 text-destructive mb-4 whitespace-pre-line rounded-lg border px-3 py-2 text-sm;
   }
 
-  /* —— MCP Server 健康 —— */
-  .health-grid {
-    @apply grid gap-3 sm:grid-cols-2 lg:grid-cols-3;
-  }
-
-  .health-card {
-    @apply border-border bg-background flex flex-wrap items-center gap-2 rounded-lg border p-3;
-  }
-
-  .health-name {
-    @apply font-mono text-sm font-semibold;
-  }
-
-  .health-meta {
-    @apply text-muted-foreground text-xs;
-  }
-
-  .health-error {
-    @apply text-destructive w-full text-xs;
-  }
+  /* 说明：MCP Server 健康的卡片式样式（health-*）已随「工具目录」页改用
+     单 Panel + .table 而删除；健康摘要改放在 Panel 的 extra 位置，
+     与知识库 / 资料空间 / 工作流 / 技能页保持同一套结构。 */
 
   .panel-title-row {
     @apply flex flex-wrap items-center gap-2;

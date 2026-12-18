@@ -357,7 +357,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
       {error ? <ErrorNotice message={error} onRetry={() => void load()} /> : null}
 
       {!loading && !error ? (
-        <Panel title={`审计事件（第 ${pageIndex + 1} 页 · ${events.length} 条）`} className="mb">
+        <Panel title={`审计事件（第 ${pageIndex + 1} 页 · ${events.length} 条）`} className="mb-5">
           {/* 过滤条件全部下推服务端（与知识库页同款做法） */}
           <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <Select
