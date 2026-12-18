@@ -169,20 +169,24 @@ export function AppSidebar({
         </div>
       </SidebarHeader>
 
-      <SidebarContent className="overflow-hidden px-1">
-        <SidebarGroup className="py-1">
+      {/* 侧边栏内容列自己可滚：视口矮时（截图脚本用的 1138×711 就是）导航 + 最近任务
+          会超过可用高度。以前是 overflow-hidden —— 多出来的部分被裁掉，还会盖到页脚底下，
+          表现为「按钮看得见却点不到」（Playwright 报 pointer events 被页脚拦截）。 */}
+      <SidebarContent className="overflow-y-auto px-1">
+        <SidebarGroup className="shrink-0 py-1">
           <SidebarGroupLabel>工作空间</SidebarGroupLabel>
           <SidebarGroupContent>{renderNavigation(false)}</SidebarGroupContent>
         </SidebarGroup>
 
         {canViewAdminPages(identity) ? (
-          <SidebarGroup className="py-1">
+          <SidebarGroup className="shrink-0 py-1">
             <SidebarGroupLabel>管理与运维</SidebarGroupLabel>
             <SidebarGroupContent>{renderNavigation(true)}</SidebarGroupContent>
           </SidebarGroup>
         ) : null}
 
-        <SidebarGroup className="min-h-0 flex-1 py-1">
+        {/* 固定高度上限 + 自身滚动：列表再长也不会把导航挤掉，也不会溢出到页脚下面。 */}
+        <SidebarGroup className="shrink-0 py-1">
           <SidebarGroupLabel className="group-data-[collapsible=icon]:hidden">最近工作任务</SidebarGroupLabel>
           <SidebarGroupAction
             type="button"
@@ -193,7 +197,7 @@ export function AppSidebar({
           >
             <RefreshCw className={cn('size-4', sessionsLoading && 'animate-spin')} aria-hidden="true" />
           </SidebarGroupAction>
-          <SidebarGroupContent className="min-h-0 flex-1 overflow-y-auto group-data-[collapsible=icon]:hidden">
+          <SidebarGroupContent className="max-h-72 overflow-y-auto group-data-[collapsible=icon]:hidden">
             {sessionsLoading && sessions.length === 0 ? (
               <Loading text="正在加载对话…" compact />
             ) : (

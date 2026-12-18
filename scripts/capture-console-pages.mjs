@@ -255,7 +255,8 @@ try {
   await capture(page, '04-knowledge.png');
 
   await gotoTab(page, '工具目录');
-  await page.waitForSelector('.health-card', { timeout: 15000 });
+  // 工具目录已改成「单 Panel + 单张表」（健康摘要进 Panel extra），不再有 .health-card 卡片行。
+  await page.waitForSelector('h2:has-text("可用工具")', { timeout: 15000 });
   await page.waitForSelector('.table tbody tr:visible', { timeout: 15000 });
   await capture(page, '05-tools.png');
 
