@@ -459,6 +459,14 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
    * 不要为此把整个租户的知识表拉进内存（全量列表在高文档量时放大内存与延迟）。
    */
   getKnowledgeDoc(tenantId: string, id: string): Promise<KnowledgeDoc | undefined>;
+  /**
+   * 列出租户内出现过的部门 ID（去重）。
+   *
+   * 管理员跨部门检索需要一个「部门全集」作为检索范围 —— 以前是把整租户的
+   * 文档（**含正文**）全量拉进内存再 map 出 deptId，文档一多就是纯浪费。
+   * 这里只取去重后的部门 ID。
+   */
+  listKnowledgeDeptIds(tenantId: string): Promise<string[]>;
 
   // 资料空间
   listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage>;
@@ -2469,6 +2477,13 @@ export class SqliteMetadataStore implements MetadataStore {
       ownerId: r.owner_id,
       updatedAt: r.updated_at,
     };
+  }
+
+  async listKnowledgeDeptIds(tenantId: string): Promise<string[]> {
+    const rows = this.db
+      .prepare('SELECT DISTINCT dept_id FROM knowledge_docs WHERE tenant_id=?')
+      .all(tenantId) as any[];
+    return rows.map((r) => String(r.dept_id ?? '')).filter((d) => d.length > 0);
   }
 
   async listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage> {

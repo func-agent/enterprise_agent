@@ -2281,6 +2281,14 @@ export class PgMetadataStore implements MetadataStore {
     };
   }
 
+  async listKnowledgeDeptIds(tenantId: string): Promise<string[]> {
+    const r = await this.pool.query(
+      'SELECT DISTINCT dept_id FROM knowledge_docs WHERE tenant_id=$1',
+      [tenantId],
+    );
+    return r.rows.map((row) => String(row.dept_id ?? '')).filter((d) => d.length > 0);
+  }
+
   async listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage> {
     return this.library.listLibraryItems(scope, options);
   }

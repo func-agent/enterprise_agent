@@ -23,8 +23,9 @@
  *
  * ## 盲区
  *
- * - **按 id 查单篇文档**（写路径 / 删除路径）仍走 `listKnowledgeDocs` 全量后 `find` ——
- *   那几条路径**没动**（本条待办只说检索侧）；
+ * - **按 id 查单篇文档**（写路径 / 删除路径）**已改为 `getKnowledgeDoc` 单行查询**
+ *   —— 台账待办 C1#7 的最后一项已收口，回归用例见 `tests/knowledge-api.test.ts`
+ *   （断言详情 / 删除路径**一次都不**调 `listKnowledgeDocs`）；
  * - 端到端**不覆盖真实大库**的性能（只断言「拉回多少」与「过滤条件」，
  *   不测耗时）；
  * - 端到端**不覆盖 Infinity 引擎**（那由 `tests/egress-target-guard.test.ts` 等另测）。
