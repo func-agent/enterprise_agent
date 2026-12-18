@@ -440,7 +440,10 @@ export function PageHead({
       </div>
       {actions ? <div className="page-actions ml-auto shrink-0 justify-end max-sm:ml-0 max-sm:w-full max-sm:justify-start">{actions}</div> : null}
       {subtitle || description ? (
-        <div className="min-w-0 basis-full sm:col-span-full">
+        /* 说明行与**标题文字**共用同一条左基线：标题行左边是导航开关（size-7 + gap-2 = 36px），
+           说明行若从容器最左起排，就会比标题「偏左」36px —— 全站 12 个页面同时偏。
+           这里补 `md:ps-9`（36px）把说明行推到与标题文字对齐；md 以下没有开关，不需要补。 */
+        <div className="min-w-0 basis-full sm:col-span-full md:ps-9">
           {subtitle ? <p className="page-subtitle whitespace-nowrap">{subtitle}</p> : null}
           {description ? <p className="text-muted-foreground mt-2 whitespace-nowrap text-xs">{description}</p> : null}
         </div>
