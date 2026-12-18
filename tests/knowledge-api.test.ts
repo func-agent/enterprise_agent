@@ -202,7 +202,8 @@ describe('知识库路由', () => {
       (req as unknown as { identity: Identity }).identity = ADMIN;
       next();
     });
-    app.use(knowledgeRoutes({ ...ctx(), store: spyStore() } as never));
+    const baseCtx = ctx() as unknown as Record<string, unknown>;
+    app.use(knowledgeRoutes({ ...baseCtx, store: spyStore() } as never));
     const srv = app.listen(0, '127.0.0.1');
     await new Promise<void>((r) => srv.once('listening', () => r()));
     const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;

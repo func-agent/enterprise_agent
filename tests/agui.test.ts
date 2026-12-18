@@ -205,8 +205,10 @@ describe('SSE 帧格式', () => {
 /** 假运行时：按预设事件序列吐事件 */
 function fakeRuntime(
   events: AgentRunEvent[],
-  result = { content: 'ok', iterations: 1, toolCalls: [], traceId: 'trace-1' },
-  catalog = { data: [], prompt: '' },
+  result: { content: string; iterations: number; toolCalls: unknown[]; traceId: string } = {
+    content: 'ok', iterations: 1, toolCalls: [], traceId: 'trace-1',
+  },
+  catalog: { data: { name: string; description: string; location: string }[]; prompt: string } = { data: [], prompt: '' },
   onOptions?: (opts: any) => void,
 ) {
   return {
