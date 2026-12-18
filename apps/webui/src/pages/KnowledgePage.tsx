@@ -51,6 +51,7 @@ import { useToast } from '../components/Toast';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { displayUserName, useUserNames } from '../useUserNames';
 import { Input, Textarea } from '../components/ui/input';
+import { SearchInput } from '../components/ui/search-input';
 import { Select } from '../components/ui/select';
 
 const SENSITIVITY_OPTIONS = [
@@ -380,19 +381,16 @@ export function KnowledgePage({
           输入问题，快速验证文档能否被 Agent 检索到。RAGFlow 使用独立的数据与界面，与本库不互通。
         </p>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <div className="relative min-w-0 flex-1">
-            <Search className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
-            <Input
-              className="ps-9"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void runSearch();
-              }}
-              placeholder="例如：年假怎么计算"
-              aria-label="检索问题"
-            />
-          </div>
+          <SearchInput
+            containerClassName="flex-1"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void runSearch();
+            }}
+            placeholder="例如：年假怎么计算"
+            aria-label="检索问题"
+          />
           <button
             type="button"
             className="btn btn-primary sm:min-w-24"
@@ -474,16 +472,13 @@ export function KnowledgePage({
           extra={<span className="text-muted-foreground text-xs whitespace-nowrap">共 {pagination.total} 篇</span>}
         >
           <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-            <div className="relative min-w-0 flex-1 sm:min-w-52">
-              <Search className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
-              <Input
-                className="ps-9"
-                value={keyword}
-                onChange={(e) => { setKeyword(e.target.value); setPage(1); }}
-                placeholder="搜索标题或正文"
-                aria-label="关键字过滤"
-              />
-            </div>
+            <SearchInput
+              containerClassName="flex-1 sm:min-w-52"
+              value={keyword}
+              onChange={(e) => { setKeyword(e.target.value); setPage(1); }}
+              placeholder="搜索标题或正文"
+              aria-label="关键字过滤"
+            />
             <Select
               className="sm:w-36"
               value={deptFilter}
@@ -517,85 +512,56 @@ export function KnowledgePage({
               />
             ) : (
               <>
-                <div className="hidden md:block">
-                  <div className="table-wrap">
-                    <table className="table">
-                      <thead>
-                        <tr>
-                          <th>标题</th>
-                          <th>部门</th>
-                          <th>密级</th>
-                          <th>更新时间</th>
-                          <th className="text-end">操作</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {docs.map((doc) => (
-                          <Fragment key={doc.id}>
-                            <tr className={`row-clickable ${selectedId === doc.id && detailSource === 'list' ? 'row-expanded' : ''}`}>
-                              <td>
-                                <button type="button" className="max-w-64 text-start font-medium hover:text-primary" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
-                                  <span className="line-clamp-2">{doc.title}</span>
+                {/* 窄屏不再另做一套卡片视图 —— 与资料空间 / 技能 / 审计 / 工具目录页统一：
+                    同一张表，窄屏由 .table-wrap 横向滚动。 */}
+                <div className="table-wrap">
+                  <table className="table">
+                    <thead>
+                      <tr>
+                        <th>标题</th>
+                        <th>部门</th>
+                        <th>密级</th>
+                        <th>更新时间</th>
+                        <th className="text-end">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {docs.map((doc) => (
+                        <Fragment key={doc.id}>
+                          <tr className={`row-clickable ${selectedId === doc.id && detailSource === 'list' ? 'row-expanded' : ''}`}>
+                            <td>
+                              <button type="button" className="max-w-64 text-start font-medium hover:text-primary" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
+                                <span className="line-clamp-2">{doc.title}</span>
+                              </button>
+                              <div className="text-muted-foreground mt-0.5 text-xs">{doc.contentLength} 字</div>
+                            </td>
+                            <td className="text-muted-foreground">{doc.deptId}</td>
+                            <td><Badge tone={sensitivityTone(doc.sensitivity)}>{SENSITIVITY_LABEL[doc.sensitivity] ?? doc.sensitivity}</Badge></td>
+                            <td className="text-muted-foreground whitespace-nowrap">{formatDateTime(doc.updatedAt)}</td>
+                            <td className="text-end">
+                              {/* 行内是**纯图标**按钮：图标 14px + py-1 8px = 22px，差 2px 到不了触控下限，
+                                  补 `min-h-6`（24px）—— 与资料空间 / 技能 / 用户 / 模型页同一口径。 */}
+                              <div className="flex items-center justify-end gap-1">
+                                <button type="button" className="btn btn-ghost btn-sm min-h-6" title="查看详情" aria-label={`查看 ${doc.title} 的详情`} onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
+                                  <Eye className="size-3.5" aria-hidden="true" />
                                 </button>
-                                <div className="text-muted-foreground mt-0.5 text-xs">{doc.contentLength} 字</div>
-                              </td>
-                              <td className="text-muted-foreground">{doc.deptId}</td>
-                              <td><Badge tone={sensitivityTone(doc.sensitivity)}>{SENSITIVITY_LABEL[doc.sensitivity] ?? doc.sensitivity}</Badge></td>
-                              <td className="text-muted-foreground whitespace-nowrap">{formatDateTime(doc.updatedAt)}</td>
-                              <td className="text-end">
-                                {/* 行内是**纯图标**按钮：图标 14px + py-1 8px = 22px，差 2px 到不了触控下限，
-                                    补 `min-h-6`（24px）—— 与资料空间 / 技能 / 用户 / 模型页同一口径。 */}
-                                <div className="flex items-center justify-end gap-1">
-                                  <button type="button" className="btn btn-ghost btn-sm min-h-6" title="查看详情" aria-label={`查看 ${doc.title} 的详情`} onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
-                                    <Eye className="size-3.5" aria-hidden="true" />
+                                {canWrite ? (
+                                  <button type="button" className="btn btn-ghost btn-sm min-h-6 text-destructive hover:text-destructive" title="删除文档" aria-label={`删除 ${doc.title}`} onClick={() => void submitDelete(doc)}>
+                                    <Trash2 className="size-3.5" aria-hidden="true" />
                                   </button>
-                                  {canWrite ? (
-                                    <button type="button" className="btn btn-ghost btn-sm min-h-6 text-destructive hover:text-destructive" title="删除文档" aria-label={`删除 ${doc.title}`} onClick={() => void submitDelete(doc)}>
-                                      <Trash2 className="size-3.5" aria-hidden="true" />
-                                    </button>
-                                  ) : null}
-                                </div>
-                              </td>
-                            </tr>
-                            {selectedId === doc.id && detailSource === 'list' ? (
-                              <tr className="row-detail">
-                                <td colSpan={5}>{inlineDetail(doc.id, 'list')}</td>
-                              </tr>
-                            ) : null}
-                          </Fragment>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-
-                <div className="flex flex-col gap-3 md:hidden">
-                  {docs.map((doc) => (
-                    <Fragment key={doc.id}>
-                      <article className={`rounded-lg border p-3 ${selectedId === doc.id && detailSource === 'list' ? 'border-primary/40 bg-accent/40' : 'border-border bg-muted/20'}`}>
-                        <div className="flex items-start justify-between gap-3">
-                          <button type="button" className="min-w-0 text-start text-sm font-medium hover:text-primary" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>{doc.title}</button>
-                          <Badge tone={sensitivityTone(doc.sensitivity)}>{SENSITIVITY_LABEL[doc.sensitivity] ?? doc.sensitivity}</Badge>
-                        </div>
-                        <div className="text-muted-foreground mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-                          <span>{doc.deptId}</span>
-                          <span>{doc.contentLength} 字</span>
-                          <span>{formatDateTime(doc.updatedAt)}</span>
-                        </div>
-                        <div className="border-border/60 mt-3 flex justify-end gap-1 border-t pt-2">
-                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
-                            <Eye className="size-3.5" aria-hidden="true" />查看详情
-                          </button>
-                          {canWrite ? (
-                            <button type="button" className="btn btn-ghost btn-sm text-destructive hover:text-destructive" onClick={() => void submitDelete(doc)}>
-                              <Trash2 className="size-3.5" aria-hidden="true" />删除
-                            </button>
-                          ) : null}
-                        </div>
-                      </article>
-                      {selectedId === doc.id && detailSource === 'list' ? inlineDetail(doc.id, 'list') : null}
-                    </Fragment>
-                  ))}
+                                ) : null}
+                              </div>
+                          </td>
+                        </tr>
+                        {selectedId === doc.id && detailSource === 'list' ? (
+                          <tr className="row-detail">
+                            <td colSpan={5}>{inlineDetail(doc.id, 'list')}</td>
+                          </tr>
+                        ) : null}
+                      </Fragment>
+                    ))}
+                    </tbody>
+                  </table>
                 </div>
 
                 {/* 分页与资料空间 / 技能页同口径：只在有数据时出现，且与列表同处一个块 */}

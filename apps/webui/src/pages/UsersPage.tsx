@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { KeyRound, Pencil, Plus, Power, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { KeyRound, Pencil, Plus, Power, RefreshCw, Trash2 } from 'lucide-react';
 import {
   ApiError,
   createManagedUser,
@@ -13,7 +13,7 @@ import {
 } from '../api';
 import type { Identity, ManagedTenant, ManagedUser, ManagedUserInput } from '../types';
 import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Pagination, Panel } from '../components/ui';
-import { Input } from '../components/ui/input';
+import { SearchInput } from '../components/ui/search-input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { UserEditor } from '../components/UserEditor';
 import { useToast } from '../components/Toast';
@@ -183,12 +183,17 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
           </div>
 
           <Panel title={`人员账号（${filteredUsers.length}）`}>
-            {/* 搜索框改用共享 Input —— 焦点环由组件自己给（focus-visible:ring-[3px]），
+            {/* 搜索框用共享的 SearchInput —— 图标绝对定位 + ps-9 + 可访问名一次锁死，
                 不再靠外层容器的 focus-within 兜底：input 是 outline-none，
                 焦点指示必须来自输入框自身，否则键盘聚焦没有可见反馈。 */}
-            <div className="mb-3 flex items-center gap-2">
-              <Search className="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
-              <Input className="flex-1" value={query} onChange={(event) => { setQuery(event.target.value); setRequestedPage(1); }} placeholder="搜索用户名、邮箱、角色、租户或部门" aria-label="搜索用户" />
+            <div className="mb-3">
+              <SearchInput
+                containerClassName="flex-1"
+                value={query}
+                onChange={(event) => { setQuery(event.target.value); setRequestedPage(1); }}
+                placeholder="搜索用户名、邮箱、角色、租户或部门"
+                aria-label="搜索用户"
+              />
             </div>
             {filteredUsers.length === 0 ? (
               <EmptyState text={query ? '没有匹配的用户' : '暂无人员账号'} hint={query ? '请调整搜索条件。' : '点击右上角「新增用户」创建账号。'} />

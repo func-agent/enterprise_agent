@@ -10,7 +10,7 @@ import { ArrowLeft, Ban, Check, PlayCircle, RefreshCw } from 'lucide-react';
 import { ApiError, decideApproval, errorMessage } from '../api';
 import type { Identity } from '../types';
 import { canApproveRequests, isIdentityRestricted } from '../permissions';
-import { Badge, DetailGrid, DetailItem, EmptyState, ErrorNotice, JsonBlock, Loading, NavToggle, Panel } from '../components/ui';
+import { Badge, DetailGrid, DetailItem, EmptyState, ErrorNotice, JsonBlock, Loading, NavToggle, Panel, WarningNotice } from '../components/ui';
 import { TraceChainDialog } from '../components/ApprovalCard';
 import { formatDateTime, prettyJson } from '../format';
 import { useToast } from '../components/Toast';
@@ -550,8 +550,10 @@ export function WorkflowRunPage({
                   <p className="text-muted-foreground mb-1 text-xs">未解析的引用</p>
                   <ul className="flex flex-wrap gap-1">
                     {run.missingRefs.map((ref) => (
-                      <li key={ref} className="border-warning-border bg-warning-surface text-warning rounded border px-1.5 py-0.5 font-mono text-xs">
-                        {ref}
+                      /* 未解析引用是「标签」语义 —— 统一用共享的 Badge（warning 色位），
+                         不再手搓一份只有 warning token 的 chip 样式。 */
+                      <li key={ref}>
+                        <Badge tone="warning" className="font-mono">{ref}</Badge>
                       </li>
                     ))}
                   </ul>
@@ -563,54 +565,60 @@ export function WorkflowRunPage({
               <Panel title="等待人工审批">
                 <ul className="flex flex-col gap-2">
                   {pendingApprovals.map((step) => (
-                    <li key={step.id} className="border-warning-border bg-warning-surface rounded-lg border p-2.5">
-                      <p className="text-xs font-medium">
-                        {nodeNames.get(step.nodeId) ?? step.nodeId}{' '}
-                        {decisions[step.approvalId!]
-                          ? `审批状态：${decisions[step.approvalId!].status === 'approved'
-                            ? '已批准'
-                            : decisions[step.approvalId!].status === 'rejected' ? '已驳回' : '等待其他审批人'}`
-                          : '等待批准'}
-                      </p>
-                      <p className="text-muted-foreground mt-0.5 font-mono text-xs">审批单 {step.approvalId}</p>
-                      {decisions[step.approvalId!] ? (
-                        <p className="text-muted-foreground mt-1.5 text-xs">
-                          {decisions[step.approvalId!].status === 'approved'
-                            ? '审批已通过，运行将自动继续。'
-                            : decisions[step.approvalId!].status === 'rejected'
-                              ? '审批已驳回，运行不会继续执行。'
-                              : '已记录审批意见，等待其他审批人处理。'}
+                    <li key={step.id}>
+                      {/* 待审批是「等人工处理」的告警语义 —— 统一走共享 WarningNotice（紧凑形态），
+                          不再手搓一份只有 warning token 的卡片样式。 */}
+                      <WarningNotice
+                        compact
+                        className="text-foreground"
+                        title={`${nodeNames.get(step.nodeId) ?? step.nodeId} ${
+                          decisions[step.approvalId!]
+                            ? `审批状态：${decisions[step.approvalId!].status === 'approved'
+                              ? '已批准'
+                              : decisions[step.approvalId!].status === 'rejected' ? '已驳回' : '等待其他审批人'}`
+                            : '等待批准'
+                        }`}
+                      >
+                        <p className="text-muted-foreground font-mono text-xs">审批单 {step.approvalId}</p>
+                        {decisions[step.approvalId!] ? (
+                          <p className="text-muted-foreground text-xs">
+                            {decisions[step.approvalId!].status === 'approved'
+                              ? '审批已通过，运行将自动继续。'
+                              : decisions[step.approvalId!].status === 'rejected'
+                                ? '审批已驳回，运行不会继续执行。'
+                                : '已记录审批意见，等待其他审批人处理。'}
+                          </p>
+                        ) : canDecide ? (
+                          <div className="mt-1 flex gap-2">
+                            <button
+                              type="button"
+                              className="btn btn-success btn-sm"
+                              disabled={busy !== null}
+                              onClick={() => void decide(step.approvalId!, 'approved')}
+                            >
+                              <Check className="size-3.5" aria-hidden="true" />
+                              批准
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              disabled={busy !== null}
+                              onClick={() => void decide(step.approvalId!, 'rejected')}
+                            >
+                              驳回
+                            </button>
+                          </div>
+                        ) : (
+                          <p className="text-muted-foreground text-xs">
+                            {isInitiator
+                              ? '发起人不能审批自己发起的申请，需要另一位管理员处理。'
+                              : '需要管理员在「审批中心」处理。'}
+                          </p>
+                        )}
+                        <p className="text-muted-foreground text-xs">
+                          审批结论由 Temporal 自动接收；全部必需审批完成后，运行会自动继续。
                         </p>
-                      ) : canDecide ? (
-                        <div className="mt-2 flex gap-2">
-                          <button
-                            type="button"
-                            className="btn btn-success btn-sm"
-                            disabled={busy !== null}
-                            onClick={() => void decide(step.approvalId!, 'approved')}
-                          >
-                            <Check className="size-3.5" aria-hidden="true" />
-                            批准
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-danger btn-sm"
-                            disabled={busy !== null}
-                            onClick={() => void decide(step.approvalId!, 'rejected')}
-                          >
-                            驳回
-                          </button>
-                        </div>
-                      ) : (
-                        <p className="text-muted-foreground mt-1.5 text-xs">
-                          {isInitiator
-                            ? '发起人不能审批自己发起的申请，需要另一位管理员处理。'
-                            : '需要管理员在「审批中心」处理。'}
-                        </p>
-                      )}
-                      <p className="text-muted-foreground mt-1.5 text-xs">
-                        审批结论由 Temporal 自动接收；全部必需审批完成后，运行会自动继续。
-                      </p>
+                      </WarningNotice>
                     </li>
                   ))}
                 </ul>
@@ -628,21 +636,32 @@ export function WorkflowRunPage({
                           <Badge tone={STEP_TONE[step.status] ?? 'neutral'}>
                             {STEP_LABEL[step.status] ?? step.status}
                           </Badge>
-                          <span className="text-xs font-medium">{nodeNames.get(step.nodeId) ?? step.nodeId}</span>
-                          {step.attempt > 1 ? <span className="text-muted-foreground text-xs">第 {step.attempt} 次</span> : null}
                           {step.sideEffectUnknown ? (
                             <Badge tone="warning">结果不明</Badge>
                           ) : null}
                         </div>
+                        {/* 字段区统一走共享 DetailGrid —— 与「运行信息」面板、审计页行内详情、
+                            知识库文档详情是同一形态，不再各页手搓一套 <p> 列表。 */}
+                        <DetailGrid className="mt-2">
+                          <DetailItem label="节点">{nodeNames.get(step.nodeId) ?? step.nodeId}</DetailItem>
+                          {step.attempt > 1 ? <DetailItem label="尝试">第 {step.attempt} 次</DetailItem> : null}
+                          {step.startedAt && step.endedAt ? (
+                            <DetailItem label="耗时">
+                              {new Date(step.endedAt).getTime() - new Date(step.startedAt).getTime()} ms
+                            </DetailItem>
+                          ) : null}
+                          {step.errorCode ? (
+                            <DetailItem label="错误码" mono>
+                              {step.errorCode}
+                            </DetailItem>
+                          ) : null}
+                          {step.missingRefs && step.missingRefs.length > 0 ? (
+                            <DetailItem label="未解析引用">{step.missingRefs.join('、')}</DetailItem>
+                          ) : null}
+                        </DetailGrid>
                         {step.errorMessage ? (
                           <p className="text-destructive mt-1.5 whitespace-pre-line text-xs">
-                            {step.errorCode ? `[${step.errorCode}] ` : ''}
                             {step.errorMessage}
-                          </p>
-                        ) : null}
-                        {step.missingRefs && step.missingRefs.length > 0 ? (
-                          <p className="text-muted-foreground mt-1 font-mono text-xs">
-                            未解析引用：{step.missingRefs.join('、')}
                           </p>
                         ) : null}
                         <div className="mt-1.5 flex items-center gap-2">
@@ -653,11 +672,6 @@ export function WorkflowRunPage({
                           >
                             {expanded === step.id ? '收起' : '查看输入输出'}
                           </button>
-                          {step.startedAt && step.endedAt ? (
-                            <span className="text-muted-foreground text-xs">
-                              {new Date(step.endedAt).getTime() - new Date(step.startedAt).getTime()} ms
-                            </span>
-                          ) : null}
                         </div>
                         {expanded === step.id ? (
                           <div className="mt-2 flex flex-col gap-2">

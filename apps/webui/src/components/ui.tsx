@@ -179,22 +179,30 @@ export function ForbiddenNotice({ message = '需要管理员权限' }: { message
 export function WarningNotice({
   title = '请注意',
   message,
+  children,
+  compact = false,
   className = '',
 }: {
   title?: string;
-  message: string;
+  message?: string;
+  /** 附加内容（例如明细列表）—— 放在提示正文下方。 */
+  children?: ReactNode;
+  /** 行内/详情里的紧凑形态（`p-3 text-xs`），页级提示用默认形态。 */
+  compact?: boolean;
   className?: string;
 }) {
   return (
     <div
       role="alert"
       className={cn(
-        'border-warning-border bg-warning-surface text-warning flex flex-col gap-0.5 rounded-lg border px-4 py-3 text-sm',
+        'border-warning-border bg-warning-surface text-warning flex flex-col gap-0.5 rounded-lg border',
+        compact ? 'p-3 text-xs' : 'px-4 py-3 text-sm',
         className,
       )}
     >
       <strong className="font-medium">{title}</strong>
-      <span>{message}</span>
+      {message ? <span>{message}</span> : null}
+      {children}
     </div>
   );
 }
@@ -474,8 +482,8 @@ export function Segmented<T extends string>({
 }
 
 /** 键值详情网格 */
-export function DetailGrid({ children }: { children: ReactNode }) {
-  return <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">{children}</div>;
+export function DetailGrid({ children, className }: { children: ReactNode; className?: string }) {
+  return <div className={cn('grid gap-x-6 gap-y-2 sm:grid-cols-2', className)}>{children}</div>;
 }
 
 /** 详情网格中的一项 */

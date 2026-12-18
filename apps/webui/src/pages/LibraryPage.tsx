@@ -13,7 +13,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Search,
   Trash2,
   Upload,
   UsersRound,
@@ -61,6 +60,7 @@ import {
   UsageBar,
 } from '../components/ui';
 import { Input, Textarea } from '../components/ui/input';
+import { SearchInput } from '../components/ui/search-input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Select } from '../components/ui/select';
 
@@ -577,8 +577,15 @@ export function LibraryPage({
           title={view === 'trash' ? '回收站' : view === 'recent' ? '最近更新' : query ? `搜索“${query}”` : breadcrumb.length ? breadcrumb.join(' / ') : view === 'team' ? '团队空间' : '我的资料'}
           extra={(
             <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); setQuery(search.trim()); setPage(1); }}>
-              <Input className="w-48 sm:w-64" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索资料名称" aria-label="搜索资料名称" />
-              <button type="submit" className="btn btn-ghost btn-sm" aria-label="搜索"><Search aria-hidden="true" className="size-4" /></button>
+              {/* 搜索图标已内嵌在 SearchInput 里（与其它页同一写法），所以不再另放一个搜索按钮 ——
+                  表单里只有一个输入框，按 Enter 会隐式提交。 */}
+              <SearchInput
+                containerClassName="w-48 sm:w-64"
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="搜索资料名称"
+                aria-label="搜索资料名称"
+              />
               {query ? <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setSearch(''); setQuery(''); setPage(1); }}>清除</button> : null}
             </form>
           )}

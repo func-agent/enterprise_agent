@@ -78,7 +78,7 @@ export function ToolsPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           title={
             <span className="flex items-center gap-2">
               <LayoutGrid className="text-primary size-4" aria-hidden="true" />
-              工具目录
+              可用工具
             </span>
           }
           extra={<span className="text-muted-foreground text-xs whitespace-nowrap">{healthSummary}</span>}

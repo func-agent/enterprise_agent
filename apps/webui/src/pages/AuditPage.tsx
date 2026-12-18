@@ -27,6 +27,7 @@ import {
   PageShell,
   Panel,
   Segmented,
+  WarningNotice,
 } from '../components/ui';
 import { TraceChainDialog } from '../components/ApprovalCard';
 import { displayUserName, useUserNames } from '../useUserNames';
@@ -555,14 +556,13 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                                 ) : null}
                               </DetailGrid>
                               {explanation ? (
-                                <div className="mt-3 rounded-lg border border-warning-border bg-warning-surface p-3 text-xs text-warning">
-                                  <p className="mb-1 font-medium">{explanation.title}</p>
+                                <WarningNotice compact title={explanation.title} className="mt-3">
                                   <ul className="list-disc ps-4">
                                     {explanation.lines.map((line) => (
                                       <li key={line}>{line}</li>
                                     ))}
                                   </ul>
-                                </div>
+                                </WarningNotice>
                               ) : null}
                               <JsonBlock value={prettyJson(event.detail ?? {})} className="max-h-none" />
                             </td>

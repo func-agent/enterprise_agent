@@ -5,8 +5,8 @@ import {
   Pencil,
   Plus,
   Power,
+  PowerOff,
   RefreshCw,
-  Search,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -34,6 +34,7 @@ import {
   Panel,
 } from '../components/ui';
 import { Input, Textarea } from '../components/ui/input';
+import { SearchInput } from '../components/ui/search-input';
 import { Select } from '../components/ui/select';
 import {
   Dialog,
@@ -180,19 +181,13 @@ export function SkillsPage({
         extra={<span className="text-muted-foreground text-xs whitespace-nowrap">共 {pagination.total} 个</span>}
       >
         <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-          <div className="relative min-w-0 flex-1 sm:min-w-52">
-            <Search
-              className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2"
-              aria-hidden="true"
-            />
-            <Input
-              className="ps-9"
-              value={q}
-              onChange={(event) => { setQ(event.target.value); setPage(1); }}
-              placeholder="搜索名称或描述"
-              aria-label="技能关键字过滤"
-            />
-          </div>
+          <SearchInput
+            containerClassName="flex-1 sm:min-w-52"
+            value={q}
+            onChange={(event) => { setQ(event.target.value); setPage(1); }}
+            placeholder="搜索名称或描述"
+            aria-label="技能关键字过滤"
+          />
           {canManage ? (
             <Select
               className="sm:w-32"
@@ -249,52 +244,61 @@ export function SkillsPage({
                       <td className="td-nowrap">v{skill.version}</td>
                       <td className="text-muted-foreground max-w-md truncate">{skill.description}</td>
                       <td>
+                        {/* 行内是**纯图标**按钮：图标 14px + py-1 8px = 22px，差 2px 到不了触控下限，
+                            补 `min-h-6`（24px）—— 与资料空间 / 用户 / 模型 / 知识库页同一口径。
+                            可访问名放在 `aria-label` 上（脚本按角色+名字定位，不要改回可见文字）。 */}
                         <div className="flex flex-wrap items-center justify-end gap-1">
                           {canManage ? (
                             <>
                               <button
                                 type="button"
-                                className="btn btn-ghost btn-sm"
+                                className="btn btn-ghost btn-sm min-h-6"
+                                title="编辑技能"
+                                aria-label="编辑"
                                 onClick={() => void openEditor(skill.id)}
                               >
                                 <Pencil className="size-3.5" aria-hidden="true" />
-                                编辑
                               </button>
                               <button
                                 type="button"
-                                className="btn btn-ghost btn-sm"
+                                className="btn btn-ghost btn-sm min-h-6"
+                                title="发布技能"
+                                aria-label="发布"
                                 disabled={busy === skill.id}
                                 onClick={() => void act(skill.id, () => publishSkill(skill.id), '技能已发布')}
                               >
                                 <Power className="size-3.5" aria-hidden="true" />
-                                发布
                               </button>
                               <button
                                 type="button"
-                                className="btn btn-ghost btn-sm"
+                                className="btn btn-ghost btn-sm min-h-6"
+                                title="下线技能"
+                                aria-label="下线"
                                 disabled={busy === skill.id}
                                 onClick={() => void act(skill.id, () => archiveSkill(skill.id), '技能已下线')}
                               >
-                                下线
+                                <PowerOff className="size-3.5" aria-hidden="true" />
                               </button>
                               <button
                                 type="button"
-                                className="btn btn-ghost btn-sm text-destructive hover:text-destructive"
+                                className="btn btn-ghost btn-sm min-h-6 text-destructive hover:text-destructive"
+                                title="删除技能"
+                                aria-label="删除"
                                 disabled={busy === skill.id}
                                 onClick={() => setDeleting(skill)}
                               >
                                 <Trash2 className="size-3.5" aria-hidden="true" />
-                                删除
                               </button>
                             </>
                           ) : (
                             <button
                               type="button"
-                              className="btn btn-ghost btn-sm"
+                              className="btn btn-ghost btn-sm min-h-6"
+                              title="查看技能"
+                              aria-label="查看"
                               onClick={() => void view(skill.id)}
                             >
                               <BookOpenCheck className="size-3.5" aria-hidden="true" />
-                              查看
                             </button>
                           )}
                         </div>
