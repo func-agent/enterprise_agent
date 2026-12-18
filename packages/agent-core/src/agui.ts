@@ -447,8 +447,22 @@ export function createAguiHandler(deps: AguiDeps) {
       try {
         // 每次对话加载本次运行专属的工具快照，避免并发会话互相覆盖。
         const tools = await deps.runtime.loadTools(token);
+        // 技能目录（只做显示）：模型看得到技能清单，取不到正文。
+        // ⚠ 这里以前**漏了** —— 非流式 `/api/chat` 路径有加载，控制台实际走的流式路径没有，
+        //   结果是「目录段从未进入模型请求」，技能对模型等于不存在。
+        const skills = await deps.runtime.loadSkillCatalog(token);
         const result = await deps.runtime.runStream(
-          { identity, token, sessionId, message, appId, model, tools, signal: controller.signal },
+          {
+            identity,
+            token,
+            sessionId,
+            message,
+            appId,
+            model,
+            tools,
+            signal: controller.signal,
+            skillCatalogPrompt: skills.prompt,
+          },
           emit,
         );
         for (const ev of mapper.finish()) writer.write(ev);
