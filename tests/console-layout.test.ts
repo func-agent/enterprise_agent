@@ -62,19 +62,27 @@ describe('控制台页头布局门禁', () => {
     expect(/description=/.test(tags[0])).toBe(true);
   });
 
-  it('共享 PageHead 的说明行必须带 36px 左补偿（与导航开关等宽）', async () => {
+  it('共享 PageHead：导航开关必须在标题之后，且说明行不得再额外缩进', async () => {
     const source = await readFile(repo('apps/webui/src/components/ui.tsx'), 'utf8');
-    // 导航开关 size-7(28px) + gap-2(8px) = 36px = ps-9。
-    // 少了它，说明行就会比标题文字偏左 36px（肉眼即「没对齐」）。
-    expect(source).toContain('md:ps-9');
+    const body = source.slice(source.indexOf('export function PageHead'));
+    // 开关在标题左边（size-7 + gap-2 = 36px）会把标题顶右 36px，
+    // 于是「标题 308 / 说明行 272 / 卡片 272」三条左基线并存 —— 肉眼即「没对齐」。
+    const titleAt = body.indexOf('<h1 className="page-title">{title}</h1>');
+    const toggleAt = body.indexOf('<NavToggle />');
+    expect(titleAt >= 0 && toggleAt >= 0).toBe(true);
+    expect(toggleAt).toBeGreaterThan(titleAt);
+    // 说明行容器不许再有左缩进补偿（标题已与内容同基线，不需要补）
+    expect(body).not.toContain('sm:col-span-full md:ps-9');
   });
 
-  it('浏览器验收脚本逐页断言「说明行与标题文字左对齐」', async () => {
+  it('浏览器验收脚本逐页断言「页头与内容块共用同一条左基线」', async () => {
     const source = await readFile(repo('scripts/verify-console-management-pages.mjs'), 'utf8');
     expect(source).toContain('assertHeadAlignment');
     // 必须走真实渲染（Range 的文字起始位置），不能用容器坐标糊弄。
     expect(source).toContain('createRange');
     expect(source).toContain('getBoundingClientRect');
+    // 除说明行外，还要断言标题与页面内容块同基线。
+    expect(source).toContain('页头标题应与页面内容块左对齐');
   });
 
   it('反向对照：断言被删掉时这条判据必须失败', () => {

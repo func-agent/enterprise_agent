@@ -434,16 +434,17 @@ export function PageHead({
 }) {
   return (
     <header className="page-head sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-4 sm:gap-y-0">
+      {/* 标题行的左基线必须与**页面内容块**（卡片）一致：标题左边的导航开关
+          （size-7 + gap-2 = 36px）会把标题顶右 36px，于是「标题比卡片右 36px、
+          说明行比标题左 36px」，同一页里出现三条不同的左基线。
+          所以开关放在标题**之后**：标题、主旨行、补充行、卡片全部从容器最左起排。 */}
       <div className="flex min-w-0 items-center gap-2">
-        <NavToggle />
         <h1 className="page-title">{title}</h1>
+        <NavToggle />
       </div>
       {actions ? <div className="page-actions ml-auto shrink-0 justify-end max-sm:ml-0 max-sm:w-full max-sm:justify-start">{actions}</div> : null}
       {subtitle || description ? (
-        /* 说明行与**标题文字**共用同一条左基线：标题行左边是导航开关（size-7 + gap-2 = 36px），
-           说明行若从容器最左起排，就会比标题「偏左」36px —— 全站 12 个页面同时偏。
-           这里补 `md:ps-9`（36px）把说明行推到与标题文字对齐；md 以下没有开关，不需要补。 */
-        <div className="min-w-0 basis-full sm:col-span-full md:ps-9">
+        <div className="min-w-0 basis-full sm:col-span-full">
           {subtitle ? <p className="page-subtitle whitespace-nowrap">{subtitle}</p> : null}
           {description ? <p className="text-muted-foreground mt-2 whitespace-nowrap text-xs">{description}</p> : null}
         </div>

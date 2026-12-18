@@ -49,12 +49,13 @@ async function assertDescriptionLayout(page) {
 }
 
 /**
- * 页头左基线断言 —— **说明行必须与标题文字左对齐**。
+ * 页头左基线断言 —— **标题、说明行与页面内容块必须共用同一条左基线**。
  *
- * 页头第一行是「导航开关 + 标题」，标题被开关顶右 36px（size-7 + gap-2）；
- * 下面两行说明若从容器最左起排，就会比标题**偏左 36px** —— 肉眼看到的就是
- * 「标题和页面头几行没对齐」。共享 `PageHead` 已用 `md:ps-9` 补上这 36px，
- * 这里逐页守住它，防止以后有人改样式时又飘回去。
+ * 页头第一行是「标题 + 导航开关」。开关原本在标题左边（`size-7` + `gap-2` = 36px），
+ * 会把标题顶右 36px，于是同一页里出现三条左基线：标题 308、说明行 272、卡片 272 ——
+ * 肉眼看到的就是「标题 / 页面头几行 / 卡片没对齐」。
+ * 共享 `PageHead` 已把开关挪到标题之后、说明行不再额外缩进；
+ * 这里逐页守住它，防止以后改样式时又飘回去。
  */
 async function assertHeadAlignment(page) {
   const layout = await page.locator('.page-head:visible').evaluate((head) => {
@@ -66,13 +67,23 @@ async function assertHeadAlignment(page) {
     };
     const title = head.querySelector('h1');
     const lines = [...head.querySelectorAll('p')];
-    return { title: inkX(title), lines: lines.map(inkX) };
+    // 页头之后的第一个可见内容块（卡片 / 表格 / 提示条）
+    const parent = head.parentElement;
+    const firstBlock = parent
+      ? [...parent.children].find((el) => el !== head && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0)
+      : null;
+    return {
+      title: inkX(title),
+      lines: lines.map(inkX),
+      blockX: firstBlock ? Math.round(firstBlock.getBoundingClientRect().x) : null,
+    };
   });
   assert(layout, '页面标题区应包含标题与说明');
   assert(layout.lines.length >= 2, '页头应有主旨行与补充行两行');
   for (const line of layout.lines) {
     assert(line !== null && Math.abs(line - layout.title) < 1, '页面说明行应与标题文字左对齐');
   }
+  assert(layout.blockX !== null && Math.abs(layout.blockX - layout.title) < 1, '页头标题应与页面内容块左对齐');
 }
 
 async function login(page, username, password) {
