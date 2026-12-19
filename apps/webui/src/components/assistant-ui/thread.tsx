@@ -50,7 +50,7 @@ import {
 import type { FC, ReactNode } from "react";
 import type { AgUiInterrupt } from "@assistant-ui/react-ag-ui";
 
-export const Thread: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => {
+export const Thread: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode }> = ({ modelSelector, skillSelector }) => {
   return (
     <ThreadPrimitive.Root
       className="aui-root aui-thread-root bg-background @container flex h-full flex-col"
@@ -81,7 +81,7 @@ export const Thread: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => 
 
           <ThreadPrimitive.ViewportFooter className="aui-thread-viewport-footer bg-background sticky bottom-0 mt-auto flex flex-col gap-4 overflow-visible rounded-t-(--composer-radius) pb-4 md:pb-6">
             <ThreadScrollToBottom />
-            <Composer modelSelector={modelSelector} />
+            <Composer modelSelector={modelSelector} skillSelector={skillSelector} />
           </ThreadPrimitive.ViewportFooter>
         </div>
       </ThreadPrimitive.Viewport>
@@ -167,7 +167,7 @@ const ThreadWelcome: FC = () => {
   );
 };
 
-const Composer: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => {
+const Composer: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode }> = ({ modelSelector, skillSelector }) => {
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
       {/* 附件能力尚未接入（无 AttachmentAdapter，后端也只接受字符串 content）——
@@ -185,18 +185,19 @@ const Composer: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => {
             autoFocus
             aria-label="消息输入框"
           />
-        <ComposerAction modelSelector={modelSelector} />
+        <ComposerAction modelSelector={modelSelector} skillSelector={skillSelector} />
       </div>
       <p className="text-muted-foreground px-1 text-center text-xs">AI 生成内容仅供参考，请核对重要信息</p>
     </ComposerPrimitive.Root>
   );
 };
 
-const ComposerAction: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => {
+const ComposerAction: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode }> = ({ modelSelector, skillSelector }) => {
   return (
     <div className="aui-composer-action-wrapper relative flex items-center justify-between gap-2">
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         {modelSelector}
+        {skillSelector}
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <span className="text-muted-foreground hidden text-xs whitespace-nowrap lg:inline">Enter 换行 · Ctrl + Enter 发送</span>

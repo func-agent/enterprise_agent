@@ -83,6 +83,8 @@ export type AgentRuntimeProviderProps = {
   appId?: string;
   /** 当前会话显式选择的虚拟模型；缺省时使用服务端默认模型 */
   model?: string;
+  /** 用户在输入框里显式 @ 的技能 id —— 这些技能的正文直接进本轮系统提示。 */
+  skills?: string[];
   /** 可选应用列表，供会话侧边栏的应用选择器使用 */
   agents?: readonly AgentAppOption[];
   /** 会话切换回调（新建 / 切换时触发），供页面层同步自己的选中态 */
@@ -136,6 +138,7 @@ export function AgentRuntimeProvider({
   sessionId,
   appId,
   model,
+  skills,
   agents,
   onSessionChange,
   loadHistory,
@@ -202,6 +205,10 @@ export function AgentRuntimeProvider({
   useEffect(() => {
     modelRef.current = model;
   }, [model]);
+  const skillsRef = useRef(skills);
+  useEffect(() => {
+    skillsRef.current = skills;
+  }, [skills]);
 
   /**
    * 标准 AG-UI 客户端 —— threadId 即平台 sessionId，
@@ -216,6 +223,7 @@ export function AgentRuntimeProvider({
           const props: Record<string, unknown> = { sessionId: currentThreadIdRef.current };
           if (appIdRef.current) props.appId = appIdRef.current;
           if (modelRef.current) props.model = modelRef.current;
+          if (skillsRef.current && skillsRef.current.length > 0) props.skills = skillsRef.current;
           return props;
         },
       }),
