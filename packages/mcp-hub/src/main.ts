@@ -292,9 +292,11 @@ async function main() {
   const internalAssertion = resolveInternalAssertion(storeReplayGuard(store));
 
   const chatbiEnabled = (process.env.CHATBI_ENABLED ?? 'false').toLowerCase() === 'true';
-  // 技能正文工具：**默认不注册** —— 只做显示（目录进系统提示，正文取不到）。
-  // 打开 AGENT_SKILL_AUTO_INVOKE 才允许模型自行取做法卡正文（对齐官方 AgentScope 的内置 Skill 工具）。
-  const skillAutoInvoke = (process.env.AGENT_SKILL_AUTO_INVOKE ?? 'false').toLowerCase() === 'true';
+  // 技能正文工具：**只在开关打开时注册** —— 关着就是「只做显示」
+  // （目录进系统提示，正文取不到）；打开后模型可以自行取做法卡正文
+  // （对齐官方 AgentScope 的内置 Skill 工具）。
+  // 开关走 platform-core 的 config（单一来源，别在各处各读一遍 env）。
+  const skillAutoInvoke = config.agent.skillAutoInvoke;
   const servers = [
     await startMcpHttpServer({
       name: 'eap-knowledge',

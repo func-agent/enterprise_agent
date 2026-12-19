@@ -5,7 +5,12 @@
  * 但一旦注册，它的可见性口径必须与网关运行面完全一致：
  * **已发布** 且（**平台级** 或 **本租户**）。
  */
+import { readFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
 async function makeStore() {
   const { SqliteMetadataStore } = await import('@eap/platform-core');
@@ -92,5 +97,26 @@ describe('skill.read 工具（模型自动取做法卡正文）', () => {
     const out = await tool.handler({ __ctx: CTX });
     expect(out.isError).toBe(true);
     await store.close();
+  });
+});
+
+describe('自动触发的部署接线', () => {
+  it('compose 与 helm 都把开关传给 mcp-hub（工具注册在 mcp-hub 侧）', async () => {
+    const compose = await readFile(resolve(ROOT, 'deploy/compose/docker-compose.yml'), 'utf8');
+    // mcp-hub 服务块里必须有这个环境变量，否则容器里读不到
+    const mcpBlock = compose.slice(compose.indexOf('  mcp-hub:'));
+    expect(mcpBlock).toContain('AGENT_SKILL_AUTO_INVOKE');
+
+    const helm = await readFile(resolve(ROOT, 'deploy/helm/templates/agent-deployment.yaml'), 'utf8');
+    expect(helm).toContain('AGENT_SKILL_AUTO_INVOKE');
+
+    const values = await readFile(resolve(ROOT, 'deploy/helm/values.yaml'), 'utf8');
+    expect(values).toContain('skillAutoInvoke: true');
+  });
+
+  it('mcp-hub 走共享 config（不在各处各读一遍 env）', async () => {
+    const source = await readFile(resolve(ROOT, 'packages/mcp-hub/src/main.ts'), 'utf8');
+    expect(source).toContain('config.agent.skillAutoInvoke');
+    expect(source).not.toContain("process.env.AGENT_SKILL_AUTO_INVOKE");
   });
 });
