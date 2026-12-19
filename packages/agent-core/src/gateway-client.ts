@@ -96,6 +96,24 @@ export class GatewayClient {
     return { data: payload.data ?? [], prompt: payload.prompt ?? '' };
   }
 
+  /**
+   * 取**单篇**技能正文（用户显式 @ 了某张做法卡时用）。
+   *
+   * 取不到就返回 undefined —— 技能是**增强**不是**前提**，
+   * 拉不到正文不该让整轮对话失败。
+   */
+  async getSkillContent(token: string, id: string): Promise<{ name: string; description: string; bodyMd: string } | undefined> {
+    const res = await fetch(this.url(`/v1/skills/${encodeURIComponent(id)}/content`), {
+      method: 'GET',
+      headers: this.headers(token),
+    });
+    if (!res.ok) return undefined;
+    const payload = (await res.json().catch(() => ({}))) as { data?: { name?: string; description?: string; bodyMd?: string } };
+    const data = payload.data;
+    if (!data || typeof data.bodyMd !== 'string') return undefined;
+    return { name: String(data.name ?? ''), description: String(data.description ?? ''), bodyMd: data.bodyMd };
+  }
+
   async listTools(token: string): Promise<ToolSpec[]> {
     const res = await fetch(this.url('/v1/mcp/tools'), {
       headers: this.headers(token),

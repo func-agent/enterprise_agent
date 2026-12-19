@@ -64,12 +64,36 @@ export const AGENT_SYSTEM_PROMPT = `你是企业 AI Agent 助手，服务于企�
 export function buildAgentSystemContent(options: {
   evidenceEnabled?: boolean;
   skillPrompt?: string;
+  /** 用户显式 @ 的技能正文段（`<skills-active>`）。 */
+  activeSkillPrompt?: string;
 }): string {
   const base = options.evidenceEnabled === false
     ? AGENT_SYSTEM_PROMPT
     : AGENT_SYSTEM_PROMPT + EVIDENCE_SYSTEM_PROMPT;
   const skillPrompt = (options.skillPrompt ?? '').trim();
-  return skillPrompt ? `${base}\n\n${skillPrompt}` : base;
+  const activePrompt = (options.activeSkillPrompt ?? '').trim();
+  const parts = [base];
+  if (skillPrompt) parts.push(skillPrompt);
+  if (activePrompt) parts.push(activePrompt);
+  return parts.join('\n\n');
+}
+
+/**
+ * 拼「用户显式激活的技能」段（`<skills-active>`）。
+ *
+ * 官方 AgentScope 里，模型自己决定用哪张技能；这里多一条**用户点名**的路：
+ * 用户在输入框 @ 了某张做法卡，它的正文直接进系统提示 —— 模型不用猜、不用取。
+ */
+export function renderActiveSkillsPrompt(skills: readonly { name: string; description: string; bodyMd: string }[]): string {
+  if (skills.length === 0) return '';
+  const blocks = skills.map((skill) => [
+    `<skill name="${skill.name}">`,
+    skill.description ? `说明：${skill.description}` : '',
+    '---',
+    skill.bodyMd,
+    '</skill>',
+  ].filter(Boolean).join('\n'));
+  return ['<skills-active>', '以下做法卡由用户在本轮显式指定，请严格按其口径作答。', ...blocks, '</skills-active>'].join('\n');
 }
 
 export const EVIDENCE_SYSTEM_PROMPT = `
@@ -91,6 +115,13 @@ export interface RunOptions {
   signal?: AbortSignal;
   /** 技能目录段（`<skills-system>`）—— 只做显示，模型看得到技能但取不到正文。 */
   skillCatalogPrompt?: string;
+  /**
+   * 用户在输入框里**显式 @ 的技能 id**（会话里挑好的做法卡）。
+   *
+   * 与「只做显示」的目录段不同：这些技能的**正文会被直接拼进系统提示** ——
+   * 用户点名了，就不用等模型自己去发现、自己去取。
+   */
+  activeSkillIds?: string[];
 }
 
 /**
@@ -191,6 +222,32 @@ export class AgentRuntime {
     }
   }
 
+  /**
+   * 装载**用户显式激活**的技能正文。
+   *
+   * 与目录段（只做显示）不同：这里取的是**正文** —— 用户在输入框 @ 了它，
+   * 就等于点名要按这张做法卡的口径作答。
+   *
+   * 拉不到就跳过（技能是增强不是前提），不让整轮对话失败。
+   */
+  async loadActiveSkills(
+    token: string,
+    ids: readonly string[] | undefined,
+  ): Promise<{ name: string; description: string; bodyMd: string }[]> {
+    const wanted = (ids ?? []).map((id) => String(id ?? '').trim()).filter((id) => id.length > 0);
+    if (wanted.length === 0) return [];
+    const out: { name: string; description: string; bodyMd: string }[] = [];
+    for (const id of wanted.slice(0, 5)) {
+      try {
+        const content = await this.gateway.getSkillContent(token, id);
+        if (content) out.push(content);
+      } catch (err) {
+        log.warn('技能正文读取失败，跳过该技能', { skillId: id, error: String(err) });
+      }
+    }
+    return out;
+  }
+
   /** 兼容工具管理接口；对话运行使用 loadTools 返回的独立快照。 */
   async refreshTools(token: string): Promise<number> {
     const specs = await this.loadTools(token);
@@ -289,9 +346,12 @@ export class AgentRuntime {
     );
     // 技能目录段（官方 AgentScope 同构）：只暴露 name/description/location，
     // 模型能看到有哪些技能，但正文取不到（只做显示）。
+    // 用户显式 @ 的技能例外：正文直接进系统提示（模型不用自己去取）。
+    const activeSkills = await this.loadActiveSkills(opts.token, opts.activeSkillIds);
     const systemContent = buildAgentSystemContent({
       evidenceEnabled: config.evidence.enabled,
       skillPrompt: opts.skillCatalogPrompt,
+      activeSkillPrompt: renderActiveSkillsPrompt(activeSkills),
     });
     const messages: any[] = [
       {

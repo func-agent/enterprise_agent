@@ -381,6 +381,10 @@ export function createAguiHandler(deps: AguiDeps) {
     const requestedSessionId = typeof forwarded.sessionId === 'string' ? forwarded.sessionId : undefined;
     const appId = typeof forwarded.appId === 'string' ? forwarded.appId : undefined;
     const model = typeof forwarded.model === 'string' ? forwarded.model : undefined;
+    // 用户在输入框里显式 @ 的技能 id（数组）—— 这些技能的正文直接进本轮系统提示。
+    const activeSkillIds = Array.isArray(forwarded.skills)
+      ? forwarded.skills.map((item) => String(item ?? '').trim()).filter((item) => item.length > 0).slice(0, 5)
+      : [];
 
     let sessionId: string;
     try {
@@ -462,6 +466,7 @@ export function createAguiHandler(deps: AguiDeps) {
             tools,
             signal: controller.signal,
             skillCatalogPrompt: skills.prompt,
+            activeSkillIds,
           },
           emit,
         );
