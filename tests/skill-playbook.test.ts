@@ -133,6 +133,29 @@ describe('对话系统提示：技能目录只做显示', () => {
     // 没有技能时**不注入空段**
     expect(buildAgentSystemContent({ evidenceEnabled: false, skillPrompt: '' })).toBe(base);
   });
+
+  it('用户显式 @ 的做法卡：正文段接在目录段之后（`<skills-active>`）', async () => {
+    const { buildAgentSystemContent, renderActiveSkillsPrompt } = await import('../packages/agent-core/src/runtime.js');
+    const active = renderActiveSkillsPrompt([
+      { name: 'hr-leave-calculator', description: '按工龄算年假', bodyMd: '## 适用范围\n入职满 1 年 …' },
+    ]);
+    expect(active).toContain('<skills-active>');
+    expect(active).toContain('<skill name="hr-leave-calculator">');
+    // 正文**确实**进来了（这才叫「激活」）
+    expect(active).toContain('入职满 1 年');
+    // 没选技能时不注入空段
+    expect(renderActiveSkillsPrompt([])).toBe('');
+
+    const full = buildAgentSystemContent({ evidenceEnabled: false, activeSkillPrompt: active });
+    expect(full).toContain('<skills-active>');
+    // 与目录段并存时，激活段在目录段之后
+    const both = buildAgentSystemContent({
+      evidenceEnabled: false,
+      skillPrompt: '<skills-system>目录</skills-system>',
+      activeSkillPrompt: active,
+    });
+    expect(both.indexOf('<skills-system>')).toBeLessThan(both.indexOf('<skills-active>'));
+  });
 });
 
 // ── 存储层 ───────────────────────────────────────────────────────
