@@ -133,6 +133,14 @@ export interface LlmNodeConfig {
   systemPrompt?: string | PromptFragment[];
   userPrompt?: string | PromptFragment[];
   maxOutputTokens?: number;
+  /**
+   * 本节点绑定的**做法卡**（技能 id 列表）。
+   *
+   * 绑定的技能**正文**会直接拼进本节点的 system 提示 —— 制度问答类工作流要的是
+   * **确定性口径**，不能指望模型自己去发现、自己去取。
+   * 只取**已发布**且**可见**（平台级或本租户）的技能。
+   */
+  skills?: string[];
   /** 节点执行超时（毫秒）；缺省用平台默认值。 */
   timeoutMs?: number;
 }
@@ -163,6 +171,8 @@ export interface AgentNodeConfig {
   maxIterations?: number;
   /** 允许 Agent 调用的工具标识，格式固定为 `serverId/tool`。 */
   allowedTools?: string[];
+  /** 本节点绑定的做法卡（技能 id 列表）—— 正文直接进本节点的 system 提示。 */
+  skills?: string[];
   /** 节点执行超时（毫秒）；缺省用平台默认值。 */
   timeoutMs?: number;
 }

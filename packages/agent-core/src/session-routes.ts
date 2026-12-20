@@ -23,6 +23,41 @@ export function sessionRoutes(store: MetadataStore, lifecycle: SessionLifecycle)
     res.json({ data: sessions });
   }));
 
+  /** 会话详情 —— 含**常驻做法卡**（skillIds） */
+  router.get('/:id', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const session = await store.getSession(String(req.params.id));
+    if (!session || !hasSessionAccess(session, identity)) {
+      res.status(404).json({ error: '会话不存在' });
+      return;
+    }
+    res.json({ data: session });
+  }));
+
+  /**
+   * 改会话的**常驻做法卡**（本会话每轮都自动带正文）。
+   *
+   * 用户在输入框里把做法卡「钉」住 —— 与「本轮 @ 一次」的区别就在这：
+   * 常驻是**这个会话**的事，服务端记在会话上，agent-core 每轮自己去读。
+   */
+  router.patch('/:id/skills', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const id = String(req.params.id);
+    const session = await store.getSession(id);
+    if (!session || !hasSessionAccess(session, identity)) {
+      res.status(404).json({ error: '会话不存在' });
+      return;
+    }
+    const body = (req.body ?? {}) as { skillIds?: unknown };
+    if (!Array.isArray(body.skillIds)) {
+      res.status(400).json({ error: 'skillIds 必须是数组' });
+      return;
+    }
+    const skillIds = [...new Set(body.skillIds.map((item) => String(item ?? '').trim()).filter((item) => item.length > 0))].slice(0, 5);
+    await store.updateSession(id, { skillIds });
+    res.json({ data: { id, skillIds } });
+  }));
+
   /** 会话消息历史 */
   router.get('/:id/messages', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);

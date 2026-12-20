@@ -1,7 +1,12 @@
 /**
  * Agent → 网关客户端。所有模型调用与工具调用都必须经过 agentgateway（单一收口，见 2.2 设计原则）。
  */
-import { createLogger, type SkillCatalogEntry, type ToolSpec } from '@eap/platform-core';
+import {
+  createLogger,
+  type SkillCatalogEntry,
+  type SkillTriggerRecord,
+  type ToolSpec,
+} from '@eap/platform-core';
 
 const log = createLogger('agent:gateway-client');
 
@@ -112,6 +117,17 @@ export class GatewayClient {
     const data = payload.data;
     if (!data || typeof data.bodyMd !== 'string') return undefined;
     return { name: String(data.name ?? ''), description: String(data.description ?? ''), bodyMd: data.bodyMd };
+  }
+
+  /** 技能触发规则（运行面只读）—— 关键词 ⇒ 做法卡的映射。 */
+  async listSkillTriggers(token: string): Promise<SkillTriggerRecord[]> {
+    const res = await fetch(this.url('/v1/skills/triggers'), {
+      method: 'GET',
+      headers: this.headers(token),
+    });
+    if (!res.ok) return [];
+    const payload = (await res.json().catch(() => ({}))) as { data?: SkillTriggerRecord[] };
+    return payload.data ?? [];
   }
 
   async listTools(token: string): Promise<ToolSpec[]> {

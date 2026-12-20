@@ -341,6 +341,48 @@ async function verifyWorkflowCitations(
   }
 }
 
+/**
+ * 节点绑定的做法卡 → 提示段（`<skills-active>`）。
+ *
+ * 工作流节点要的是**确定性口径**：绑定了做法卡，它的正文就直接进 system 提示，
+ * 模型不用自己去目录里发现、自己去取。
+ *
+ * 可见性口径与运行面一致：**已发布** 且（**平台级** 或 **本租户**）。
+ */
+async function nodeSkillsPrompt(
+  context: WorkflowNodeExecutionContext,
+  store: MetadataStore,
+): Promise<string> {
+  const raw = context.config.skills;
+  const ids = Array.isArray(raw)
+    ? [...new Set(raw.map((item) => String(item ?? '').trim()).filter((item) => item.length > 0))].slice(0, 5)
+    : [];
+  if (ids.length === 0) return '';
+  const tenantId = context.run.tenantId;
+  const blocks: string[] = [];
+  for (const id of ids) {
+    let record = await store.getSkill(id).catch(() => undefined);
+    if (!record) {
+      // 也接受**稳定技能标识**（同一技能的所有版本共享的那个）。
+      const versions = await store.listSkillVersions(id).catch(() => []);
+      record = versions.find((item) => item.status === 'published') ?? versions[0];
+    }
+    if (!record || record.status !== 'published') continue;
+    if (record.scope !== 'platform' && record.tenantId !== tenantId) continue;
+    blocks.push(
+      [
+        `<skill name="${record.name}">`,
+        record.description ? `说明：${record.description}` : '',
+        '---',
+        record.bodyMd,
+        '</skill>',
+      ].filter(Boolean).join('\n'),
+    );
+  }
+  if (blocks.length === 0) return '';
+  return ['<skills-active>', '以下做法卡由本工作流节点指定，请严格按其口径作答。', ...blocks, '</skills-active>'].join('\n');
+}
+
 export function createWorkflowNodeHandlers(
   gateway: WorkflowGatewayPort,
   hitl: WorkflowApprovalPort,
@@ -453,7 +495,13 @@ export function createWorkflowNodeHandlers(
         const response = await gateway.chat(execution.accessToken, {
           model,
           messages: [
-            { role: 'system', content: renderPrompt(context.config.systemPrompt) },
+            {
+              role: 'system',
+              content: [
+                renderPrompt(context.config.systemPrompt),
+                await nodeSkillsPrompt(context, store),
+              ].filter(Boolean).join('\n\n'),
+            },
             { role: 'user', content: renderPrompt(context.config.userPrompt) + repairInstruction(context.repairHint) },
           ],
           maxTokens: typeof context.config.maxOutputTokens === 'number' ? context.config.maxOutputTokens : undefined,
@@ -688,7 +736,10 @@ export function createWorkflowNodeHandlers(
       }[] = [
         {
           role: 'system',
-          content: instruction || '你是企业工作流中的一个执行节点，请按指令完成任务并给出结论。',
+          content: [
+            instruction || '你是企业工作流中的一个执行节点，请按指令完成任务并给出结论。',
+            await nodeSkillsPrompt(context, store),
+          ].filter(Boolean).join('\n\n'),
         },
         { role: 'user', content: renderAgentInput(context.input) + repairInstruction(context.repairHint) },
       ];

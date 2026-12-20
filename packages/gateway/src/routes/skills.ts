@@ -34,6 +34,8 @@ import {
   type SkillRecord,
   type SkillScope,
   type SkillStatus,
+  type SkillTriggerMode,
+  type SkillTriggerRecord,
 } from '@eap/platform-core';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { AppContext } from '../context.js';
@@ -110,6 +112,16 @@ export function skillRoutes(ctx: AppContext): Router {
   const visibleTo = (record: SkillRecord, identity: Identity): boolean =>
     record.scope === 'platform' || record.tenantId === identity.tenantId;
 
+  const toTriggerView = (record: SkillTriggerRecord) => ({
+    id: record.id,
+    skillId: record.skillId,
+    keywords: record.keywords,
+    mode: record.mode,
+    enabled: record.enabled,
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  });
+
   const toCatalogEntry = (record: SkillRecord): SkillCatalogEntry => ({
     id: record.id,
     skillId: record.skillId,
@@ -172,6 +184,24 @@ export function skillRoutes(ctx: AppContext): Router {
     } catch (err) {
       log.error('技能正文读取失败', { error: String(err) });
       res.status(500).json({ error: 'skill_content_failed', message: '技能正文读取失败' });
+    }
+  }));
+
+  // ── 运行面：触发规则（登录即可读）────────────────────────────
+  //   agent-core 拿它做关键词匹配：命中的规则按 mode 决定
+  //   「直接带正文」还是「只推荐给模型」。
+  router.get('/v1/skills/triggers', asyncHandler(async (req: Request, res: Response) => {
+    try {
+      const identity = requireIdentity(req);
+      const records = await ctx.store.listSkillTriggers({
+        tenantId: identity.tenantId,
+        enabled: true,
+        limit: resolveSkillListLimit(Number(req.query.limit ?? 100) || undefined),
+      });
+      res.json({ data: records.map(toTriggerView) });
+    } catch (err) {
+      log.error('技能触发规则读取失败', { error: String(err) });
+      res.status(500).json({ error: 'skill_trigger_list_failed', message: '技能触发规则读取失败' });
     }
   }));
 
@@ -400,6 +430,119 @@ export function skillRoutes(ctx: AppContext): Router {
     }
     await audit(req, 'skill.deleted', { id: String(req.params.id ?? '') });
     res.status(204).end();
+  }));
+
+  // ── 管理面：触发规则 CRUD（仅平台管理员）──────────────────────
+  const assertTriggerAdmin = (req: Request, res: Response): boolean => {
+    const identity = requireIdentity(req);
+    if (identity.role !== 'platform-admin') {
+      res.status(403).json({ error: 'forbidden', message: '只有平台管理员可以管理技能触发规则' });
+      return false;
+    }
+    return true;
+  };
+
+  const triggerInput = (body: unknown): { skillId: string; keywords: string[]; mode: SkillTriggerMode; enabled: boolean } => {
+    const raw = (body ?? {}) as Record<string, unknown>;
+    const skillId = String(raw.skillId ?? '').trim();
+    if (!skillId) throw new Error('必须指定 skillId');
+    const keywords = Array.isArray(raw.keywords)
+      ? raw.keywords.map((item) => String(item ?? '').trim()).filter((item) => item.length > 0)
+      : [];
+    if (keywords.length === 0) throw new Error('至少给一个关键词');
+    const mode = raw.mode === 'body' ? 'body' : 'recommend';
+    return { skillId, keywords, mode, enabled: raw.enabled === undefined ? true : Boolean(raw.enabled) };
+  };
+
+  router.get('/v1/admin/skill-triggers', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertTriggerAdmin(req, res)) return;
+    try {
+      const records = await ctx.store.listSkillTriggers({
+        tenantId: typeof req.query.tenant_id === 'string' ? req.query.tenant_id : undefined,
+        skillId: typeof req.query.skill_id === 'string' ? req.query.skill_id : undefined,
+        limit: resolveSkillListLimit(Number(req.query.limit ?? 100) || undefined),
+      });
+      res.json({ data: records.map(toTriggerView) });
+    } catch (err) {
+      log.error('技能触发规则列表失败', { error: String(err) });
+      res.status(500).json({ error: 'skill_trigger_list_failed', message: '技能触发规则列表失败' });
+    }
+  }));
+
+  router.post('/v1/admin/skill-triggers', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertTriggerAdmin(req, res)) return;
+    try {
+      const identity = requireIdentity(req);
+      const input = triggerInput(req.body);
+      const now = new Date().toISOString();
+      const record: SkillTriggerRecord = {
+        id: randomId(),
+        tenantId: identity.tenantId,
+        skillId: input.skillId,
+        keywords: input.keywords,
+        mode: input.mode,
+        enabled: input.enabled,
+        createdBy: identity.userId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await ctx.store.upsertSkillTrigger(record);
+      await audit(req, 'skill.trigger.create', { skillId: record.skillId, mode: record.mode });
+      res.status(201).json({ data: toTriggerView(record) });
+    } catch (err) {
+      const message = String((err as Error)?.message ?? err);
+      if (message.includes('skillId') || message.includes('关键词')) {
+        res.status(400).json({ error: 'invalid_skill_trigger', message });
+        return;
+      }
+      log.error('技能触发规则创建失败', { error: message });
+      res.status(500).json({ error: 'skill_trigger_create_failed', message: '技能触发规则创建失败' });
+    }
+  }));
+
+  router.put('/v1/admin/skill-triggers/:id', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertTriggerAdmin(req, res)) return;
+    try {
+      const identity = requireIdentity(req);
+      const id = String(req.params.id ?? '');
+      const input = triggerInput(req.body);
+      const now = new Date().toISOString();
+      const record: SkillTriggerRecord = {
+        id,
+        tenantId: identity.tenantId,
+        skillId: input.skillId,
+        keywords: input.keywords,
+        mode: input.mode,
+        enabled: input.enabled,
+        createdBy: identity.userId,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await ctx.store.upsertSkillTrigger(record);
+      await audit(req, 'skill.trigger.update', { skillId: record.skillId, mode: record.mode });
+      res.json({ data: toTriggerView(record) });
+    } catch (err) {
+      const message = String((err as Error)?.message ?? err);
+      if (message.includes('skillId') || message.includes('关键词')) {
+        res.status(400).json({ error: 'invalid_skill_trigger', message });
+        return;
+      }
+      log.error('技能触发规则更新失败', { error: message });
+      res.status(500).json({ error: 'skill_trigger_update_failed', message: '技能触发规则更新失败' });
+    }
+  }));
+
+  router.delete('/v1/admin/skill-triggers/:id', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertTriggerAdmin(req, res)) return;
+    try {
+      const id = String(req.params.id ?? '');
+      const ok = await ctx.store.deleteSkillTrigger(id);
+      await audit(req, 'skill.trigger.delete', { triggerId: id });
+      res.json({ data: { id, deleted: ok } });
+    } catch (err) {
+      log.error('技能触发规则删除失败', { error: String(err) });
+      res.status(500).json({ error: 'skill_trigger_delete_failed', message: '技能触发规则删除失败' });
+    }
   }));
 
   return router;
