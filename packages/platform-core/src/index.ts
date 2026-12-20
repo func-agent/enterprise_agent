@@ -11,6 +11,7 @@ export * from './identity.js';
 export * from './store/metadata.js';
 export * from './store/workflow.js';
 export * from './store/skill.js';
+export * from './store/skill-trigger.js';
 export * from './store/workflow-budget.js';
 export * from './store/object.js';
 export * from './store/library.js';

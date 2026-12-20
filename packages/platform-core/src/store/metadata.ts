@@ -35,6 +35,15 @@ import {
   type SkillStatus,
 } from './skill.js';
 import {
+  SKILL_TRIGGER_SQLITE_DDL,
+  parseTriggerKeywords,
+  skillTriggerFromRow,
+  skillTriggerWherePostgres,
+  skillTriggerWhereSqlite,
+  type SkillTriggerFilter,
+  type SkillTriggerRecord,
+} from './skill-trigger.js';
+import {
   SQLITE_WORKFLOW_SCHEMA,
   assertWorkflowDepth,
   assertWorkflowLockVersion,
@@ -124,6 +133,11 @@ export interface SessionRecord {
   createdAt: string;
   updatedAt: string;
   appId?: string;
+  /**
+   * 本会话**常驻**的做法卡 id —— 每轮都自动带正文（用户点的，不是模型选的）。
+   * 与「触发规则」的区别：规则按关键词命中，常驻是用户显式钉住。
+   */
+  skillIds?: string[];
 }
 
 export interface MessageRecord {
@@ -550,6 +564,10 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
    * `'all'` 只给管理面（平台管理员）用。
    */
   listSkills(filter: SkillFilter & { limit?: number; offset?: number }): Promise<SkillRecord[]>;
+  /** 技能触发规则（关键词 ⇒ 做法卡）。 */
+  listSkillTriggers(filter: SkillTriggerFilter): Promise<SkillTriggerRecord[]>;
+  upsertSkillTrigger(record: SkillTriggerRecord): Promise<void>;
+  deleteSkillTrigger(id: string): Promise<boolean>;
   /** 技能条数（与 listSkills 同一套过滤条件）。 */
   countSkills(filter: SkillFilter): Promise<number>;
   getSkill(id: string): Promise<SkillRecord | undefined>;
@@ -617,7 +635,8 @@ CREATE TABLE IF NOT EXISTS provider_definitions (
 );
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, title TEXT NOT NULL,
-  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, app_id TEXT
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, app_id TEXT,
+  skill_ids TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL,
@@ -697,6 +716,7 @@ CREATE INDEX IF NOT EXISTS idx_mcp_jti_expires ON mcp_assertion_jti(expires_at);
 ${SQLITE_WORKFLOW_SCHEMA}
 ${SQLITE_WORKFLOW_BUDGET_SCHEMA}
 ${SKILL_SQLITE_DDL}
+${SKILL_TRIGGER_SQLITE_DDL}
 `;
 
 export class SqliteMetadataStore implements MetadataStore {
@@ -749,6 +769,8 @@ export class SqliteMetadataStore implements MetadataStore {
     // 额度预留行的结算标记：结算后**保留行**并标记（重复结算、结算后同 attempt 再预留都幂等）。
     // 存量库靠这条补列（CREATE TABLE IF NOT EXISTS 不会给已有表加列）。
     this.addColumnIfMissing('workflow_budget_reservations', 'settled', 'INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0,1))');
+    // 会话常驻做法卡：每轮自动带正文的那几张（用户钉住的）。
+    this.addColumnIfMissing('sessions', 'skill_ids', "TEXT NOT NULL DEFAULT '[]'");
   }
 
   /**
@@ -944,8 +966,8 @@ export class SqliteMetadataStore implements MetadataStore {
 
   async createSession(s: SessionRecord): Promise<void> {
     this.db
-      .prepare('INSERT INTO sessions (id,tenant_id,user_id,title,created_at,updated_at,app_id) VALUES (?,?,?,?,?,?,?)')
-      .run(s.id, s.tenantId, s.userId, s.title, s.createdAt, s.updatedAt, s.appId ?? null);
+      .prepare('INSERT INTO sessions (id,tenant_id,user_id,title,created_at,updated_at,app_id,skill_ids) VALUES (?,?,?,?,?,?,?,?)')
+      .run(s.id, s.tenantId, s.userId, s.title, s.createdAt, s.updatedAt, s.appId ?? null, JSON.stringify(s.skillIds ?? []));
   }
 
   async updateSession(id: string, patch: Partial<SessionRecord>): Promise<void> {
@@ -953,8 +975,8 @@ export class SqliteMetadataStore implements MetadataStore {
     if (!current) return;
     const merged = { ...current, ...patch };
     this.db
-      .prepare('UPDATE sessions SET title=?, updated_at=?, app_id=? WHERE id=?')
-      .run(merged.title, merged.updatedAt, merged.appId ?? null, id);
+      .prepare('UPDATE sessions SET title=?, updated_at=?, app_id=?, skill_ids=? WHERE id=?')
+      .run(merged.title, merged.updatedAt, merged.appId ?? null, JSON.stringify(merged.skillIds ?? []), id);
   }
 
   async getSession(id: string): Promise<SessionRecord | undefined> {
@@ -968,6 +990,7 @@ export class SqliteMetadataStore implements MetadataStore {
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       appId: r.app_id ?? undefined,
+      skillIds: parseTriggerKeywords(r.skill_ids),
     };
   }
 
@@ -983,6 +1006,7 @@ export class SqliteMetadataStore implements MetadataStore {
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       appId: r.app_id ?? undefined,
+      skillIds: parseTriggerKeywords(r.skill_ids),
     }));
   }
 
@@ -2244,6 +2268,41 @@ export class SqliteMetadataStore implements MetadataStore {
     const sql = `SELECT * FROM skills ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`;
     const rows = this.db.prepare(sql).all(...args, limit, offset) as Record<string, unknown>[];
     return rows.map((row) => skillFromRow(row));
+  }
+
+  // —— 技能触发规则 ——————————————————————————————————————————————
+
+  async listSkillTriggers(filter: SkillTriggerFilter): Promise<SkillTriggerRecord[]> {
+    const { clause, args } = skillTriggerWhereSqlite(filter);
+    const limit = resolveSkillListLimit(filter.limit);
+    const sql = `SELECT * FROM skill_triggers ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ?`;
+    const rows = this.db.prepare(sql).all(...args, limit) as Record<string, unknown>[];
+    return rows.map((row) => skillTriggerFromRow(row));
+  }
+
+  async upsertSkillTrigger(record: SkillTriggerRecord): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO skill_triggers (id,tenant_id,skill_id,keywords,mode,enabled,created_by,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET tenant_id=excluded.tenant_id, skill_id=excluded.skill_id,
+           keywords=excluded.keywords, mode=excluded.mode, enabled=excluded.enabled, updated_at=excluded.updated_at`,
+      )
+      .run(
+        record.id,
+        record.tenantId,
+        record.skillId,
+        JSON.stringify(record.keywords),
+        record.mode,
+        record.enabled ? 1 : 0,
+        record.createdBy,
+        record.createdAt,
+        record.updatedAt,
+      );
+  }
+
+  async deleteSkillTrigger(id: string): Promise<boolean> {
+    return this.db.prepare('DELETE FROM skill_triggers WHERE id=?').run(id).changes > 0;
   }
 
   /** 技能条数（与 listSkills 同一套过滤条件）。 */

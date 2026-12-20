@@ -113,6 +113,15 @@ import {
   type SkillScope,
   type SkillStatus,
 } from './skill.js';
+import {
+  SKILL_TRIGGER_POSTGRES_DDL,
+  parseTriggerKeywords,
+  skillTriggerFromRow,
+  skillTriggerWherePostgres,
+  skillTriggerWhereSqlite,
+  type SkillTriggerFilter,
+  type SkillTriggerRecord,
+} from './skill-trigger.js';
 
 export interface PgMetadataStoreOptions {
   connectTimeoutMs?: number;
@@ -160,7 +169,7 @@ CREATE TABLE IF NOT EXISTS provider_definitions (
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, title TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  app_id TEXT
+  app_id TEXT, skill_ids TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL,
@@ -243,6 +252,7 @@ CREATE INDEX IF NOT EXISTS idx_mcp_jti_expires ON mcp_assertion_jti(expires_at);
 ${PG_WORKFLOW_SCHEMA}
 ${PG_WORKFLOW_BUDGET_SCHEMA}
 ${SKILL_POSTGRES_DDL}
+${SKILL_TRIGGER_POSTGRES_DDL}
 `;
 
 export class PgMetadataStore implements MetadataStore {
@@ -347,6 +357,8 @@ export class PgMetadataStore implements MetadataStore {
         await addColumn('workflow_step_runs', 'tool_calls', 'INTEGER NOT NULL DEFAULT 0 CHECK (tool_calls >= 0)');
         await addColumn('workflow_step_runs', 'transient_retries', 'INTEGER CHECK (transient_retries >= 0)');
         await addColumn('workflow_step_runs', 'repair_attempts', 'INTEGER CHECK (repair_attempts >= 0)');
+        // 会话常驻做法卡：每轮自动带正文的那几张（用户钉住的）。
+        await addColumn('sessions', 'skill_ids', "TEXT NOT NULL DEFAULT '[]'");
         await addColumn('workflows', 'dept_id', 'TEXT');
         await addColumn('workflows', 'source_template_id', 'TEXT');
         await addColumn('workflows', 'source_template_version', 'INTEGER');
@@ -572,8 +584,8 @@ export class PgMetadataStore implements MetadataStore {
 
   async createSession(s: SessionRecord): Promise<void> {
     await this.pool.query(
-      'INSERT INTO sessions (id,tenant_id,user_id,title,created_at,updated_at,app_id) VALUES ($1,$2,$3,$4,$5,$6,$7)',
-      [s.id, s.tenantId, s.userId, s.title, s.createdAt, s.updatedAt, s.appId ?? null],
+      'INSERT INTO sessions (id,tenant_id,user_id,title,created_at,updated_at,app_id,skill_ids) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+      [s.id, s.tenantId, s.userId, s.title, s.createdAt, s.updatedAt, s.appId ?? null, JSON.stringify(s.skillIds ?? [])],
     );
   }
 
@@ -581,11 +593,12 @@ export class PgMetadataStore implements MetadataStore {
     const cur = await this.getSession(id);
     if (!cur) return;
     const m = { ...cur, ...patch };
-    await this.pool.query('UPDATE sessions SET title=$2, updated_at=$3, app_id=$4 WHERE id=$1', [
+    await this.pool.query('UPDATE sessions SET title=$2, updated_at=$3, app_id=$4, skill_ids=$5 WHERE id=$1', [
       id,
       m.title,
       m.updatedAt,
       m.appId ?? null,
+      JSON.stringify(m.skillIds ?? []),
     ]);
   }
 
@@ -601,6 +614,7 @@ export class PgMetadataStore implements MetadataStore {
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),
       appId: row.app_id ?? undefined,
+      skillIds: parseTriggerKeywords(row.skill_ids),
     };
   }
 
@@ -616,6 +630,7 @@ export class PgMetadataStore implements MetadataStore {
       createdAt: new Date(row.created_at).toISOString(),
       updatedAt: new Date(row.updated_at).toISOString(),
       appId: row.app_id ?? undefined,
+      skillIds: parseTriggerKeywords(row.skill_ids),
     }));
   }
 
@@ -2039,6 +2054,43 @@ export class PgMetadataStore implements MetadataStore {
     const sql = `SELECT * FROM skills ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}`;
     const r = await this.pool.query(sql, args);
     return r.rows.map((row) => skillFromRow(row as Record<string, unknown>));
+  }
+
+  // —— 技能触发规则 ——————————————————————————————————————————————
+
+  async listSkillTriggers(filter: SkillTriggerFilter): Promise<SkillTriggerRecord[]> {
+    const { clause, args } = skillTriggerWherePostgres(filter);
+    const limit = resolveSkillListLimit(filter.limit);
+    const limitPlaceholder = `$${args.length + 1}`;
+    args.push(limit);
+    const sql = `SELECT * FROM skill_triggers ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ${limitPlaceholder}`;
+    const r = await this.pool.query(sql, args);
+    return r.rows.map((row) => skillTriggerFromRow(row as Record<string, unknown>));
+  }
+
+  async upsertSkillTrigger(record: SkillTriggerRecord): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO skill_triggers (id,tenant_id,skill_id,keywords,mode,enabled,created_by,created_at,updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+       ON CONFLICT(id) DO UPDATE SET tenant_id=EXCLUDED.tenant_id, skill_id=EXCLUDED.skill_id,
+         keywords=EXCLUDED.keywords, mode=EXCLUDED.mode, enabled=EXCLUDED.enabled, updated_at=EXCLUDED.updated_at`,
+      [
+        record.id,
+        record.tenantId,
+        record.skillId,
+        JSON.stringify(record.keywords),
+        record.mode,
+        record.enabled,
+        record.createdBy,
+        record.createdAt,
+        record.updatedAt,
+      ],
+    );
+  }
+
+  async deleteSkillTrigger(id: string): Promise<boolean> {
+    const r = await this.pool.query('DELETE FROM skill_triggers WHERE id=$1', [id]);
+    return (r.rowCount ?? 0) > 0;
   }
 
   /** 技能条数（与 listSkills 同一套过滤条件）。 */
