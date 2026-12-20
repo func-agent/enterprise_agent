@@ -15,6 +15,8 @@ import {
   listModelConfigs,
   listModels,
   listSkillCatalog,
+  getSessionSkillIds,
+  setSessionSkillIds,
 } from '../api';
 import type { Approval, Identity, SkillSummary, TaskContextRequest, VirtualModel } from '../types';
 import { canDecideApproval, canViewAdminPages } from '../permissions';
@@ -143,6 +145,8 @@ export function ChatPage({
   // 做法卡：目录（登录即可读）+ 用户本轮显式选中的技能 id。
   const [skillCatalog, setSkillCatalog] = useState<SkillSummary[]>([]);
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
+  // 本会话**常驻**的做法卡 —— 服务端记在会话上，每轮自动带正文。
+  const [pinnedSkillIds, setPinnedSkillIds] = useState<string[]>([]);
   const selectedModel = modelSelections.get(activeId) ?? '';
 
   const loadApprovals = useCallback(async (): Promise<void> => {
@@ -175,6 +179,39 @@ export function ChatPage({
       cancelled = true;
     };
   }, []);
+
+  // 会话常驻做法卡：跟着会话走（会话切换即重载）。
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeId) {
+      setPinnedSkillIds([]);
+      return;
+    }
+    void getSessionSkillIds(activeId)
+      .then((ids) => {
+        if (!cancelled) setPinnedSkillIds(ids);
+      })
+      .catch(() => {
+        /* 读不到就当没有常驻 —— 不影响对话。 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId]);
+
+  const togglePinnedSkill = useCallback(
+    (id: string) => {
+      if (!activeId) return;
+      const next = pinnedSkillIds.includes(id)
+        ? pinnedSkillIds.filter((item) => item !== id)
+        : [...pinnedSkillIds, id];
+      setPinnedSkillIds(next);
+      void setSessionSkillIds(activeId, next).catch(() => {
+        setPinnedSkillIds(pinnedSkillIds);
+      });
+    },
+    [activeId, pinnedSkillIds],
+  );
 
   useEffect(() => {
     if (!canSelectModel) {
@@ -303,6 +340,8 @@ export function ChatPage({
                   skills={skillCatalog}
                   selectedIds={selectedSkillIds}
                   onChange={setSelectedSkillIds}
+                  pinnedIds={pinnedSkillIds}
+                  onTogglePin={activeId ? togglePinnedSkill : undefined}
                 />
               )}
             />

@@ -473,6 +473,55 @@ export async function deleteSkill(id: string, signal?: AbortSignal): Promise<voi
 }
 
 /** 技能目录（运行面）：模型看得到的清单。 */
+/** 技能触发规则（管理面，仅平台管理员）。 */
+export interface SkillTriggerView {
+  id: string;
+  skillId: string;
+  keywords: string[];
+  mode: 'body' | 'recommend';
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function listSkillTriggers(signal?: AbortSignal): Promise<SkillTriggerView[]> {
+  const payload = await request<{ data?: SkillTriggerView[] }>(
+    GATEWAY_URL,
+    '/v1/admin/skill-triggers',
+    { signal },
+  );
+  return payload.data ?? [];
+}
+
+export async function createSkillTrigger(
+  input: { skillId: string; keywords: string[]; mode: 'body' | 'recommend'; enabled?: boolean },
+  signal?: AbortSignal,
+): Promise<SkillTriggerView> {
+  const payload = await request<{ data: SkillTriggerView }>(
+    GATEWAY_URL,
+    '/v1/admin/skill-triggers',
+    { method: 'POST', body: input, signal },
+  );
+  return payload.data;
+}
+
+export async function updateSkillTrigger(
+  id: string,
+  input: { skillId: string; keywords: string[]; mode: 'body' | 'recommend'; enabled?: boolean },
+  signal?: AbortSignal,
+): Promise<SkillTriggerView> {
+  const payload = await request<{ data: SkillTriggerView }>(
+    GATEWAY_URL,
+    `/v1/admin/skill-triggers/${encodeURIComponent(id)}`,
+    { method: 'PUT', body: input, signal },
+  );
+  return payload.data;
+}
+
+export async function deleteSkillTrigger(id: string, signal?: AbortSignal): Promise<void> {
+  await request(GATEWAY_URL, `/v1/admin/skill-triggers/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
+}
+
 export async function listSkillCatalog(signal?: AbortSignal): Promise<{ data: SkillSummary[]; prompt: string }> {
   return request<{ data: SkillSummary[]; prompt: string }>(GATEWAY_URL, '/v1/skills/catalog', { signal });
 }
@@ -937,6 +986,32 @@ export async function listMessages(sessionId: string, signal?: AbortSignal): Pro
   return unwrap<AgentMessage[]>(
     await request(AGENT_URL, `/api/sessions/${encodeURIComponent(sessionId)}/messages`, { signal }),
   );
+}
+
+/**
+ * 读取会话的**常驻做法卡**（本会话每轮都自动带正文）。
+ */
+export async function getSessionSkillIds(sessionId: string, signal?: AbortSignal): Promise<string[]> {
+  const payload = await request<{ data?: { skillIds?: string[] } }>(
+    AGENT_URL,
+    `/api/sessions/${encodeURIComponent(sessionId)}`,
+    { signal },
+  );
+  return payload.data?.skillIds ?? [];
+}
+
+/** 改会话的常驻做法卡（钉住 / 取消钉住）。 */
+export async function setSessionSkillIds(
+  sessionId: string,
+  skillIds: string[],
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const payload = await request<{ data?: { skillIds?: string[] } }>(
+    AGENT_URL,
+    `/api/sessions/${encodeURIComponent(sessionId)}/skills`,
+    { method: 'PATCH', body: { skillIds }, signal },
+  );
+  return payload.data?.skillIds ?? [];
 }
 
 export async function deleteSession(sessionId: string, signal?: AbortSignal): Promise<void> {

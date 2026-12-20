@@ -10,7 +10,7 @@
  *   · `AGENT_SKILL_AUTO_INVOKE` = **模型自选**（注册 `skill.read` 工具）。
  */
 import { useMemo, useState } from 'react';
-import { BookOpenCheck, Check, ChevronDown } from 'lucide-react';
+import { BookOpenCheck, Check, ChevronDown, Pin } from 'lucide-react';
 
 import type { SkillSummary } from '../types';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
@@ -22,11 +22,16 @@ export function SkillPicker({
   skills,
   selectedIds,
   onChange,
+  pinnedIds = [],
+  onTogglePin,
   disabled,
 }: {
   skills: SkillSummary[];
   selectedIds: string[];
   onChange: (ids: string[]) => void;
+  /** 本会话**常驻**的做法卡（每轮自动带正文，服务端记在会话上）。 */
+  pinnedIds?: string[];
+  onTogglePin?: (id: string) => void;
   disabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -63,29 +68,44 @@ export function SkillPicker({
       </PopoverTrigger>
       <PopoverContent align="start" className="w-80 p-2">
         <p className="text-muted-foreground px-2 py-1.5 text-xs">
-          选中的做法卡，其正文会直接作为本轮提问的口径依据（最多 {MAX_SKILLS} 张）。
+          勾选 = 本轮启用（正文进这一轮）；钉住 = 本会话常驻（每轮都带）。最多 {MAX_SKILLS} 张。
         </p>
         <ul className="max-h-72 overflow-y-auto">
           {skills.map((skill) => {
             const active = selectedIds.includes(skill.id);
+            const pinned = pinnedIds.includes(skill.id);
             const full = selectedIds.length >= MAX_SKILLS && !active;
             return (
               <li key={skill.id}>
-                <button
-                  type="button"
-                  className="hover:bg-accent flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left disabled:opacity-50"
-                  disabled={full}
-                  onClick={() => toggle(skill.id)}
-                  aria-pressed={active}
-                >
-                  <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-                    {active ? <Check className="size-4" aria-hidden="true" /> : null}
-                  </span>
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm font-medium">{skill.name}</span>
-                    <span className="text-muted-foreground line-clamp-2 block text-xs">{skill.description}</span>
-                  </span>
-                </button>
+                <div className="hover:bg-accent flex w-full items-start gap-2 rounded-md px-2 py-1.5">
+                  <button
+                    type="button"
+                    className="flex min-w-0 flex-1 items-start gap-2 text-left disabled:opacity-50"
+                    disabled={full}
+                    onClick={() => toggle(skill.id)}
+                    aria-pressed={active}
+                  >
+                    <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+                      {active ? <Check className="size-4" aria-hidden="true" /> : null}
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block truncate text-sm font-medium">{skill.name}</span>
+                      <span className="text-muted-foreground line-clamp-2 block text-xs">{skill.description}</span>
+                    </span>
+                  </button>
+                  {onTogglePin ? (
+                    <button
+                      type="button"
+                      className={`btn btn-ghost btn-sm min-h-6 shrink-0 ${pinned ? 'text-primary' : 'text-muted-foreground'}`}
+                      onClick={() => onTogglePin(skill.id)}
+                      aria-pressed={pinned}
+                      title={pinned ? '取消本会话常驻' : '本会话常驻（每轮自动带正文）'}
+                      aria-label={pinned ? `取消常驻 ${skill.name}` : `常驻 ${skill.name}`}
+                    >
+                      <Pin className="size-3.5" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
               </li>
             );
           })}

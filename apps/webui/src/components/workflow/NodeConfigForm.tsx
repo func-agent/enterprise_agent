@@ -15,6 +15,8 @@ import { CONDITION_OPERATORS, UNARY_CONDITION_OPERATORS, nodeMeta } from '../../
 import { availableRefs, isRefValue, refText, type RefChoice } from '../../workflow/refs';
 import { nextFieldKey, renameFieldKey } from '../../workflow/fields';
 import type { JsonSchema, WorkflowDefinition, WorkflowNode, WorkflowNodeType } from '../../workflow/types';
+import { listSkillCatalog } from '../../api';
+import type { SkillSummary } from '../../types';
 
 
 const LABEL_CLASS = 'text-muted-foreground mb-1 block text-xs font-medium';
@@ -652,6 +654,32 @@ export function NodeConfigForm({
     : [];
   const knownToolRefs = new Set(tools.map((tool) => `${tool.serverId}/${tool.name}`));
   const unavailableSelectedTools = selectedTools.filter((ref) => !knownToolRefs.has(ref));
+  /** 节点绑定的做法卡（技能）—— 正文直接进本节点的 system 提示。 */
+  const [skillOptions, setSkillOptions] = useState<SkillSummary[]>([]);
+  useEffect(() => {
+    let cancelled = false;
+    void listSkillCatalog()
+      .then((catalog) => {
+        if (!cancelled) setSkillOptions(catalog.data);
+      })
+      .catch(() => {
+        /* 目录拉不到就没有可选做法卡 —— 不阻断节点编辑。 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  const selectedSkills = Array.isArray(config.skills)
+    ? config.skills.filter((item): item is string => typeof item === 'string')
+    : [];
+  const toggleNodeSkill = (id: string, checked: boolean): void => {
+    patch({
+      skills: checked
+        ? [...selectedSkills.filter((item) => item !== id), id]
+        : selectedSkills.filter((item) => item !== id),
+    });
+  };
+
   const toggleAgentTool = (ref: string, checked: boolean): void => {
     patch({
       allowedTools: checked
@@ -693,6 +721,34 @@ export function NodeConfigForm({
       case 'llm':
         return (
           <>
+            <Section title="做法卡（技能）">
+              <p className="text-muted-foreground mb-2 text-xs">
+                勾选的做法卡，其正文会直接进本节点的 system 提示 ——
+                制度问答类工作流要的是确定性口径，不靠模型自己去发现、自己去取。
+              </p>
+              {skillOptions.length === 0 ? (
+                <p className="text-muted-foreground text-xs">暂无可用做法卡（需先发布技能）。</p>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {skillOptions.map((skill) => {
+                    const checked = selectedSkills.includes(skill.id);
+                    return (
+                      <label key={skill.id} className="flex items-start gap-2 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(event) => toggleNodeSkill(skill.id, event.target.checked)}
+                        />
+                        <span>
+                          <span className="block font-medium">{skill.name}</span>
+                          <span className="text-muted-foreground block">{skill.description}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </Section>
             <Section title="模型">
               <Select
                 aria-label="模型"
@@ -821,6 +877,34 @@ export function NodeConfigForm({
       case 'agent':
         return (
           <>
+            <Section title="做法卡（技能）">
+              <p className="text-muted-foreground mb-2 text-xs">
+                勾选的做法卡，其正文会直接进本节点的 system 提示 ——
+                制度问答类工作流要的是确定性口径，不靠模型自己去发现、自己去取。
+              </p>
+              {skillOptions.length === 0 ? (
+                <p className="text-muted-foreground text-xs">暂无可用做法卡（需先发布技能）。</p>
+              ) : (
+                <div className="flex flex-col gap-1.5">
+                  {skillOptions.map((skill) => {
+                    const checked = selectedSkills.includes(skill.id);
+                    return (
+                      <label key={skill.id} className="flex items-start gap-2 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(event) => toggleNodeSkill(skill.id, event.target.checked)}
+                        />
+                        <span>
+                          <span className="block font-medium">{skill.name}</span>
+                          <span className="text-muted-foreground block">{skill.description}</span>
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </Section>
             <Section title="模型">
               <Select
                 aria-label="模型"

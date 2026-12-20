@@ -9,6 +9,7 @@ import {
   RefreshCw,
   Trash2,
   Upload,
+  Wand2,
 } from 'lucide-react';
 import {
   ApiError,
@@ -46,6 +47,12 @@ import {
 } from '../components/ui/dialog';
 import { useToast } from '../components/Toast';
 import { canManageSkills } from '../permissions';
+import {
+  createSkillTrigger,
+  deleteSkillTrigger,
+  listSkillTriggers,
+  type SkillTriggerView,
+} from '../api';
 
 /**
  * **技能**页 —— 平台管理员维护「做法卡」。
@@ -68,6 +75,12 @@ export function SkillsPage({
 }) {
   const toast = useToast();
   const canManage = useMemo(() => canManageSkills(identity), [identity]);
+  // —— 触发规则（关键词 ⇒ 做法卡）：只有平台管理员能管
+  const [triggers, setTriggers] = useState<SkillTriggerView[]>([]);
+  const [triggerSkillId, setTriggerSkillId] = useState('');
+  const [triggerKeywords, setTriggerKeywords] = useState('');
+  const [triggerMode, setTriggerMode] = useState<'body' | 'recommend'>('recommend');
+  const [triggerBusy, setTriggerBusy] = useState(false);
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [pagination, setPagination] = useState({ page: 1, pageSize: 20, total: 0 });
   const [page, setPage] = useState(1);
@@ -106,6 +119,48 @@ export function SkillsPage({
   useEffect(() => {
     void load();
   }, [load]);
+
+  // —— 触发规则（关键词 ⇒ 做法卡）：只有平台管理员能管
+  const loadTriggers = useCallback(async (): Promise<void> => {
+    if (!canManage) return;
+    try {
+      setTriggers(await listSkillTriggers());
+    } catch {
+      setTriggers([]);
+    }
+  }, [canManage]);
+  useEffect(() => { void loadTriggers(); }, [loadTriggers]);
+
+  const addTrigger = useCallback(async (): Promise<void> => {
+    if (!triggerSkillId || triggerKeywords.trim().length === 0) return;
+    setTriggerBusy(true);
+    try {
+      await createSkillTrigger({
+        skillId: triggerSkillId,
+        keywords: triggerKeywords.split(/[,，\s]+/).map((item) => item.trim()).filter(Boolean),
+        mode: triggerMode,
+      });
+      setTriggerSkillId('');
+      setTriggerKeywords('');
+      await loadTriggers();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setTriggerBusy(false);
+    }
+  }, [triggerSkillId, triggerKeywords, triggerMode, loadTriggers]);
+
+  const removeTrigger = useCallback(async (id: string): Promise<void> => {
+    setTriggerBusy(true);
+    try {
+      await deleteSkillTrigger(id);
+      await loadTriggers();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setTriggerBusy(false);
+    }
+  }, [loadTriggers]);
 
   const act = useCallback(async (id: string, run: () => Promise<unknown>, ok: string): Promise<void> => {
     setBusy(id);
@@ -170,6 +225,100 @@ export function SkillsPage({
       />
 
       {error ? <ErrorNotice message={error} onRetry={() => void load()} /> : null}
+
+      {canManage ? (
+        <Panel
+          className="mb-5"
+          title={
+            <span className="flex items-center gap-2">
+              <Wand2 className="text-primary size-4" aria-hidden="true" />
+              触发规则
+            </span>
+          }
+          extra={<span className="text-muted-foreground text-xs whitespace-nowrap">共 {triggers.length} 条</span>}
+        >
+          <p className="text-muted-foreground mb-3 text-xs">
+            用户消息里命中关键词 ⇒ 自动启用对应做法卡。
+            <strong className="text-foreground">「带正文」</strong>直接把做法卡正文拼进系统提示（确定性强，但要防误命中）；
+            <strong className="text-foreground">「只推荐」</strong>只把做法卡名与用途推荐给模型，由它自己决定要不要取正文（更安全）。
+          </p>
+          <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
+            <div className="field mb-0 sm:w-64">
+              <label className="field-label" htmlFor="trigger-skill">做法卡</label>
+              <Select
+                id="trigger-skill"
+                value={triggerSkillId}
+                onChange={(event) => setTriggerSkillId(event.target.value)}
+                aria-label="触发规则的做法卡"
+              >
+                <option value="">选择做法卡</option>
+                {skills.map((skill) => (
+                  <option key={skill.id} value={skill.id}>{skill.name}</option>
+                ))}
+              </Select>
+            </div>
+            <div className="field mb-0 sm:flex-1">
+              <label className="field-label" htmlFor="trigger-keywords">关键词（逗号分隔）</label>
+              <Input
+                id="trigger-keywords"
+                value={triggerKeywords}
+                onChange={(event) => setTriggerKeywords(event.target.value)}
+                placeholder="年假, 休假"
+                aria-label="触发规则的关键词"
+              />
+            </div>
+            <div className="field mb-0 sm:w-40">
+              <label className="field-label" htmlFor="trigger-mode">启用方式</label>
+              <Select
+                id="trigger-mode"
+                value={triggerMode}
+                onChange={(event) => setTriggerMode(event.target.value as 'body' | 'recommend')}
+                aria-label="触发规则的启用方式"
+              >
+                <option value="recommend">只推荐</option>
+                <option value="body">带正文</option>
+              </Select>
+            </div>
+            <button type="button" className="btn btn-primary" disabled={triggerBusy || !triggerSkillId || triggerKeywords.trim().length === 0} onClick={() => void addTrigger()}>
+              添加规则
+            </button>
+          </div>
+          {triggers.length === 0 ? (
+            <EmptyState text="还没有触发规则" hint="不配规则时，模型仍可自行用 skill.read 取做法卡正文。" />
+          ) : (
+            <div className="table-wrap">
+              <table className="table">
+                <thead><tr><th>做法卡</th><th>关键词</th><th>启用方式</th><th className="text-end">操作</th></tr></thead>
+                <tbody>
+                  {triggers.map((rule) => (
+                    <tr key={rule.id}>
+                      <td className="font-medium">{skills.find((item) => item.id === rule.skillId)?.name ?? rule.skillId}</td>
+                      <td className="td-desc">{rule.keywords.join('、')}</td>
+                      <td>
+                        <Badge tone={rule.mode === 'body' ? 'warning' : 'neutral'}>
+                          {rule.mode === 'body' ? '带正文' : '只推荐'}
+                        </Badge>
+                      </td>
+                      <td className="text-end">
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm min-h-6 text-destructive hover:text-destructive"
+                          title="删除规则"
+                          aria-label={`删除规则 ${rule.id}`}
+                          disabled={triggerBusy}
+                          onClick={() => void removeTrigger(rule.id)}
+                        >
+                          <Trash2 className="size-3.5" aria-hidden="true" />
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </Panel>
+      ) : null}
 
       <Panel
         title={
