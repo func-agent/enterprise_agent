@@ -174,7 +174,7 @@ tail -f data/logs/gateway.log | grep -E 'Failover|route:chat'
 | `verify-console-approvals.mjs` | 通过 3 项 / 失败 3 项 | 与基线一致 → 仍 `blocked` |
 | `verify-console-stream.mjs` | 通过 3 项 / 失败 1 项 | 与基线一致 → 仍 `blocked` |
 | `verify-console-login.mjs` | 21/21 | ✅ |
-| `verify-console-workflows.mjs` | 148/148 | ✅ |
+| `verify-console-workflows.mjs` | 153/153 | ✅ |
 | `verify-console-knowledge.mjs` | 26/26 | ✅ |
 | `verify-console-management-pages.mjs` / `model-selector` / `composer-shortcuts` / `user-admin` | 全部通过 | ✅ |
 
