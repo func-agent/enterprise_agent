@@ -388,7 +388,7 @@ export function KnowledgePage({
             onKeyDown={(e) => {
               if (e.key === 'Enter') void runSearch();
             }}
-            placeholder="例如：年假怎么计算"
+            placeholder="例如：差旅费住宿标准是多少？"
             aria-label="检索问题"
           />
           <button
@@ -601,7 +601,7 @@ export function KnowledgePage({
 
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="例如：员工年假管理制度"
+                placeholder="例如：办公用品领用管理办法"
                 autoFocus
               />
             </label>
