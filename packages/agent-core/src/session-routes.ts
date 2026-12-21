@@ -35,6 +35,23 @@ export function sessionRoutes(store: MetadataStore, lifecycle: SessionLifecycle)
   }));
 
   /**
+   * 读会话的**常驻做法卡**。
+   *
+   * 会话不存在（新会话还没落库 / 不是自己的）时返回**空清单**而不是 404 ——
+   * 控制台在输入框挂载时就会读一次，新会话那一刻还没有库里的行；
+   * 回 404 会让浏览器控制台多一条失败请求（验收脚本的「无失败请求」会红）。
+   */
+  router.get('/:id/skills', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const session = await store.getSession(String(req.params.id));
+    if (!session || !hasSessionAccess(session, identity)) {
+      res.json({ data: { skillIds: [] } });
+      return;
+    }
+    res.json({ data: { skillIds: session.skillIds ?? [] } });
+  }));
+
+  /**
    * 改会话的**常驻做法卡**（本会话每轮都自动带正文）。
    *
    * 用户在输入框里把做法卡「钉」住 —— 与「本轮 @ 一次」的区别就在这：

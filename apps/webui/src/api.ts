@@ -994,7 +994,7 @@ export async function listMessages(sessionId: string, signal?: AbortSignal): Pro
 export async function getSessionSkillIds(sessionId: string, signal?: AbortSignal): Promise<string[]> {
   const payload = await request<{ data?: { skillIds?: string[] } }>(
     AGENT_URL,
-    `/api/sessions/${encodeURIComponent(sessionId)}`,
+    `/api/sessions/${encodeURIComponent(sessionId)}/skills`,
     { signal },
   );
   return payload.data?.skillIds ?? [];
