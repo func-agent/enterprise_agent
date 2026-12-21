@@ -432,3 +432,59 @@ describe('R3 浏览器尺寸检查的元守卫', () => {
     expect(withoutRegistration).not.toContain('verify-console-touch-targets.mjs');
   });
 });
+
+/**
+ * 深色模式的原生下拉列表（`<select>` 展开的选项列表）。
+ *
+ * 规则由用户实测反馈落地：深色模式下「选择起点 / 选择目标」这类下拉框一展开
+ * 仍是亮白底。只给 `<select>` 自身设背景不够 —— 展开的列表由浏览器按元素自身的
+ * `background-color` / `color` 与 `color-scheme` 绘制。
+ */
+describe('深色模式的原生下拉列表', () => {
+  it('主题声明 color-scheme，且 option / optgroup 走令牌给底色与文字色', async () => {
+    const css = await readFile(repo(STYLES_CSS), 'utf8');
+    expect(cssBlock(css, ':root')).toMatch(/color-scheme:\s*light/);
+    expect(cssBlock(css, '.dark')).toMatch(/color-scheme:\s*dark/);
+    const block = /select\s+option[^{]*\{([^}]*)\}/.exec(css);
+    expect(block, 'styles.css 缺少 select option 的样式块').not.toBeNull();
+    expect(block![1]).toContain('background-color: var(--popover)');
+    expect(block![1]).toContain('color: var(--popover-foreground)');
+  });
+
+  it('反向对照：删掉 color-scheme 或换回写死颜色时必须判红', () => {
+    const noScheme = '.dark {\n  --background: oklch(0.185 0.032 258);\n}';
+    expect(noScheme).not.toMatch(/color-scheme:\s*dark/);
+    const hardCoded = 'select option { background-color: #ffffff; color: #000000; }';
+    expect(hardCoded).not.toContain('background-color: var(--popover)');
+  });
+});
+
+/**
+ * 表单控件样式一致性。
+ *
+ * 深色 / 浅色两套主题下，原生 `<input type="checkbox">` 的勾选色来自浏览器默认，
+ * 只有 `accent-primary` 能把它接到平台主色；漏写时勾选框会退回浏览器蓝。
+ * 这是实测发现的漏网（工作流节点面板里后来加的「绑技能」勾选框没带类）。
+ */
+describe('表单控件样式一致性', () => {
+  it('checkbox 必须带 accent-primary（不得漏样式类）', async () => {
+    const files = await listFiles(repo(WEBUI_SRC), ['.tsx']);
+    const missing: string[] = [];
+    for (const file of files) {
+      const src = await readFile(file, 'utf8');
+      for (const tag of src.match(/<input\b[^>]*type="checkbox"[^>]*>/g) ?? []) {
+        if (!/className="[^"]*accent-primary/.test(tag)) {
+          missing.push(`${file.replace(repo(''), '')}: ${tag.replace(/\s+/g, ' ').slice(0, 90)}`);
+        }
+      }
+    }
+    expect(missing, `以下 checkbox 缺少 accent-primary 类：\n${missing.join('\n')}`).toEqual([]);
+  });
+
+  it('反向对照：漏写 accent-primary 的 checkbox 必须被判红', () => {
+    const tag = '<input type="checkbox" checked onChange={onChange} />';
+    expect(/className="[^"]*accent-primary/.test(tag)).toBe(false);
+    const ok = '<input type="checkbox" className="accent-primary size-4" checked />';
+    expect(/className="[^"]*accent-primary/.test(ok)).toBe(true);
+  });
+});

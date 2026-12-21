@@ -107,6 +107,8 @@
 }
 
 :root {
+  /* 原生控件（下拉列表 / 滚动条 / 日期选择）跟随浅色外观。 */
+  color-scheme: light;
   --radius: 0.625rem;
 
   /* —— 表面与文字（中性工作区，企业蓝用于关键操作） —— */
@@ -193,6 +195,9 @@
 
 /* 暗色令牌由 ThemeToggle 在根节点切换；index.html 会在加载 React 前恢复选择。 */
 .dark {
+  /* 原生控件跟随深色：<select> 展开的选项列表取 UA 的深色外观（JS 内联的
+   * colorScheme 只覆盖脚本能跑到的场景，CSS 这一份保证首屏与弹层也生效）。 */
+  color-scheme: dark;
   --background: oklch(0.185 0.032 258);
   --foreground: oklch(0.96 0.015 250);
   --card: oklch(0.225 0.036 258);
@@ -291,6 +296,21 @@ body {
  * @layer，会把 @layer utilities 里的字号 / 字重工具类一并压掉，
  * 导致按钮上的 text-xs / text-sm / font-medium 全部失效（实测恒为 16px）。
  * 因此不再重复声明：继承行为交给 preflight，工具类才能正常覆盖。 */
+
+/*
+ * 原生下拉列表（<option>）—— 只给 <select> 自身设背景不够：
+ * 展开后的列表由浏览器按「元素自身的 background/color」与 color-scheme 绘制，
+ * 不显式声明时在深色模式下仍是亮白底。这里统一走令牌，两套主题自动跟随。
+ */
+select option,
+select optgroup {
+  background-color: var(--popover);
+  color: var(--popover-foreground);
+}
+
+select option:disabled {
+  color: var(--muted-foreground);
+}
 
 /*
  * 滚动条 —— 原生滚动条默认是系统灰，会在一片蓝里格外扎眼。
