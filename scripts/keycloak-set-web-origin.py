@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""给已存在的 Keycloak realm 里的 eap-webui 客户端补上新的回调地址。
+"""给已存在的 Keycloak realm 里的 eap-webui 客户端补上（或移除）回调地址。
 
 为什么需要这个：realm 用 `--import-realm` 导入，但 **realm 已存在时 Keycloak 会跳过导入**，
 所以换 IP 后重建容器也不会更新客户端的 redirectUris ⇒ 登录报
-`Invalid parameter: redirect_uri`。这里直接走管理 API 补白名单。
+`Invalid parameter: redirect_uri`。这里直接走管理 API 改白名单。
 
-用法：python3 tools/keycloak-set-web-origin.py http://14.153.224.196:5173
+用法：
+  补上：python3 scripts/keycloak-set-web-origin.py http://14.153.224.196:5173
+  移除：python3 scripts/keycloak-set-web-origin.py --remove http://14.153.222.152:5173
 """
 import json
 import os
@@ -44,10 +46,17 @@ def token() -> str:
 
 
 def main() -> int:
-    origin = sys.argv[1] if len(sys.argv) > 1 else ""
+    args = sys.argv[1:]
+    remove = False
+    if args and args[0] == "--remove":
+        remove = True
+        args = args[1:]
+    origin = args[0] if args else ""
     if not origin:
-        print("用法：python3 tools/keycloak-set-web-origin.py <控制台 origin，如 http://14.153.224.196:5173>")
+        print("用法：python3 scripts/keycloak-set-web-origin.py <控制台 origin，如 http://14.153.224.196:5173>")
+        print("      python3 scripts/keycloak-set-web-origin.py --remove <要移除的 origin>")
         return 2
+    origin = origin.rstrip("/")
     tk = token()
     base = f"{BASE}/admin/realms/{REALM}/clients"
     req = urllib.request.Request(f"{base}?clientId={urllib.parse.quote(CLIENT_ID)}", headers={"Authorization": f"Bearer {tk}"})
@@ -61,16 +70,29 @@ def main() -> int:
     origins = list(client.get("webOrigins", []))
     want_uri = f"{origin}/*"
     want_origin = origin
-    changed = False
-    if want_uri not in uris:
-        uris.append(want_uri)
-        changed = True
-    if want_origin not in origins:
-        origins.append(want_origin)
-        changed = True
-    if not changed:
-        print("客户端白名单已含该地址，无需改动。")
-        return 0
+    if remove:
+        if want_uri not in uris and want_origin not in origins:
+            print("客户端白名单里没有该地址，无需改动。")
+            return 0
+        uris = [item for item in uris if item != want_uri]
+        origins = [item for item in origins if item != want_origin]
+        print(f"已更新客户端 {CLIENT_ID}：")
+        print(f"  redirectUris -= {want_uri}")
+        print(f"  webOrigins   -= {want_origin}")
+    else:
+        changed = False
+        if want_uri not in uris:
+            uris.append(want_uri)
+            changed = True
+        if want_origin not in origins:
+            origins.append(want_origin)
+            changed = True
+        if not changed:
+            print("客户端白名单已含该地址，无需改动。")
+            return 0
+        print(f"已更新客户端 {CLIENT_ID}：")
+        print(f"  redirectUris += {want_uri}")
+        print(f"  webOrigins   += {want_origin}")
     client["redirectUris"] = uris
     client["webOrigins"] = origins
     body = json.dumps(client).encode()
@@ -78,9 +100,6 @@ def main() -> int:
                                  headers={"Authorization": f"Bearer {tk}", "Content-Type": "application/json"})
     with urllib.request.urlopen(put) as resp:
         resp.read()
-    print(f"已更新客户端 {CLIENT_ID}：")
-    print(f"  redirectUris += {want_uri}")
-    print(f"  webOrigins   += {want_origin}")
     return 0
 
 

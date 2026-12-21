@@ -2163,6 +2163,10 @@ bash /tmp/restart-stack.sh
 > 第 1 步是给**以后重建 realm** 用的（新库导入时就带上新地址）；
 > 第 2 步是给**当前这个 realm** 用的 —— 两者都要做，缺一个都会在下次换 IP 时再踩。
 >
+> 新地址验证通过后，建议把**旧地址**也从白名单移除（幂等，同样只改当前 realm）：
+> `python3 scripts/keycloak-set-web-origin.py --remove "http://<旧公网IP>:5173"`，
+> 否则旧入口的 redirect_uri 仍然被认，登录还能在那条域名上继续走。
+>
 > 验证：拿新地址的 redirect_uri 打授权端点应返回 200（不是 400）：
 >
 > ```bash
