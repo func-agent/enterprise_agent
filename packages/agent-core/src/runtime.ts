@@ -59,8 +59,8 @@ export const AGENT_SYSTEM_PROMPT = `你是企业 AI Agent 助手，服务于企�
 /**
  * 拼装对话系统提示。
  *
- * 技能目录段（`<skills-system>`）接在基础提示之后 —— **只做显示**：
- * 模型看得到有哪些技能，但取不到正文（正文要显式调用技能接口）。
+ * 技能目录段（`<skills-system>`）接在基础提示之后 —— 目录里只有 name / description / location：
+ * 模型知道有哪些技能；正文另走三条路：用户 @（`<skills-active>`）、关键词规则、模型按需 `skill.read`。
  */
 export function buildAgentSystemContent(options: {
   evidenceEnabled?: boolean;
@@ -142,7 +142,7 @@ export interface RunOptions {
   maxIterations?: number;
   /** 客户端断开时中断本次运行（仅流式路径使用） */
   signal?: AbortSignal;
-  /** 技能目录段（`<skills-system>`）—— 只做显示，模型看得到技能但取不到正文。 */
+  /** 技能目录段（`<skills-system>`）—— 只列名称与描述，正文另走 skill.read / @。 */
   skillCatalogPrompt?: string;
   /**
    * 用户在输入框里**显式 @ 的技能 id**（会话里挑好的技能）。
@@ -233,11 +233,12 @@ export class AgentRuntime {
   }
 
   /**
-   * 装载**技能目录**（只做显示）。
+   * 装载**技能目录**。
    *
    * 与官方 AgentScope 的 `Toolkit.getSkillsPrompt()` 同构：目录段里只有
-   * name / description / location，模型**看得到**有哪些技能，
-   * 但**取不到正文** —— 正文要显式走技能接口（本期不开放自动加载）。
+   * name / description / location，模型**看得到**有哪些技能；
+   * 正文不在目录里 —— 要由模型按需调 `skill.read`（`AGENT_SKILL_AUTO_INVOKE` 默认开），
+   * 或由用户 @ / 关键词规则直接带上。
    *
    * 目录拉不到时**不影响对话**（降级为「没有技能」），不因技能功能拖垮对话。
    */
@@ -416,9 +417,8 @@ export class AgentRuntime {
       this.opts.maxHistoryMessages ?? 32,
       this.opts.maxHistoryChars ?? 32_000,
     );
-    // 技能目录段（官方 AgentScope 同构）：只暴露 name/description/location，
-    // 模型能看到有哪些技能，但正文取不到（只做显示）。
-    // 用户显式 @ 的技能例外：正文直接进系统提示（模型不用自己去取）。
+    // 技能目录段（官方 AgentScope 同构）：只暴露 name/description/location。
+    // 正文不在目录里 —— 用户 @ / 关键词规则直接带上，其余由模型按需 skill.read。
     const resolved = await this.resolveSkills(opts);
     const activeSkills = await this.loadActiveSkills(opts.token, resolved.body);
     // 推荐组只要 name/description —— 目录接口已经给全了，不用再拉一次正文。

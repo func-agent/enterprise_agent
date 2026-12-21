@@ -254,6 +254,16 @@ try {
   await page.waitForSelector('section[aria-label="文档详情"] :is(h2,h3,h4):visible', { timeout: 15000 });
   await capture(page, '04-knowledge.png');
 
+  await gotoTab(page, '资料空间');
+  await page.waitForSelector('h1:has-text("资料空间")', { timeout: 15000 });
+  await page.waitForSelector('table tbody tr:visible', { timeout: 15000 });
+  await capture(page, '11-library.png');
+
+  await gotoTab(page, '技能');
+  await page.waitForSelector('h1:has-text("技能")', { timeout: 15000 });
+  await page.waitForSelector('table tbody tr:visible', { timeout: 15000 });
+  await capture(page, '12-skills.png');
+
   await gotoTab(page, '工具目录');
   // 工具目录已改成「单 Panel + 单张表」（健康摘要进 Panel extra），不再有 .health-card 卡片行。
   await page.waitForSelector('h2:has-text("可用工具")', { timeout: 15000 });
@@ -291,11 +301,17 @@ try {
   await page.waitForSelector('table tbody tr:visible', { timeout: 15000 });
   await capture(page, '10-users.png');
 
+  await gotoTab(page, '工作流');
+  await page.getByRole('button', { name: '模板市场', exact: true }).click();
+  await page.waitForSelector('h1:has-text("模板市场")', { timeout: 15000 });
+  await page.waitForSelector('ul li:visible', { timeout: 15000 });
+  await capture(page, '13-templates.png');
+
   await cleanupApproval();
   if (consoleErrors.length > 0) {
     throw new Error(`截图过程中出现浏览器错误：${consoleErrors.slice(0, 3).join(' | ')}`);
   }
-  console.log(`\n10 张页面截图已生成：${OUT_DIR}`);
+  console.log(`\n13 张页面截图已生成：${OUT_DIR}`);
 } finally {
   try {
     await cleanupApproval();
