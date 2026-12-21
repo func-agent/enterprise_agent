@@ -1091,8 +1091,8 @@ export function WorkflowEditorPage({
 
           {selectedNode ? (
             <section>
-              <div className="mb-3 flex items-center gap-2">
-                <h2 className="text-xs font-semibold">{nodeMeta(selectedNode.type).label}节点</h2>
+              <div className="mb-2 flex items-center gap-2">
+                <h2 className="shrink-0 text-xs font-semibold whitespace-nowrap">{nodeMeta(selectedNode.type).label}节点</h2>
                 <div className="ml-auto flex items-center gap-1">
                   {canDebug ? (
                     <RunInputButton
@@ -1131,79 +1131,81 @@ export function WorkflowEditorPage({
               </fieldset>
             </section>
           ) : (
-            <section className="flex flex-col gap-3">
-              <h2 className="text-xs font-semibold">工作流属性</h2>
-              <fieldset disabled={editingDisabled} className="contents">
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-muted-foreground text-xs font-medium">描述</span>
-                  <Textarea
-                    className="min-h-16"
-                    value={description}
-                    maxLength={2000}
-                    onChange={(event) => {
-                      setDescription(event.target.value);
-                      setDirty(true);
-                    }}
-                  />
-                </label>
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-muted-foreground text-xs font-medium">可见范围</span>
-                  <Select
-                    aria-label="可见范围"
+            <section>
+              <h2 className="mb-2 text-xs font-semibold">工作流属性</h2>
+              <div className="flex flex-col gap-2.5">
+                <fieldset disabled={editingDisabled} className="contents">
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-muted-foreground text-xs font-medium">描述</span>
+                    <Textarea
+                      className="min-h-16"
+                      value={description}
+                      maxLength={2000}
+                      onChange={(event) => {
+                        setDescription(event.target.value);
+                        setDirty(true);
+                      }}
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-muted-foreground text-xs font-medium">可见范围</span>
+                    <Select
+                      aria-label="可见范围"
 
-                    value={visibility}
-                    onChange={(event) => {
-                      setVisibility(event.target.value as WorkflowVisibility);
-                      setDirty(true);
-                    }}
-                  >
-                    <option value="private">仅自己</option>
-                    <option value="department">本部门</option>
-                    <option value="tenant">全租户</option>
-                  </Select>
-                </label>
-                <label className="flex flex-col gap-1.5">
-                  <span className="text-muted-foreground text-xs font-medium">归属部门</span>
-                  <Select
-                    aria-label="归属部门"
+                      value={visibility}
+                      onChange={(event) => {
+                        setVisibility(event.target.value as WorkflowVisibility);
+                        setDirty(true);
+                      }}
+                    >
+                      <option value="private">仅自己</option>
+                      <option value="department">本部门</option>
+                      <option value="tenant">全租户</option>
+                    </Select>
+                  </label>
+                  <label className="flex flex-col gap-1.5">
+                    <span className="text-muted-foreground text-xs font-medium">归属部门</span>
+                    <Select
+                      aria-label="归属部门"
 
-                    value={clearDept ? CLEAR_DEPT : deptId}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      if (value === CLEAR_DEPT) setClearDept(true);
-                      else {
-                        setClearDept(false);
-                        setDeptId(value);
-                      }
-                      setDirty(true);
-                    }}
-                  >
-                    {/* 空串 = 省略字段 = 服务端保留库中原值（设计文档 14.1「部门归属的省略语义」） */}
-                    <option value="">不指定（保留当前归属）</option>
-                    <option value={CLEAR_DEPT}>清空部门归属</option>
-                    {deptOptions.map((item) => (
-                      <option key={item} value={item}>
-                        {item}
-                      </option>
-                    ))}
-                  </Select>
-                  <span className="text-muted-foreground text-xs">
-                    「部门可见」必须绑定部门；多部门身份需要在此显式选择所属部门。
-                  </span>
-                  {visibility === 'department' && (clearDept || (!deptId && !summary?.deptId)) ? (
-                    <span className="text-warning text-xs">
-                      {clearDept
-                        ? '已选择「清空部门归属」：部门可见的工作流必须有部门归属，保存时会被服务端拒绝。'
-                        : '当前可见范围是「本部门」但未指定部门，保存时会被服务端拒绝。'}
+                      value={clearDept ? CLEAR_DEPT : deptId}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        if (value === CLEAR_DEPT) setClearDept(true);
+                        else {
+                          setClearDept(false);
+                          setDeptId(value);
+                        }
+                        setDirty(true);
+                      }}
+                    >
+                      {/* 空串 = 省略字段 = 服务端保留库中原值（设计文档 14.1「部门归属的省略语义」） */}
+                      <option value="">不指定（保留当前归属）</option>
+                      <option value={CLEAR_DEPT}>清空部门归属</option>
+                      {deptOptions.map((item) => (
+                        <option key={item} value={item}>
+                          {item}
+                        </option>
+                      ))}
+                    </Select>
+                    <span className="text-muted-foreground text-xs">
+                      「部门可见」必须绑定部门；多部门身份需要在此显式选择所属部门。
                     </span>
-                  ) : null}
-                </label>
-              </fieldset>
-              <p className="text-muted-foreground text-xs leading-relaxed">
-                {canEdit
-                  ? '点击画布上的节点可编辑该节点的配置。保存草稿后即可调试运行。'
-                  : '当前工作流只读：草稿只对属主与管理员可见，或草稿正在审核中。'}
-              </p>
+                    {visibility === 'department' && (clearDept || (!deptId && !summary?.deptId)) ? (
+                      <span className="text-warning text-xs">
+                        {clearDept
+                          ? '已选择「清空部门归属」：部门可见的工作流必须有部门归属，保存时会被服务端拒绝。'
+                          : '当前可见范围是「本部门」但未指定部门，保存时会被服务端拒绝。'}
+                      </span>
+                    ) : null}
+                  </label>
+                </fieldset>
+                <p className="text-muted-foreground text-xs leading-relaxed">
+                  {canEdit
+                    ? '点击画布上的节点可编辑该节点的配置。保存草稿后即可调试运行。'
+                    : '当前工作流只读：草稿只对属主与管理员可见，或草稿正在审核中。'}
+                </p>
+              </div>
             </section>
           )}
         </aside>

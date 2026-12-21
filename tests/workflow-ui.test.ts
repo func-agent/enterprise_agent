@@ -202,3 +202,35 @@ describe('阶段 C 前端纯函数与事件流', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 });
+
+describe('工作流编辑器右侧栏的排版契约', () => {
+  const panel = readFileSync(repo('apps/webui/src/components/workflow/VersionHistoryPanel.tsx'), 'utf8');
+  const editor = readFileSync(repo('apps/webui/src/pages/WorkflowEditorPage.tsx'), 'utf8');
+
+  it('「版本与发布」与兄弟分节同构：section + 12px 小标题，不再套 Panel 卡片', () => {
+    // 320px 侧栏里再套一层 px-4 的 Panel：标题被三颗按钮挤成两行（实测 65px 高的表头），
+    // 卡片底边还紧贴下一节「工作流属性」。
+    expect(panel).not.toMatch(/<Panel\b/);
+    expect(panel).not.toContain(", Panel } from '../ui'");
+    expect(panel).toContain('<section className="mb-4">');
+    expect(panel).toContain('text-xs font-semibold whitespace-nowrap');
+  });
+
+  it('版本下拉跟侧栏其它下拉同宽，不写死 w-48', () => {
+    expect(panel).not.toMatch(/className="w-48"/);
+    expect(panel).toContain('aria-label="历史版本"');
+  });
+
+  it('右侧栏四个分节的标题字号与间距一致', () => {
+    expect(editor).toContain('<h2 className="mb-2 text-xs font-semibold">工作流属性</h2>');
+    expect(editor).toContain('whitespace-nowrap">{nodeMeta(selectedNode.type).label}节点</h2>');
+    expect(editor).toContain('className="mb-2 flex items-center gap-2"');
+  });
+
+  it('反向对照：把卡片塞回侧栏或去掉不折行约束时必须判红', () => {
+    const withPanel = '<Panel title="版本与发布" extra={...}>';
+    expect(withPanel).not.toContain('<section className="mb-4">');
+    const wrappingTitle = '<h2 className="text-xs font-semibold">版本与发布</h2>';
+    expect(wrappingTitle).not.toContain('whitespace-nowrap');
+  });
+});

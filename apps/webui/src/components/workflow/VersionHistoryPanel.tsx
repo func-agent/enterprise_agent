@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { copyVersion, exportWorkflowDefinition, listVersions, setWorkflowDisabled } from '../../workflow/api';
 import type { WorkflowDefinition, WorkflowVersion } from '../../workflow/types';
-import { ErrorNotice, Panel } from '../ui';
+import { ErrorNotice } from '../ui';
 import { Select } from '../ui/select';
 import { errorMessage } from '../../api';
 
@@ -90,10 +90,10 @@ export function VersionHistoryPanel({
   };
 
   return (
-    <Panel
-      title="版本与发布"
-      extra={(
-        <div className="flex gap-2">
+    <section className="mb-4">
+      <div className="mb-2 flex items-center gap-2">
+        <h2 className="shrink-0 text-xs font-semibold whitespace-nowrap">版本与发布</h2>
+        <div className="ml-auto flex items-center gap-1">
           <button type="button" className="btn btn-ghost btn-sm" disabled={busy || !canEdit} onClick={() => {
             setBusy(true);
             void setWorkflowDisabled(workflowId, !disabled)
@@ -119,13 +119,11 @@ export function VersionHistoryPanel({
             </button>
           ) : null}
         </div>
-      )}
-    >
-      {error ? <ErrorNotice message={error} /> : null}
-      <div className="mb-3 flex flex-wrap items-center gap-2">
+      </div>
+      <div className="flex flex-col gap-2">
+        {error ? <ErrorNotice message={error} /> : null}
         <Select
           aria-label="历史版本"
-          className="w-48"
           value={selectedVersion ?? ''}
           onChange={(event) => setSelectedVersion(Number(event.target.value))}
         >
@@ -135,21 +133,25 @@ export function VersionHistoryPanel({
             </option>
           ))}
         </Select>
-        {selected ? <span className="text-muted-foreground font-mono text-xs">{selected.checksum.slice(0, 12)}</span> : null}
-        {nextCursor ? (
-          <button type="button" className="btn btn-ghost btn-sm" disabled={loadingMore} onClick={() => void loadMore()}>
-            {loadingMore ? '加载中…' : '加载更早的版本'}
-          </button>
+        {selected || nextCursor ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {selected ? <span className="text-muted-foreground font-mono text-xs">{selected.checksum.slice(0, 12)}</span> : null}
+            {nextCursor ? (
+              <button type="button" className="btn btn-ghost btn-sm ml-auto" disabled={loadingMore} onClick={() => void loadMore()}>
+                {loadingMore ? '加载中…' : '加载更早的版本'}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        {selected && diff ? (
+          <div className="text-muted-foreground flex flex-wrap gap-x-3 gap-y-1 text-xs">
+            <span>与当前画布相比：</span>
+            <span>新增 {diff.added.length} 个节点{diff.added.length ? `（${diff.added.join('、')}）` : ''}</span>
+            <span>删除 {diff.removed.length} 个节点{diff.removed.length ? `（${diff.removed.join('、')}）` : ''}</span>
+            <span>配置变化 {diff.changed.length} 个节点{diff.changed.length ? `（${diff.changed.join('、')}）` : ''}</span>
+          </div>
         ) : null}
       </div>
-      {selected && diff ? (
-        <div className="text-muted-foreground flex flex-wrap gap-3 text-xs">
-          <span>与当前画布相比：</span>
-          <span>新增 {diff.added.length} 个节点{diff.added.length ? `（${diff.added.join('、')}）` : ''}</span>
-          <span>删除 {diff.removed.length} 个节点{diff.removed.length ? `（${diff.removed.join('、')}）` : ''}</span>
-          <span>配置变化 {diff.changed.length} 个节点{diff.changed.length ? `（${diff.changed.join('、')}）` : ''}</span>
-        </div>
-      ) : null}
-    </Panel>
+    </section>
   );
 }
