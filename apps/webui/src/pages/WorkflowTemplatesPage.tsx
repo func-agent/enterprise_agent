@@ -17,6 +17,7 @@ import { cn } from '../lib/utils';
 import { Badge, CursorPagination, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel } from '../components/ui';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
+import { SearchInput } from '../components/ui/search-input';
 import { Select } from '../components/ui/select';
 import {
   createWorkflowTemplate,
@@ -254,12 +255,12 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
           resetPages();
         }}
       >
-        <Input
+        <SearchInput
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           placeholder="按模板名称或描述搜索"
           aria-label="搜索模板"
-          className="w-full sm:w-72"
+          containerClassName="w-full sm:w-72"
         />
         <button type="submit" className="btn btn-primary btn-sm" disabled={loading}>搜索</button>
         {keyword ? (

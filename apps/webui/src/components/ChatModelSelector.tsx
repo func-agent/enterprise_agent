@@ -29,7 +29,7 @@ export function ChatModelSelector({
       <span className="sr-only">选择对话模型</span>
       <Select
         aria-label="选择对话模型"
-        className="border-border bg-background text-foreground hover:bg-accent focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-8 min-w-0 max-w-40 cursor-pointer rounded-md border px-2 text-xs outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:max-w-56"
+        className="hover:bg-accent h-8 min-w-0 max-w-40 px-2 text-xs sm:max-w-56"
         value={value}
         disabled={running || loading}
         onChange={(event) => onChange(event.target.value)}

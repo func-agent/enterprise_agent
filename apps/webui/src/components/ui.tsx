@@ -280,7 +280,7 @@ function PageSizeSelect({
     <label className="text-muted-foreground flex items-center gap-1.5 whitespace-nowrap">
       <span>每页</span>
       <Select
-        className="border-border bg-background text-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] h-7 rounded-md border px-1.5 text-xs outline-none"
+        className="h-7 px-1.5 text-xs"
         value={pageSize}
         disabled={disabled}
         onChange={(event) => onChange(Number(event.target.value))}

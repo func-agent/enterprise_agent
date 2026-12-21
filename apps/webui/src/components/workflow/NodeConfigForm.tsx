@@ -736,6 +736,7 @@ export function NodeConfigForm({
                       <label key={skill.id} className="flex items-start gap-2 text-xs">
                         <input
                           type="checkbox"
+                          className="accent-primary size-4"
                           checked={checked}
                           onChange={(event) => toggleNodeSkill(skill.id, event.target.checked)}
                         />
@@ -892,6 +893,7 @@ export function NodeConfigForm({
                       <label key={skill.id} className="flex items-start gap-2 text-xs">
                         <input
                           type="checkbox"
+                          className="accent-primary size-4"
                           checked={checked}
                           onChange={(event) => toggleNodeSkill(skill.id, event.target.checked)}
                         />
@@ -987,7 +989,7 @@ export function NodeConfigForm({
                   })}
                   {unavailableSelectedTools.map((ref) => (
                     <label key={ref} className="flex items-start gap-2 text-xs">
-                      <input type="checkbox" checked onChange={() => toggleAgentTool(ref, false)} />
+                      <input type="checkbox" className="accent-primary size-4" checked onChange={() => toggleAgentTool(ref, false)} />
                       <span className="text-warning">{ref}（当前不可用，请取消选择）</span>
                     </label>
                   ))}
