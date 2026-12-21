@@ -27,6 +27,7 @@ import {
   PageShell,
   Panel,
   Segmented,
+  WarningNotice,
 } from '../components/ui';
 import { TraceChainDialog } from '../components/ApprovalCard';
 import { displayUserName, useUserNames } from '../useUserNames';
@@ -357,7 +358,7 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
       {error ? <ErrorNotice message={error} onRetry={() => void load()} /> : null}
 
       {!loading && !error ? (
-        <Panel title={`审计事件（第 ${pageIndex + 1} 页 · ${events.length} 条）`} className="mb">
+        <Panel title={`审计事件（第 ${pageIndex + 1} 页 · ${events.length} 条）`} className="mb-5">
           {/* 过滤条件全部下推服务端（与知识库页同款做法） */}
           <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <Select
@@ -555,14 +556,13 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
                                 ) : null}
                               </DetailGrid>
                               {explanation ? (
-                                <div className="mt-3 rounded-lg border border-warning-border bg-warning-surface p-3 text-xs text-warning">
-                                  <p className="mb-1 font-medium">{explanation.title}</p>
+                                <WarningNotice compact title={explanation.title} className="mt-3">
                                   <ul className="list-disc ps-4">
                                     {explanation.lines.map((line) => (
                                       <li key={line}>{line}</li>
                                     ))}
                                   </ul>
-                                </div>
+                                </WarningNotice>
                               ) : null}
                               <JsonBlock value={prettyJson(event.detail ?? {})} className="max-h-none" />
                             </td>

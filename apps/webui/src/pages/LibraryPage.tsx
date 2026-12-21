@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
-  Clock3,
   Download,
   FileCode2,
   FileSpreadsheet,
@@ -13,10 +12,8 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  Search,
   Trash2,
   Upload,
-  UsersRound,
 } from 'lucide-react';
 import { isTextLibraryItem } from '@eap/platform-core/types';
 import { ApiError, errorMessage } from '../api';
@@ -58,9 +55,10 @@ import {
   PageShell,
   Pagination,
   Panel,
-  UsageBar,
+  UsageBar,  Segmented,
 } from '../components/ui';
 import { Input, Textarea } from '../components/ui/input';
+import { SearchInput } from '../components/ui/search-input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Select } from '../components/ui/select';
 
@@ -538,51 +536,67 @@ export function LibraryPage({
       {restricted ? <ErrorNotice title="当前为受限只读状态" message="只能查看全员可见的非涉密团队资料，不能新建、编辑或删除。" /> : null}
       {actionError ? <div className="mb-4"><ErrorNotice title="操作未完成" message={actionError} /></div> : null}
 
-      <div className="mt-4 grid items-start gap-4 lg:grid-cols-[15rem_minmax(0,1fr)]">
-        <Panel className="h-fit">
-          <nav className="flex flex-col gap-1" aria-label="资料空间分类">
-            {([
-              { key: 'recent', label: '最近更新', icon: Clock3 },
-              { key: 'personal', label: '我的资料', icon: FileText },
-              { key: 'team', label: '团队空间', icon: UsersRound },
-              { key: 'trash', label: '回收站', icon: Trash2 },
-            ] as const).map((entry) => (
-              <button key={entry.key} type="button" className={`hover:bg-accent flex items-center gap-2 rounded-md px-3 py-2 text-left text-sm ${view === entry.key ? 'bg-accent font-medium' : ''}`} onClick={() => selectView(entry.key)}>
-                <entry.icon className="text-muted-foreground size-4" />{entry.label}
-              </button>
-            ))}
+      {/* 分类切换原来在左侧 15rem 的一列里，那一列让**内容左缘比其它页多 256px** ——
+          是全站最后一个左缘不统一的页面。现在改成主面板顶部的横向一行，
+          内容与知识库 / 技能等页共用同一条左基线（272）。 */}
+      <Panel
+        title={view === 'trash' ? '回收站' : view === 'recent' ? '最近更新' : query ? `搜索“${query}”` : breadcrumb.length ? breadcrumb.join(' / ') : view === 'team' ? '团队空间' : '我的资料'}
+        extra={(
+          <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); setQuery(search.trim()); setPage(1); }}>
+            {/* 搜索图标已内嵌在 SearchInput 里（与其它页同一写法），所以不再另放一个搜索按钮 ——
+                表单里只有一个输入框，按 Enter 会隐式提交。 */}
+            <SearchInput
+              containerClassName="w-48 sm:w-64"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="搜索资料名称"
+              aria-label="搜索资料名称"
+            />
+            {query ? <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setSearch(''); setQuery(''); setPage(1); }}>清除</button> : null}
+          </form>
+        )}
+      >
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <nav aria-label="资料空间分类">
+            <Segmented
+              items={[
+                { key: 'recent', label: '最近更新' },
+                { key: 'personal', label: '我的资料' },
+                { key: 'team', label: '团队空间' },
+                { key: 'trash', label: '回收站' },
+              ]}
+              value={view}
+              onChange={(key) => selectView(key)}
+            />
           </nav>
+          {view !== 'trash' ? (
+            <div className="text-muted-foreground flex items-center gap-2 text-xs">
+              <span>{view === 'team' ? `团队空间 ${teamSpaceId}` : '个人空间'}</span>
+              <span className="tabular-nums">{formatBytes(currentUsage.usedBytes)} / {formatBytes(currentUsage.quotaBytes)}</span>
+              <div className="w-32">
+                <UsageBar ratio={currentUsage.quotaBytes > 0 ? currentUsage.usedBytes / currentUsage.quotaBytes : 0} />
+              </div>
+            </div>
+          ) : null}
+        </div>
 
-          {view !== 'recent' && view !== 'trash' && !query ? (
-            <div className="border-border mt-4 border-t pt-3">
+        {/* 目录树也从左侧列挪进了主面板，收成可折叠块（有选中目录时默认展开）。 */}
+        {view !== 'recent' && view !== 'trash' && !query ? (
+          <details
+            key={`${view}:${currentFolderId ?? 'root'}`}
+            className="border-border mb-4 rounded-lg border"
+            open={currentFolderId !== undefined}
+          >
+            <summary className="cursor-pointer px-3 py-2 text-xs font-medium">目录</summary>
+            <div className="border-border border-t px-2 py-2">
               <button type="button" className={`hover:bg-accent flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs ${!currentFolderId ? 'bg-accent font-medium' : ''}`} onClick={() => { setCurrentFolderId(undefined); setPage(1); }}>
                 <FolderOpen aria-hidden="true" className="size-3.5" />{view === 'team' ? '团队空间' : '我的资料'}
               </button>
-              <div className="mt-1 max-h-80 overflow-y-auto">{renderTree(tree)}</div>
+              <div className="mt-1 max-h-64 overflow-y-auto">{renderTree(tree)}</div>
             </div>
-          ) : null}
+          </details>
+        ) : null}
 
-          {view !== 'trash' ? (
-            <div className="border-border mt-4 border-t pt-3 text-xs">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="text-muted-foreground">{view === 'team' ? `团队空间 ${teamSpaceId}` : '个人空间'}</span>
-                <span>{formatBytes(currentUsage.usedBytes)} / {formatBytes(currentUsage.quotaBytes)}</span>
-              </div>
-              <UsageBar ratio={currentUsage.quotaBytes > 0 ? currentUsage.usedBytes / currentUsage.quotaBytes : 0} />
-            </div>
-          ) : null}
-        </Panel>
-
-        <Panel
-          title={view === 'trash' ? '回收站' : view === 'recent' ? '最近更新' : query ? `搜索“${query}”` : breadcrumb.length ? breadcrumb.join(' / ') : view === 'team' ? '团队空间' : '我的资料'}
-          extra={(
-            <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); setQuery(search.trim()); setPage(1); }}>
-              <Input className="w-48 sm:w-64" value={search} onChange={(event) => setSearch(event.target.value)} placeholder="搜索资料名称" aria-label="搜索资料名称" />
-              <button type="submit" className="btn btn-ghost btn-sm" aria-label="搜索"><Search aria-hidden="true" className="size-4" /></button>
-              {query ? <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setSearch(''); setQuery(''); setPage(1); }}>清除</button> : null}
-            </form>
-          )}
-        >
           {loading ? <Loading text="资料加载中…" /> : null}
           {error ? <ErrorNotice message={error} onRetry={() => void load()} /> : null}
           {!loading && !error ? (
@@ -643,7 +657,6 @@ export function LibraryPage({
             </>
           ) : null}
         </Panel>
-      </div>
 
       <Dialog open={createOpen} onOpenChange={(open) => { if (busy === null) setCreateOpen(open); }}>
         <DialogContent className="sm:max-w-2xl" showCloseButton={busy === null}>

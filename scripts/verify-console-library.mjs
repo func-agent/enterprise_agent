@@ -41,7 +41,9 @@ async function selectSpace(page, name) {
 async function search(page, keyword) {
   const input = page.getByRole('textbox', { name: '搜索资料名称', exact: true });
   await input.fill(keyword);
-  await page.getByRole('button', { name: '搜索', exact: true }).click();
+  // 搜索图标已内嵌在共享 SearchInput 里，页面上不再有单独的「搜索」按钮；
+  // 表单里只有一个输入框，按 Enter 即隐式提交。
+  await input.press('Enter');
   await page.waitForTimeout(250);
 }
 

@@ -56,10 +56,15 @@ const MIGRATIONS_SRC = 'packages/platform-core/src/store/migrations';
 /**
  * 迁移模块**之外**、但被它引用的源码文件（相对仓库根）。
  *
- * 目前只有平台配置（`config.ts`）—— 它**没有自己的 import**，
- * 所以编译一份就够，不需要把整个 `src` 树搬过来。
+ * 目前有：
+ *  · 平台配置（`config.ts`）—— 它**没有自己的 import**；
+ *  · （曾有 `store/skill.ts` —— 已移除：迁移 0007 改成**自包含**的内联 DDL，
+ *    不再从目录外 import，否则独立编译的迁移子进程会 ERR_MODULE_NOT_FOUND。
+ *    一致性改由 `tests/skill-migration-parity.test.ts` 守住。）
  */
-const EXTRA_SOURCES = ['packages/platform-core/src/config.ts'];
+const EXTRA_SOURCES = [
+  'packages/platform-core/src/config.ts',
+];
 
 /** 递归列出目录下的 `.ts` 文件。 */
 function listTsFiles(root: string): string[] {

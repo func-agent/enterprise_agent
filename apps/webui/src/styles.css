@@ -330,6 +330,18 @@ body {
   background: transparent;
 }
 
+/*
+ * 页面滚动容器：固定预留滚动条位置。
+ *
+ * 不预留的话，「这一页能不能滚」会改变内容区宽度（经典滚动条占 10px），
+ * 而 PageShell 是 `mx-auto max-w-[90rem]` 居中的 —— 居中后的左缘跟着差
+ * 半个滚动条宽（≈5px）。表现就是：同一个窗口里，知识库（长列表、要滚）
+ * 比技能（放得下、不滚）离左边更近，页头和卡片整体左移一点点。
+ */
+.scroll-pane {
+  scrollbar-gutter: stable;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
@@ -507,26 +519,9 @@ body {
     @apply border-destructive/30 bg-destructive/5 text-destructive mb-4 whitespace-pre-line rounded-lg border px-3 py-2 text-sm;
   }
 
-  /* —— MCP Server 健康 —— */
-  .health-grid {
-    @apply grid gap-3 sm:grid-cols-2 lg:grid-cols-3;
-  }
-
-  .health-card {
-    @apply border-border bg-background flex flex-wrap items-center gap-2 rounded-lg border p-3;
-  }
-
-  .health-name {
-    @apply font-mono text-sm font-semibold;
-  }
-
-  .health-meta {
-    @apply text-muted-foreground text-xs;
-  }
-
-  .health-error {
-    @apply text-destructive w-full text-xs;
-  }
+  /* 说明：MCP Server 健康的卡片式样式（health-*）已随「工具目录」页改用
+     单 Panel + .table 而删除；健康摘要改放在 Panel 的 extra 位置，
+     与知识库 / 资料空间 / 工作流 / 技能页保持同一套结构。 */
 
   .panel-title-row {
     @apply flex flex-wrap items-center gap-2;

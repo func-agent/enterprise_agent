@@ -7,15 +7,11 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen,
   Eye,
   FileText,
-  Files,
-  Info,
   Plus,
   RefreshCw,
   Search,
-  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -30,7 +26,18 @@ import {
 } from '../api';
 import type { Identity, KnowledgeDoc, KnowledgeSearchResult, KnowledgeSummary } from '../types';
 import { formatDateTime, sensitivityTone } from '../format';
-import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Pagination, Panel } from '../components/ui';
+import {
+  Badge,
+  DetailGrid,
+  EmptyState,
+  ErrorNotice,
+  Loading,
+  PageHead,
+  PageShell,
+  Pagination,
+  Panel,
+  WarningNotice,
+} from '../components/ui';
 import {
   Dialog,
   DialogClose,
@@ -44,6 +51,7 @@ import { useToast } from '../components/Toast';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { displayUserName, useUserNames } from '../useUserNames';
 import { Input, Textarea } from '../components/ui/input';
+import { SearchInput } from '../components/ui/search-input';
 import { Select } from '../components/ui/select';
 
 const SENSITIVITY_OPTIONS = [
@@ -78,12 +86,12 @@ function DocumentDetail({
   onDelete: (doc: KnowledgeDoc) => void;
 }) {
   return (
-    <section className="border-primary/20 bg-background rounded-lg border p-4 shadow-sm" aria-label="文档详情" data-detail-for={selectedId}>
-      <div className="mb-4 flex items-center justify-between gap-3">
+    <section className="flex flex-col gap-4" aria-label="文档详情" data-detail-for={selectedId}>
+      <div className="flex items-center justify-between gap-3">
         <span className="text-sm font-semibold">文档详情</span>
         <button
           type="button"
-          className="text-muted-foreground hover:bg-accent hover:text-foreground inline-flex size-7 items-center justify-center rounded-md"
+          className="btn btn-ghost btn-sm"
           onClick={onClose}
           aria-label="关闭文档详情"
           title="关闭文档详情"
@@ -93,7 +101,7 @@ function DocumentDetail({
       </div>
       {loading ? <Loading text="详情加载中…" /> : null}
       {detail ? (
-        <div className="flex flex-col gap-4">
+        <>
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={sensitivityTone(detail.sensitivity)}>{SENSITIVITY_LABEL[detail.sensitivity] ?? detail.sensitivity}</Badge>
@@ -102,20 +110,25 @@ function DocumentDetail({
             <h2 className="mt-2 text-base leading-snug font-semibold">{detail.title}</h2>
           </div>
 
-          <dl className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-2 xl:grid-cols-3">
-            <div className="min-w-0">
-              <dt className="text-muted-foreground">所有者</dt>
-              <dd className="mt-1 break-all">{ownerName}</dd>
+          {/* 详情字段用共享的 DetailGrid（与审计页行内详情同款），不再自造一套 dl/grid */}
+          <DetailGrid>
+            <div>
+              <span className="detail-label">所有者</span>
+              <span>{ownerName}</span>
             </div>
             <div>
-              <dt className="text-muted-foreground">更新时间</dt>
-              <dd className="mt-1">{formatDateTime(detail.updatedAt)}</dd>
+              <span className="detail-label">更新时间</span>
+              <span>{formatDateTime(detail.updatedAt)}</span>
             </div>
-            <div className="min-w-0 sm:col-span-2 xl:col-span-1">
-              <dt className="text-muted-foreground">文档 ID</dt>
-              <dd className="mt-1 break-all font-mono">{detail.id}</dd>
+            <div>
+              <span className="detail-label">正文长度</span>
+              <span>{detail.contentLength} 字</span>
             </div>
-          </dl>
+            <div>
+              <span className="detail-label">文档 ID</span>
+              <code className="code-name break-all">{detail.id}</code>
+            </div>
+          </DetailGrid>
 
           <div>
             <div className="mb-2 flex items-center justify-between gap-3">
@@ -128,11 +141,11 @@ function DocumentDetail({
           </div>
 
           {canWrite ? (
-            <button type="button" className="btn btn-ghost text-destructive hover:bg-destructive/10 hover:text-destructive self-end" onClick={() => onDelete(detail)}>
+            <button type="button" className="btn btn-ghost btn-sm self-end text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => onDelete(detail)}>
               <Trash2 className="size-4" aria-hidden="true" />删除文档
             </button>
           ) : null}
-        </div>
+        </>
       ) : null}
     </section>
   );
@@ -304,20 +317,6 @@ export function KnowledgePage({
     return [...set].sort();
   }, [docs]);
 
-  const stat = useMemo(
-    () => ({
-      total: pagination.total,
-      current: docs.length,
-      confidential: docs.filter((d) => d.sensitivity === 'confidential').length,
-    }),
-    [docs, pagination.total],
-  );
-
-  const overview = [
-    { label: '可见文档', value: stat.total, hint: '当前权限与筛选范围', icon: BookOpen },
-    { label: '本页文档', value: stat.current, hint: `每页最多 ${pageSize} 篇`, icon: Files },
-    { label: '本页机密文档', value: stat.confidential, hint: '仅统计当前列表', icon: ShieldCheck },
-  ];
   const hasFilters = Boolean(deptFilter || sensFilter || keyword);
 
   const resetFilters = () => {
@@ -347,7 +346,7 @@ export function KnowledgePage({
       <PageHead
         title="知识库"
         subtitle="管理知识文档，验证 Agent 检索效果。"
-        description="按部门与密级隔离，写入和删除需审批。"
+        description="文档按部门与密级隔离，写入与删除需审批。"
         actions={
           <>
             <button type="button" className="btn btn-ghost" onClick={() => void load()}>
@@ -365,49 +364,33 @@ export function KnowledgePage({
       />
 
       {!canWrite ? (
-        <div className="mb-5 rounded-lg border border-warning-border bg-warning-surface px-4 py-2.5 text-sm text-warning">
-          {restricted
-            ? '身份属性未确认，当前为受限只读状态。请联系管理员补齐或修正属性后重新登录。'
-            : '当前角色为只读。写入与删除仅限管理员，且需经审批后生效。'}
+        <div className="mb-5">
+          <WarningNotice
+            title={restricted ? '当前为受限只读状态' : '当前为只读状态'}
+            message={
+              restricted
+                ? '身份属性未确认，只能查看当前身份可见范围内的文档。请联系管理员补齐或修正属性后重新登录。'
+                : '写入与删除仅限管理员，且须经审批后生效。'
+            }
+          />
         </div>
       ) : null}
 
-      <div className="mb-5 grid gap-3 sm:grid-cols-3">
-        {overview.map((item) => {
-          const Icon = item.icon;
-          return (
-            <div key={item.label} className="border-border bg-card flex items-center gap-3 rounded-lg border p-4 shadow-sm">
-              <span className="bg-primary/10 text-primary flex size-10 shrink-0 items-center justify-center rounded-lg">
-                <Icon className="size-5" aria-hidden="true" />
-              </span>
-              <div className="min-w-0">
-                <div className="flex items-baseline gap-2">
-                  <span className="text-2xl font-semibold tabular-nums">{item.value}</span>
-                  <span className="text-xs font-medium">{item.label}</span>
-                </div>
-                <p className="text-muted-foreground mt-0.5 text-xs">{item.hint}</p>
-              </div>
-            </div>
-          );
-        })}
-      </div>
-
       <Panel title="检索验证" className="mb-5">
-        <p className="text-muted-foreground mb-3 text-sm">输入问题，快速验证文档能否被 Agent 检索到。</p>
+        <p className="text-muted-foreground mb-3 text-sm">
+          输入问题，快速验证文档能否被 Agent 检索到。RAGFlow 使用独立的数据与界面，与本库不互通。
+        </p>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-          <div className="relative min-w-0 flex-1">
-            <Search className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
-            <Input
-              className="ps-9"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void runSearch();
-              }}
-              placeholder="例如：年假怎么计算"
-              aria-label="检索问题"
-            />
-          </div>
+          <SearchInput
+            containerClassName="flex-1"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void runSearch();
+            }}
+            placeholder="例如：差旅费住宿标准是多少？"
+            aria-label="检索问题"
+          />
           <button
             type="button"
             className="btn btn-primary sm:min-w-24"
@@ -430,29 +413,49 @@ export function KnowledgePage({
             {searchResult.hits.length === 0 ? (
               <EmptyState text="未检索到权限范围内的文档" hint="换一个说法试试，或确认文档归属部门与密级。" />
             ) : (
-              <div className="grid gap-2 lg:grid-cols-2">
-                {searchResult.hits.map((hit) => (
-                  <Fragment key={hit.docId}>
-                    <button
-                      type="button"
-                      onClick={() => void openDetail(hit.docId, 'search')}
-                      className="border-border bg-muted/20 hover:border-primary/40 hover:bg-accent/50 rounded-lg border px-3 py-3 text-start transition-colors"
-                    >
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="min-w-0 text-sm font-medium">{hit.title}</span>
-                        <Badge tone={sensitivityTone(hit.sensitivity)}>
-                          {SENSITIVITY_LABEL[hit.sensitivity] ?? hit.sensitivity}
-                        </Badge>
-                        <span className="text-muted-foreground ml-auto text-xs tabular-nums">得分 {hit.score}</span>
-                      </div>
-                      <p className="text-muted-foreground mt-1.5 line-clamp-2 text-xs leading-relaxed">{hit.snippet}</p>
-                      <p className="text-muted-foreground mt-2 text-xs">{hit.deptId}</p>
-                    </button>
-                    {selectedId === hit.docId && detailSource === 'search' ? (
-                      <div className="min-w-0 lg:col-span-2">{inlineDetail(hit.docId, 'search')}</div>
-                    ) : null}
-                  </Fragment>
-                ))}
+              /* 命中结果与「知识文档」列表同款：.table-wrap + .table，不再用自造的卡片网格 */
+              <div className="table-wrap">
+                <table className="table">
+                  <thead>
+                    <tr>
+                      <th>标题</th>
+                      <th>部门</th>
+                      <th>密级</th>
+                      <th className="text-end">得分</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {searchResult.hits.map((hit) => (
+                      <Fragment key={hit.docId}>
+                        <tr className={`row-clickable ${selectedId === hit.docId && detailSource === 'search' ? 'row-expanded' : ''}`}>
+                          <td>
+                            <button
+                              type="button"
+                              className="max-w-64 text-start font-medium hover:text-primary"
+                              onClick={() => void openDetail(hit.docId, 'search')}
+                              aria-expanded={selectedId === hit.docId && detailSource === 'search'}
+                            >
+                              <span className="line-clamp-2">{hit.title}</span>
+                            </button>
+                            <div className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">{hit.snippet}</div>
+                          </td>
+                          <td className="td-nowrap text-muted-foreground">{hit.deptId}</td>
+                          <td>
+                            <Badge tone={sensitivityTone(hit.sensitivity)}>
+                              {SENSITIVITY_LABEL[hit.sensitivity] ?? hit.sensitivity}
+                            </Badge>
+                          </td>
+                          <td className="td-nowrap text-end tabular-nums">{hit.score}</td>
+                        </tr>
+                        {selectedId === hit.docId && detailSource === 'search' ? (
+                          <tr className="row-detail">
+                            <td colSpan={4}>{inlineDetail(hit.docId, 'search')}</td>
+                          </tr>
+                        ) : null}
+                      </Fragment>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
           </div>
@@ -469,16 +472,13 @@ export function KnowledgePage({
           extra={<span className="text-muted-foreground text-xs whitespace-nowrap">共 {pagination.total} 篇</span>}
         >
           <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
-            <div className="relative min-w-0 flex-1 sm:min-w-52">
-              <Search className="text-muted-foreground pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2" aria-hidden="true" />
-              <Input
-                className="ps-9"
-                value={keyword}
-                onChange={(e) => { setKeyword(e.target.value); setPage(1); }}
-                placeholder="搜索标题或正文"
-                aria-label="关键字过滤"
-              />
-            </div>
+            <SearchInput
+              containerClassName="flex-1 sm:min-w-52"
+              value={keyword}
+              onChange={(e) => { setKeyword(e.target.value); setPage(1); }}
+              placeholder="搜索标题或正文"
+              aria-label="关键字过滤"
+            />
             <Select
               className="sm:w-36"
               value={deptFilter}
@@ -512,7 +512,9 @@ export function KnowledgePage({
               />
             ) : (
               <>
-                <div className="hidden md:block">
+                {/* 窄屏不再另做一套卡片视图 —— 与资料空间 / 技能 / 审计 / 工具目录页统一：
+                    同一张表，窄屏由 .table-wrap 横向滚动。 */}
+                <div className="table-wrap">
                   <table className="table">
                     <thead>
                       <tr>
@@ -526,9 +528,10 @@ export function KnowledgePage({
                     <tbody>
                       {docs.map((doc) => (
                         <Fragment key={doc.id}>
-                          <tr className={selectedId === doc.id && detailSource === 'list' ? 'bg-accent/50' : 'hover:bg-accent/30 transition-colors'}>
+                          <tr className={`row-clickable ${selectedId === doc.id && detailSource === 'list' ? 'row-expanded' : ''}`}>
                             <td>
-                              <button type="button" className="max-w-64 text-start font-medium hover:text-primary" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
+                              {/* 标题按钮补 `min-h-6`（24px）：单行文字只有 20px 高，够不到触控下限 */}
+                              <button type="button" className="max-w-64 min-h-6 text-start font-medium hover:text-primary" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
                                 <span className="line-clamp-2">{doc.title}</span>
                               </button>
                               <div className="text-muted-foreground mt-0.5 text-xs">{doc.contentLength} 字</div>
@@ -537,76 +540,45 @@ export function KnowledgePage({
                             <td><Badge tone={sensitivityTone(doc.sensitivity)}>{SENSITIVITY_LABEL[doc.sensitivity] ?? doc.sensitivity}</Badge></td>
                             <td className="text-muted-foreground whitespace-nowrap">{formatDateTime(doc.updatedAt)}</td>
                             <td className="text-end">
+                              {/* 行内是**纯图标**按钮：图标 14px + py-1 8px = 22px，差 2px 到不了触控下限，
+                                  补 `min-h-6`（24px）—— 与资料空间 / 技能 / 用户 / 模型页同一口径。 */}
                               <div className="flex items-center justify-end gap-1">
-                                <button type="button" className="btn btn-ghost btn-sm" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
-                                  <Eye className="size-3.5" aria-hidden="true" />详情
+                                <button type="button" className="btn btn-ghost btn-sm min-h-6" title="查看详情" aria-label={`查看 ${doc.title} 的详情`} onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
+                                  <Eye className="size-3.5" aria-hidden="true" />
                                 </button>
                                 {canWrite ? (
-                                  <button type="button" className="btn btn-ghost btn-sm text-destructive hover:text-destructive" onClick={() => void submitDelete(doc)}>
-                                    <Trash2 className="size-3.5" aria-hidden="true" />删除
+                                  <button type="button" className="btn btn-ghost btn-sm min-h-6 text-destructive hover:text-destructive" title="删除文档" aria-label={`删除 ${doc.title}`} onClick={() => void submitDelete(doc)}>
+                                    <Trash2 className="size-3.5" aria-hidden="true" />
                                   </button>
                                 ) : null}
                               </div>
-                            </td>
+                          </td>
+                        </tr>
+                        {selectedId === doc.id && detailSource === 'list' ? (
+                          <tr className="row-detail">
+                            <td colSpan={5}>{inlineDetail(doc.id, 'list')}</td>
                           </tr>
-                          {selectedId === doc.id && detailSource === 'list' ? (
-                            <tr className="row-detail">
-                              <td colSpan={5}>{inlineDetail(doc.id, 'list')}</td>
-                            </tr>
-                          ) : null}
-                        </Fragment>
-                      ))}
+                        ) : null}
+                      </Fragment>
+                    ))}
                     </tbody>
                   </table>
                 </div>
 
-                <div className="flex flex-col gap-3 md:hidden">
-                  {docs.map((doc) => (
-                    <Fragment key={doc.id}>
-                      <article className={`rounded-lg border p-3 ${selectedId === doc.id && detailSource === 'list' ? 'border-primary/40 bg-accent/40' : 'border-border bg-muted/20'}`}>
-                        <div className="flex items-start justify-between gap-3">
-                          <button type="button" className="min-w-0 text-start text-sm font-medium hover:text-primary" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>{doc.title}</button>
-                          <Badge tone={sensitivityTone(doc.sensitivity)}>{SENSITIVITY_LABEL[doc.sensitivity] ?? doc.sensitivity}</Badge>
-                        </div>
-                        <div className="text-muted-foreground mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs">
-                          <span>{doc.deptId}</span>
-                          <span>{doc.contentLength} 字</span>
-                          <span>{formatDateTime(doc.updatedAt)}</span>
-                        </div>
-                        <div className="border-border/60 mt-3 flex justify-end gap-1 border-t pt-2">
-                          <button type="button" className="btn btn-ghost btn-sm" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
-                            <Eye className="size-3.5" aria-hidden="true" />查看详情
-                          </button>
-                          {canWrite ? (
-                            <button type="button" className="btn btn-ghost btn-sm text-destructive hover:text-destructive" onClick={() => void submitDelete(doc)}>
-                              <Trash2 className="size-3.5" aria-hidden="true" />删除
-                            </button>
-                          ) : null}
-                        </div>
-                      </article>
-                      {selectedId === doc.id && detailSource === 'list' ? inlineDetail(doc.id, 'list') : null}
-                    </Fragment>
-                  ))}
-                </div>
+                {/* 分页与资料空间 / 技能页同口径：只在有数据时出现，且与列表同处一个块 */}
+                <Pagination
+                  page={page}
+                  pageSize={pageSize}
+                  total={pagination.total}
+                  onPageChange={setPage}
+                  onPageSizeChange={(value) => { setPageSize(value); setPage(1); }}
+                  disabled={loading}
+                  label="知识文档分页"
+                />
               </>
             )
           ) : null}
-
-          <Pagination
-            page={page}
-            pageSize={pageSize}
-            total={pagination.total}
-            onPageChange={setPage}
-            onPageSizeChange={(value) => { setPageSize(value); setPage(1); }}
-            disabled={loading}
-            label="知识文档分页"
-          />
       </Panel>
-
-      <footer className="border-border bg-muted/20 text-muted-foreground mt-5 flex items-start gap-2 rounded-lg border px-4 py-3 text-xs leading-relaxed">
-        <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-        <p>文档按部门与密级控制可见范围，新增和删除须经审批后生效。RAGFlow 使用独立的数据与界面，与本页不互通。</p>
-      </footer>
 
       {/* 提交中不接受 Esc / 遮罩关闭 —— 与用户页、模型页、工作流页、资料空间页同口径 */}
       <Dialog open={formOpen} onOpenChange={(open) => { if (!submitting) setFormOpen(open); }}>
@@ -629,7 +601,7 @@ export function KnowledgePage({
 
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="例如：员工年假管理制度"
+                placeholder="例如：办公用品领用管理办法"
                 autoFocus
               />
             </label>

@@ -169,6 +169,44 @@ export function ForbiddenNotice({ message = '需要管理员权限' }: { message
   );
 }
 
+/**
+ * 警告级提示（受限只读、待人工留意等）。
+ *
+ * 与 `ErrorNotice` 同一套提示语义位，区别只是配色：失败用 destructive，
+ * 「能看但不能改」这类状态用 warning。之前各页手搓 `border-warning-border
+ * bg-warning-surface …` 的写法散在多处，这里收敛成一个组件。
+ */
+export function WarningNotice({
+  title = '请注意',
+  message,
+  children,
+  compact = false,
+  className = '',
+}: {
+  title?: string;
+  message?: string;
+  /** 附加内容（例如明细列表）—— 放在提示正文下方。 */
+  children?: ReactNode;
+  /** 行内/详情里的紧凑形态（`p-3 text-xs`），页级提示用默认形态。 */
+  compact?: boolean;
+  className?: string;
+}) {
+  return (
+    <div
+      role="alert"
+      className={cn(
+        'border-warning-border bg-warning-surface text-warning flex flex-col gap-0.5 rounded-lg border',
+        compact ? 'p-3 text-xs' : 'px-4 py-3 text-sm',
+        className,
+      )}
+    >
+      <strong className="font-medium">{title}</strong>
+      {message ? <span>{message}</span> : null}
+      {children}
+    </div>
+  );
+}
+
 /** 卡片容器 */
 export function Panel({
   title,
@@ -396,9 +434,13 @@ export function PageHead({
 }) {
   return (
     <header className="page-head sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-4 sm:gap-y-0">
+      {/* 标题行的左基线必须与**页面内容块**（卡片）一致：标题左边的导航开关
+          （size-7 + gap-2 = 36px）会把标题顶右 36px，于是「标题比卡片右 36px、
+          说明行比标题左 36px」，同一页里出现三条不同的左基线。
+          所以开关放在标题**之后**：标题、主旨行、补充行、卡片全部从容器最左起排。 */}
       <div className="flex min-w-0 items-center gap-2">
-        <NavToggle />
         <h1 className="page-title">{title}</h1>
+        <NavToggle />
       </div>
       {actions ? <div className="page-actions ml-auto shrink-0 justify-end max-sm:ml-0 max-sm:w-full max-sm:justify-start">{actions}</div> : null}
       {subtitle || description ? (
@@ -444,8 +486,8 @@ export function Segmented<T extends string>({
 }
 
 /** 键值详情网格 */
-export function DetailGrid({ children }: { children: ReactNode }) {
-  return <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">{children}</div>;
+export function DetailGrid({ children, className }: { children: ReactNode; className?: string }) {
+  return <div className={cn('grid gap-x-6 gap-y-2 sm:grid-cols-2', className)}>{children}</div>;
 }
 
 /** 详情网格中的一项 */

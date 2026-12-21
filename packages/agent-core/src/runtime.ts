@@ -6,6 +6,8 @@
  */
 import {
   config,
+  type SkillCatalogEntry,
+  matchSkillTriggers,
   createLogger,
   extractEvidenceCitations,
   uuid,
@@ -54,6 +56,75 @@ export const AGENT_SYSTEM_PROMPT = `你是企业 AI Agent 助手，服务于企�
  * **只在开关打开时拼进去** —— 默认关闭时不该让模型看到「必须标注 evidence ID」
  * 的要求（没有签发方，模型只能编）。
  */
+/**
+ * 拼装对话系统提示。
+ *
+ * 技能目录段（`<skills-system>`）接在基础提示之后 —— **只做显示**：
+ * 模型看得到有哪些技能，但取不到正文（正文要显式调用技能接口）。
+ */
+export function buildAgentSystemContent(options: {
+  evidenceEnabled?: boolean;
+  skillPrompt?: string;
+  /** 用户显式 @ 的技能正文段（`<skills-active>`）。 */
+  activeSkillPrompt?: string;
+  /** 规则命中、但只**推荐**给模型的技能段（`<skills-recommended>`）。 */
+  recommendedSkillPrompt?: string;
+}): string {
+  const base = options.evidenceEnabled === false
+    ? AGENT_SYSTEM_PROMPT
+    : AGENT_SYSTEM_PROMPT + EVIDENCE_SYSTEM_PROMPT;
+  const skillPrompt = (options.skillPrompt ?? '').trim();
+  const activePrompt = (options.activeSkillPrompt ?? '').trim();
+  const recommendedPrompt = (options.recommendedSkillPrompt ?? '').trim();
+  const parts = [base];
+  if (skillPrompt) parts.push(skillPrompt);
+  if (activePrompt) parts.push(activePrompt);
+  if (recommendedPrompt) parts.push(recommendedPrompt);
+  return parts.join('\n\n');
+}
+
+/**
+ * 拼「用户显式激活的技能」段（`<skills-active>`）。
+ *
+ * 官方 AgentScope 里，模型自己决定用哪张技能；这里多一条**用户点名**的路：
+ * 用户在输入框 @ 了某张做法卡，它的正文直接进系统提示 —— 模型不用猜、不用取。
+ */
+/**
+ * 拼「建议启用的做法卡」段（`<skills-recommended>`）。
+ *
+ * 与 `<skills-active>` 的区别：这里**只有 name + description**，没有正文 ——
+ * 模型看���建议，要不要取正文由它自己决定（`skill.read`）。
+ * 这样「规则误命中」最多浪费一次工具调用，**不会**把不可信正文塞进系统提示。
+ */
+export function renderRecommendedSkillsPrompt(
+  skills: readonly { name: string; description: string }[],
+): string {
+  if (skills.length === 0) return '';
+  return [
+    '<skills-recommended>',
+    '以下做法卡与当前问题可能相关；确实需要时再用 skill.read 取正文，不要凭空假设其内容。',
+    ...skills.map((skill) => `- ${skill.name}：${skill.description}`),
+    '</skills-recommended>',
+  ].join('\n');
+}
+
+export function renderActiveSkillsPrompt(skills: readonly { name: string; description: string; bodyMd: string }[]): string {
+  if (skills.length === 0) return '';
+  const blocks = skills.map((skill) => [
+    `<skill name="${skill.name}">`,
+    skill.description ? `说明：${skill.description}` : '',
+    '---',
+    skill.bodyMd,
+    '</skill>',
+  ].filter(Boolean).join('\n'));
+  return ['<skills-active>', '以下做法卡由用户在本轮显式指定，请严格按其口径作答。', ...blocks, '</skills-active>'].join('\n');
+}
+
+/** 直接带正文的做法卡上限（正文进上下文，不能无限加）。 */
+const MAX_ACTIVE_SKILLS = 5;
+/** 只推荐给模型的���法卡上限。 */
+const MAX_RECOMMENDED_SKILLS = 3;
+
 export const EVIDENCE_SYSTEM_PROMPT = `
 ## 来源标注（强制）
 - 文档类结论的依据必须来自 knowledge.search 的返回内容，并按 evidence:<ID> 形式标注来源 ID。
@@ -71,6 +142,15 @@ export interface RunOptions {
   maxIterations?: number;
   /** 客户端断开时中断本次运行（仅流式路径使用） */
   signal?: AbortSignal;
+  /** 技能目录段（`<skills-system>`）—— 只做显示，模型看得到技能但取不到正文。 */
+  skillCatalogPrompt?: string;
+  /**
+   * 用户在输入框里**显式 @ 的技能 id**（会话里挑好的做法卡）。
+   *
+   * 与「只做显示」的目录段不同：这些技能的**正文会被直接拼进系统提示** ——
+   * 用户点名了，就不用等模型自己去发现、自己去取。
+   */
+  activeSkillIds?: string[];
 }
 
 /**
@@ -150,6 +230,94 @@ export class AgentRuntime {
 
   async loadTools(token: string): Promise<ToolSpec[]> {
     return this.gateway.listTools(token);
+  }
+
+  /**
+   * 装载**技能目录**（只做显示）。
+   *
+   * 与官方 AgentScope 的 `Toolkit.getSkillsPrompt()` 同构：目录段里只有
+   * name / description / location，模型**看得到**有哪些技能，
+   * 但**取不到正文** —— 正文要显式走技能接口（本期不开放自动加载）。
+   *
+   * 目录拉不到时**不影响对话**（降级为「没有技能」），不因技能功能拖垮对话。
+   */
+  async loadSkillCatalog(token: string): Promise<{ data: SkillCatalogEntry[]; prompt: string }> {
+    if (!config.agent.skillCatalogEnabled) return { data: [], prompt: '' };
+    try {
+      return await this.gateway.listSkillCatalog(token);
+    } catch (err) {
+      log.warn('技能目录读取失败，本次对话不带技能目录', { error: String(err) });
+      return { data: [], prompt: '' };
+    }
+  }
+
+  /**
+   * 解析本轮「要带哪些技能」。
+   *
+   * 三个来源合并（去重）：
+   *  · **用户显式 @ 的**（`opts.activeSkillIds`）—— 用户点名，最强；
+   *  · **会话常驻的**（`sessions.skill_ids`）—— 用户在这个会话里钉住的；
+   *  · **规则命中的 body 组**（关键词命中）—— 平台规则。
+   *
+   * 上限：`body` 最多 5 张（正文进上下文，不能无限加），
+   * `recommend` 最多 3 张（只给 name/description，成本低）。
+   */
+  private async resolveSkills(opts: RunOptions): Promise<{ body: string[]; recommend: string[] }> {
+    const body = new Set<string>();
+    const recommend = new Set<string>();
+    for (const id of opts.activeSkillIds ?? []) {
+      const value = String(id ?? '').trim();
+      if (value) body.add(value);
+    }
+    // —— 会话常驻
+    try {
+      const session = await this.store.getSession(opts.sessionId);
+      for (const id of session?.skillIds ?? []) {
+        const value = String(id ?? '').trim();
+        if (value) body.add(value);
+      }
+    } catch (err) {
+      log.warn('会话常驻做法卡读取失败', { sessionId: opts.sessionId, error: String(err) });
+    }
+    // —— 关键词规则
+    try {
+      const triggers = await this.gateway.listSkillTriggers(opts.token);
+      const matched = matchSkillTriggers(triggers, opts.message ?? '');
+      for (const id of matched.body) body.add(id);
+      for (const id of matched.recommend) recommend.add(id);
+    } catch (err) {
+      log.warn('技能触发规则读取失败，本轮不带规则命中的做法卡', { error: String(err) });
+    }
+    return {
+      body: [...body].slice(0, MAX_ACTIVE_SKILLS),
+      recommend: [...recommend].slice(0, MAX_RECOMMENDED_SKILLS),
+    };
+  }
+
+  /**
+   * 装载**用户显式激活**的技能正文。
+   *
+   * 与目录段（只做显示）不同：这里取的是**正文** —— 用户在输入框 @ 了它，
+   * 就等于点名要按这张做法卡的口径作答。
+   *
+   * 拉不到就跳过（技能是增强不是前提），不让整轮对话失败。
+   */
+  async loadActiveSkills(
+    token: string,
+    ids: readonly string[] | undefined,
+  ): Promise<{ name: string; description: string; bodyMd: string }[]> {
+    const wanted = (ids ?? []).map((id) => String(id ?? '').trim()).filter((id) => id.length > 0);
+    if (wanted.length === 0) return [];
+    const out: { name: string; description: string; bodyMd: string }[] = [];
+    for (const id of wanted.slice(0, 5)) {
+      try {
+        const content = await this.gateway.getSkillContent(token, id);
+        if (content) out.push(content);
+      } catch (err) {
+        log.warn('技能正文读取失败，跳过该技能', { skillId: id, error: String(err) });
+      }
+    }
+    return out;
   }
 
   /** 兼容工具管理接口；对话运行使用 loadTools 返回的独立快照。 */
@@ -248,12 +416,24 @@ export class AgentRuntime {
       this.opts.maxHistoryMessages ?? 32,
       this.opts.maxHistoryChars ?? 32_000,
     );
+    // 技能目录段（官方 AgentScope 同构）：只暴露 name/description/location，
+    // 模型能看到有哪些技能，但正文取不到（只做显示）。
+    // 用户显式 @ 的技能例外：正文直接进系统提示（模型不用自己去取）。
+    const resolved = await this.resolveSkills(opts);
+    const activeSkills = await this.loadActiveSkills(opts.token, resolved.body);
+    // 推荐组只要 name/description —— 目录接口已经给全了，不用再拉一次正文。
+    const recommended = (opts.skillCatalogPrompt ? await this.loadSkillCatalog(opts.token) : { data: [], prompt: '' })
+      .data.filter((entry) => resolved.recommend.includes(entry.id) || resolved.recommend.includes(entry.skillId));
+    const systemContent = buildAgentSystemContent({
+      evidenceEnabled: config.evidence.enabled,
+      skillPrompt: opts.skillCatalogPrompt,
+      activeSkillPrompt: renderActiveSkillsPrompt(activeSkills),
+      recommendedSkillPrompt: renderRecommendedSkillsPrompt(recommended),
+    });
     const messages: any[] = [
       {
         role: 'system',
-        content: config.evidence.enabled
-          ? AGENT_SYSTEM_PROMPT + EVIDENCE_SYSTEM_PROMPT
-          : AGENT_SYSTEM_PROMPT,
+        content: systemContent,
       },
       ...history
         .filter((m) => m.role !== 'system')

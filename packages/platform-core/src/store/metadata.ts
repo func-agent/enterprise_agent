@@ -25,6 +25,25 @@ import { evidenceCutoffIso, retentionCutoffIso, retentionCutoffMonth } from '../
 import { sensitivitiesUpTo, type KnowledgeDocScope } from '../knowledge.js';
 import { escapeLikePattern } from './library.js';
 import {
+  resolveSkillListLimit,
+  SKILL_SQLITE_DDL,
+  skillFromRow,
+  skillWhereSqlite,
+  type SkillFilter,
+  type SkillRecord,
+  type SkillScope,
+  type SkillStatus,
+} from './skill.js';
+import {
+  SKILL_TRIGGER_SQLITE_DDL,
+  parseTriggerKeywords,
+  skillTriggerFromRow,
+  skillTriggerWherePostgres,
+  skillTriggerWhereSqlite,
+  type SkillTriggerFilter,
+  type SkillTriggerRecord,
+} from './skill-trigger.js';
+import {
   SQLITE_WORKFLOW_SCHEMA,
   assertWorkflowDepth,
   assertWorkflowLockVersion,
@@ -114,6 +133,11 @@ export interface SessionRecord {
   createdAt: string;
   updatedAt: string;
   appId?: string;
+  /**
+   * 本会话**常驻**的做法卡 id —— 每轮都自动带正文（用户点的，不是模型选的）。
+   * 与「触发规则」的区别：规则按关键词命中，常驻是用户显式钉住。
+   */
+  skillIds?: string[];
 }
 
 export interface MessageRecord {
@@ -449,6 +473,14 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
    * 不要为此把整个租户的知识表拉进内存（全量列表在高文档量时放大内存与延迟）。
    */
   getKnowledgeDoc(tenantId: string, id: string): Promise<KnowledgeDoc | undefined>;
+  /**
+   * 列出租户内出现过的部门 ID（去重）。
+   *
+   * 管理员跨部门检索需要一个「部门全集」作为检索范围 —— 以前是把整租户的
+   * 文档（**含正文**）全量拉进内存再 map 出 deptId，文档一多就是纯浪费。
+   * 这里只取去重后的部门 ID。
+   */
+  listKnowledgeDeptIds(tenantId: string): Promise<string[]>;
 
   // 资料空间
   listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage>;
@@ -525,6 +557,26 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   purgeExpiredUsage(now: number, retentionDays?: number): Promise<number>;
   /** 清理**长期未活跃**会话的消息（会话本身保留，历史为空）。 */
   purgeExpiredSessionMessages(now: number, retentionDays?: number): Promise<number>;
+
+  // ── 技能（Skills）─────────────────────────────────────────────────
+  /**
+   * 列出技能。`visibility: 'tenant'`（默认）= 平台级 + 本租户可见；
+   * `'all'` 只给管理面（平台管理员）用。
+   */
+  listSkills(filter: SkillFilter & { limit?: number; offset?: number }): Promise<SkillRecord[]>;
+  /** 技能触发规则（关键词 ⇒ 做法卡）。 */
+  listSkillTriggers(filter: SkillTriggerFilter): Promise<SkillTriggerRecord[]>;
+  upsertSkillTrigger(record: SkillTriggerRecord): Promise<void>;
+  deleteSkillTrigger(id: string): Promise<boolean>;
+  /** 技能条数（与 listSkills 同一套过滤条件）。 */
+  countSkills(filter: SkillFilter): Promise<number>;
+  getSkill(id: string): Promise<SkillRecord | undefined>;
+  listSkillVersions(skillId: string): Promise<SkillRecord[]>;
+  createSkill(record: SkillRecord): Promise<SkillRecord>;
+  /** 发布某版本：同技能的其它已发布版本自动归档。 */
+  publishSkill(id: string, actorId: string, now: string): Promise<SkillRecord | undefined>;
+  archiveSkill(id: string, now: string): Promise<boolean>;
+  deleteSkill(id: string): Promise<boolean>;
   /** 按归属 / 文档列出证据记录。 */
   listEvidence(filter: {
     tenantId?: string;
@@ -583,7 +635,8 @@ CREATE TABLE IF NOT EXISTS provider_definitions (
 );
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, title TEXT NOT NULL,
-  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, app_id TEXT
+  created_at TEXT NOT NULL, updated_at TEXT NOT NULL, app_id TEXT,
+  skill_ids TEXT NOT NULL DEFAULT '[]'
 );
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL,
@@ -662,6 +715,8 @@ CREATE TABLE IF NOT EXISTS mcp_assertion_jti (
 CREATE INDEX IF NOT EXISTS idx_mcp_jti_expires ON mcp_assertion_jti(expires_at);
 ${SQLITE_WORKFLOW_SCHEMA}
 ${SQLITE_WORKFLOW_BUDGET_SCHEMA}
+${SKILL_SQLITE_DDL}
+${SKILL_TRIGGER_SQLITE_DDL}
 `;
 
 export class SqliteMetadataStore implements MetadataStore {
@@ -714,6 +769,8 @@ export class SqliteMetadataStore implements MetadataStore {
     // 额度预留行的结算标记：结算后**保留行**并标记（重复结算、结算后同 attempt 再预留都幂等）。
     // 存量库靠这条补列（CREATE TABLE IF NOT EXISTS 不会给已有表加列）。
     this.addColumnIfMissing('workflow_budget_reservations', 'settled', 'INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0,1))');
+    // 会话常驻做法卡：每轮自动带正文的那几张（用户钉住的）。
+    this.addColumnIfMissing('sessions', 'skill_ids', "TEXT NOT NULL DEFAULT '[]'");
   }
 
   /**
@@ -909,8 +966,8 @@ export class SqliteMetadataStore implements MetadataStore {
 
   async createSession(s: SessionRecord): Promise<void> {
     this.db
-      .prepare('INSERT INTO sessions (id,tenant_id,user_id,title,created_at,updated_at,app_id) VALUES (?,?,?,?,?,?,?)')
-      .run(s.id, s.tenantId, s.userId, s.title, s.createdAt, s.updatedAt, s.appId ?? null);
+      .prepare('INSERT INTO sessions (id,tenant_id,user_id,title,created_at,updated_at,app_id,skill_ids) VALUES (?,?,?,?,?,?,?,?)')
+      .run(s.id, s.tenantId, s.userId, s.title, s.createdAt, s.updatedAt, s.appId ?? null, JSON.stringify(s.skillIds ?? []));
   }
 
   async updateSession(id: string, patch: Partial<SessionRecord>): Promise<void> {
@@ -918,8 +975,8 @@ export class SqliteMetadataStore implements MetadataStore {
     if (!current) return;
     const merged = { ...current, ...patch };
     this.db
-      .prepare('UPDATE sessions SET title=?, updated_at=?, app_id=? WHERE id=?')
-      .run(merged.title, merged.updatedAt, merged.appId ?? null, id);
+      .prepare('UPDATE sessions SET title=?, updated_at=?, app_id=?, skill_ids=? WHERE id=?')
+      .run(merged.title, merged.updatedAt, merged.appId ?? null, JSON.stringify(merged.skillIds ?? []), id);
   }
 
   async getSession(id: string): Promise<SessionRecord | undefined> {
@@ -933,6 +990,7 @@ export class SqliteMetadataStore implements MetadataStore {
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       appId: r.app_id ?? undefined,
+      skillIds: parseTriggerKeywords(r.skill_ids),
     };
   }
 
@@ -948,6 +1006,7 @@ export class SqliteMetadataStore implements MetadataStore {
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       appId: r.app_id ?? undefined,
+      skillIds: parseTriggerKeywords(r.skill_ids),
     }));
   }
 
@@ -2198,6 +2257,131 @@ export class SqliteMetadataStore implements MetadataStore {
     return rows.map(mapWorkflowTemplateRow);
   }
 
+  // ── 技能（Skills）─────────────────────────────────────────────────
+  // 可见性：平台级技能跨租户可见；租户级技能只本租户可见。
+  // 管理面（visibility='all'）只有平台管理员会用到（assertAdmin 之后）。
+
+  async listSkills(filter: SkillFilter & { limit?: number; offset?: number }): Promise<SkillRecord[]> {
+    const { clause, args } = skillWhereSqlite(filter);
+    const limit = resolveSkillListLimit(filter.limit);
+    const offset = Math.max(0, Math.trunc(filter.offset ?? 0));
+    const sql = `SELECT * FROM skills ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`;
+    const rows = this.db.prepare(sql).all(...args, limit, offset) as Record<string, unknown>[];
+    return rows.map((row) => skillFromRow(row));
+  }
+
+  // —— 技能触发规则 ——————————————————————————————————————————————
+
+  async listSkillTriggers(filter: SkillTriggerFilter): Promise<SkillTriggerRecord[]> {
+    const { clause, args } = skillTriggerWhereSqlite(filter);
+    const limit = resolveSkillListLimit(filter.limit);
+    const sql = `SELECT * FROM skill_triggers ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ?`;
+    const rows = this.db.prepare(sql).all(...args, limit) as Record<string, unknown>[];
+    return rows.map((row) => skillTriggerFromRow(row));
+  }
+
+  async upsertSkillTrigger(record: SkillTriggerRecord): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO skill_triggers (id,tenant_id,skill_id,keywords,mode,enabled,created_by,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(id) DO UPDATE SET tenant_id=excluded.tenant_id, skill_id=excluded.skill_id,
+           keywords=excluded.keywords, mode=excluded.mode, enabled=excluded.enabled, updated_at=excluded.updated_at`,
+      )
+      .run(
+        record.id,
+        record.tenantId,
+        record.skillId,
+        JSON.stringify(record.keywords),
+        record.mode,
+        record.enabled ? 1 : 0,
+        record.createdBy,
+        record.createdAt,
+        record.updatedAt,
+      );
+  }
+
+  async deleteSkillTrigger(id: string): Promise<boolean> {
+    return this.db.prepare('DELETE FROM skill_triggers WHERE id=?').run(id).changes > 0;
+  }
+
+  /** 技能条数（与 listSkills 同一套过滤条件）。 */
+  async countSkills(filter: SkillFilter): Promise<number> {
+    const { clause, args } = skillWhereSqlite(filter);
+    const sql = `SELECT count(*) AS total FROM skills ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''}`;
+    const row = this.db.prepare(sql).get(...args) as { total: number };
+    return Number(row.total);
+  }
+
+  async getSkill(id: string): Promise<SkillRecord | undefined> {
+    const row = this.db.prepare('SELECT * FROM skills WHERE id=?').get(id) as Record<string, unknown> | undefined;
+    return row ? skillFromRow(row) : undefined;
+  }
+
+  async listSkillVersions(skillId: string): Promise<SkillRecord[]> {
+    const rows = this.db
+      .prepare('SELECT * FROM skills WHERE skill_id=? ORDER BY version DESC')
+      .all(skillId) as Record<string, unknown>[];
+    return rows.map((row) => skillFromRow(row));
+  }
+
+  async createSkill(record: SkillRecord): Promise<SkillRecord> {
+    this.db
+      .prepare(
+        `INSERT INTO skills (id,skill_id,tenant_id,scope,name,description,version,status,body_md,
+           allowed_tools,sensitivity,created_by,created_at,updated_at,published_at,published_by)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(
+        record.id,
+        record.skillId,
+        record.tenantId,
+        record.scope,
+        record.name,
+        record.description,
+        record.version,
+        record.status,
+        record.bodyMd,
+        JSON.stringify(record.allowedTools),
+        record.sensitivity,
+        record.createdBy,
+        record.createdAt,
+        record.updatedAt,
+        record.publishedAt ?? null,
+        record.publishedBy ?? null,
+      );
+    return record;
+  }
+
+  /** 发布某个版本：同技能的其它已发布版本自动归档（同一技能同时只有一个 published）。 */
+  async publishSkill(id: string, actorId: string, now: string): Promise<SkillRecord | undefined> {
+    return this.db.transaction(() => {
+      const row = this.db.prepare('SELECT * FROM skills WHERE id=?').get(id) as Record<string, unknown> | undefined;
+      if (!row) return undefined;
+      const skillId = String(row.skill_id);
+      this.db
+        .prepare("UPDATE skills SET status='archived', updated_at=? WHERE skill_id=? AND status='published' AND id<>?")
+        .run(now, skillId, id);
+      this.db
+        .prepare("UPDATE skills SET status='published', published_at=?, published_by=?, updated_at=? WHERE id=?")
+        .run(now, actorId, now, id);
+      const updated = this.db.prepare('SELECT * FROM skills WHERE id=?').get(id) as Record<string, unknown>;
+      return skillFromRow(updated);
+    })();
+  }
+
+  async archiveSkill(id: string, now: string): Promise<boolean> {
+    const result = this.db
+      .prepare("UPDATE skills SET status='archived', updated_at=? WHERE id=? AND status<>'archived'")
+      .run(now, id);
+    return result.changes > 0;
+  }
+
+  async deleteSkill(id: string): Promise<boolean> {
+    const result = this.db.prepare('DELETE FROM skills WHERE id=?').run(id);
+    return result.changes > 0;
+  }
+
   async upsertTenantWorkflowTemplateVersion(
     tenantId: string,
     record: WorkflowTemplateVersionRecord,
@@ -2352,6 +2536,13 @@ export class SqliteMetadataStore implements MetadataStore {
       ownerId: r.owner_id,
       updatedAt: r.updated_at,
     };
+  }
+
+  async listKnowledgeDeptIds(tenantId: string): Promise<string[]> {
+    const rows = this.db
+      .prepare('SELECT DISTINCT dept_id FROM knowledge_docs WHERE tenant_id=?')
+      .all(tenantId) as any[];
+    return rows.map((r) => String(r.dept_id ?? '')).filter((d) => d.length > 0);
   }
 
   async listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage> {

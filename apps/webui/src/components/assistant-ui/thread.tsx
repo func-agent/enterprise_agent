@@ -50,7 +50,7 @@ import {
 import type { FC, ReactNode } from "react";
 import type { AgUiInterrupt } from "@assistant-ui/react-ag-ui";
 
-export const Thread: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => {
+export const Thread: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode }> = ({ modelSelector, skillSelector }) => {
   return (
     <ThreadPrimitive.Root
       className="aui-root aui-thread-root bg-background @container flex h-full flex-col"
@@ -81,7 +81,7 @@ export const Thread: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => 
 
           <ThreadPrimitive.ViewportFooter className="aui-thread-viewport-footer bg-background sticky bottom-0 mt-auto flex flex-col gap-4 overflow-visible rounded-t-(--composer-radius) pb-4 md:pb-6">
             <ThreadScrollToBottom />
-            <Composer modelSelector={modelSelector} />
+            <Composer modelSelector={modelSelector} skillSelector={skillSelector} />
           </ThreadPrimitive.ViewportFooter>
         </div>
       </ThreadPrimitive.Viewport>
@@ -116,7 +116,15 @@ const TASK_STARTERS = [
   {
     title: '查找企业知识',
     description: '检索制度文档并归纳重点',
-    prompt: '请检索企业知识库，总结员工年假管理制度的重点。',
+    // 不能把题目写死成某一篇文档：可见范围按**部门 + 密级**过滤
+    // （见 platform-core 的 knowledgeDocScope），同一句话在不同身份下
+    // 命中的东西完全不同 —— 写死《员工年假管理制度》时，普通员工检索不到，
+    // 助手只能空转或改口，示例引导反而变成死路。
+    //
+    // 现在的写法让助手**先列出自己看得到的文档**，再从中挑选并总结：
+    // 命中哪几篇由当前身份的知识库决定，题目本身与具体文档无关。
+    prompt:
+      '请先列出我在当前权限下能检索到的知识库文档，再选出与企业制度、业务规定最相关的几篇，检索原文并总结每篇的核心要点，逐篇标注来源文档标题。若确实没有相关文档，请如实说明并列出你检索过的关键词，不要凭印象作答。',
     icon: BookOpen,
   },
   {
@@ -128,7 +136,12 @@ const TASK_STARTERS = [
   {
     title: '起草工作内容',
     description: '生成总结、说明或分析初稿',
-    prompt: '请起草一份本周工作总结模板，包含重点工作、问题与下周计划。',
+    // 卡面承诺的是「总结、说明或分析」三种，提示词却只干一件事（写周报）——
+    // 交付物被写死成单一场景，点一次就只能拿到周报，用户想写说明或分析还得重打一遍。
+    // 这里让助手**按内容选体裁**并说明理由，体裁与结构都留给它判断，
+    // 但提纲 + 可直接改的初稿这两样必须给出来。
+    prompt:
+      '请起草一份工作文稿：先列出三级提纲，再写成可直接修改的初稿。体裁不限 —— 总结、说明、分析都可以，按这份内容本身最合适的写法来，并在开头一句话说明你选了哪种体裁、为什么。',
     icon: FileText,
   },
 ];
@@ -167,7 +180,7 @@ const ThreadWelcome: FC = () => {
   );
 };
 
-const Composer: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => {
+const Composer: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode }> = ({ modelSelector, skillSelector }) => {
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
       {/* 附件能力尚未接入（无 AttachmentAdapter，后端也只接受字符串 content）——
@@ -185,18 +198,19 @@ const Composer: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => {
             autoFocus
             aria-label="消息输入框"
           />
-        <ComposerAction modelSelector={modelSelector} />
+        <ComposerAction modelSelector={modelSelector} skillSelector={skillSelector} />
       </div>
       <p className="text-muted-foreground px-1 text-center text-xs">AI 生成内容仅供参考，请核对重要信息</p>
     </ComposerPrimitive.Root>
   );
 };
 
-const ComposerAction: FC<{ modelSelector?: ReactNode }> = ({ modelSelector }) => {
+const ComposerAction: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode }> = ({ modelSelector, skillSelector }) => {
   return (
     <div className="aui-composer-action-wrapper relative flex items-center justify-between gap-2">
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
         {modelSelector}
+        {skillSelector}
       </div>
       <div className="flex shrink-0 items-center gap-2">
         <span className="text-muted-foreground hidden text-xs whitespace-nowrap lg:inline">Enter 换行 · Ctrl + Enter 发送</span>

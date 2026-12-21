@@ -1,7 +1,12 @@
 /**
  * Agent → 网关客户端。所有模型调用与工具调用都必须经过 agentgateway（单一收口，见 2.2 设计原则）。
  */
-import { createLogger, type ToolSpec } from '@eap/platform-core';
+import {
+  createLogger,
+  type SkillCatalogEntry,
+  type SkillTriggerRecord,
+  type ToolSpec,
+} from '@eap/platform-core';
 
 const log = createLogger('agent:gateway-client');
 
@@ -72,6 +77,59 @@ export class GatewayClient {
   }
 
   /** 拉取租户工具目录 */
+  /**
+   * 技能目录（运行面，只读）。
+   *
+   * 返回的 `prompt` 是**与官方 AgentScope `Toolkit.getSkillsPrompt()` 同构**的
+   * `<skills-system>` 段 —— 目录里只有 name/description/location，
+   * 模型**看得到**技能存在，但**取不到正文**（正文要显式调用技能接口）。
+   */
+  async listSkillCatalog(token: string): Promise<{ data: SkillCatalogEntry[]; prompt: string }> {
+    const res = await fetch(this.url('/v1/skills/catalog'), {
+      method: 'GET',
+      headers: this.headers(token),
+    });
+    if (!res.ok) {
+      throw new GatewayRequestError(
+        '技能目录读取失败',
+        res.status,
+        (await res.text().catch(() => '')).slice(0, 500),
+        'skill_catalog_failed',
+      );
+    }
+    const payload = (await res.json()) as { data?: SkillCatalogEntry[]; prompt?: string };
+    return { data: payload.data ?? [], prompt: payload.prompt ?? '' };
+  }
+
+  /**
+   * 取**单篇**技能正文（用户显式 @ 了某张做法卡时用）。
+   *
+   * 取不到就返回 undefined —— 技能是**增强**不是**前提**，
+   * 拉不到正文不该让整轮对话失败。
+   */
+  async getSkillContent(token: string, id: string): Promise<{ name: string; description: string; bodyMd: string } | undefined> {
+    const res = await fetch(this.url(`/v1/skills/${encodeURIComponent(id)}/content`), {
+      method: 'GET',
+      headers: this.headers(token),
+    });
+    if (!res.ok) return undefined;
+    const payload = (await res.json().catch(() => ({}))) as { data?: { name?: string; description?: string; bodyMd?: string } };
+    const data = payload.data;
+    if (!data || typeof data.bodyMd !== 'string') return undefined;
+    return { name: String(data.name ?? ''), description: String(data.description ?? ''), bodyMd: data.bodyMd };
+  }
+
+  /** 技能触发规则（运行面只读）—— 关键词 ⇒ 做法卡的映射。 */
+  async listSkillTriggers(token: string): Promise<SkillTriggerRecord[]> {
+    const res = await fetch(this.url('/v1/skills/triggers'), {
+      method: 'GET',
+      headers: this.headers(token),
+    });
+    if (!res.ok) return [];
+    const payload = (await res.json().catch(() => ({}))) as { data?: SkillTriggerRecord[] };
+    return payload.data ?? [];
+  }
+
   async listTools(token: string): Promise<ToolSpec[]> {
     const res = await fetch(this.url('/v1/mcp/tools'), {
       headers: this.headers(token),

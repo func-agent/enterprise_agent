@@ -474,7 +474,8 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         // 否则「审批一次即可删掉别人部门整库文档」是明确的越权面。
         if (!ctxIsAdmin(ctx)) {
           const depts = ctxDepartments(ctx);
-          const target = (await store.listKnowledgeDocs(ctx.tenant_id)).find((d) => d.id === id);
+          // 按 id 单查即可，不必为此把整租户的知识表拉进内存。
+          const target = await store.getKnowledgeDoc(ctx.tenant_id, id);
           if (target && target.deptId !== 'all' && !depts.has(target.deptId)) {
             return errorResult(`无权删除部门 ${target.deptId} 的文档，已拒绝。`);
           }

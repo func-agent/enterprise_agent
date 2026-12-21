@@ -12,7 +12,7 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
-import { SqliteMetadataStore, type Identity } from '@eap/platform-core';
+import { SqliteMetadataStore, type Identity, type MetadataStore } from '@eap/platform-core';
 import {
   KB_DELETE_TOOL,
   KB_UPSERT_TOOL,
@@ -129,6 +129,22 @@ describe('知识库路由', () => {
   /** MCP 调用的记录 —— 用于断言审批通过后真的走了 knowledge 工具 */
   const mcpCalls: { toolName: string; args: Record<string, unknown>; userId: string }[] = [];
 
+  /** 全量扫描计数 —— 用于断言「按 id 查」不再拉全表。 */
+  let fullScans = 0;
+  const spyStore = (): MetadataStore =>
+    new Proxy(store, {
+      get(target, prop, receiver) {
+        if (prop === 'listKnowledgeDocs') {
+          return async (...args: Parameters<SqliteMetadataStore['listKnowledgeDocs']>) => {
+            fullScans += 1;
+            return target.listKnowledgeDocs(...args);
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as unknown as MetadataStore;
+
   const ctx = () =>
     ({
       store,
@@ -147,6 +163,7 @@ describe('知识库路由', () => {
 
   beforeEach(async () => {
     mcpCalls.length = 0;
+    fullScans = 0;
     store = await seed();
     const app = express();
     app.use(express.json());
@@ -174,6 +191,35 @@ describe('知识库路由', () => {
       ...init,
       headers: { 'Content-Type': 'application/json', 'x-test-user': user, ...(init.headers ?? {}) },
     });
+
+  it('详情与删除按 id 单查，不再全量拉取知识表', async () => {
+    // 台账待办 C1#7 的最后一项：「按 id 查单篇文档（写 / 删除路径）仍用
+    // listKnowledgeDocs 全量后 find」—— 全量拉取会把整租户文档（**含正文**）
+    // 搬进内存，文档一多就是纯浪费。改成 getKnowledgeDoc 单行查询。
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      (req as unknown as { identity: Identity }).identity = ADMIN;
+      next();
+    });
+    const baseCtx = ctx() as unknown as Record<string, unknown>;
+    app.use(knowledgeRoutes({ ...baseCtx, store: spyStore() } as never));
+    const srv = app.listen(0, '127.0.0.1');
+    await new Promise<void>((r) => srv.once('listening', () => r()));
+    const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+
+    try {
+      const detail = await (await fetch(`${url}/v1/knowledge/docs/d-general`)).json();
+      expect(detail.data.id).toBe('d-general');
+      expect(fullScans).toBe(0);
+
+      const del = await fetch(`${url}/v1/knowledge/docs/d-general`, { method: 'DELETE' });
+      expect(del.status).toBe(202);
+      expect(fullScans).toBe(0);
+    } finally {
+      await new Promise<void>((r) => srv.close(() => r()));
+    }
+  });
 
   it('列表按身份过滤', async () => {
     const admin = await (await call('/v1/knowledge/docs', 'admin')).json();

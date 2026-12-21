@@ -33,6 +33,9 @@ import type {
   ManagedUserInput,
   ManagedUserMutation,
   ManagedUserUpdate,
+
+  SkillDetail,
+  SkillSummary,
 } from './types';
 
 /** 读取构建期环境变量，缺省时回落到本地默认端口 */
@@ -389,6 +392,139 @@ export async function getAuthConfig(signal?: AbortSignal): Promise<AuthConfig> {
 /* ------------------------------------------------------------------ *
  * 网关（端口 8080）
  * ------------------------------------------------------------------ */
+
+// ── 技能（Skills）────────────────────────────────────────────────
+// 管理面仅平台管理员（见 permissions.canManageSkills）；运行面 catalog 登录即可。
+
+export interface SkillInput {
+  name: string;
+  description: string;
+  bodyMd: string;
+  scope?: 'platform' | 'tenant';
+  allowedTools?: string[];
+}
+
+export async function listSkills(
+  params: { q?: string; scope?: string; status?: string; page?: number; pageSize?: number } = {},
+  signal?: AbortSignal,
+): Promise<{ data: SkillSummary[]; pagination: { page: number; pageSize: number; total: number; totalPages: number } }> {
+  const query = new URLSearchParams();
+  if (params.q) query.set('q', params.q);
+  if (params.scope) query.set('scope', params.scope);
+  if (params.status) query.set('status', params.status);
+  if (params.page) query.set('page', String(params.page));
+  if (params.pageSize) query.set('pageSize', String(params.pageSize));
+  const suffix = query.toString() ? `?${query.toString()}` : '';
+  return request<{ data: SkillSummary[]; pagination: { page: number; pageSize: number; total: number; totalPages: number } }>(
+    GATEWAY_URL,
+    `/v1/skills${suffix}`,
+    { signal },
+  );
+}
+
+export async function getSkill(id: string, signal?: AbortSignal): Promise<SkillDetail> {
+  const payload = await request<{ data: SkillDetail }>(
+    GATEWAY_URL,
+    `/v1/skills/${encodeURIComponent(id)}`,
+    { signal },
+  );
+  return payload.data;
+}
+
+export async function createSkill(input: SkillInput, signal?: AbortSignal): Promise<SkillSummary> {
+  const payload = await request<{ data: SkillSummary }>(GATEWAY_URL, '/v1/skills', {
+    method: 'POST', body: input, signal,
+  });
+  return payload.data;
+}
+
+export async function updateSkill(
+  id: string,
+  input: SkillInput,
+  signal?: AbortSignal,
+): Promise<SkillSummary> {
+  const payload = await request<{ data: SkillSummary }>(
+    GATEWAY_URL,
+    `/v1/skills/${encodeURIComponent(id)}`,
+    { method: 'PUT', body: input, signal },
+  );
+  return payload.data;
+}
+
+export async function publishSkill(id: string, signal?: AbortSignal): Promise<SkillSummary> {
+  const payload = await request<{ data: SkillSummary }>(
+    GATEWAY_URL,
+    `/v1/skills/${encodeURIComponent(id)}/publish`,
+    { method: 'POST', signal },
+  );
+  return payload.data;
+}
+
+export async function archiveSkill(id: string, signal?: AbortSignal): Promise<void> {
+  await request(
+    GATEWAY_URL,
+    `/v1/skills/${encodeURIComponent(id)}/archive`,
+    { method: 'POST', signal },
+  );
+}
+
+export async function deleteSkill(id: string, signal?: AbortSignal): Promise<void> {
+  await request(GATEWAY_URL, `/v1/skills/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
+}
+
+/** 技能目录（运行面）：模型看得到的清单。 */
+/** 技能触发规则（管理面，仅平台管理员）。 */
+export interface SkillTriggerView {
+  id: string;
+  skillId: string;
+  keywords: string[];
+  mode: 'body' | 'recommend';
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export async function listSkillTriggers(signal?: AbortSignal): Promise<SkillTriggerView[]> {
+  const payload = await request<{ data?: SkillTriggerView[] }>(
+    GATEWAY_URL,
+    '/v1/admin/skill-triggers',
+    { signal },
+  );
+  return payload.data ?? [];
+}
+
+export async function createSkillTrigger(
+  input: { skillId: string; keywords: string[]; mode: 'body' | 'recommend'; enabled?: boolean },
+  signal?: AbortSignal,
+): Promise<SkillTriggerView> {
+  const payload = await request<{ data: SkillTriggerView }>(
+    GATEWAY_URL,
+    '/v1/admin/skill-triggers',
+    { method: 'POST', body: input, signal },
+  );
+  return payload.data;
+}
+
+export async function updateSkillTrigger(
+  id: string,
+  input: { skillId: string; keywords: string[]; mode: 'body' | 'recommend'; enabled?: boolean },
+  signal?: AbortSignal,
+): Promise<SkillTriggerView> {
+  const payload = await request<{ data: SkillTriggerView }>(
+    GATEWAY_URL,
+    `/v1/admin/skill-triggers/${encodeURIComponent(id)}`,
+    { method: 'PUT', body: input, signal },
+  );
+  return payload.data;
+}
+
+export async function deleteSkillTrigger(id: string, signal?: AbortSignal): Promise<void> {
+  await request(GATEWAY_URL, `/v1/admin/skill-triggers/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
+}
+
+export async function listSkillCatalog(signal?: AbortSignal): Promise<{ data: SkillSummary[]; prompt: string }> {
+  return request<{ data: SkillSummary[]; prompt: string }>(GATEWAY_URL, '/v1/skills/catalog', { signal });
+}
 
 export async function listModels(signal?: AbortSignal): Promise<VirtualModel[]> {
   return unwrap<VirtualModel[]>(await request(GATEWAY_URL, '/v1/models', { signal }));
@@ -850,6 +986,32 @@ export async function listMessages(sessionId: string, signal?: AbortSignal): Pro
   return unwrap<AgentMessage[]>(
     await request(AGENT_URL, `/api/sessions/${encodeURIComponent(sessionId)}/messages`, { signal }),
   );
+}
+
+/**
+ * 读取会话的**常驻做法卡**（本会话每轮都自动带正文）。
+ */
+export async function getSessionSkillIds(sessionId: string, signal?: AbortSignal): Promise<string[]> {
+  const payload = await request<{ data?: { skillIds?: string[] } }>(
+    AGENT_URL,
+    `/api/sessions/${encodeURIComponent(sessionId)}/skills`,
+    { signal },
+  );
+  return payload.data?.skillIds ?? [];
+}
+
+/** 改会话的常驻做法卡（钉住 / 取消钉住）。 */
+export async function setSessionSkillIds(
+  sessionId: string,
+  skillIds: string[],
+  signal?: AbortSignal,
+): Promise<string[]> {
+  const payload = await request<{ data?: { skillIds?: string[] } }>(
+    AGENT_URL,
+    `/api/sessions/${encodeURIComponent(sessionId)}/skills`,
+    { method: 'PATCH', body: { skillIds }, signal },
+  );
+  return payload.data?.skillIds ?? [];
 }
 
 export async function deleteSession(sessionId: string, signal?: AbortSignal): Promise<void> {

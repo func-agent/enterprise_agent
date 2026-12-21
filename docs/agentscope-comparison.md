@@ -104,7 +104,7 @@ src/{agent,event,formatter,mcp,message,model,permission,state,storage,tool,type,
 | 流式 | ✅ **27 种事件类型**（`event/index.ts`） | ✅ | ❌ **仅最终结果，无流式** |
 | 上下文压缩 | ✅ 内置 `compressionConfig`（阈值触发 + zod 结构化摘要 + `keepRecent`） | ✅ `on_compress_context` hook | ❌ 无 |
 | 结构化输出 | ✅ `structuredModel?: z.ZodObject` | ✅ | ❌ 无 |
-| Skills（SKILL.md） | ✅ `Toolkit.getSkillsPrompt()` + 内置 `Skill` 工具 | ✅ | ❌ 无 |
+| Skills（SKILL.md） | ✅ `Toolkit.getSkillsPrompt()` + 内置 `Skill` 工具 | ✅ | ✅ **2026-12-17 补齐**：目录段 `renderSkillsSystemPrompt()`（与官方同构，`<location>` 用 技能ID@版本）＋ SKILL.md 原文存取；本期**只做显示**（不注册 `Skill` 工具 ⇒ 模型取不到正文），自动加载留 `AGENT_SKILL_AUTO_INVOKE` 开关 |
 | 子任务 | ✅ `TaskCreate/TaskUpdate/TaskGet/TaskList` | ✅ | ❌ 无 |
 | 多模态 | ✅ 内容块支持 `base64/url/data`（图像/音视频） | ✅ | ❌ **纯文本消息**（`{role, content, tool_calls}`） |
 | 最大轮次收尾 | 抛 `EXCEED_MAX_ITERS` 事件 | 有 | ✅ **强制收尾**：追加「已达最大轮次，立即给结论」提示并再调一次模型 |

@@ -6,11 +6,23 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldCheck, Plus } from 'lucide-react';
 import { useAuiState, useComposerRuntime } from '@assistant-ui/react';
 
-import { ApiError, decideApproval, errorMessage, listApprovals, listMessages, listModelConfigs, listModels } from '../api';
-import type { Approval, Identity, TaskContextRequest, VirtualModel } from '../types';
+import {
+  ApiError,
+  decideApproval,
+  errorMessage,
+  listApprovals,
+  listMessages,
+  listModelConfigs,
+  listModels,
+  listSkillCatalog,
+  getSessionSkillIds,
+  setSessionSkillIds,
+} from '../api';
+import type { Approval, Identity, SkillSummary, TaskContextRequest, VirtualModel } from '../types';
 import { canDecideApproval, canViewAdminPages } from '../permissions';
 import { useToast } from '../components/Toast';
 import { ChatModelSelector } from '../components/ChatModelSelector';
+import { SkillPicker } from '../components/SkillPicker';
 import { PageHead } from '../components/ui';
 import { Thread } from '../components/assistant-ui/thread';
 import {
@@ -130,6 +142,11 @@ export function ChatPage({
   const [defaultModel, setDefaultModel] = useState('');
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelSelections, setModelSelections] = useState<Map<string, string>>(() => new Map());
+  // 做法卡：目录（登录即可读）+ 用户本轮显式选中的技能 id。
+  const [skillCatalog, setSkillCatalog] = useState<SkillSummary[]>([]);
+  const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
+  // 本会话**常驻**的做法卡 —— 服务端记在会话上，每轮自动带正文。
+  const [pinnedSkillIds, setPinnedSkillIds] = useState<string[]>([]);
   const selectedModel = modelSelections.get(activeId) ?? '';
 
   const loadApprovals = useCallback(async (): Promise<void> => {
@@ -147,6 +164,54 @@ export function ChatPage({
     const timer = window.setInterval(() => void loadApprovals(), 4000);
     return () => window.clearInterval(timer);
   }, [loadApprovals]);
+
+  // 做法卡目录（登录即可读）—— 拉不到就不显示选择器，不影响对话。
+  useEffect(() => {
+    let cancelled = false;
+    void listSkillCatalog()
+      .then((catalog) => {
+        if (!cancelled) setSkillCatalog(catalog.data);
+      })
+      .catch(() => {
+        /* 目录拉不到就当没有技能 —— 技能是增强，不是前提。 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 会话常驻做法卡：跟着会话走（会话切换即重载）。
+  useEffect(() => {
+    let cancelled = false;
+    if (!activeId) {
+      setPinnedSkillIds([]);
+      return;
+    }
+    void getSessionSkillIds(activeId)
+      .then((ids) => {
+        if (!cancelled) setPinnedSkillIds(ids);
+      })
+      .catch(() => {
+        /* 读不到就当没有常驻 —— 不影响对话。 */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeId]);
+
+  const togglePinnedSkill = useCallback(
+    (id: string) => {
+      if (!activeId) return;
+      const next = pinnedSkillIds.includes(id)
+        ? pinnedSkillIds.filter((item) => item !== id)
+        : [...pinnedSkillIds, id];
+      setPinnedSkillIds(next);
+      void setSessionSkillIds(activeId, next).catch(() => {
+        setPinnedSkillIds(pinnedSkillIds);
+      });
+    },
+    [activeId, pinnedSkillIds],
+  );
 
   useEffect(() => {
     if (!canSelectModel) {
@@ -224,7 +289,7 @@ export function ChatPage({
   );
 
   return (
-    <AgentRuntimeProvider sessionId={activeId} model={selectedModel || undefined} onSessionChange={onSessionChange} loadHistory={loadHistory}>
+    <AgentRuntimeProvider sessionId={activeId} model={selectedModel || undefined} skills={selectedSkillIds} onSessionChange={onSessionChange} loadHistory={loadHistory}>
       {taskContextRequest && onConsumeTaskContext ? <TaskContextBridge request={taskContextRequest} onConsumed={onConsumeTaskContext} /> : null}
       <SessionActivity onSettled={onSessionSettled} />
       <div className="flex h-full min-h-0 w-full">
@@ -260,15 +325,26 @@ export function ChatPage({
             </div>
           ) : null}
           <div className="min-h-0 flex-1">
-            <Thread modelSelector={canSelectModel ? (
-              <ChatModelSelector
-                models={modelOptions}
-                value={selectedModel}
-                defaultModel={defaultModel}
-                loading={modelsLoading}
-                onChange={selectModel}
-              />
-            ) : undefined} />
+            <Thread
+              modelSelector={canSelectModel ? (
+                <ChatModelSelector
+                  models={modelOptions}
+                  value={selectedModel}
+                  defaultModel={defaultModel}
+                  loading={modelsLoading}
+                  onChange={selectModel}
+                />
+              ) : undefined}
+              skillSelector={(
+                <SkillPicker
+                  skills={skillCatalog}
+                  selectedIds={selectedSkillIds}
+                  onChange={setSelectedSkillIds}
+                  pinnedIds={pinnedSkillIds}
+                  onTogglePin={activeId ? togglePinnedSkill : undefined}
+                />
+              )}
+            />
           </div>
         </section>
 

@@ -2054,6 +2054,40 @@ curl -s -o /dev/null -w '%{http_code}\n' -X DELETE "$KC/admin/realms/enterprise"
 公网 IP 探测失败时必须显式传参。它只生成参数表，不生成防火墙规则；
 转发操作统一以 `docs/host-handoff.md` 为准。
 
+#### 换公网 IP 后登录报 `Invalid parameter: redirect_uri`
+
+**症状**：浏览器跳到 Keycloak 后返回 400，页面写着 `Invalid parameter: redirect_uri`。
+
+**根因**：控制台的回调地址是 `window.location.origin + /auth/callback`（见
+`apps/webui/src/oidc.ts` 的 `redirectUriOf`），而 Keycloak 的 `eap-webui` 客户端只认
+**已登记**的 redirect_uri。realm 导入时用 `${EAP_PUBLIC_WEB_ORIGIN}` 占位替换，
+但 **realm 已存在时 `--import-realm` 会跳过** ⇒ 换 IP 后重建容器也不会更新白名单。
+
+**两步修**：
+
+```bash
+# 1) 改 .env 里的公网地址（只改这一处，其余引用 ${EAP_PUBLIC_IP} 会自动展开）
+#    EAP_PUBLIC_IP=<新公网IP>
+#    EAP_PUBLIC_WEB_ORIGIN=http://${EAP_PUBLIC_IP}:5173
+# 2) 把新 origin 补进已存在 realm 的客户端白名单（幂等，已登记则跳过）
+python3 scripts/keycloak-set-web-origin.py "http://<新公网IP>:5173"
+# 3) 重启网关与 agent-core，让 KEYCLOAK_ISSUER 里的新 issuer 生效
+bash /tmp/restart-stack.sh
+```
+
+> 第 1 步是给**以后重建 realm** 用的（新库导入时就带上新地址）；
+> 第 2 步是给**当前这个 realm** 用的 —— 两者都要做，缺一个都会在下次换 IP 时再踩。
+>
+> 验证：拿新地址的 redirect_uri 打授权端点应返回 200（不是 400）：
+>
+> ```bash
+> curl -s -o /dev/null -w "%{http_code}\n" -G "http://127.0.0.1:8082/realms/enterprise/protocol/openid-connect/auth" \
+>   --data-urlencode "client_id=eap-webui" --data-urlencode "redirect_uri=http://<新公网IP>:5173/auth/callback" \
+>   --data-urlencode "response_type=code" --data-urlencode "scope=openid" \
+>   --data-urlencode "state=x" --data-urlencode "nonce=x" \
+>   --data-urlencode "code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM" --data-urlencode "code_challenge_method=S256"
+> ```
+
 > **踩坑**：`.env` 里同一个键写两遍是**静默**的 —— 后定义覆盖先定义，
 > `docker compose config` 也只看最终值，不提示你哪条被覆盖了。
 > 收敛后请对比收敛前后的 `docker compose config` 输出，确认生效值没变。

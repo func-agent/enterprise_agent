@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Activity,
   BookOpen,
+  BookOpenCheck,
   Bot,
   ChevronUp,
   Files,
@@ -46,6 +47,7 @@ export const TABS = [
   { key: 'chat', label: '工作任务', icon: MessagesSquare },
   { key: 'approvals', label: '审批中心', icon: ShieldCheck },
   { key: 'workflows', label: '工作流', icon: Workflow },
+  { key: 'skills', label: '技能', icon: BookOpenCheck },
   { key: 'knowledge', label: '知识库', icon: BookOpen },
   { key: 'library', label: '资料空间', icon: Files },
   { key: 'tools', label: '工具目录', icon: LayoutGrid },
@@ -60,7 +62,9 @@ export type TabKey = (typeof TABS)[number]['key'];
 
 const ADMIN_TAB_KEYS = new Set<TabKey>(['providers', 'models', 'budget', 'audit']);
 const PLATFORM_ADMIN_TAB_KEYS = new Set<TabKey>(['users']);
-const WORKSPACE_KEYS = new Set<TabKey>(['chat', 'knowledge', 'library', 'approvals', 'tools', 'workflows']);
+// 「技能」放在**工作空间**组：技能人人可读（只看已发布），只是**管理**仅平台管理员 ——
+// 放在「管理与运维」组会被 canViewAdminPages 整组隐藏，普通员工根本看不到技能。
+const WORKSPACE_KEYS = new Set<TabKey>(['chat', 'knowledge', 'library', 'approvals', 'tools', 'workflows', 'skills']);
 
 export function canAccessTab(identity: Identity, tab: TabKey): boolean {
   if (PLATFORM_ADMIN_TAB_KEYS.has(tab)) return canManageUsers(identity);
@@ -165,20 +169,24 @@ export function AppSidebar({
         </div>
       </SidebarHeader>
 
-      <SidebarContent className="overflow-hidden px-1">
-        <SidebarGroup className="py-1">
+      {/* 侧边栏内容列自己可滚：视口矮时（截图脚本用的 1138×711 就是）导航 + 最近任务
+          会超过可用高度。以前是 overflow-hidden —— 多出来的部分被裁掉，还会盖到页脚底下，
+          表现为「按钮看得见却点不到」（Playwright 报 pointer events 被页脚拦截）。 */}
+      <SidebarContent className="overflow-y-auto px-1">
+        <SidebarGroup className="shrink-0 py-1">
           <SidebarGroupLabel>工作空间</SidebarGroupLabel>
           <SidebarGroupContent>{renderNavigation(false)}</SidebarGroupContent>
         </SidebarGroup>
 
         {canViewAdminPages(identity) ? (
-          <SidebarGroup className="py-1">
+          <SidebarGroup className="shrink-0 py-1">
             <SidebarGroupLabel>管理与运维</SidebarGroupLabel>
             <SidebarGroupContent>{renderNavigation(true)}</SidebarGroupContent>
           </SidebarGroup>
         ) : null}
 
-        <SidebarGroup className="min-h-0 flex-1 py-1">
+        {/* 固定高度上限 + 自身滚动：列表再长也不会把导航挤掉，也不会溢出到页脚下面。 */}
+        <SidebarGroup className="shrink-0 py-1">
           <SidebarGroupLabel className="group-data-[collapsible=icon]:hidden">最近工作任务</SidebarGroupLabel>
           <SidebarGroupAction
             type="button"
@@ -189,7 +197,7 @@ export function AppSidebar({
           >
             <RefreshCw className={cn('size-4', sessionsLoading && 'animate-spin')} aria-hidden="true" />
           </SidebarGroupAction>
-          <SidebarGroupContent className="min-h-0 flex-1 overflow-y-auto group-data-[collapsible=icon]:hidden">
+          <SidebarGroupContent className="max-h-72 overflow-y-auto group-data-[collapsible=icon]:hidden">
             {sessionsLoading && sessions.length === 0 ? (
               <Loading text="正在加载对话…" compact />
             ) : (

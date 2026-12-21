@@ -18,6 +18,7 @@ import {
 } from '@eap/platform-core';
 import { startMcpHttpServer } from './server-base.js';
 import { createKnowledgeTools } from './servers/knowledge.js';
+import { createSkillTools } from './servers/skills.js';
 import { createChatbiTools } from './servers/chatbi.js';
 import { createBusinessTools } from './servers/business.js';
 import { InfinityClient } from './retrieval/infinity.js';
@@ -291,12 +292,20 @@ async function main() {
   const internalAssertion = resolveInternalAssertion(storeReplayGuard(store));
 
   const chatbiEnabled = (process.env.CHATBI_ENABLED ?? 'false').toLowerCase() === 'true';
+  // 技能正文工具：**只在开关打开时注册** —— 关着就是「只做显示」
+  // （目录进系统提示，正文取不到）；打开后模型可以自行取做法卡正文
+  // （对齐官方 AgentScope 的内置 Skill 工具）。
+  // 开关走 platform-core 的 config（单一来源，别在各处各读一遍 env）。
+  const skillAutoInvoke = config.agent.skillAutoInvoke;
   const servers = [
     await startMcpHttpServer({
       name: 'eap-knowledge',
       version: '1.0.0',
       port: Number(process.env.MCP_KNOWLEDGE_PORT ?? 8091),
-      tools: createKnowledgeTools(store, { infinity, tei }),
+      tools: [
+        ...createKnowledgeTools(store, { infinity, tei }),
+        ...(skillAutoInvoke ? createSkillTools(store) : []),
+      ],
       assertion: internalAssertion,
     }),
     // ChatBI 查数工具操作的是**一份共享库**（无租户/部门维度）⇒ 默认不注册，

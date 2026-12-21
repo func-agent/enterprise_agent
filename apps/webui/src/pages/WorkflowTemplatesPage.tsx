@@ -218,7 +218,8 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
     <PageShell className="workflow-list-shell flex h-full min-h-0 flex-col overflow-hidden">
       <PageHead
         title="模板市场"
-        description="把已发布的工作流装成自己的草稿；模板只含流程结构，资源由你自己绑定"
+        subtitle="把已发布的工作流装成自己的草稿。"
+        description="模板只含流程结构，资源由你自己绑定。"
         actions={
           <>
             <button type="button" className="btn btn-ghost" onClick={() => void load()} disabled={loading}>

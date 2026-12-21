@@ -48,6 +48,75 @@ async function assertDescriptionLayout(page) {
   assert(layouts.every((layout) => !['auto', 'scroll'].includes(layout.overflowX)), '页面说明不应使用滚动条');
 }
 
+/**
+ * 页头左基线断言 —— **标题、说明行与页面内容块必须共用同一条左基线**。
+ *
+ * 页头第一行是「标题 + 导航开关」。开关原本在标题左边（`size-7` + `gap-2` = 36px），
+ * 会把标题顶右 36px，于是同一页里出现三条左基线：标题 308、说明行 272、卡片 272 ——
+ * 肉眼看到的就是「标题 / 页面头几行 / 卡片没对齐」。
+ * 共享 `PageHead` 已把开关挪到标题之后、说明行不再额外缩进；
+ * 这里逐页守住它，防止以后改样式时又飘回去。
+ */
+const headLeftEdges = [];
+
+async function assertHeadAlignment(page) {
+  const layout = await page.locator('.page-head:visible').evaluate((head) => {
+    const inkX = (element) => {
+      if (!element || !element.firstChild) return null;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return Math.round(range.getBoundingClientRect().x);
+    };
+    const title = head.querySelector('h1');
+    const lines = [...head.querySelectorAll('p')];
+    // 页头之后的第一个可见内容块（卡片 / 表格 / 提示条）
+    const parent = head.parentElement;
+    const firstBlock = parent
+      ? [...parent.children].find((el) => el !== head && el.getBoundingClientRect().width > 0 && el.getBoundingClientRect().height > 0)
+      : null;
+    // 页面滚动容器的内容盒宽度：必须与「本页能不能滚」无关，
+    // 否则居中的 PageShell 会跟着差半个滚动条宽（≈5px）。
+    const pane = head.closest('.scroll-pane');
+    return {
+      title: inkX(title),
+      lines: lines.map(inkX),
+      blockX: firstBlock ? Math.round(firstBlock.getBoundingClientRect().x) : null,
+      paneClientWidth: pane ? pane.clientWidth : null,
+      paneScrolls: pane ? pane.scrollHeight > pane.clientHeight : null,
+      // 直接断言「预留了滚动条位置」：不依赖浏览器用覆盖式还是经典滚动条，
+      // headless（覆盖式）里也能抓住回归。
+      paneGutter: pane ? getComputedStyle(pane).scrollbarGutter : null,
+    };
+  });
+  assert(layout, '页面标题区应包含标题与说明');
+  assert(layout.lines.length >= 2, '页头应有主旨行与补充行两行');
+  for (const line of layout.lines) {
+    assert(line !== null && Math.abs(line - layout.title) < 1, '页面说明行应与标题文字左对齐');
+  }
+  assert(layout.blockX !== null && Math.abs(layout.blockX - layout.title) < 1, '页头标题应与页面内容块左对齐');
+  // 供跨页比对用（见 assertSameLeftEdge）
+  assert(layout.paneGutter === 'stable', `页面滚动容器必须固定预留滚动条位置（scrollbar-gutter: stable），实测 ${layout.paneGutter ?? '未找到 .scroll-pane'}`);
+  headLeftEdges.push({ title: layout.title, paneClientWidth: layout.paneClientWidth });
+}
+
+/**
+ * 跨页左缘一致性 —— **所有页面的页头左基线必须相同**。
+ *
+ * 这是之前漏掉的那一维：页内对齐（标题/说明/卡片同线）每页都成立，
+ * 但「不同页面之间」会不会一致没人比对过。而它恰恰会飘：
+ * 页��滚动容器是独立滚动条（经典滚动条占 10px），PageShell 又用
+ * `mx-auto max-w-[90rem]` 居中 —— 「这页能不能滚」会改变内容区宽度，
+ * 居中后的左缘就跟着差 ≈5px。于是长列表的页（知识库）比放得下的页（技能）
+ * 更靠近左边，肉眼就是「知识库和其它页面左边距不一样」。
+ */
+function assertSameLeftEdge() {
+  assert(headLeftEdges.length >= 2, '至少要比对两个页面');
+  const titles = new Set(headLeftEdges.map((item) => item.title));
+  const widths = new Set(headLeftEdges.map((item) => item.paneClientWidth));
+  assert(titles.size === 1, `各页页头左基线应一致，实测 ${[...titles].join(' / ')}`);
+  assert(widths.size === 1, `各页滚动容器内容宽度应一致（与能否滚动无关），实测 ${[...widths].join(' / ')}`);
+}
+
 async function login(page, username, password) {
   await page.goto(CONSOLE_URL, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.login-card', { timeout: 20000 });
@@ -81,6 +150,7 @@ try {
   await admin.getByRole('heading', { name: '厂商接入与凭证', exact: true }).waitFor();
   await assertTitleActions(admin);
   await assertDescriptionLayout(admin);
+  await assertHeadAlignment(admin);
   const firstProvider = admin.locator('.provider-card:visible').first();
   await firstProvider.waitFor();
   assert.equal(await admin.locator('.model-card:not(.provider-card):visible').count(), 0);
@@ -111,6 +181,7 @@ try {
   await admin.getByRole('heading', { name: '模型与路由', exact: true }).waitFor();
   await assertTitleActions(admin);
   await assertDescriptionLayout(admin);
+  await assertHeadAlignment(admin);
   await admin.locator('.model-card:visible').first().waitFor();
   assert.equal(await admin.locator('.provider-card:visible').count(), 0);
   assert.equal(await admin.locator('.page input[type="password"]:visible').count(), 0);
@@ -125,6 +196,7 @@ try {
   await admin.getByRole('heading', { name: '厂商接入与凭证', exact: true }).waitFor();
   await assertTitleActions(admin);
   await assertDescriptionLayout(admin);
+  await assertHeadAlignment(admin);
   await admin.locator('.provider-card:visible').first().waitFor();
   console.log('通过：两个管理页面可双向跳转');
 
@@ -138,6 +210,7 @@ try {
     await admin.getByRole('heading', { name: label, exact: true }).waitFor();
     await assertTitleActions(admin);
     await assertDescriptionLayout(admin);
+    await assertHeadAlignment(admin);
     const paginationLabel = paginationLabels[label];
     if (paginationLabel) {
       const pager = admin.getByRole('navigation', { name: paginationLabel, exact: true });
@@ -152,6 +225,9 @@ try {
       }
     }
   }
+  // 跨页比对：所有页面的页头左基线与滚动容器内容宽度必须一致
+  assertSameLeftEdge();
+  console.log(`通过：${headLeftEdges.length} 个页面的页头左基线一致`);
 
   const fromInput = admin.getByRole('textbox', { name: '起始时间', exact: true });
   const exportButton = admin.getByRole('button', { name: '导出 CSV', exact: true });

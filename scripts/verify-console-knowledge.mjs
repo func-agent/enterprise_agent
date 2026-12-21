@@ -188,9 +188,15 @@ async function main() {
     const engine = searchPayload.data?.engine ?? '';
     check('检索测试返回真实引擎', Boolean(engine), engine);
     check('检索走的是向量引擎（非 BM25 兜底）', engine === 'infinity', engine);
-    await page.waitForSelector('button:has-text("得分")', { timeout: 20000 });
-    const hitCount = await page.locator('button:has-text("得分")').count();
+    // 检索命中结果现在是**表格**（与其它页同款 .table），不再是卡片网格
+    const searchPanel = page
+      .locator('section')
+      .filter({ has: page.getByRole('heading', { name: '检索验证', exact: true }) });
+    await searchPanel.locator('table tbody tr').first().waitFor({ timeout: 20000 });
+    const hitCount = await searchPanel.locator('table tbody tr').count();
     check('检索返回命中结果', hitCount > 0, `${hitCount} 条`);
+    const scoreHeader = (await searchPanel.locator('table thead th').last().textContent()) ?? '';
+    check('检索结果含得分列', scoreHeader.includes('得分'), scoreHeader);
     await page.screenshot({ path: `${SHOT_DIR}/console-knowledge-2-search.png` });
 
     /* ---------- 7. 写操作：提交后不立即落库 ---------- */
@@ -272,7 +278,9 @@ async function main() {
     /* ---------- 11. 删除同样走审批，并清理临时数据 ---------- */
     // 必须先挂上 dialog 监听再点：window.confirm 一旦没人处理，页面会卡住
     page.once('dialog', (d) => d.accept());
-    await page.locator('table tbody tr', { hasText: TEST_TITLE }).locator('button', { hasText: '删除' }).click();
+    // 行内删除按钮是**纯图标**（与资料空间 / 技能 / 用户 / 模型页同口径），
+    // 没有可见文字，只能按 aria-label 前缀定位 —— 不要改回按文字找。
+    await page.locator('table tbody tr', { hasText: TEST_TITLE }).locator('button[aria-label^="删除 "]').click();
     await page.waitForSelector('text=已提交删除审批', { timeout: 15000 });
     check('删除走审批（提示已提交删除审批）', true);
 

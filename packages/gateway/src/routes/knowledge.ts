@@ -282,8 +282,10 @@ export function knowledgeRoutes(ctx: AppContext): Router {
   router.get('/v1/knowledge/docs/:id', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const id = String(req.params.id);
-    const all = await ctx.store.listKnowledgeDocs(identity.tenantId);
-    const doc = visibleDocs(all, identity).find((d) => d.id === id);
+    // 按 id 单查（不再全量拉取后 find）：全量拉取在文档多时是 O(全表) 的无用功，
+    // 而且会把**正文**一起搬进内存。可见性判定仍走同源的 `isDocVisible`。
+    const raw = await ctx.store.getKnowledgeDoc(identity.tenantId, id);
+    const doc = raw && isDocVisible(raw, identity) ? raw : undefined;
     if (!doc) {
       res.status(404).json({ error: 'not_found', message: '文档不存在或无权查看' });
       return;
@@ -311,8 +313,8 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     // 管理员可跨部门检索：把租户内所有部门作为额外范围传给 MCP 工具
     let deptScope: string[] | undefined;
     if (WRITER_ROLES.has(identity.role)) {
-      const all = await ctx.store.listKnowledgeDocs(identity.tenantId);
-      deptScope = [...new Set(all.map((d) => d.deptId))].filter((d) => d && d !== 'all');
+      // 只要部门 ID 的集合，不必把整租户的文档（**含正文**）搬进内存。
+      deptScope = (await ctx.store.listKnowledgeDeptIds(identity.tenantId)).filter((d) => d && d !== 'all');
     }
 
     const outcome = await ctx.mcp.call({
@@ -370,8 +372,8 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     if (!assertWriter(req, res)) return;
     const id = String(req.params.id);
     const identity = requireIdentity(req);
-    const all = await ctx.store.listKnowledgeDocs(identity.tenantId);
-    const doc = all.find((d) => d.id === id);
+    // 删除同样按 id 单查：不需要为了拿一篇文档把整租户的知识表拉进内存。
+    const doc = await ctx.store.getKnowledgeDoc(identity.tenantId, id);
     if (!doc) {
       res.status(404).json({ error: 'not_found', message: '文档不存在' });
       return;

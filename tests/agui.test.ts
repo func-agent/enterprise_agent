@@ -203,11 +203,20 @@ describe('SSE 帧格式', () => {
 // —— 端点级测试
 
 /** 假运行时：按预设事件序列吐事件 */
-function fakeRuntime(events: AgentRunEvent[], result = { content: 'ok', iterations: 1, toolCalls: [], traceId: 'trace-1' }) {
+function fakeRuntime(
+  events: AgentRunEvent[],
+  result: { content: string; iterations: number; toolCalls: unknown[]; traceId: string } = {
+    content: 'ok', iterations: 1, toolCalls: [], traceId: 'trace-1',
+  },
+  catalog: { data: { name: string; description: string; location: string }[]; prompt: string } = { data: [], prompt: '' },
+  onOptions?: (opts: any) => void,
+) {
   return {
     loadTools: async () => [],
+    loadSkillCatalog: async () => catalog,
     refreshTools: async () => 0,
-    runStream: async (_opts: unknown, emit: (e: AgentRunEvent) => void) => {
+    runStream: async (opts: unknown, emit: (e: AgentRunEvent) => void) => {
+      onOptions?.(opts);
       for (const e of events) emit(e);
       return result;
     },
@@ -344,6 +353,33 @@ describe('POST /ag-ui 端点', () => {
     expect(res.status).toBe(403);
   });
 
+  it('**流式路径也要带上技能目录**（只做显示）：目录段必须进到 runStream 的参数里', async () => {
+    // ⚠ 这条守的是一个**真实缺陷**：控制台走的是 `/ag-ui` 流式路径，
+    // 而这条路径以前**只**加载工具快照、**没加载技能目录** ——
+    // 于是「模型看得到技能目录」这个契约在真实链路上是失效的
+    // （非流式 `/api/chat` 路径一直有加载，两条路不一致）。
+    const catalog = {
+      data: [{ name: 'hr-leave-calculator', description: '年假计算', location: 'x@v1' }],
+      prompt: '<skills-system>\n<skill><name>hr-leave-calculator</name></skill>\n</skills-system>',
+    };
+    let seen: any = null;
+    await listen(fakeRuntime([{ type: 'iteration', iteration: 1 }], undefined, catalog, (opts) => { seen = opts; }));
+
+    const res = await fetch(`${baseUrl}/ag-ui`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: 'Bearer t' },
+      body: JSON.stringify({
+        threadId: 'th-skill',
+        runId: 'rn-skill',
+        messages: [{ role: 'user', content: '你好' }],
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(seen).toBeTruthy();
+    expect(String(seen.skillCatalogPrompt ?? '')).toContain('<skills-system>');
+    expect(String(seen.skillCatalogPrompt ?? '')).toContain('hr-leave-calculator');
+  });
+
   it('正常返回 AG-UI 事件流，并回传平台会话号', async () => {
     await listen(
       fakeRuntime([
@@ -436,6 +472,7 @@ describe('POST /ag-ui 端点', () => {
     let receivedModel = '';
     const runtime = {
       loadTools: async () => [],
+      loadSkillCatalog: async () => ({ data: [], prompt: '' }),
       runStream: async (opts: { model?: string }) => {
         receivedModel = opts.model ?? '';
         return { content: 'ok', iterations: 1, toolCalls: [], traceId: 'trace-model' };
@@ -458,6 +495,7 @@ describe('POST /ag-ui 端点', () => {
   it('运行时异常映射为 RUN_ERROR 并正常收流', async () => {
     const boom = {
       loadTools: async () => [],
+      loadSkillCatalog: async () => ({ data: [], prompt: '' }),
       runStream: async () => {
         throw new Error('网关不可用');
       },
@@ -486,6 +524,7 @@ describe('POST /ag-ui 端点', () => {
     const blocked = new Promise<void>((resolve) => { releaseRuntime = resolve; });
     const runtime = {
       loadTools: async () => [],
+      loadSkillCatalog: async () => ({ data: [], prompt: '' }),
       runStream: async () => {
         await store.appendMessage({
           id: 'running-user', sessionId: 'th-running', role: 'user', content: 'hi',

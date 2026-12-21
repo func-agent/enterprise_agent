@@ -419,6 +419,19 @@ export class KeycloakUserService {
     return this.directoryInflight;
   }
 
+  /**
+   * 写操作后失效只读缓存。
+   *
+   * 角色映射（`realmRoleMap()`）与人员目录（`listCached()`）都是 30 秒 TTL 的快照。
+   * 不主动失效的话：管理员改完角色，列表最长 30 秒还显示旧角色 —— 界面看着像
+   * 「保存没生效」；新建的用户 30 秒内不出现在人员目录；删掉的用户 30 秒内还留在目录里。
+   * 写操作本来就少，直接失效缓存，不要等它自己过期。
+   */
+  private invalidateCaches(): void {
+    this.roleMapCache = null;
+    this.directoryCache = null;
+  }
+
   async get(id: string): Promise<ManagedUser> {
     const current = await this.request<KeycloakUserRepresentation>('GET', `/users/${encodeURIComponent(id)}`);
     if (!current.username) throw new KeycloakUserError(404, 'user_not_found', '用户不存在');
@@ -455,6 +468,7 @@ export class KeycloakUserService {
       if (managed.role !== input.role) {
         throw new KeycloakUserError(502, 'role_mapping_failed', 'Keycloak 角色回读与请求不一致');
       }
+      this.invalidateCaches();
       return { user: managed, password };
     } catch (err) {
       if (created.id) await this.request('DELETE', `/users/${encodeURIComponent(created.id)}`).catch(() => undefined);
@@ -503,8 +517,12 @@ export class KeycloakUserService {
       const sessionRevoked = await this.logout(id);
       // 角色 / 租户 / 部门 / 密级变了 → 旧令牌必须失效（见 revokeUserAuthorization）。
       await this.options.onAuthorizationChanged?.({ previous, current: managed });
+      // 角色改了 → 角色映射快照必须立刻失效，否则列表最长 30 秒还显示旧角色。
+      this.invalidateCaches();
       return { user: managed, sessionRevoked };
     } catch (err) {
+      // 回滚也可能改了 Keycloak 里的状态（部分回滚），同样要失效缓存。
+      this.invalidateCaches();
       return this.revokePartialChange(id, previous, err);
     }
   }
@@ -521,6 +539,7 @@ export class KeycloakUserService {
       const managed = await this.withRealmRole(updated);
       // 停用 / 启用都撤权：被停用时签发的令牌不该继续可用。
       await this.options.onAuthorizationChanged?.({ previous, current: managed });
+      this.invalidateCaches();
       return { user: managed, sessionRevoked };
     } catch (err) {
       return this.revokePartialChange(id, previous, err);
@@ -551,6 +570,7 @@ export class KeycloakUserService {
     const previous = await this.withRealmRole(current);
     const sessionRevoked = await this.logout(id);
     await this.request('DELETE', `/users/${encodeURIComponent(id)}`);
+    this.invalidateCaches();
     try {
       await this.options.onAuthorizationChanged?.({ previous, current: null });
     } catch {
