@@ -82,7 +82,7 @@ export class GatewayClient {
    *
    * 返回的 `prompt` 是**与官方 AgentScope `Toolkit.getSkillsPrompt()` 同构**的
    * `<skills-system>` 段 —— 目录里只有 name/description/location，
-   * 模型**看得到**技能存在，但**取不到正文**（正文要显式调用技能接口）。
+   * 目录段里只有名称与描述 —— **正文不在目录里**（按需走 skill.read 或用户 @）。
    */
   async listSkillCatalog(token: string): Promise<{ data: SkillCatalogEntry[]; prompt: string }> {
     const res = await fetch(this.url('/v1/skills/catalog'), {

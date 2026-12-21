@@ -9,6 +9,7 @@
 | 模块 | 主要内容 |
 |---|---|
 | Agent 对话 | ReAct 工具编排、流式输出、历史会话、会话级模型切换和流式取消 |
+| 技能 | SKILL.md 契约（对齐官方 AgentScope）、技能目录注入、`@技能` 点名、模型按需取正文（`skill.read`）、关键词触发规则（只推荐 / 带正文）、会话常驻与工作流节点绑定，控制台技能页与触发规则管理 |
 | AI 工作流 | Temporal 持久执行、React Flow 编辑器、定时与 Webhook 触发、失败恢复、循环/子流程、并行、版本管理和模板市场 |
 | 模型与厂商 | OpenAI / Anthropic 兼容厂商接入、账号池、虚拟模型、权重分流、故障转移和缺省模型保护 |
 | 知识库 | Infinity 混合检索、TEI 嵌入、租户/部门/密级过滤、文档写删审批和行内详情 |
@@ -23,7 +24,8 @@
 | 层次 | 选型 |
 |---|---|
 | Agent | 自研 TypeScript ReAct、Toolkit、Middleware |
-| 工作流 | Temporal、自研 DAG 节点与 Activity、React Flow |
+| 技能 | SKILL.md 契约（frontmatter + Markdown）；仓库 `skills/` 语料播种 + 控制台在线编辑 |
+| 工作流 | Temporal（Workflow + Activity）、React Flow |
 | 控制台 | React 19、Vite 6、assistant-ui、AG-UI |
 | 网关 | Express、OpenAI 兼容接口、CEL 策略 |
 | 身份 | Keycloak 26、OIDC 授权码 + PKCE、JWKS |
@@ -102,6 +104,12 @@ npm run build
 ./scripts/start-all.sh start
 ```
 
+需要内置技能语料时，把仓库 `skills/` 下的 10 个 SKILL.md 播种进平台（校验命名 / 描述 / 小节 / 工具名，幂等，需 Keycloak 账号）：
+
+```bash
+npx tsx scripts/seed-skills.ts
+```
+
 `start-infra.sh` 的数据库与 MinIO 凭据取自进程环境；平台支撑实例和 `eapheavy-*` 重型实例使用不同端口与配置，不要混用连接串。
 
 纯 Compose 与 Helm 配置位于 `deploy/compose/`、`deploy/helm/`。它们是部署基线，不代表完整功能已在这些形态下验收，限制见下文。
@@ -116,6 +124,8 @@ npm run build
 | Temporal 本地管理界面 | `http://127.0.0.1:8233` |
 | MCP knowledge / chatbi / business | 8091 / 8092 / 8093 端口的 `/mcp` |
 | DB-GPT MCP 适配器 | `http://127.0.0.1:8097/mcp` |
+
+`AGENT_SKILL_AUTO_INVOKE` 默认开启时，knowledge MCP Server 额外提供只读工具 `skill.read`，模型可自行取技能正文。
 
 第三方管理界面的地址和账号见[访问说明](docs/access.md)。
 
@@ -144,6 +154,8 @@ npm run build
 | `admin` | 本租户管理、预算、审计和审批 |
 | `manager` | 本租户审批，按部门与密级读取知识 |
 | `employee` | 对话、工作流、知识检索和本人审批单 |
+
+技能对所有登录用户可见（只看已发布且可见的技能）；创建、编辑、发布、下线与触发规则维护仅平台管理员可做。
 
 平台管理员可在「用户与权限」页面新增、编辑、启停、重置密码和删除人员账号。角色以 Keycloak 平台 realm role 为准，控制台会同步兼容属性并回读；角色、租户、部门和密级均禁止普通用户自助修改。命令行管理及持久化方法见[账号管理说明](docs/access.md)。
 
@@ -215,9 +227,23 @@ RAGFlow 与平台只统一了登录，不会自动同步文档或权限。SSO �
 
 ![工作流运行详情](docs/screenshots/08-workflow-run.png)
 
+### 模板市场
+
+把已发布的工作流装成自己的草稿。
+
+![模板市场](docs/screenshots/13-templates.png)
+
 ### 知识库
 
 ![知识库](docs/screenshots/04-knowledge.png)
+
+### 资料空间
+
+![资料空间](docs/screenshots/11-library.png)
+
+### 技能
+
+![技能](docs/screenshots/12-skills.png)
 
 ### 工具目录
 
@@ -258,7 +284,7 @@ node scripts/shot-console-workflows.mjs
 React / assistant-ui 控制台
           │ OIDC + PKCE / AG-UI
           ▼
-Agent Core（ReAct / HITL / 工作流 API）+ 独立 Temporal Worker
+Agent Core（ReAct / HITL / 技能目录 / 工作流 API）+ 独立 Temporal Worker
           │ Bearer 身份上下文
           ▼
 agentgateway（路由 / 预算 / 策略 / 护栏 / 审计）
@@ -277,8 +303,8 @@ packages/
   gateway/             模型路由、预算、MCP 治理、策略、护栏、审计
   agent-core/          ReAct、HITL、AG-UI、工作流适配与 REST/SSE
   workflow-worker/     Temporal Workflow、节点 Activity、审批唤醒与子流程
-  workflow-core/       DAG、校验、状态机、运行时与并发端口
-  mcp-hub/             知识、ChatBI、业务工具与检索适配器
+  workflow-core/       定义校验、拓扑排序、条件与 Schema、运行台账与并发端口
+  mcp-hub/             知识、ChatBI、业务工具与技能正文工具（skill.read）
 apps/webui/            React 控制台
 deploy/compose/        Compose 与第三方组件适配
 deploy/helm/           Helm 部署基线
@@ -286,6 +312,7 @@ scripts/               启停、验收、截图和运维脚本
 tests/                 Vitest 单元、接口与安全回归
 docs/                  架构、API、安全、访问和运维文档
 demo/expense-preaudit/ 报销预审工作流示例
+skills/               技能语料（10 个 SKILL.md，与官方 AgentScope 同格式）
 ```
 
 ## 验证
@@ -311,6 +338,11 @@ node scripts/verify-console-login.mjs
 node scripts/verify-console-knowledge.mjs
 node scripts/verify-console-approvals.mjs
 node scripts/verify-console-user-admin.mjs
+node scripts/verify-console-skills.mjs
+node scripts/verify-console-skill-paths.mjs
+node scripts/verify-console-auto-skills.mjs
+node scripts/verify-console-library.mjs
+node scripts/verify-console-layout-baseline.mjs
 ```
 
 部分脚本会调用商业模型或修改本机容器。运行前请阅读脚本头部说明；完整清单见[部署运维文档](docs/operations.md)。
@@ -328,6 +360,7 @@ node scripts/verify-console-user-admin.mjs
 | Kubernetes / 高可用 | Helm 通过静态检查，真实集群、多副本和生产高可用尚未验收 |
 | Embedding | 当前为 384 维 multilingual-e5-small；换模采用重建与降级恢复，不是双库并行迁移 |
 | 量化验收 | 功能回归不替代问答准确率、ChatBI 正确率和性能评测 |
+| 技能 | 目录注入、`@技能`、`skill.read`、关键词规则、会话常驻与工作流节点绑定已落地；应用级（appId）绑定与规则命中率统计未做 |
 | AD/LDAP、RPA、A2A | 未实现，属于后续扩展方向 |
 
 ## 安全
@@ -353,6 +386,7 @@ node scripts/verify-console-user-admin.mjs
 - [部署与运维](docs/operations.md)
 - [Compose](deploy/compose/README.md) / [Helm](deploy/helm/README.md)
 - [出网代理](docs/egress-proxy.md) / [Harbor](docs/harbor.md)
+- [技能库（SKILL.md 契约与语料）](skills/README.md)
 - [报销预审示例](demo/expense-preaudit/README.md)
 
 ## 许可

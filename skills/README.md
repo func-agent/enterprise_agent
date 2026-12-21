@@ -43,8 +43,9 @@ allowed-tools: knowledge.search, knowledge.list_documents
 - 官方 AgentScope 直接读这个目录即可用（**格式不用改**）。
 - 平台侧用 `npx tsx scripts/seed-skills.ts` 把目录**播种**进平台（创建 → 发布，幂等）；
   之后在控制台「技能」页也能在线编辑，两边以**文件为源**（播种会覆盖平台的改动）。
-- 平台运行期只做**显示**：技能目录进对话系统提示，模型**取不到正文**
-  （正文要显式调用技能接口；自动加载开关 `AGENT_SKILL_AUTO_INVOKE` 默认关）。
+- 平台运行期：技能目录（`<skills-system>`）进对话系统提示；`AGENT_SKILL_AUTO_INVOKE` **默认开**，
+  模型可按需调 `skill.read` 取正文。另有四条入口：用户在输入框 `@技能` 点名（正文直接进系统提示）、
+  关键词触发规则（只推荐 / 带正文）、会话钉住常驻、工作流节点绑定。
 
 ## 播种
 
