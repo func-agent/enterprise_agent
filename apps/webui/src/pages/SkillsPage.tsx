@@ -55,7 +55,7 @@ import {
 } from '../api';
 
 /**
- * **技能**页 —— 平台管理员维护「做法卡」。
+ * **技能**页 —— 平台管理员维护技能。
  *
  * 正文用 **SKILL.md 格式**（frontmatter + Markdown），与官方 AgentScope 的 Skills
  * 契约一致（见 `docs/agentscope-comparison.md`）：将来导出成目录即可直接喂给官方实现。
@@ -75,7 +75,7 @@ export function SkillsPage({
 }) {
   const toast = useToast();
   const canManage = useMemo(() => canManageSkills(identity), [identity]);
-  // —— 触发规则（关键词 ⇒ 做法卡）：只有平台管理员能管
+  // —— 触发规则（关键词 ⇒ 技能）：只有平台管理员能管
   const [triggers, setTriggers] = useState<SkillTriggerView[]>([]);
   const [triggerSkillId, setTriggerSkillId] = useState('');
   const [triggerKeywords, setTriggerKeywords] = useState('');
@@ -120,7 +120,7 @@ export function SkillsPage({
     void load();
   }, [load]);
 
-  // —— 触发规则（关键词 ⇒ 做法卡）：只有平台管理员能管
+  // —— 触发规则（关键词 ⇒ 技能）：只有平台管理员能管
   const loadTriggers = useCallback(async (): Promise<void> => {
     if (!canManage) return;
     try {
@@ -206,7 +206,7 @@ export function SkillsPage({
     <PageShell>
       <PageHead
         title="技能"
-        subtitle="做法卡：给 Agent 的领域操作指引。"
+        subtitle="给 Agent 的领域操作指引。"
         description="正文用 SKILL.md 格式，对齐官方 AgentScope。"
         actions={
           <>
@@ -238,20 +238,20 @@ export function SkillsPage({
           extra={<span className="text-muted-foreground text-xs whitespace-nowrap">共 {triggers.length} 条</span>}
         >
           <p className="text-muted-foreground mb-3 text-xs">
-            用户消息里命中关键词 ⇒ 自动启用对应做法卡。
-            <strong className="text-foreground">「带正文」</strong>直接把做法卡正文拼进系统提示（确定性强，但要防误命中）；
-            <strong className="text-foreground">「只推荐」</strong>只把做法卡名与用途推荐给模型，由它自己决定要不要取正文（更安全）。
+            用户消息里命中关键词 ⇒ 自动启用对应技能。
+            <strong className="text-foreground">「带正文」</strong>直接把技能正文拼进系统提示（确定性强，但要防误命中）；
+            <strong className="text-foreground">「只推荐」</strong>只把技能名与用途推荐给模型，由它自己决定要不要取正文（更安全）。
           </p>
           <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-end">
             <div className="field mb-0 sm:w-64">
-              <label className="field-label" htmlFor="trigger-skill">做法卡</label>
+              <label className="field-label" htmlFor="trigger-skill">技能</label>
               <Select
                 id="trigger-skill"
                 value={triggerSkillId}
                 onChange={(event) => setTriggerSkillId(event.target.value)}
-                aria-label="触发规则的做法卡"
+                aria-label="触发规则的技能"
               >
-                <option value="">选择做法卡</option>
+                <option value="">选择技能</option>
                 {skills.map((skill) => (
                   <option key={skill.id} value={skill.id}>{skill.name}</option>
                 ))}
@@ -284,11 +284,11 @@ export function SkillsPage({
             </button>
           </div>
           {triggers.length === 0 ? (
-            <EmptyState text="还没有触发规则" hint="不配规则时，模型仍可自行用 skill.read 取做法卡正文。" />
+            <EmptyState text="还没有触发规则" hint="不配规则时，模型仍可自行用 skill.read 取技能正文。" />
           ) : (
             <div className="table-wrap">
               <table className="table">
-                <thead><tr><th>做法卡</th><th>关键词</th><th>启用方式</th><th className="text-end">操作</th></tr></thead>
+                <thead><tr><th>技能</th><th>关键词</th><th>启用方式</th><th className="text-end">操作</th></tr></thead>
                 <tbody>
                   {triggers.map((rule) => (
                     <tr key={rule.id}>
@@ -363,7 +363,7 @@ export function SkillsPage({
               text={hasFilters ? '没有符合筛选条件的技能' : '还没有技能'}
               hint={hasFilters
                 ? '尝试重置筛选条件。'
-                : '技能是给 Agent 的「做法卡」：一段领域指引 + 可选的工具白名单。发布后即出现在对话的技能目录里。'}
+                : '技能是给 Agent 的领域操作指引：一段指引 + 可选的工具白名单。发布后即出现在对话的技能目录里。'}
             />
           ) : (
             <div className="table-wrap">

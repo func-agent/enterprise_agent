@@ -4,11 +4,11 @@ import { requiredPasswordFor } from './demo-credentials.mjs';
 /**
  * 技能的两条「取正文」路径验收：
  *
- *   A. **用户显式 @（`@技能` 选择器）** —— 控制台输入框里挑中的做法卡，
+ *   A. **用户显式 @（`@技能` 选择器）** —— 控制台输入框里挑中的技能，
  *      它的**正文**会被直接拼进本轮 system 提示（`<skills-active>` 段）。
  *      证据：网关 trace 里的 system 消息。
- *   B. **模型自动取（`AGENT_SKILL_AUTO_INVOKE=true`）** —— 注册 `skill.read` 工具，
- *      模型自己决定取哪张做法卡。证据：网关的工具目录里出现 `skill.read`。
+ *   B. **模型自动取（`AGENT_SKILL_AUTO_INVOKE`，默认开）** —— 注册 `skill.read` 工具，
+ *      模型自己决定取哪个技能。证据：网关的工具目录里出现 `skill.read`。
  *
  * 需要 Keycloak + 全栈（不在 CI）。A 用 internal 密级账号跑
  * （confidential 身份会被 `deny-confidential-egress` 策略拦住 —— 那是策略故意 fail-closed）。
@@ -52,7 +52,7 @@ async function login(user, password) {
   return { browser, page, token };
 }
 
-/* ---------- A. 用户显式 @ 做法卡 ---------- */
+/* ---------- A. 用户显式 @ 技能 ---------- */
 const demo = await login(USER, PASSWORD);
 const catalog = await (await fetch(`${GATEWAY_URL}/v1/skills/catalog`, {
   headers: { Authorization: `Bearer ${demo.token}` },
@@ -61,7 +61,7 @@ const entries = Array.isArray(catalog.data) ? catalog.data : [];
 check(entries.length > 0, '运行面目录接口返回技能', `${entries.length} 个`);
 
 // —— 在输入框里用「@技能」选择器挑一张 ——
-const picker = demo.page.getByRole('button', { name: '选择做法卡' });
+const picker = demo.page.getByRole('button', { name: '选择技能' });
 await picker.waitFor({ timeout: 20000 });
 await picker.click();
 // ⚠ 必须限定在浮层内：侧边栏的「最近工作任务」标题里也可能出现技能名
@@ -71,14 +71,14 @@ await option.waitFor({ timeout: 10000 });
 await option.click();
 await demo.page.keyboard.press('Escape');
 await demo.page.waitForTimeout(500);
-// 触发按钮的可访问名恒为「选择做法卡」（aria-label），可见文案才随选中数变
-// —— 用 /做法卡/ 匹配会误伤**问题文本里带「做法卡」**的其它按钮。
-const triggerText = await demo.page.getByRole('button', { name: '选择做法卡', exact: true }).innerText();
+// 触发按钮的可访问名恒为「选择技能」（aria-label），可见文案才随选中数变
+// —— 不能用 /技能/ 这种模糊匹配去点它：问题文本或其它按钮里也可能出现「技能」二字。
+const triggerText = await demo.page.getByRole('button', { name: '选择技能', exact: true }).innerText();
 check(triggerText.includes('1'), '选择器里勾选后按钮显示已选数量', triggerText.trim());
 
 const composer = demo.page.locator('textarea.aui-composer-input');
 await composer.waitFor({ timeout: 20000 });
-await composer.fill('按做法卡给我算一下入职第一年的年假天数。');
+await composer.fill('按技能给我算一下入职第一年的年假天数。');
 await demo.page.locator('.aui-composer-send').click();
 await demo.page.waitForFunction(() => {
   const nodes = document.querySelectorAll('[data-slot="aui_assistant-message-content"]');
@@ -103,10 +103,10 @@ const systemPrompts = (traces.data ?? [])
   .filter((message) => message?.role === 'system')
   .map((message) => String(message.content ?? ''));
 const withActive = systemPrompts.filter((content) => content.includes('<skills-active>'));
-check(withActive.length > 0, 'system 消息里带 `<skills-active>` 段（用户 @ 的做法卡正文）', `${withActive.length} 条命中`);
+check(withActive.length > 0, 'system 消息里带 `<skills-active>` 段（用户 @ 的技能正文）', `${withActive.length} 条命中`);
 check(
   withActive.some((content) => content.includes('hr-leave-calculator')),
-  '激活段里是所选做法卡（hr-leave-calculator）',
+  '激活段里是所选技能（hr-leave-calculator）',
 );
 check(
   answer.length > 20,
@@ -124,10 +124,12 @@ const autoInvoke = names.includes('skill.read');
 console.log(
   `\n（参考）工具目录共 ${names.length} 个；skill.read ${autoInvoke ? '已注册' : '未注册（AGENT_SKILL_AUTO_INVOKE=false）'}`,
 );
-if (process.env.EAP_EXPECT_SKILL_AUTO_INVOKE === 'true') {
-  check(autoInvoke, '打开自动触发后工具目录里应有 skill.read', names.join(', ').slice(0, 120));
+// `AGENT_SKILL_AUTO_INVOKE` 默认是开（见第五节：默认打开自动触发）——
+// 只有显式传 EAP_EXPECT_SKILL_AUTO_INVOKE=false（关掉开关后重启服务）才期望不注册。
+if (process.env.EAP_EXPECT_SKILL_AUTO_INVOKE === 'false') {
+  check(!autoInvoke, '关掉自动触发后不应注册 skill.read（只做显示）');
 } else {
-  check(!autoInvoke, '默认不注册 skill.read（技能仍只做显示）');
+  check(autoInvoke, '默认打开自动触发，工具目录里应有 skill.read', names.join(', ').slice(0, 120));
 }
 
 if (failures.length > 0) {

@@ -142,10 +142,10 @@ export function ChatPage({
   const [defaultModel, setDefaultModel] = useState('');
   const [modelsLoading, setModelsLoading] = useState(false);
   const [modelSelections, setModelSelections] = useState<Map<string, string>>(() => new Map());
-  // 做法卡：目录（登录即可读）+ 用户本轮显式选中的技能 id。
+  // 技能：目录（登录即可读）+ 用户本轮显式选中的技能 id。
   const [skillCatalog, setSkillCatalog] = useState<SkillSummary[]>([]);
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
-  // 本会话**常驻**的做法卡 —— 服务端记在会话上，每轮自动带正文。
+  // 本会话**常驻**的技能 —— 服务端记在会话上，每轮自动带正文。
   const [pinnedSkillIds, setPinnedSkillIds] = useState<string[]>([]);
   const selectedModel = modelSelections.get(activeId) ?? '';
 
@@ -165,7 +165,7 @@ export function ChatPage({
     return () => window.clearInterval(timer);
   }, [loadApprovals]);
 
-  // 做法卡目录（登录即可读）—— 拉不到就不显示选择器，不影响对话。
+  // 技能目录（登录即可读）—— 拉不到就不显示选择器，不影响对话。
   useEffect(() => {
     let cancelled = false;
     void listSkillCatalog()
@@ -180,7 +180,7 @@ export function ChatPage({
     };
   }, []);
 
-  // 会话常驻做法卡：跟着会话走（会话切换即重载）。
+  // 会话常驻技能：跟着会话走（会话切换即重载）。
   useEffect(() => {
     let cancelled = false;
     if (!activeId) {

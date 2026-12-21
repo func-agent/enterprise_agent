@@ -989,7 +989,7 @@ export async function listMessages(sessionId: string, signal?: AbortSignal): Pro
 }
 
 /**
- * 读取会话的**常驻做法卡**（本会话每轮都自动带正文）。
+ * 读取会话的**常驻技能**（本会话每轮都自动带正文）。
  */
 export async function getSessionSkillIds(sessionId: string, signal?: AbortSignal): Promise<string[]> {
   const payload = await request<{ data?: { skillIds?: string[] } }>(
@@ -1000,7 +1000,7 @@ export async function getSessionSkillIds(sessionId: string, signal?: AbortSignal
   return payload.data?.skillIds ?? [];
 }
 
-/** 改会话的常驻做法卡（钉住 / 取消钉住）。 */
+/** 改会话的常驻技能（钉住 / 取消钉住）。 */
 export async function setSessionSkillIds(
   sessionId: string,
   skillIds: string[],

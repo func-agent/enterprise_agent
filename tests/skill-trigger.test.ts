@@ -1,10 +1,10 @@
 /**
- * 技能**触发规则**与**会话常驻做法卡**的契约测试。
+ * 技能**触发规则**与**会话常驻技能**的契约测试。
  *
  * 三件事必须成立：
  *  ① 关键词匹配是纯函数、可预测（`matchSkillTriggers`）；
  *  ② 迁移 0008 的 DDL 与 `init()` 建表**逐字一致**（自包含 + 一致性）；
- *  ③ 会话能记住**常驻做法卡**（`sessions.skill_ids`）并读回来。
+ *  ③ 会话能记住**常驻技能**（`sessions.skill_ids`）并读回来。
  */
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
@@ -59,7 +59,7 @@ describe('技能触发规则：关键词匹配', () => {
     expect(matched.recommend).toEqual(['skill-b']);
   });
 
-  it('空关键词的规则**不触发**（避免一条空规则把整租户的做法卡都带进来）', () => {
+  it('空关键词的规则**不触发**（避免一条空规则把整租户的技能都带进来）', () => {
     const matched = matchSkillTriggers([trigger({ keywords: [] })], '年假怎么算');
     expect(matched.body).toEqual([]);
   });
@@ -106,7 +106,7 @@ describe('迁移 0008：触发表与 init() 建表逐字一致', () => {
   });
 });
 
-describe('存储层：触发规则与会话常驻做法卡', () => {
+describe('存储层：触发规则与会话常驻技能', () => {
   it('触发规则可写可读可删（SQLite）', async () => {
     const store = new SqliteMetadataStore(':memory:');
     await store.init();
@@ -120,7 +120,7 @@ describe('存储层：触发规则与会话常驻做法卡', () => {
     await store.close();
   });
 
-  it('会话能记住常驻做法卡并读回来', async () => {
+  it('会话能记住常驻技能并读回来', async () => {
     const store = new SqliteMetadataStore(':memory:');
     await store.init();
     await store.createSession({

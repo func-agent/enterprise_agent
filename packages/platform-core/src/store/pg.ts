@@ -357,7 +357,7 @@ export class PgMetadataStore implements MetadataStore {
         await addColumn('workflow_step_runs', 'tool_calls', 'INTEGER NOT NULL DEFAULT 0 CHECK (tool_calls >= 0)');
         await addColumn('workflow_step_runs', 'transient_retries', 'INTEGER CHECK (transient_retries >= 0)');
         await addColumn('workflow_step_runs', 'repair_attempts', 'INTEGER CHECK (repair_attempts >= 0)');
-        // 会话常驻做法卡：每轮自动带正文的那几张（用户钉住的）。
+        // 会话常驻技能：每轮自动带正文的那几张（用户钉住的）。
         await addColumn('sessions', 'skill_ids', "TEXT NOT NULL DEFAULT '[]'");
         await addColumn('workflows', 'dept_id', 'TEXT');
         await addColumn('workflows', 'source_template_id', 'TEXT');

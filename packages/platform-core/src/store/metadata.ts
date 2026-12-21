@@ -134,7 +134,7 @@ export interface SessionRecord {
   updatedAt: string;
   appId?: string;
   /**
-   * 本会话**常驻**的做法卡 id —— 每轮都自动带正文（用户点的，不是模型选的）。
+   * 本会话**常驻**的技能 id —— 每轮都自动带正文（用户点的，不是模型选的）。
    * 与「触发规则」的区别：规则按关键词命中，常驻是用户显式钉住。
    */
   skillIds?: string[];
@@ -564,7 +564,7 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
    * `'all'` 只给管理面（平台管理员）用。
    */
   listSkills(filter: SkillFilter & { limit?: number; offset?: number }): Promise<SkillRecord[]>;
-  /** 技能触发规则（关键词 ⇒ 做法卡）。 */
+  /** 技能触发规则（关键词 ⇒ 技能）。 */
   listSkillTriggers(filter: SkillTriggerFilter): Promise<SkillTriggerRecord[]>;
   upsertSkillTrigger(record: SkillTriggerRecord): Promise<void>;
   deleteSkillTrigger(id: string): Promise<boolean>;
@@ -769,7 +769,7 @@ export class SqliteMetadataStore implements MetadataStore {
     // 额度预留行的结算标记：结算后**保留行**并标记（重复结算、结算后同 attempt 再预留都幂等）。
     // 存量库靠这条补列（CREATE TABLE IF NOT EXISTS 不会给已有表加列）。
     this.addColumnIfMissing('workflow_budget_reservations', 'settled', 'INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0,1))');
-    // 会话常驻做法卡：每轮自动带正文的那几张（用户钉住的）。
+    // 会话常驻技能：每轮自动带正文的那几张（用户钉住的）。
     this.addColumnIfMissing('sessions', 'skill_ids', "TEXT NOT NULL DEFAULT '[]'");
   }
 

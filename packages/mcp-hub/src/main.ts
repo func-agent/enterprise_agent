@@ -293,7 +293,7 @@ async function main() {
 
   const chatbiEnabled = (process.env.CHATBI_ENABLED ?? 'false').toLowerCase() === 'true';
   // 技能正文工具：**只在开关打开时注册** —— 关着就是「只做显示」
-  // （目录进系统提示，正文取不到）；打开后模型可以自行取做法卡正文
+  // （目录进系统提示，正文取不到）；打开后模型可以自行取技能正文
   // （对齐官方 AgentScope 的内置 Skill 工具）。
   // 开关走 platform-core 的 config（单一来源，别在各处各读一遍 env）。
   const skillAutoInvoke = config.agent.skillAutoInvoke;

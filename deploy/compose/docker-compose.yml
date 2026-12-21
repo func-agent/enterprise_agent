@@ -1017,7 +1017,7 @@ services:
       #    { "eap-internal-mcp": "<共享密钥>" }，权限 0600。
       MCP_INTERNAL_ASSERTION_KEYS_FILE: ${MCP_INTERNAL_ASSERTION_KEYS_FILE:+/run/eap/mcp-internal-keys.json}
       CHATBI_DB_PATH: /app/data/chatbi.db
-      # —— 技能正文工具（skill.read）：打开后模型可自行取做法卡正文。
+      # —— 技能正文工具（skill.read）：打开后模型可自行取技能正文。
       #    关掉即回到「只做显示」（目录进系统提示、正文取不到）。
       AGENT_SKILL_AUTO_INVOKE: ${AGENT_SKILL_AUTO_INVOKE:-true}
       # —— ChatBI 演示能力**显式打开**（默认关闭：共享库无租户隔离 + 自动播种演示数据）

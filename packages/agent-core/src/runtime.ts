@@ -86,11 +86,11 @@ export function buildAgentSystemContent(options: {
 /**
  * 拼「用户显式激活的技能」段（`<skills-active>`）。
  *
- * 官方 AgentScope 里，模型自己决定用哪张技能；这里多一条**用户点名**的路：
- * 用户在输入框 @ 了某张做法卡，它的正文直接进系统提示 —— 模型不用猜、不用取。
+ * 官方 AgentScope 里，模型自己决定用哪个技能；这里多一条**用户点名**的路：
+ * 用户在输入框 @ 了某个技能，它的正文直接进系统提示 —— 模型不用猜、不用取。
  */
 /**
- * 拼「建议启用的做法卡」段（`<skills-recommended>`）。
+ * 拼「建议启用的技能」段（`<skills-recommended>`）。
  *
  * 与 `<skills-active>` 的区别：这里**只有 name + description**，没有正文 ——
  * 模型看���建议，要不要取正文由它自己决定（`skill.read`）。
@@ -102,7 +102,7 @@ export function renderRecommendedSkillsPrompt(
   if (skills.length === 0) return '';
   return [
     '<skills-recommended>',
-    '以下做法卡与当前问题可能相关；确实需要时再用 skill.read 取正文，不要凭空假设其内容。',
+    '以下技能与当前问题可能相关；确实需要时再用 skill.read 取正文，不要凭空假设其内容。',
     ...skills.map((skill) => `- ${skill.name}：${skill.description}`),
     '</skills-recommended>',
   ].join('\n');
@@ -117,10 +117,10 @@ export function renderActiveSkillsPrompt(skills: readonly { name: string; descri
     skill.bodyMd,
     '</skill>',
   ].filter(Boolean).join('\n'));
-  return ['<skills-active>', '以下做法卡由用户在本轮显式指定，请严格按其口径作答。', ...blocks, '</skills-active>'].join('\n');
+  return ['<skills-active>', '以下技能由用户在本轮显式指定，请严格按其口径作答。', ...blocks, '</skills-active>'].join('\n');
 }
 
-/** 直接带正文的做法卡上限（正文进上下文，不能无限加）。 */
+/** 直接带正文的技能上限（正文进上下文，不能无限加）。 */
 const MAX_ACTIVE_SKILLS = 5;
 /** 只推荐给模型的���法卡上限。 */
 const MAX_RECOMMENDED_SKILLS = 3;
@@ -145,7 +145,7 @@ export interface RunOptions {
   /** 技能目录段（`<skills-system>`）—— 只做显示，模型看得到技能但取不到正文。 */
   skillCatalogPrompt?: string;
   /**
-   * 用户在输入框里**显式 @ 的技能 id**（会话里挑好的做法卡）。
+   * 用户在输入框里**显式 @ 的技能 id**（会话里挑好的技能）。
    *
    * 与「只做显示」的目录段不同：这些技能的**正文会被直接拼进系统提示** ——
    * 用户点名了，就不用等模型自己去发现、自己去取。
@@ -277,7 +277,7 @@ export class AgentRuntime {
         if (value) body.add(value);
       }
     } catch (err) {
-      log.warn('会话常驻做法卡读取失败', { sessionId: opts.sessionId, error: String(err) });
+      log.warn('会话常驻技能读取失败', { sessionId: opts.sessionId, error: String(err) });
     }
     // —— 关键词规则
     try {
@@ -286,7 +286,7 @@ export class AgentRuntime {
       for (const id of matched.body) body.add(id);
       for (const id of matched.recommend) recommend.add(id);
     } catch (err) {
-      log.warn('技能触发规则读取失败，本轮不带规则命中的做法卡', { error: String(err) });
+      log.warn('技能触发规则读取失败，本轮不带规则命中的技能', { error: String(err) });
     }
     return {
       body: [...body].slice(0, MAX_ACTIVE_SKILLS),
@@ -298,7 +298,7 @@ export class AgentRuntime {
    * 装载**用户显式激活**的技能正文。
    *
    * 与目录段（只做显示）不同：这里取的是**正文** —— 用户在输入框 @ 了它，
-   * 就等于点名要按这张做法卡的口径作答。
+   * 就等于点名要按这个技能的口径作答。
    *
    * 拉不到就跳过（技能是增强不是前提），不让整轮对话失败。
    */

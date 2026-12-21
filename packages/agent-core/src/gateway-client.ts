@@ -102,7 +102,7 @@ export class GatewayClient {
   }
 
   /**
-   * 取**单篇**技能正文（用户显式 @ 了某张做法卡时用）。
+   * 取**单篇**技能正文（用户显式 @ 了某个技能时用）。
    *
    * 取不到就返回 undefined —— 技能是**增强**不是**前提**，
    * 拉不到正文不该让整轮对话失败。
@@ -119,7 +119,7 @@ export class GatewayClient {
     return { name: String(data.name ?? ''), description: String(data.description ?? ''), bodyMd: data.bodyMd };
   }
 
-  /** 技能触发规则（运行面只读）—— 关键词 ⇒ 做法卡的映射。 */
+  /** 技能触发规则（运行面只读）—— 关键词 ⇒ 技能的映射。 */
   async listSkillTriggers(token: string): Promise<SkillTriggerRecord[]> {
     const res = await fetch(this.url('/v1/skills/triggers'), {
       method: 'GET',

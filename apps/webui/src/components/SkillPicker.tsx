@@ -1,7 +1,7 @@
 /**
  * 技能选择器（聊天输入框里的「@ 技能」）。
  *
- * 用户**显式点名**要用哪张做法卡：选中的技能 id 随消息一起下发
+ * 用户**显式点名**要用哪个技能：选中的技能 id 随消息一起下发
  * （`forwardedProps.skills`），agent-core 把它们的**正文**直接拼进本轮系统提示 ——
  * 模型不用自己去目录里发现、自己去取。
  *
@@ -15,7 +15,7 @@ import { BookOpenCheck, Check, ChevronDown, Pin } from 'lucide-react';
 import type { SkillSummary } from '../types';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 
-/** 一次最多带几张做法卡（正文进系统提示，超过这个量会撑爆上下文）。 */
+/** 一次最多带几个技能（正文进系统提示，超过这个量会撑爆上下文）。 */
 const MAX_SKILLS = 5;
 
 export function SkillPicker({
@@ -29,7 +29,7 @@ export function SkillPicker({
   skills: SkillSummary[];
   selectedIds: string[];
   onChange: (ids: string[]) => void;
-  /** 本会话**常驻**的做法卡（每轮自动带正文，服务端记在会话上）。 */
+  /** 本会话**常驻**的技能（每轮自动带正文，服务端记在会话上）。 */
   pinnedIds?: string[];
   onTogglePin?: (id: string) => void;
   disabled?: boolean;
@@ -58,11 +58,11 @@ export function SkillPicker({
           type="button"
           className="btn btn-ghost btn-sm min-h-6"
           disabled={disabled}
-          aria-label="选择做法卡"
-          title="选择做法卡：选中的技能正文会直接进本轮提问"
+          aria-label="选择技能"
+          title="选择技能：选中的技能正文会直接进本轮提问"
         >
           <BookOpenCheck className="size-4" aria-hidden="true" />
-          <span className="hidden sm:inline">{selected.length > 0 ? `做法卡 ${selected.length}` : '做法卡'}</span>
+          <span className="hidden sm:inline">{selected.length > 0 ? `技能 ${selected.length}` : '技能'}</span>
           <ChevronDown className="size-3.5 opacity-60" aria-hidden="true" />
         </button>
       </PopoverTrigger>
