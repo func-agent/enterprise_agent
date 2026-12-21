@@ -1,5 +1,5 @@
 /**
- * skill MCP 工具 —— 让模型按需取**做法卡正文**。
+ * skill MCP 工具 —— 让模型按需取**技能正文**。
  *
  * 与官方 AgentScope 的内置 `Skill` 工具同构：目录（`<skills-system>`）只给
  * name/description/location，模型看到「有哪些技能」；要拿到**具体口径**必须
@@ -7,7 +7,7 @@
  *
  * ⚠ **默认不注册**：只有 `AGENT_SKILL_AUTO_INVOKE=true` 时才挂上 ——
  *   默认态保持「只做显示」（目录进系统提示、正文取不到），
- *   打开开关才允许模型自行决定取哪张做法卡。
+ *   打开开关才允许模型自行决定取哪个技能。
  *
  * 可见性口径与网关运行面一致：**已发布** 且（**平台级** 或 **本租户**）。
  */
@@ -30,9 +30,9 @@ export function createSkillTools(store: MetadataStore): McpToolDef[] {
   return [
     {
       name: 'skill.read',
-      title: '读取做法卡正文',
+      title: '读取技能正文',
       description:
-        '读取指定做法卡（SKILL.md）的正文与口径。当技能目录里有一个技能正好覆盖当前问题时，先取它的正文再作答；只取已发布且当前租户可见的技能。',
+        '读取指定技能（SKILL.md）的正文与口径。当技能目录里有一个技能正好覆盖当前问题时，先取它的正文再作答；只取已发布且当前租户可见的技能。',
       inputSchema: {
         name: z.string().describe('技能名（目录里的 name）或技能 id'),
       },

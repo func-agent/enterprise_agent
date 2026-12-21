@@ -654,7 +654,7 @@ export function NodeConfigForm({
     : [];
   const knownToolRefs = new Set(tools.map((tool) => `${tool.serverId}/${tool.name}`));
   const unavailableSelectedTools = selectedTools.filter((ref) => !knownToolRefs.has(ref));
-  /** 节点绑定的做法卡（技能）—— 正文直接进本节点的 system 提示。 */
+  /** 节点绑定的技能 —— 正文直接进本节点的 system 提示。 */
   const [skillOptions, setSkillOptions] = useState<SkillSummary[]>([]);
   useEffect(() => {
     let cancelled = false;
@@ -663,7 +663,7 @@ export function NodeConfigForm({
         if (!cancelled) setSkillOptions(catalog.data);
       })
       .catch(() => {
-        /* 目录拉不到就没有可选做法卡 —— 不阻断节点编辑。 */
+        /* 目录拉不到就没有可选技能 —— 不阻断节点编辑。 */
       });
     return () => {
       cancelled = true;
@@ -721,13 +721,13 @@ export function NodeConfigForm({
       case 'llm':
         return (
           <>
-            <Section title="做法卡（技能）">
+            <Section title="技能">
               <p className="text-muted-foreground mb-2 text-xs">
-                勾选的做法卡，其正文会直接进本节点的 system 提示 ——
+                勾选的技能，其正文会直接进本节点的 system 提示 ——
                 制度问答类工作流要的是确定性口径，不靠模型自己去发现、自己去取。
               </p>
               {skillOptions.length === 0 ? (
-                <p className="text-muted-foreground text-xs">暂无可用做法卡（需先发布技能）。</p>
+                <p className="text-muted-foreground text-xs">暂无可用技能（需先发布）。</p>
               ) : (
                 <div className="flex flex-col gap-1.5">
                   {skillOptions.map((skill) => {
@@ -877,13 +877,13 @@ export function NodeConfigForm({
       case 'agent':
         return (
           <>
-            <Section title="做法卡（技能）">
+            <Section title="技能">
               <p className="text-muted-foreground mb-2 text-xs">
-                勾选的做法卡，其正文会直接进本节点的 system 提示 ——
+                勾选的技能，其正文会直接进本节点的 system 提示 ——
                 制度问答类工作流要的是确定性口径，不靠模型自己去发现、自己去取。
               </p>
               {skillOptions.length === 0 ? (
-                <p className="text-muted-foreground text-xs">暂无可用做法卡（需先发布技能）。</p>
+                <p className="text-muted-foreground text-xs">暂无可用技能（需先发布）。</p>
               ) : (
                 <div className="flex flex-col gap-1.5">
                   {skillOptions.map((skill) => {

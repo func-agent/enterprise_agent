@@ -1,5 +1,5 @@
 /**
- * `skill.read` 工具（模型自动取做法卡正文）的契约测试。
+ * `skill.read` 工具（模型自动取技能正文）的契约测试。
  *
  * 这条工具**默认不注册**（`AGENT_SKILL_AUTO_INVOKE=false` 时不进工具目录），
  * 但一旦注册，它的可见性口径必须与网关运行面完全一致：
@@ -51,7 +51,7 @@ async function seedSkill(store: any, overrides: Record<string, unknown> = {}) {
   return record;
 }
 
-describe('skill.read 工具（模型自动取做法卡正文）', () => {
+describe('skill.read 工具（模型自动取技能正文）', () => {
   it('已发布的平台级技能：能取到正文，且工具是只读、不需确认', async () => {
     const { createSkillTools } = await import('../packages/mcp-hub/src/servers/skills.js');
     const store = await makeStore();

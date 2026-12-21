@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 /**
- * 自动调用入口的端到端验收（关键词规则 ＋ 会话常驻做法卡）。
+ * 自动调用入口的端到端验收（关键词规则 ＋ 会话常驻技能）。
  *
  * 验的是**真实链路**：
  *  · 管理面能建触发规则，普通用户不能（403）；
  *  · 运行面能读到规则；
  *  · 关键词命中 ⇒ 那一轮的 system 提示里出现 `<skills-recommended>`（只推荐，模型自己决定要不要取正文）；
- *  · 会话钉住做法卡 ⇒ 下一轮 system 提示里出现 `<skills-active>` 且**带的是正文**。
+ *  · 会话钉住技能 ⇒ 下一轮 system 提示里出现 `<skills-active>` 且**带的是正文**。
  *
  * 证据取自网关 trace 的 system 消息（网关把上游请求的 messages 落进 trace）。
  *
@@ -85,16 +85,16 @@ await chat(demo.token, sid, '问一下差旅标准是怎样的');
 await new Promise((r) => setTimeout(r, 2500));
 let prompts = await lastSystemPrompts(admin.token);
 check(prompts.some((p) => p.includes('<skills-recommended>')), '规则命中 ⇒ system 里有 <skills-recommended>');
-check(prompts.some((p) => p.includes('<skills-recommended>') && p.includes(skill.name)), '推荐段里是命中的做法卡', skill?.name);
+check(prompts.some((p) => p.includes('<skills-recommended>') && p.includes(skill.name)), '推荐段里是命中的技能', skill?.name);
 
 // —— 钉住常驻 ⇒ 下一轮 system 里有 <skills-active> 与正文 ——
 const pinned = await (await fetch(`http://127.0.0.1:8090/api/sessions/${sid}/skills`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${demo.token}` }, body: JSON.stringify({ skillIds: [skillId] }) })).json();
-check(pinned.data?.skillIds?.length === 1, '会话可钉住常驻做法卡', JSON.stringify(pinned.data?.skillIds));
+check(pinned.data?.skillIds?.length === 1, '会话可钉住常驻技能', JSON.stringify(pinned.data?.skillIds));
 
 await chat(demo.token, sid, '再补充一句：这是常驻卡');
 await new Promise((r) => setTimeout(r, 2500));
 prompts = await lastSystemPrompts(admin.token);
-check(prompts.some((p) => p.includes('<skills-active>') && p.includes(skill.name)), '常驻做法卡 ⇒ system 里有 <skills-active>');
+check(prompts.some((p) => p.includes('<skills-active>') && p.includes(skill.name)), '常驻技能 ⇒ system 里有 <skills-active>');
 check(prompts.some((p) => p.includes('<skills-active>') && p.includes('适用范围')), '激活段里带的是**正文**（不是只有名字）');
 
 // —— 清理 ——

@@ -134,7 +134,7 @@ describe('对话系统提示：技能目录只做显示', () => {
     expect(buildAgentSystemContent({ evidenceEnabled: false, skillPrompt: '' })).toBe(base);
   });
 
-  it('用户显式 @ 的做法卡：正文段接在目录段之后（`<skills-active>`）', async () => {
+  it('用户显式 @ 的技能：正文段接在目录段之后（`<skills-active>`）', async () => {
     const { buildAgentSystemContent, renderActiveSkillsPrompt } = await import('../packages/agent-core/src/runtime.js');
     const active = renderActiveSkillsPrompt([
       { name: 'hr-leave-calculator', description: '按工龄算年假', bodyMd: '## 适用范围\n入职满 1 年 …' },

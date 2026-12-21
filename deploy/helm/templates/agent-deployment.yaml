@@ -237,7 +237,7 @@ spec:
               value: {{ .Values.gatewayLayer.mcpHub.service.businessPort | quote }}
             - name: CHATBI_DB_PATH
               value: "/app/data/chatbi.db"
-            # 技能正文工具（skill.read）：打开后模型可自行取做法卡正文
+            # 技能正文工具（skill.read）：打开后模型可自行取技能正文
             - name: AGENT_SKILL_AUTO_INVOKE
               value: {{ .Values.gatewayLayer.mcpHub.skillAutoInvoke | default true | quote }}
             - name: GATEWAY_API_ROOT

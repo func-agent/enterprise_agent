@@ -330,9 +330,9 @@ gatewayLayer:
         memory: 2Gi
   mcpHub:
     enabled: true
-    # 技能正文工具（skill.read）：true = 模型可自行取做法卡正文；
+    # 技能正文工具（skill.read）：true = 模型可自行取技能正文；
     # false = 只做显示（目录进系统提示、正文取不到）。用户在输入框里
-    # 显式 @ 的做法卡**不受**此开关影响。
+    # 显式 @ 的技能**不受**此开关影响。
     skillAutoInvoke: true
     image:
       repository: eap/mcp-hub

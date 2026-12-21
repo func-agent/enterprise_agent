@@ -342,9 +342,9 @@ async function verifyWorkflowCitations(
 }
 
 /**
- * 节点绑定的做法卡 → 提示段（`<skills-active>`）。
+ * 节点绑定的技能 → 提示段（`<skills-active>`）。
  *
- * 工作流节点要的是**确定性口径**：绑定了做法卡，它的正文就直接进 system 提示，
+ * 工作流节点要的是**确定性口径**：绑定了技能，它的正文就直接进 system 提示，
  * 模型不用自己去目录里发现、自己去取。
  *
  * 可见性口径与运行面一致：**已发布** 且（**平台级** 或 **本租户**）。
@@ -380,7 +380,7 @@ async function nodeSkillsPrompt(
     );
   }
   if (blocks.length === 0) return '';
-  return ['<skills-active>', '以下做法卡由本工作流节点指定，请严格按其口径作答。', ...blocks, '</skills-active>'].join('\n');
+  return ['<skills-active>', '以下技能由本工作流节点指定，请严格按其口径作答。', ...blocks, '</skills-active>'].join('\n');
 }
 
 export function createWorkflowNodeHandlers(

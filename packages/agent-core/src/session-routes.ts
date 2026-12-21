@@ -23,7 +23,7 @@ export function sessionRoutes(store: MetadataStore, lifecycle: SessionLifecycle)
     res.json({ data: sessions });
   }));
 
-  /** 会话详情 —— 含**常驻做法卡**（skillIds） */
+  /** 会话详情 —— 含**常驻技能**（skillIds） */
   router.get('/:id', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const session = await store.getSession(String(req.params.id));
@@ -35,7 +35,7 @@ export function sessionRoutes(store: MetadataStore, lifecycle: SessionLifecycle)
   }));
 
   /**
-   * 读会话的**常驻做法卡**。
+   * 读会话的**常驻技能**。
    *
    * 会话不存在（新会话还没落库 / 不是自己的）时返回**空清单**而不是 404 ——
    * 控制台在输入框挂载时就会读一次，新会话那一刻还没有库里的行；
@@ -52,9 +52,9 @@ export function sessionRoutes(store: MetadataStore, lifecycle: SessionLifecycle)
   }));
 
   /**
-   * 改会话的**常驻做法卡**（本会话每轮都自动带正文）。
+   * 改会话的**常驻技能**（本会话每轮都自动带正文）。
    *
-   * 用户在输入框里把做法卡「钉」住 —— 与「本轮 @ 一次」的区别就在这：
+   * 用户在输入框里把技能「钉」住 —— 与「本轮 @ 一次」的区别就在这：
    * 常驻是**这个会话**的事，服务端记在会话上，agent-core 每轮自己去读。
    */
   router.patch('/:id/skills', asyncHandler(async (req: Request, res: Response) => {
