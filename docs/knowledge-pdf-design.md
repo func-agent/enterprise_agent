@@ -1,11 +1,21 @@
 # 知识库支持 PDF —— 设计方案（v2，参考《PDF RAG 最佳实践》）
 
-- 状态：**草案，待评审**（本次只交付设计，不写实现代码）
+- 状态：**草案 v2.1（2026-12-22 已确认 5 项待决，见「决策记录」）**（本次只交付设计，不写实现代码）
 - 分支：`feat/knowledge-pdf`（自 `main` `e7f4582` 切出）
 - 日期：2026-12-22
 - 参考：
   - 用户给的分享：<https://share.mcode.cn/share/WfxKvV3CLEa9Lj4x_8QomA?site=agent>（标题《PDF RAG最佳实践》，已取到正文并吸收进本稿）
   - 仓库现状调研（见第二节，逐条给代码位置）
+
+### 决策记录（2026-12-22 用户确认）
+
+| 编号 | 待决项 | 结论 | 对设计的影响 |
+|---|---|---|---|
+| Q1 | P0 只覆盖「干净原生 PDF」，复杂版面标低质量并提示，VLM 解析放 P1 | **接受** | 3.1 的 `local-text` 只做文本层基线；`parse_quality=low` 提示保留；增强解析进 M4 |
+| Q2 | VLM 解析器选型：Docling 和 MinerU **一起接**可以吗 | **可以，双适配器都做** | 3.1 改为解析器注册表：`local-text`（P0 基线）、`docling`（默认增强解析器，MIT，CPU 可跑）、`mineru`（可选高精度，1.2B VLM，AGPL-3.0 需合规确认，建议有 GPU 或独立解析主机再启用） |
+| Q3 | Infinity 表结构变更要重建 + 回灌，是否有可接受窗口 | **接受** | 3.5 重建回灌按发布窗口执行，失败 fail-closed 回退 BM25 不变 |
+| Q4 | TEI 除 BGE-M3 外还有什么可选 | **见新增 3.8 节** | 无 GPU（本机 4 vCPU / 31GB）下推荐先用黄金集对比 `Qwen3-Embedding-0.6B` 与 `BGE-M3`；reranker 先试 TEI 官方支持的 `gte-multilingual-reranker-base` / `bge-reranker-v2-m3`，CPU 实测延迟后再开 |
+| Q5 | 首个落地场景 | **制度 / 合同文本为主** | 优先级放在结构清洗（页眉页脚/目录）、条款/表格不切断、父子块 + 章节前缀；视觉检索（ColPali 系）维持 P2 不做 |
 
 ---
 
@@ -142,12 +152,14 @@ export interface PdfParser {
     - `multi_column_suspect`：单页行长短交替剧烈、或同一行出现多个大间隔——标 warning（P0 不自动重排，提示 `parse_quality=low`，建议后续用增强解析器）；
     - `table_suspect`：连续行含多段空白分列 → 标 table 元素（整块保留，禁止按固定字符数切断——见 3.2）。
   - 错误分类：`not_pdf`（不以 `%PDF-` 开头）、`pdf_too_large`、`pdf_too_many_pages`、`pdf_encrypted`、`pdf_no_text_layer`、`pdf_too_long`、`pdf_parse_failed`。
-- **P1 可插拔外部解析器**（适配器，Node 只做 HTTP 调用与归一化）：
-  - 接口约定：`POST <KNOWLEDGE_PDF_PARSER_URL>/parse`，输入 PDF 二进制，输出上述 `ParsedDocument` JSON（元素含 `type/level/page/text/bbox`）；超时与大小限额由配置控制；
-  - 候选与建议（来自参考分析，许可证优先于榜单）：**PaddleOCR-VL（0.9B，Apache-2.0，中文稳）** 或 **Docling（MIT）** 优先；**MinerU 2.5（AGPL-3.0）** 需先过许可证评估；商用 API（Azure DI / Google Document AI / Mistral OCR）仅在数据出网合规允许时考虑；
-  - 开关：`KNOWLEDGE_PDF_PARSER=local|external` + `KNOWLEDGE_PDF_PARSER_URL`；不可用时回退 `local` 并在界面提示「已用基础解析，复杂版面可能需要增强解析」；
-  - OCR/VLM 解析器的产物（Markdown + JSON）同时支持跨页段落/表格合并与页眉页脚清洗（P1 实现规则）；
-  - `parse_version` 固定写入：`<parser>@<version>+chunker@<v>`，便于「固定解析器版本 + 可重解析」。
+- **P1 可插拔外部解析器（已确认：Docling + MinerU 都接）**——Node 只做 HTTP 调用与归一化，不把模型塞进网关进程：
+  - 统一约定：每个外部解析器由独立服务提供 HTTP 接口，输出上述 `ParsedDocument` JSON（元素含 `type/level/page/text/bbox`）；超时、大小与页数限额由配置控制；解析器注册表按 `KNOWLEDGE_PDF_PARSER`（全局默认）或上传时 `parser` 参数选择；
+  - **`docling`（默认增强解析器）**：对接 Docling 的 REST 服务（`docling-serve` 的 `/v1/convert/...` 产出 Markdown/JSON）；MIT 许可；**纯 CPU 可跑**（本机 4 vCPU / 31GB 内存可承载，速度较慢但可接受），版面/表格/多栏识别明显优于文本层直抽；
+  - **`mineru`（可选高精度解析器）**：对接 MinerU 2.5（1.2B VLM，独立容器/服务；`/file_parse` 风格 API 或 CLI 包装为 HTTP）；**AGPL-3.0**，作为独立服务通过网络边界调用可降低传染性，但**上线前必须过许可证合规确认**；当前本机 **无 GPU**（4 vCPU），MinerU 在 CPU 上会非常慢（不适合在线同步解析），因此默认关闭，等有 GPU 或独立解析主机时再启用；
+  - **回退与选择**：全局默认 `local-text`（P0）→ M4 起默认改为 `docling`（若服务可用），`mineru` 只在上传时显式选择或全局显式切到它；外部服务不可用 / 超时 → 回退 `local-text` 并在结果里带 `warnings: ['parser_fallback_local']`、`parse_quality='low'`，界面提示「已用基础解析，复杂版面可能需要增强解析」；
+  - **不做「线上双跑」**：同一次上传只跑一个解析器（成本/时延考虑）；Docling 与 MinerU 的质量对比放到离线评测脚本（`eval-knowledge-pdf.mjs`，见第五节），按评测结果决定默认值与推荐值；
+  - 外部解析产物的清洗（跨页段落/表格合并、页眉页脚/目录/水印去除）在归一化层实现，M4 落地；
+  - `parse_version` 固定写入：`<parser>@<version>+chunker@<v>`，如 `docling@2.x+chunker@1` / `mineru@2.5+chunker@1`，便于「固定解析器版本 + 可重解析」。
 
 ### 3.2 分块：结构感知 + 父子块 + 上下文前缀
 
@@ -245,7 +257,7 @@ CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_i
 - 表结构变更走现有 `recreateTable` + `onRebuild` 全量回灌（扩展回灌为 docs+chunks；索引失败/回灌不完整则 Infinity 标不可用、检索回退 BM25，fail-closed 口径不变）。
 - 查询返回 child 命中 → 按 `parent_id` 取父块；`knowledge.search` 聚合规则：召回 topK×N 个 child（默认 `KNOWLEDGE_RECALL_CANDIDATES=30`），按文档去重、每文档最多返回 `KNOWLEDGE_MAX_CHUNKS_PER_DOC=3` 个父块，总量受 `topK` 约束。
 - **返回结构（向后兼容）**：保留 `docId/docTitle/snippet/sensitivity` 等，新增 `page`（child 页）、`pageEnd`、`sectionPath`、`chunkId`、`parentId`、`context`（父块正文，供生成用）；`renderHits` 文本带 `[文件名, p.N]` 标注。
-- **Reranker（P1，可开关）**：`KNOWLEDGE_RERANK_ENABLED`（默认关，待评测）。候选 `bge-reranker-v2-m3`（567M，便宜）或 `Qwen3-Reranker-4B`；接入走 TEI 的 `/rerank` 端点（独立 model id 或独立实例，不挤占 embedding 实例）或外部 rerank API；链路：`recall 50–150 → rerank → 取 top 5–10 父块`；不可用时降级为 RRF 排序。评测驱动开启。
+- **Reranker（P1，可开关）**：`KNOWLEDGE_RERANK_ENABLED`（默认关，待评测）。**TEI 官方支持的 rerank 模型**是 XLM-RoBERTa / GTE / ModernBERT 分类头：`Alibaba-NLP/gte-multilingual-reranker-base`（305M，Apache-2.0，CPU 相对轻，推荐先试）、`BAAI/bge-reranker-v2-m3`（568M，MIT，质量更好但 CPU 更慢）、`BAAI/bge-reranker-base/large`、`Alibaba-NLP/gte-reranker-modernbert-base`。`Qwen3-Reranker-0.6B/4B`（Apache-2.0）**不在 TEI 官方支持列表中**（decoder 架构），需 vLLM/自建服务，本期不做；`jina-reranker-v3` 是 CC-BY-NC，商用不选。接入走 TEI 的 `/rerank` 端点（TEI 一个实例只服务一个模型，需独立容器/端口，不挤占 embedding 实例）；链路：`recall 30–50 → rerank → 取 top 5–10 父块`；**本机无 GPU（4 vCPU）**，rerank 只跑少量候选并实测延迟后决定开启；不可用时降级为 RRF 排序。
 - **本地 BM25 降级**：按 child 打分（text 文档整篇单块），同样返回父块；**必须保留**（参考分析：BM25 必须有，编号/金额/法条靠它兜底）。
 - **元数据过滤**：租户/部门/密级过滤口径不变（`knowledgeDocScope` 单一来源）；`doc_version`/`effective_date` 过滤 P1 加在存储层查询与 Infinity filter 上。
 - 证据链：`evidence_records` 仍只存 metadata + snippet（不存全文），引用复核仍按 `doc_id` 走 `canViewKnowledgeDoc`；页码体现在 snippet/renders 中（P1 可加列）。
@@ -261,7 +273,7 @@ CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_i
   - `401/403`：未登录 / 非管理员 / 身份属性未确认
   - `413`：`pdf_too_large`
   - `422`：`not_pdf`、`pdf_encrypted`、`pdf_no_text_layer`、`pdf_too_many_pages`、`pdf_too_long`、`pdf_parse_failed`
-- 限额配置（`packages/platform-core/src/config.ts` 的 knowledge 段，`.env.example` 登记）：`KNOWLEDGE_MAX_PDF_BYTES`（默认 20MB）、`KNOWLEDGE_MAX_PDF_PAGES`（默认 200）、`KNOWLEDGE_MAX_PDF_CHARS`（默认 2,000,000）、`KNOWLEDGE_MAX_CHUNKS`（5000）、`KNOWLEDGE_CHUNK_TARGET_TOKENS`（400）、`KNOWLEDGE_PARENT_TARGET_TOKENS`（1500）、`KNOWLEDGE_STAGING_TTL_HOURS`（24）、`KNOWLEDGE_PDF_ENABLED`（默认开）、`KNOWLEDGE_PDF_PARSER`（`local`）、`KNOWLEDGE_PDF_PARSER_URL`（P1）、`KNOWLEDGE_CONTEXTUAL_CHUNKS`（P1 默认关）、`KNOWLEDGE_RERANK_ENABLED`（P1 默认关）。
+- 限额与开关（`packages/platform-core/src/config.ts` 的 knowledge 段，`.env.example` 登记）：`KNOWLEDGE_MAX_PDF_BYTES`（默认 20MB）、`KNOWLEDGE_MAX_PDF_PAGES`（默认 200）、`KNOWLEDGE_MAX_PDF_CHARS`（默认 2,000,000）、`KNOWLEDGE_MAX_CHUNKS`（5000）、`KNOWLEDGE_CHUNK_TARGET_TOKENS`（400）、`KNOWLEDGE_PARENT_TARGET_TOKENS`（1500）、`KNOWLEDGE_STAGING_TTL_HOURS`（24）、`KNOWLEDGE_PDF_ENABLED`（默认开）、`KNOWLEDGE_PDF_PARSER`（P0 `local`；M4 起 `docling`，可显式 `mineru`）、`KNOWLEDGE_PDF_DOCLING_URL`、`KNOWLEDGE_PDF_MINERU_URL`、`KNOWLEDGE_PDF_PARSER_TIMEOUT_MS`、`KNOWLEDGE_CONTEXTUAL_CHUNKS`（P1 默认关）、`KNOWLEDGE_RERANK_ENABLED`（P1 默认关）、`KNOWLEDGE_RERANK_URL`（TEI 独立实例）；上传接口可选 query `parser=docling|mineru|local`（不填用全局默认）。
 
 **扩展 `GET /v1/knowledge/docs/:id`**
 
@@ -273,6 +285,40 @@ CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_i
 - `knowledge.upsert_document` 不变（text）；
 - `knowledge.search` 返回结构向后兼容扩展（3.5）；
 - `knowledge.list_documents` 增 `sourceType`/`pageCount`。
+
+### 3.8 嵌入与重排模型选项（TEI 口径，回答 Q4）
+
+前提：当前部署 TEI 是 `ghcr.io/huggingface/text-embeddings-inference:cpu-1.8`，加载 `intfloat/multilingual-e5-small`（384 维）；本机 **4 vCPU / 31GB / 无 GPU**；TEI 一个实例只服务一个模型（多模型要起多个容器），支持 `/embed` 与 `/rerank`。以下为 TEI 官方支持列表中与本平台相关的选项：
+
+**Embedding 候选（TEI `/embed`）**
+
+| 模型 | 规模 / 维数 | 许可 | 中文与特点 | 本机 CPU 可行性 | 结论 |
+|---|---|---|---|---|---|
+| `intfloat/multilingual-e5-small`（现状） | 118M / 384 | MIT | 多语言基础，最轻；中文语义一般 | 最快 | **P0 保持不动**（基线） |
+| `BAAI/bge-m3` | 568M / 1024 | MIT | 多语言强（dense+sparse+ColBERT 一体，TEI 只用 dense）；中文稳 | 可跑，查询延迟明显高于 e5-small | **M2 候选 #1**（成熟、社区验证多） |
+| `Qwen/Qwen3-Embedding-0.6B` | 0.6B / 1024 | Apache-2.0 | 新一代 MTEB 排名靠前（TEI 列表 rank 4），指令感知，中文强 | 可跑（CPU 与 568M 模型相近或稍慢） | **M2 候选 #2**（新、强、许可证友好） |
+| `intfloat/multilingual-e5-large-instruct` | 560M / 1024 | MIT | e5 家族升级，带指令模板 | 可跑 | e5 路线的升级备选 |
+| `google/embeddinggemma-300m` | 308M / 768 | Gemma 许可（gated） | 多语言、Matryoshka 可裁剪维度 | 可跑 | 许可证与访问门槛，暂不选 |
+| `Snowflake/snowflake-arctic-embed-l-v2.0` | 568M / 1024 | Apache-2.0 | 多语言，Matryoshka 可裁剪 | 可跑 | 备选 |
+| `Qwen/Qwen3-Embedding-4B` / `8B`、`gte-Qwen2-7B-instruct` | 4B–8B | Apache/MIT | 质量最高档 | **CPU 不可接受**（需 GPU） | 本期不做 |
+
+**Reranker 候选（TEI `/rerank`）**
+
+| 模型 | 规模 | 许可 | TEI 支持 | 本机 CPU 可行性 | 结论 |
+|---|---|---|---|---|---|
+| `Alibaba-NLP/gte-multilingual-reranker-base` | 305M | Apache-2.0 | 官方示例列出 | 可跑、相对轻 | **P1 先试**（省资源） |
+| `BAAI/bge-reranker-v2-m3` | 568M | MIT | XLM-R 分类头，可加载 | 可跑但较慢 | **P1 质量优先候选** |
+| `BAAI/bge-reranker-base` / `large` | 278M/560M | MIT | 官方示例列出 | 可跑 | 旧一代，优先级低 |
+| `Alibaba-NLP/gte-reranker-modernbert-base` | 小 | Apache-2.0 | 官方示例列出 | 快 | 备选 |
+| `Qwen3-Reranker-0.6B/4B` | 0.6B/4B | Apache-2.0 | **不在 TEI 官方支持列表**（decoder） | 需 vLLM/额外服务 | 本期不做 |
+| `jina-reranker-v3` | — | CC-BY-NC | — | — | 非商用许可，**不选** |
+
+**推荐决策**
+
+- P0 不改嵌入模型（保持 e5-small，384 维，零重建）；检索改造（块级 + 父块 + 页码）先用 e5-small 跑通。
+- M2 用黄金集（第五节）对比 `e5-small` / `BGE-M3` / `Qwen3-Embedding-0.6B` 的 recall@k、nDCG@10 与延迟，胜出者上线（换模型需重建 Infinity 表 + 全量回灌，用户已接受窗口）。
+- Reranker 在 M2 之后按评测加：先 `gte-multilingual-reranker-base`（CPU 轻）跑 20–30 候选，实测 P95 延迟可接受再开启；有 GPU 后再评估 `bge-reranker-v2-m3` 或更大模型。
+- 任一模型切换都必须更新 `.env.example`、`TEI_MODEL`/`TEI_EMBED_DIMENSIONS` 与重灌脚本，并记录 `embedding_model`（实施时定落点：配置快照或索引元信息）。
 
 ### 3.7 控制台（`apps/webui/src/pages/KnowledgePage.tsx`）
 
@@ -324,7 +370,7 @@ CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_i
 | **M1 解析/分块/落库** | 迁移 0009；`PdfParser` 接口 + `local-text`（unpdf）+ 质量分流；结构感知父子分块 + 上下文前缀；staging；上传接口；`knowledge.upsert_pdf_document` + 审批回放；对象留档/删除；单测 + 存储契约（不接外部 VLM） | 3–4 天 |
 | **M2 检索改造** | Infinity child 行 schema + 重建回灌；父块聚合 + 页码/章节/`[文件名, p.N]`；BM25 块级降级；黄金集与评测脚本；P1 预留 rerank 开关（先不强制） | 2–3 天 |
 | **M3 控制台与验收** | KnowledgePage 上传/徽标/详情按页预览/检索显示页码；样式门禁；浏览器验收脚本；README/门控登记 | 1–2 天 |
-| **M4 生产增强（P1/P2，另排期）** | 外部 VLM 解析器适配（PaddleOCR-VL / Docling / MinerU，含 OCR 扫描件）、reranker 接入与调参、Contextual Retrieval、表格局部的 Markdown/HTML 结构、`doc_version/effective_date` 过滤、视觉检索评估 | 依选型另估 |
+| **M4 生产增强（P1/P2，另排期）** | 外部解析器双适配：**Docling（默认增强，CPU 可跑，MIT）+ MinerU 2.5（可选高精度，AGPL 需合规确认，建议 GPU 主机）**；reranker 接入（TEI `gte-multilingual-reranker-base` / `bge-reranker-v2-m3`，CPU 实测后开）；Contextual Retrieval；表格局部的 Markdown/HTML 结构；`doc_version/effective_date` 过滤；embedding 升级评测（Qwen3-Embedding-0.6B / BGE-M3，见 3.8）；视觉检索仅 P2 评估 | 依选型另估（Docling 适配约 1–2 天；MinerU 适配 + 部署另算） |
 
 M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
 
@@ -347,18 +393,20 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
 
 ---
 
-## 八、风险与待决问题
+## 八、已确认事项与剩余风险
 
-1. **Infinity 表结构变更要重建 + 回灌**（表无 ALTER 迁移，`ignore_if_exists` 不纠正已有列）：需确认可接受的短暂索引不可用窗口（或做双表双写切读，成本更高）。
-2. **P0 文本层解析的质量边界**：双栏、表格、复杂排版在 `local-text` 下会质量偏低（标 `low` 并提示）。是否接受 P0 只覆盖「干净原生 PDF」，把复杂版面/扫描件留到 M1 之后的 VLM 适配器？——建议接受，并在产品文案说明。
-3. **VLM 解析器选型与许可证**：PaddleOCR-VL（Apache-2.0）/ Docling（MIT）/ MinerU 2.5（AGPL-3.0）如何取舍，私有化是否要求国产化/离线 GPU；部署资源（GPU/内存）另算。
-4. **Embedding 是否升级到 BGE-M3**：现状 TEI 是 `multilingual-e5-small`（384 维）；升级需重建 Infinity 表 + 全量回灌；建议用黄金集对比后再决定。
-5. **reranker 部署**：TEI 加 rerank 模型需要额外模型实例（内存/显存），本地 VM 是否能承载待确认；否则先用「混合 + 父块」跑通再评估。
-6. **大文件/长 PDF**：P0 请求内同步解析（上限 20MB/200 页）；若业务要求 100MB/上千页，需改后台任务 + 进度（M4）。
-7. **`knowledge.upsert_pdf_document` 的暴露面**：只应审批回放可用、Agent 不可直调；需定实现方式（内部 service 断言 / 工具元数据标记隐藏）。
-8. **审批双人制 + staging 生命周期**：审批可能跨天；TTL 与过期失败语义已在 3.3/3.4，需在界面提示。
-9. **PDF 原文留存 vs 删除合规**：默认随文档删除；若要求留档，改软删/延长保留期待确认。
-10. **参考分析里的产品决策**：它建议「聚焦企业制度库/合同库/研报库、是否允许私有化部署可以收敛出确定表格」——请确认我们首个落地场景（制度/合同为主，还是含财报研报图表类），这会影响是否要提前做 P2 的视觉检索评估。
+**已确认（2026-12-22，见「决策记录」）**：Q1 P0 文本层基线；Q2 Docling + MinerU 双适配（Docling 默认 / CPU 可行，MinerU 可选 + AGPL 合规确认 + 建议 GPU）；Q3 接受 Infinity 重建回灌窗口；Q5 制度/合同文本为主、视觉检索不做。
+
+**剩余风险 / 待办（实施前或实施中拍板）**
+
+1. **本机无 GPU（4 vCPU / 31GB）**：Docling CPU 可跑但解析百页级 PDF 可能需分钟级（在线同步解析的体验要告知或改为异步）；MinerU 1.2B VLM 在 CPU 上极慢，**默认关闭**，需明确是否有 GPU/独立解析主机；若长期无 GPU，MinerU 只能作为离线批处理选项。
+2. **MinerU 的 AGPL-3.0 合规**：以独立服务/容器通过网络边界调用一般可降低传染风险，但需法务/合规确认再放入生产；Docling（MIT）无此问题。
+3. **Embedding / reranker 选择**：见 3.8，用黄金集对比后再切换；切 embedding 需重建 Infinity 表 + 回灌（Q3 已接受窗口）；reranker 在 CPU 上的延迟需实测（先 20–30 候选，可关）。
+4. **`knowledge.upsert_pdf_document` 的暴露面**：只应审批回放可用、Agent 不可直调；需定实现方式（内部 service 断言 / 工具元数据标记隐藏）。
+5. **大文件 / 长 PDF**：P0 请求内同步解析（上限 20MB / 200 页）；若业务要求 100MB / 上千页，需改后台任务 + 进度轮询（M4）。
+6. **审批双人制 + staging 生命周期**：审批可能跨天；TTL 与过期失败语义已在 3.3/3.4，需在界面提示。
+7. **PDF 原文留存 vs 删除合规**：默认随文档删除；若要求留档，改软删/延长保留期待确认。
+8. **P0 文本层解析的质量边界（已接受但需产品文案配合）**：双栏、表格、复杂排版在 `local-text` 下会标 `parse_quality=low`；在 Docling/MinerU 接入前，界面明确提示「复杂版面建议使用增强解析（即将支持）」。
 
 ---
 
