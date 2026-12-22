@@ -519,6 +519,27 @@ export const config = {
     localTraceDir: env('LOCAL_TRACE_DIR', './data/traces'),
   },
 
+  knowledge: {
+    /** 知识库 PDF 上传开关（可灰度关闭入口与接口） */
+    pdfEnabled: bool('KNOWLEDGE_PDF_ENABLED', true),
+    /** 上传大小上限（默认 20MB） */
+    maxPdfBytes: positiveInt('KNOWLEDGE_MAX_PDF_BYTES', 20 * 1024 * 1024),
+    /** 页数上限 */
+    maxPdfPages: positiveInt('KNOWLEDGE_MAX_PDF_PAGES', 200),
+    /** 抽取字符上限 */
+    maxPdfChars: positiveInt('KNOWLEDGE_MAX_PDF_CHARS', 2_000_000),
+    /** 子块数量上限 */
+    maxChunks: positiveInt('KNOWLEDGE_MAX_CHUNKS', 5000),
+    /** child 目标大小（保守 token，1 字符 ≈ 1 token） */
+    chunkTargetTokens: positiveInt('KNOWLEDGE_CHUNK_TARGET_TOKENS', 400),
+    /** parent 目标大小 */
+    parentTargetTokens: positiveInt('KNOWLEDGE_PARENT_TARGET_TOKENS', 1500),
+    /** 审批前暂存（staging）TTL（小时） */
+    stagingTtlHours: positiveInt('KNOWLEDGE_STAGING_TTL_HOURS', 24),
+    /** 解析器：P0 为 local；P1 预留 docling / mineru（当前不识别时退回 local） */
+    parser: env('KNOWLEDGE_PDF_PARSER', 'local'),
+  },
+
   library: {
     maxFileBytes: positiveInt('LIBRARY_MAX_FILE_BYTES', 16 * 1024 * 1024),
     spaceQuotaBytes: positiveInt('LIBRARY_SPACE_QUOTA_BYTES', 100 * 1024 * 1024),

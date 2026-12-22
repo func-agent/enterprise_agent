@@ -127,7 +127,8 @@ describe('召回前过滤', () => {
         deptId: 'dept-general',
         extraDepts: expect.arrayContaining(['dept-general', 'dept-west']),
       }),
-      10,
+      // 块级检索：向 Infinity 多取候选（topK × 4，上限 60）再按父块聚合
+      40,
       undefined,
     );
   });

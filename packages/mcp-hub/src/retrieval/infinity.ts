@@ -29,6 +29,14 @@ export interface InfinityDoc {
   updatedAt: string;
   /** 预计算的向量（可选；提供后走 dense 召回） */
   embedding?: number[];
+  /** —— 块级索引字段（见 docs/knowledge-pdf-design.md 3.5） —— */
+  chunkId?: string;
+  parentId?: string | null;
+  chunkIndex?: number;
+  sectionPath?: string | null;
+  pageNo?: number | null;
+  pageEnd?: number | null;
+  chunkType?: string;
 }
 
 export interface InfinityHit {
@@ -38,7 +46,27 @@ export interface InfinityHit {
   sensitivity: string;
   score: number;
   snippet: string;
+  chunkId?: string;
+  parentId?: string | null;
+  chunkIndex?: number;
+  sectionPath?: string | null;
+  pageNo?: number | null;
+  pageEnd?: number | null;
+  chunkType?: string;
 }
+
+/** 块级索引需要的表列（缺失时触发重建 + 回灌） */
+const CHUNK_COLUMNS = ['chunk_id', 'parent_id', 'chunk_index', 'section_path', 'page_no', 'page_end', 'chunk_type'];
+const BASE_FIELDS = [
+  { name: 'doc_id', type: 'varchar' },
+  { name: 'tenant_id', type: 'varchar' },
+  { name: 'dept_id', type: 'varchar' },
+  { name: 'sensitivity', type: 'varchar' },
+  { name: 'title', type: 'varchar' },
+  { name: 'content', type: 'varchar' },
+  { name: 'updated_at', type: 'varchar' },
+  ...CHUNK_COLUMNS.map((name) => ({ name, type: 'varchar' })),
+];
 
 export interface InfinityOptions {
   /** HTTP base，例如 http://127.0.0.1:23821 */
@@ -125,18 +153,19 @@ export class InfinityClient {
     return res.body ?? {};
   }
 
-  /** 读取表里 embedding 列的**实际**维度（表不存在或无向量列时返回 undefined） */
-  private async currentDimension(): Promise<number | undefined> {
+  /** 读取表的现有列信息（表不存在时返回 undefined；错误时也返回 undefined 保持宽容） */
+  private async currentColumns(): Promise<{ names: Set<string>; dimension: number | undefined } | undefined> {
     try {
       const res = await this.request(
         'GET',
         this.url('/databases', this.opts.database, '/tables', this.opts.table, '/columns'),
       );
       const cols = (res?.columns ?? []) as { name?: string; type?: string }[];
+      if (!cols.length) return undefined;
+      const names = new Set(cols.map((c) => String(c?.name ?? '')));
       const col = cols.find((c) => c?.name === 'embedding');
-      if (!col) return undefined;
-      const m = /Embedding\(\s*float\s*,\s*(\d+)\s*\)/i.exec(String(col.type ?? ''));
-      return m ? Number(m[1]) : undefined;
+      const m = col ? /Embedding\(\s*float\s*,\s*(\d+)\s*\)/i.exec(String(col.type ?? '')) : null;
+      return { names, dimension: m ? Number(m[1]) : undefined };
     } catch {
       return undefined;
     }
@@ -152,15 +181,7 @@ export class InfinityClient {
       await this.request('POST', this.url('/databases', database), { create_option: 'ignore_if_exists' });
 
       // 2) 建表 —— 先带向量列，失败则退化为纯文本表
-      const baseFields = [
-        { name: 'doc_id', type: 'varchar' },
-        { name: 'tenant_id', type: 'varchar' },
-        { name: 'dept_id', type: 'varchar' },
-        { name: 'sensitivity', type: 'varchar' },
-        { name: 'title', type: 'varchar' },
-        { name: 'content', type: 'varchar' },
-        { name: 'updated_at', type: 'varchar' },
-      ];
+      const baseFields = BASE_FIELDS;
       if (dimensions > 0) {
         try {
           await this.request('POST', this.url('/databases', database, '/tables', table), {
@@ -189,13 +210,20 @@ export class InfinityClient {
       // "Query embedding with dimension: 384 which doesn't not matched with ..."，
       // 而 search() 会吞掉异常返回 []，knowledge 工具**静默降级**成本地 BM25，
       // 平台表面上一切正常，向量检索其实早就不工作了。
-      if (this.supportsVector) {
-        const actual = await this.currentDimension();
-        if (actual !== undefined && actual !== dimensions) {
-          log.warn('Infinity 向量列维度与配置不一致，重建表', { actual, want: dimensions });
-          if (!(await this.recreateTable())) {
-            throw new Error('Infinity 表重建或数据回灌失败');
-          }
+      const columnInfo = await this.currentColumns();
+      const missingChunkColumns =
+        columnInfo !== undefined && CHUNK_COLUMNS.some((name) => !columnInfo.names.has(name));
+      const dimensionMismatch =
+        this.supportsVector &&
+        columnInfo?.dimension !== undefined &&
+        columnInfo.dimension !== dimensions;
+      if (missingChunkColumns || dimensionMismatch) {
+        log.warn(
+          missingChunkColumns ? 'Infinity 表缺少块级索引列，重建表' : 'Infinity 向量列维度与配置不一致，重建表',
+          { missingChunkColumns, actual: columnInfo?.dimension, want: dimensions },
+        );
+        if (!(await this.recreateTable())) {
+          throw new Error('Infinity 表重建或数据回灌失败');
         }
       }
 
@@ -256,15 +284,7 @@ export class InfinityClient {
     }
     this.rebuilding = true;
     const { database, table, dimensions } = this.opts;
-    const baseFields = [
-      { name: 'doc_id', type: 'varchar' },
-      { name: 'tenant_id', type: 'varchar' },
-      { name: 'dept_id', type: 'varchar' },
-      { name: 'sensitivity', type: 'varchar' },
-      { name: 'title', type: 'varchar' },
-      { name: 'content', type: 'varchar' },
-      { name: 'updated_at', type: 'varchar' },
-    ];
+    const baseFields = BASE_FIELDS;
     const fields =
       dimensions > 0
         ? [...baseFields, { name: 'embedding', type: `vector,${dimensions},float` }]
@@ -313,9 +333,7 @@ export class InfinityClient {
     return m ? Number(m[1]) : undefined;
   }
 
-  /** 写入文档（先按 doc_id 删除旧行再插入，保证幂等） */
-  async upsert(doc: InfinityDoc): Promise<boolean> {
-    if (!this.available) return false;
+  private buildRow(doc: InfinityDoc): Record<string, unknown> {
     const row: Record<string, unknown> = {
       doc_id: doc.docId,
       tenant_id: doc.tenantId,
@@ -324,15 +342,39 @@ export class InfinityClient {
       title: doc.title,
       content: doc.content,
       updated_at: doc.updatedAt,
+      chunk_id: doc.chunkId ?? doc.docId,
+      parent_id: doc.parentId ?? '',
+      chunk_index: String(doc.chunkIndex ?? 0),
+      section_path: doc.sectionPath ?? '',
+      page_no: doc.pageNo === null || doc.pageNo === undefined ? '' : String(doc.pageNo),
+      page_end: doc.pageEnd === null || doc.pageEnd === undefined ? '' : String(doc.pageEnd),
+      chunk_type: doc.chunkType ?? 'text',
     };
     if (this.supportsVector && doc.embedding?.length) {
       row.embedding = doc.embedding;
     }
+    return row;
+  }
+
+  /** 写入文档（单行兼容入口：等价于该文档只有一块；先按 doc_id 删除旧行再插入） */
+  async upsert(doc: InfinityDoc): Promise<boolean> {
+    return this.replaceDocument(doc, [doc]);
+  }
+
+  /**
+   * 用一组块行替换整篇文档（块级索引：删除该 doc 旧行后写入所有块）。
+   *
+   * 与 `upsert` 共用同一套自愈逻辑（维度不匹配 / 缺 embedding 列 → 重建后重试）。
+   */
+  async replaceDocument(meta: Omit<InfinityDoc, 'embedding' | 'content' | 'chunkId' | 'parentId' | 'chunkIndex' | 'sectionPath' | 'pageNo' | 'pageEnd' | 'chunkType'>, rows: InfinityDoc[]): Promise<boolean> {
+    if (!this.available) return false;
+    const batch = rows.length ? rows : [{ ...meta, content: '', chunkId: `${meta.docId}-empty` } as InfinityDoc];
     try {
       await this.deleteByFilter(
-        `doc_id = '${doc.docId.replace(/'/g, "''")}' and tenant_id = '${doc.tenantId.replace(/'/g, "''")}'`,
+        `doc_id = '${meta.docId.replace(/'/g, "''")}' and tenant_id = '${meta.tenantId.replace(/'/g, "''")}'`,
       );
-      await this.insertRows([row]);
+      if (rows.length === 0) return true;
+      await this.insertRows(batch.map((r) => this.buildRow(r)));
       return true;
     } catch (err: any) {
       // 维度不匹配 → 重建表后重试一次
@@ -348,15 +390,15 @@ export class InfinityClient {
         log.warn('Infinity 向量列不可用，重建表', { expected, want: this.opts.dimensions, missingColumn });
         if (await this.recreateTable()) {
           try {
-            await this.insertRows([row]);
+            if (rows.length > 0) await this.insertRows(batch.map((r) => this.buildRow(r)));
             return true;
           } catch (e2: any) {
-            log.warn('Infinity 写入失败', { docId: doc.docId, error: e2?.message });
+            log.warn('Infinity 写入失败', { docId: meta.docId, error: e2?.message });
             return false;
           }
         }
       }
-      log.warn('Infinity 写入失败', { docId: doc.docId, error: err?.message });
+      log.warn('Infinity 写入失败', { docId: meta.docId, error: err?.message });
       return false;
     }
   }
@@ -424,7 +466,11 @@ export class InfinityClient {
     }
 
     const body = {
-      output: ['doc_id', 'title', 'dept_id', 'sensitivity', 'content', '_score'],
+      output: [
+        'doc_id', 'title', 'dept_id', 'sensitivity', 'content',
+        'chunk_id', 'parent_id', 'chunk_index', 'section_path', 'page_no', 'page_end', 'chunk_type',
+        '_score',
+      ],
       search,
       filter: filterExpr,
     };
@@ -473,6 +519,12 @@ function parseRows(output: unknown, topK?: number): InfinityHit[] {
       }
     }
     const scoreRaw = flat.SCORE ?? flat._score ?? flat.score ?? 0;
+    const chunkId = String(flat.chunk_id ?? '');
+    const toNum = (value: unknown): number | null => {
+      if (value === null || value === undefined || value === '') return null;
+      const n = Number(value);
+      return Number.isFinite(n) ? n : null;
+    };
     const hit: InfinityHit = {
       docId: String(flat.doc_id ?? ''),
       title: String(flat.title ?? ''),
@@ -480,13 +532,22 @@ function parseRows(output: unknown, topK?: number): InfinityHit[] {
       sensitivity: String(flat.sensitivity ?? 'internal'),
       score: Number(Number(scoreRaw).toFixed(4)),
       snippet: String(flat.content ?? '').slice(0, 400),
+      chunkId: chunkId || String(flat.doc_id ?? ''),
+      parentId: flat.parent_id ? String(flat.parent_id) : null,
+      chunkIndex: toNum(flat.chunk_index) ?? 0,
+      sectionPath: flat.section_path ? String(flat.section_path) : null,
+      pageNo: toNum(flat.page_no),
+      pageEnd: toNum(flat.page_end),
+      chunkType: String(flat.chunk_type ?? 'text'),
     };
-    const prev = best.get(hit.docId);
+    // 块级索引：按 chunk_id 去重（同一文档可有多个块命中）；旧行没有 chunk_id 时回落 doc_id。
+    const key = hit.chunkId || hit.docId;
+    const prev = best.get(key);
     if (!prev) {
-      best.set(hit.docId, hit);
-      order.push(hit.docId);
+      best.set(key, hit);
+      order.push(key);
     } else if (hit.score > prev.score) {
-      best.set(hit.docId, hit);
+      best.set(key, hit);
     }
   }
   const hits = order.map((id) => best.get(id)!);

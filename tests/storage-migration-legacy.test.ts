@@ -144,8 +144,8 @@ describe('旧库升级演练 · SQLite（真实 init() 造的库）', () => {
       });
 
       // —— **接管**而不是**执行**：脚本没跑。
-      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers']);
-      expect(result.applied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf']);
+      expect(result.applied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf']);
 
       // —— 脚本没跑 ⇒ **结构一点没变**（只多了一张版本记录表）。
       const after = introspectSqliteSchema(db);
@@ -175,12 +175,12 @@ describe('旧库升级演练 · SQLite（真实 init() 造的库）', () => {
       const second = await runMigrations(driver, MIGRATIONS, { appliedBy: 'legacy-drill' });
 
       expect(second.adopted).toEqual([]);
-      expect(second.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers']);
+      expect(second.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf']);
 
       const rows = db.prepare('SELECT count(*) AS total FROM schema_migrations').get() as {
         total: number;
       };
-      expect(Number(rows.total)).toBe(8);
+      expect(Number(rows.total)).toBe(9);
     } finally {
       db.close();
     }
@@ -217,7 +217,7 @@ describe('旧库升级演练 · SQLite（真实 init() 造的库）', () => {
       const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, {
         appliedBy: 'legacy-drill',
       });
-      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf']);
     } finally {
       db.close();
     }
@@ -382,8 +382,8 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
         appliedBy: 'legacy-drill',
       });
 
-      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers']);
-      expect(result.applied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf']);
+      expect(result.applied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf']);
 
       const after = await introspectPostgresSchema(pool, 'public');
       expect(Object.keys(after.tables)).toEqual(Object.keys(before.tables));
@@ -414,10 +414,10 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
       const second = await runMigrations(driver, MIGRATIONS, { appliedBy: 'legacy-drill' });
 
       expect(second.adopted).toEqual([]);
-      expect(second.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers']);
+      expect(second.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf']);
 
       const rows = await pool.query('SELECT count(*)::int AS total FROM schema_migrations');
-      expect(Number(rows.rows[0]?.total)).toBe(8);
+      expect(Number(rows.rows[0]?.total)).toBe(9);
     } finally {
       await pool.end();
     }
@@ -464,7 +464,7 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
       const result = await runMigrations(new PgMigrationDriver(pool), MIGRATIONS, {
         appliedBy: 'legacy-drill',
       });
-      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf']);
     } finally {
       await pool.end();
     }

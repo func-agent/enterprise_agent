@@ -79,6 +79,13 @@ describe('Infinity 重建表自愈', () => {
           ? [{ name: 'doc_id', type: 'Varchar' }]
           : [
               { name: 'doc_id', type: 'Varchar' },
+              { name: 'chunk_id', type: 'Varchar' },
+              { name: 'parent_id', type: 'Varchar' },
+              { name: 'chunk_index', type: 'Varchar' },
+              { name: 'section_path', type: 'Varchar' },
+              { name: 'page_no', type: 'Varchar' },
+              { name: 'page_end', type: 'Varchar' },
+              { name: 'chunk_type', type: 'Varchar' },
               { name: 'embedding', type: `Embedding(float,${actualDimension})` },
             ],
       });

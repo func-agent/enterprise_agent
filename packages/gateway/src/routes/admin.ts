@@ -22,7 +22,7 @@ import {
 import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { Tenant } from '@eap/platform-core';
-import { KB_DELETE_TOOL, KB_UPSERT_TOOL, executeApprovedKnowledgeWrite } from './knowledge.js';
+import { KB_DELETE_TOOL, KB_UPSERT_PDF_TOOL, KB_UPSERT_TOOL, executeApprovedKnowledgeWrite } from './knowledge.js';
 import { CredentialError } from '../llm/credentials.js';
 import { ModelConfigError, parseVirtualModel } from '../llm/model-config.js';
 import { ProviderConfigError, parseProviderDefinition } from '../llm/provider-config.js';
@@ -1227,7 +1227,7 @@ export function adminRoutes(ctx: AppContext): Router {
     // 必须留给工作流节点按原身份与参数经网关恢复，避免提前消费审批或双执行。
     let executed: { ok: boolean; message: string } | undefined;
     if (finalStatus === 'approved' && !workflowRun &&
-        (approval.tool === KB_UPSERT_TOOL || approval.tool === KB_DELETE_TOOL)) {
+        (approval.tool === KB_UPSERT_TOOL || approval.tool === KB_DELETE_TOOL || approval.tool === KB_UPSERT_PDF_TOOL)) {
       // ⚠ 这里**不做**「意图审计先行」：
       //    审批决定此时**已经生效**（approval_votes + 审批单本身是主痕迹），
       //    审计事件表只是次级日志。把审计失败变成 503 会让审批人以为没生效

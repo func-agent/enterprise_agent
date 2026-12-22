@@ -15,9 +15,10 @@
  * 由另一位有审批权限的人在「审批中心」通过后才真正落库 ——
  * 与 Agent 调用需确认工具走同一条 HITL 链路（见 4.1 HITL）。
  */
-import { Router, type Request, type Response } from 'express';
+import express, { Router, type Request, type Response } from 'express';
 import {
   asyncHandler,
+  config,
   createLogger,
   identityDepartmentIds,
   identityIsRestricted,
@@ -30,6 +31,8 @@ import {
 } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
+import { PdfParseError, parsePdf, sha256Hex } from '../knowledge/pdf.js';
+import { chunkParsedDocument, materializeChunks } from '../knowledge/chunk.js';
 
 const log = createLogger('gateway:route:knowledge');
 
@@ -41,6 +44,8 @@ const CLEARANCE: Record<string, number> = { public: 0, internal: 1, confidential
 /** 写操作对应的工具名 —— 审批单按此标识，执行时回放对应 MCP 工具 */
 export const KB_UPSERT_TOOL = 'knowledge.upsert_document';
 export const KB_DELETE_TOOL = 'knowledge.delete_document';
+/** PDF 上传（审批回放专用，见 docs/knowledge-pdf-design.md 3.4） */
+export const KB_UPSERT_PDF_TOOL = 'knowledge.upsert_pdf_document';
 
 /** 文档摘要 —— 列表接口不返回全文，避免一次拉取大量正文 */
 export interface KnowledgeSummary {
@@ -52,6 +57,10 @@ export interface KnowledgeSummary {
   updatedAt: string;
   contentLength: number;
   snippet: string;
+  /** 来源：text = 纯文本；pdf = 上传 PDF 解析入库 */
+  sourceType?: 'text' | 'pdf';
+  pageCount?: number | null;
+  parseQuality?: 'ok' | 'low' | null;
 }
 
 /** 判断文档对某身份是否可见（密级优先，其次部门） */
@@ -93,6 +102,9 @@ function toSummary(doc: KnowledgeDoc): KnowledgeSummary {
     updatedAt: doc.updatedAt,
     contentLength: doc.content.length,
     snippet: doc.content.slice(0, 120),
+    sourceType: doc.sourceType ?? 'text',
+    pageCount: doc.pageCount ?? null,
+    parseQuality: doc.parseQuality ?? null,
   };
 }
 
@@ -108,10 +120,19 @@ export async function executeApprovedKnowledgeWrite(
   approval: ApprovalRequest,
   decidedBy: string,
 ): Promise<{ ok: boolean; message: string }> {
-  if (approval.tool !== KB_UPSERT_TOOL && approval.tool !== KB_DELETE_TOOL) {
+  if (
+    approval.tool !== KB_UPSERT_TOOL &&
+    approval.tool !== KB_DELETE_TOOL &&
+    approval.tool !== KB_UPSERT_PDF_TOOL
+  ) {
     return { ok: false, message: '不是知识库写操作' };
   }
   const args = (approval.args ?? {}) as Record<string, unknown>;
+  // 删除 / 覆盖 PDF 文档时记住旧对象 key：执行成功后清理对象存储（失败不删）。
+  const oldDoc =
+    approval.tool === KB_DELETE_TOOL || approval.tool === KB_UPSERT_PDF_TOOL
+      ? await ctx.store.getKnowledgeDoc(approval.tenantId, String(args.id ?? ''))
+      : undefined;
 
   // —— **用审批单里记录的申请人身份范围**执行（Batch 2 / C2 第十九批 ·
   //    门控契约 §3 第 4 条）。
@@ -158,6 +179,12 @@ export async function executeApprovedKnowledgeWrite(
     approvalId: approval.id,
     sessionId: approval.sessionId,
   });
+  if (outcome.ok && oldDoc?.sourceObjectKey) {
+    // 删除文档或重传覆盖：旧 PDF 对象一并清理（幂等，失败只记日志不推翻已成功的写入）。
+    await ctx.objects.delete(oldDoc.sourceObjectKey).catch((err) => {
+      log.warn('知识库旧 PDF 对象清理失败', { docId: oldDoc.id, error: String(err) });
+    });
+  }
   return {
     ok: outcome.ok,
     message: outcome.ok ? '写入成功' : (outcome.content || '写入失败'),
@@ -197,7 +224,8 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     tool: string,
     args: Record<string, unknown>,
     reason: string,
-  ): Promise<void> => {
+    extra: Record<string, unknown> = {},
+  ): Promise<{ approvalId: string }> => {
     const identity = requireIdentity(req);
     const traceId = `knowledge-${uuid()}`;
     const authorizationEpoch = await snapshotApprovalAuthorizationEpoch(
@@ -228,12 +256,17 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       authorizationEpoch,
     };
     await ctx.store.createApproval(approval);
+    const auditReason =
+      tool === KB_UPSERT_PDF_TOOL
+        ? 'knowledge.pdf.upload.requested'
+        : `knowledge.${tool.endsWith('upsert_document') ? 'upsert.requested' : 'delete.requested'}`;
     await ctx.audit.record({
       kind: 'admin',
       identity,
       traceId,
       status: 'ok',
-      reason: `knowledge.${tool.endsWith('upsert_document') ? 'upsert.requested' : 'delete.requested'}`,
+      reason: auditReason,
+      // PDF 审批的 args 只有元数据（不含正文），可以原样记审计
       detail: { approvalId: approval.id, tool, args },
     });
     log.info('已生成知识库写操作审批单', { approvalId: approval.id, tool, user: identity.userId });
@@ -245,8 +278,10 @@ export function knowledgeRoutes(ctx: AppContext): Router {
         reason,
         createdAt: approval.createdAt,
         message: '已提交审批：需由另一位有审批权限的角色在「审批中心」通过后才会生效',
+        ...extra,
       },
     });
+    return { approvalId: approval.id };
   };
 
   // —— 列表（支持按部门 / 密级 / 关键字过滤）——
@@ -290,7 +325,44 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       res.status(404).json({ error: 'not_found', message: '文档不存在或无权查看' });
       return;
     }
-    res.json({ data: doc });
+    const source = {
+      type: doc.sourceType ?? 'text',
+      name: doc.sourceName ?? null,
+      mime: doc.sourceMime ?? null,
+      size: doc.sourceSize ?? null,
+      sha256: doc.sourceSha256 ?? null,
+      pageCount: doc.pageCount ?? null,
+      chunkCount: doc.chunkCount ?? 0,
+      parseVersion: doc.parseVersion ?? null,
+      parseQuality: doc.parseQuality ?? null,
+    };
+    const wantChunks = String((req.query as Record<string, unknown>).chunks ?? '') === '1';
+    const chunks = wantChunks
+      ? (await ctx.store.listKnowledgeChunks(identity.tenantId, id, 'parent')).map((c) => ({
+          id: c.id,
+          chunkIndex: c.chunkIndex,
+          sectionPath: c.sectionPath ?? null,
+          pageNo: c.pageNo ?? null,
+          pageEnd: c.pageEnd ?? null,
+          chunkType: c.chunkType,
+          content: c.content,
+        }))
+      : undefined;
+    res.json({ data: { ...doc, source, ...(chunks ? { chunks } : {}) } });
+  }));
+
+  // —— 原 PDF 查看（权限与详情同一口径；inline 给浏览器内置 PDF 阅读器）——
+  router.get('/v1/knowledge/docs/:id/pdf', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const doc = await ctx.store.getKnowledgeDoc(identity.tenantId, String(req.params.id));
+    if (!doc || !isDocVisible(doc, identity) || doc.sourceType !== 'pdf' || !doc.sourceObjectKey) {
+      res.status(404).json({ error: 'not_found', message: 'PDF 原件不存在或无权查看' });
+      return;
+    }
+    const body = await ctx.objects.get(doc.sourceObjectKey);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(doc.sourceName ?? 'document.pdf')}"`);
+    res.send(body);
   }));
 
   // —— 检索测试（走 knowledge MCP 的真实检索链路：Infinity + BM25）——
@@ -365,6 +437,146 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       { id, title, content, deptId, sensitivity },
       `控制台写入知识库文档《${title}》`,
     );
+  }));
+
+  // —— 上传 PDF（解析 → 暂存 staging → 生成审批单；见 docs/knowledge-pdf-design.md）——
+  const rawPdf = express.raw({ type: 'application/octet-stream', limit: config.knowledge.maxPdfBytes });
+  // 中间件与路由分开注册：运行时守卫要求「路由 handler 必须是 asyncHandler 产物」，
+  // 把 raw 解析器放在同一行的 handler 位置会被判成未包 asyncHandler 的路由。
+  router.use('/v1/knowledge/pdf', rawPdf);
+  router.post('/v1/knowledge/pdf', asyncHandler(async (req: Request, res: Response) => {
+    if (!config.knowledge.pdfEnabled) {
+      res.status(404).json({ error: 'knowledge_pdf_disabled', message: '当前环境未开启知识库 PDF 上传' });
+      return;
+    }
+    if (!assertWriter(req, res)) return;
+    const identity = requireIdentity(req);
+    if (!Buffer.isBuffer(req.body)) {
+      res.status(400).json({ error: 'bad_request', message: 'PDF 正文必须使用 application/octet-stream 上传' });
+      return;
+    }
+    const buf = req.body as Buffer;
+    const query = req.query as unknown as Record<string, unknown>;
+    const sourceName = String(query.name ?? '').trim().slice(0, 200) || 'upload.pdf';
+    const title = (String(query.title ?? '').trim() || sourceName.replace(/\.pdf$/i, '')).trim();
+    if (!title) {
+      res.status(400).json({ error: 'bad_request', message: '标题不能为空' });
+      return;
+    }
+    const sensitivity = String(query.sensitivity ?? 'internal');
+    if (!(sensitivity in CLEARANCE)) {
+      res.status(400).json({ error: 'bad_request', message: '密级必须是 public / internal / confidential' });
+      return;
+    }
+    const deptId = String(query.deptId ?? identity.deptId);
+    const now = new Date().toISOString();
+
+    let parsed;
+    try {
+      parsed = await parsePdf(buf, {
+        maxBytes: config.knowledge.maxPdfBytes,
+        maxPages: config.knowledge.maxPdfPages,
+        maxChars: config.knowledge.maxPdfChars,
+        maxChunks: config.knowledge.maxChunks,
+      });
+    } catch (err) {
+      if (err instanceof PdfParseError) {
+        res.status(err.status).json({ error: err.code, message: err.message });
+        return;
+      }
+      throw err;
+    }
+
+    const drafts = chunkParsedDocument(parsed, {
+      docTitle: title,
+      chunkTargetTokens: config.knowledge.chunkTargetTokens,
+      parentTargetTokens: config.knowledge.parentTargetTokens,
+      maxChunks: config.knowledge.maxChunks,
+    });
+    const materialized = materializeChunks(drafts, () => uuid());
+    const docId = `doc-${Date.now().toString(36)}-${uuid().slice(0, 8)}`;
+    const sha256 = sha256Hex(buf);
+    const objectKey = `knowledge/${encodeURIComponent(identity.tenantId)}/${docId}/${uuid()}.pdf`;
+    const chunkRecords = materialized.map((c) => ({
+      id: c.id,
+      tenantId: identity.tenantId,
+      docId,
+      level: c.level,
+      parentId: c.parentId,
+      chunkIndex: c.chunkIndex,
+      chunkType: c.chunkType,
+      sectionPath: c.sectionPath,
+      pageNo: c.pageNo,
+      pageEnd: c.pageEnd,
+      content: c.content,
+      contentHash: c.contentHash,
+      tokenCount: c.tokenCount,
+      createdAt: now,
+    }));
+    const childCount = chunkRecords.filter((c) => c.level === 'child').length;
+    const stagingId = uuid();
+    const expiresAt = new Date(Date.now() + config.knowledge.stagingTtlHours * 3600_000).toISOString();
+    const payload = JSON.stringify({
+      markdown: parsed.markdown,
+      pageCount: parsed.pageCount,
+      charCount: parsed.charCount,
+      parseQuality: parsed.quality,
+      parseVersion: parsed.parserVersion,
+      warnings: parsed.warnings,
+      chunks: chunkRecords,
+    });
+
+    await ctx.store.deleteExpiredKnowledgeStaging(now).catch(() => undefined);
+    await ctx.objects.put(objectKey, buf, 'application/pdf');
+    try {
+      await ctx.store.createKnowledgeStaging({
+        id: stagingId,
+        tenantId: identity.tenantId,
+        docId,
+        payload,
+        payloadChars: parsed.charCount,
+        sha256,
+        objectKey,
+        createdBy: identity.userId,
+        createdAt: now,
+        expiresAt,
+      });
+      await requestWrite(
+        req,
+        res,
+        KB_UPSERT_PDF_TOOL,
+        {
+          stagingId,
+          id: docId,
+          title,
+          deptId,
+          sensitivity,
+          sourceName,
+          sourceSize: buf.length,
+          sourceSha256: sha256,
+          sourceObjectKey: objectKey,
+          pageCount: parsed.pageCount,
+          chunkCount: childCount,
+          charCount: parsed.charCount,
+          parseVersion: parsed.parserVersion,
+          parseQuality: parsed.quality,
+        },
+        `控制台上传 PDF 知识文档《${title}》`,
+        {
+          stagingId,
+          docId,
+          pageCount: parsed.pageCount,
+          chunkCount: childCount,
+          charCount: parsed.charCount,
+          parseQuality: parsed.quality,
+          warnings: parsed.warnings,
+        },
+      );
+    } catch (err) {
+      await ctx.store.deleteKnowledgeStaging(identity.tenantId, stagingId).catch(() => false);
+      await ctx.objects.delete(objectKey).catch(() => undefined);
+      throw err;
+    }
   }));
 
   // —— 删除（生成审批单）——
