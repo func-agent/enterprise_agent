@@ -1,32 +1,58 @@
-# 知识库支持 PDF —— 设计方案（v1 草案）
+# 知识库支持 PDF —— 设计方案（v2，参考《PDF RAG 最佳实践》）
 
 - 状态：**草案，待评审**（本次只交付设计，不写实现代码）
-- 分支：`feat/knowledge-pdf`（自 `main` 切出）
+- 分支：`feat/knowledge-pdf`（自 `main` `e7f4582` 切出）
 - 日期：2026-12-22
-- 参考：用户给的 Mavis 分析链接 `https://agent.minimax.cn/mavis?id=476717686768863`
-  在本机**抓不到正文**（页面为客户端渲染且需登录，内置 Browser 能力在此会话不可用）。
-  本稿全部基于对仓库现状代码的调研；如果那份分析里还有额外要点，补进来后可以再合并修订。
+- 参考：
+  - 用户给的分享：<https://share.mcode.cn/share/WfxKvV3CLEa9Lj4x_8QomA?site=agent>（标题《PDF RAG最佳实践》，已取到正文并吸收进本稿）
+  - 仓库现状调研（见第二节，逐条给代码位置）
+
+---
+
+## 〇、参考分析要点 → 本平台的取舍
+
+分享的核心结论：**2026 年做 PDF RAG，收益的 80% 来自「解析成结构 + 结构化分块 + 混合召回/重排」，而不是换更贵的向量模型或上 Agentic RAG**。默认组合是
+`VLM 文档解析 → Markdown/JSON 结构 → 父子分块 + 上下文前缀 → 向量 + BM25 混合召回 → 重排 → 带页码引用生成`，视觉检索（ColPali 系）作为第二条路径。
+
+把它折到本平台（TypeScript/Node + Infinity + TEI + 已有自研知识库/审批/权限链路）的具体取舍：
+
+| 参考要点 | 本平台怎么做 | 放在哪期 |
+|---|---|---|
+| 先对 PDF 分流：原生文本层 / 扫描件 / 复杂版面 / 小知识库 | 上传即做文本层探测与质量自检（可抽字符数、空页率、乱序信号）；扫描件无文本层直接拒收并提示需 VLM/OCR；复杂版面提示建议增强解析器；<20 万 tokens 的极小库给出「可直塞上下文」提示（不做自动改写） | P0（检测与提示） / P1（增强解析） |
+| 传统文本抽取（PyMuPDF 等）只适合**干净的原生文本 PDF**；`pypdf` 直抽会错行（最高频坑） | P0 的纯 JS 解析器**不是终局**：只承担「干净文本层 PDF」基线，解析产物统一成**结构化元素列表 + Markdown**；判定为复杂版面（多栏/表格/低质量）时标记 `parse_quality=low` 并引导管理员改用外部 VLM 解析器 | P0 基线 + 质量标记；P1 外部 VLM 适配 |
+| VLM 解析器（MinerU 2.5 / PaddleOCR-VL / Docling / 商用 API）输出结构 | 解析器做成**可插拔服务接口** `POST /parse`（输入 PDF，输出统一 JSON：元素类型/标题层级/表格 HTML/bbox/页码）；Node 侧只做适配调用与归一化，不在网关进程内嵌 GPU 模型。选型建议：**PaddleOCR-VL（Apache-2.0，中文稳）或 Docling（MIT）优先，MinerU（AGPL-3.0）先过许可证评估** | P1 适配器（含 PaddleOCR-VL / MinerU / Docling 任一） |
+| 结构化清洗：页眉页脚/目录/水印、跨页表格合并、跨页段落拼接 | 归一化层做规则清洗（重复页眉页脚识别、页码行剔除、相邻页段落/表格续接），并保留原始页码与 bbox | P1（P0 先保留页码，清洗做最基础的去空行/去页眉页脚） |
+| 结构感知分块 + 父子块（子 200–500 tokens 检索、父 1000–2000 tokens 喂 LLM）+ 每块前置章节路径与页码 | 分块器改成**结构感知**：不跨章节、不切断条款、表格整表一块（重复表头）；**父子两级**：child 检索、parent 返回；每块前置 `文档标题 > 一级标题 > 二级标题` 前缀 + `[第 N 页]` | P0 核心（父子块 + 前缀 + 页码，先按标题/段落/表格结构切；VLM 的标题层级 P1 接入后自动更好） |
+| Contextual Retrieval（便宜 LLM 生成 50–100 tokens 块背景说明，失败率 5.7%→1.9% 含 rerank） | 作为 **P1 可选开关** `KNOWLEDGE_CONTEXTUAL_CHUNKS`：用平台已有虚拟模型给块生成背景说明，拼在块前再做 embedding/BM25；记录每块 `context_summary` 便于重算与审计 | P1（默认关，按评测收益开） |
+| Hybrid + rerank 是基础配置；BM25 必须有；召 50–150 → rerank → 取 5–10 父块 | 已有 Infinity（dense + fulltext + RRF）与本地 BM25 降级，**保留**；新增 **reranker**（TEI 支持 rerank 模型，如 `bge-reranker-v2-m3`；不可用时降级 RRF）；结果从「块」聚合为「父块 top 5–10」 | P0 检索改块级 + 父块返回；P1 接入 reranker（可先上 bge-reranker-v2-m3 567M） |
+| 向量模型推荐 BGE-M3 / Qwen3-Embedding（中文友好） | 现状 TEI 是 `multilingual-e5-small`（384 维），可继续用；升级到 **BGE-M3**（dense+sparse、中文好）列为可选项（要重建 Infinity 表 + 回灌，见风险） | P1 选配（评测驱动） |
+| 元数据过滤（版本号、生效日期、部门/权限）和向量一样重要 | 部门/密级过滤**保持现有单一来源口径**（`platform-core/knowledge.ts`）；新增文档级元数据 `doc_version`、`effective_date`（PDF 属性/表单可选填），检索支持按生效日期/版本过滤 | P0 预留字段；P1 过滤与界面 |
+| 生成时强制 `[文件名, p.12]` 引用；资料不足说不知道 | 检索证据 `snippet` 带页码；`knowledge.search` 返回父块与 `page`；系统提示约定引用格式；前端检索验证显示「第 N 页」；证据链仍按 `doc_id` 复核 | P0（页码进返回与前端） |
+| 视觉检索（ColQwen3 / ColPali）只适合图表/页面型 PDF，存储成本高 | **本期不做**；在文档里留作 P2 方向（财报/研报类知识库再评估） | P2 |
+| 评测：100–300 条黄金集；检索看 recall@k/nDCG@10、生成看 faithfulness/引用准确率；解析器选型用 30–50 页样本实测，不只看榜单；固定解析器版本 | 新增小型黄金集回归测试（fixtures 问题→期望文档/页）；`parse_version` 入库；解析器选型评测脚本 `scripts/eval-knowledge-pdf.mjs`（可选，非 CI）；上线后按需扩充黄金集 | P1 评测骨架；P0 先固定版本号 |
+| 常见坑：pypdf 直抽、1000 字一刀切切断条款/表格、丢表头、页眉页脚/目录进索引、只有向量无 BM25/无 rerank、扫描件走文本路径、多版本混索引、只测生成不测召回 | 每一条在第七节给出**对应设计与门禁** | 贯穿 |
 
 ---
 
 ## 一、目标与非目标
 
-### 目标（P0）
+### 目标（P0，本期要做的）
 
-1. 控制台「知识库」支持**上传 PDF** 作为知识文档：填标题 / 归属部门 / 密级，提交后走现有审批链路（平台管理员发起 → 另一位审批人通过 → 真正入库）。
-2. 服务端抽取 PDF 文本（**保留页码**），解析失败 / 加密 / 扫描件（无文本层）给出**明确错误**，绝不静默入一个空壳文档。
-3. 审批通过后，PDF 文档能被现有 `knowledge.search` 召回；命中结果带**文档标题 + 页码 + 片段**；租户 / 部门 / 密级过滤口径**完全不变**。
-4. 控制台能看到来源元信息（PDF、文件名、大小、页数、抽取字符数、解析版本）与按页文本预览；删除时同步清理对象存储与检索索引。
-5. 原 PDF 文件留档在对象存储（按租户 + 文档 + UUID），供后续重解析、审计与「查看原文」。
+1. 控制台「知识库」支持**上传 PDF**：填标题 / 归属部门 / 密级，走现有审批链路（平台管理员发起 → 另一位审批人通过 → 入库）。
+2. 解析管线：**结构化解析接口 + 内置文本层解析器基线**（干净原生 PDF），输出统一结构（Markdown + 元素列表：标题/段落/表格/页码/bbox）；**上传时做质量分流**：扫描件（无文本层）与损坏/加密/超限直接拒绝并给明确错误码；复杂版面标 `parse_quality=low` 提示。
+3. 分块：**结构感知 + 父子块 + 上下文前缀（章节路径） + 页码**；表格整表一块；不跨章节/条款。
+4. 索引与检索：Infinity 由「整篇一行」改为**子块一行**；`knowledge.search` 返回**父块上下文** + `page` + `chunkId/parentId`；本地 BM25 降级同步改块级；部门/密级/租户过滤口径不变。
+5. 来源与留档：原 PDF 存对象存储；文档详情展示来源元信息与按页预览；删除时清理对象存储 + 分块 + 索引。
+6. 解析器版本 `parse_version` 入库；新增依赖与配置项、迁移 `0009_knowledge_pdf`、测试与浏览器验收脚本。
 
-### 非目标（本期不做，写清楚免得评审误解）
+### 非目标（明确不做，避免范围蔓延）
 
-- **不做 OCR**：扫描件 / 纯图片 PDF 在 P0 直接拒绝并提示（给出「无文本层」错误码）；OCR 作为 P2 另评估（可走 Infinity / RAGFlow 的解析器或外部 OCR 服务）。
-- 不做 PDF 表格结构化、图片抽取、页眉页脚清理、多栏阅读顺序重建的精细排版处理。
-- 不做「替换/更新已入库 PDF 文档」的版本管理（删除后重传即可）；不做文档分块的可视化编排。
-- 不接 RAGFlow 解析链路（RAGFlow 是平台知识库的可选参照实现，数据与主链路互不相通，见 `packages/gateway/src/routes/knowledge.ts` 文件头）。
-- 不改 MCP `knowledge.read` / `knowledge.list_documents` 的既有入参语义（新增字段只做向后兼容扩展）。
-- 不改资料空间（Library）的 PDF 解析（它本来就能存任意文件字节；两套能力后续可复用同一个解析器，本期不合并）。
+- P0 不接入 VLM/OCR 解析服务（扫描件直接拒收并提示「需 OCR / VLM 解析器」）；**P1 做可插拔外部解析适配器**（候选：PaddleOCR-VL / Docling / MinerU 之一），不做模型微调，不把 GPU 模型塞进网关进程。
+- 不做 ColPali 视觉检索、不做 GraphRAG/RAPTOR、不做 multi-query/HyDE（参考分析也把它们列为非默认）。
+- 不做 Contextual Retrieval（P1 可选开关）；不做 reranker 的强制依赖（P1 接入，失败降级 RRF）。
+- 不做 PDF 表格/公式的完整结构化（OTSL/LaTeX）——P0 表格保留整表文本与表头；VLM 适配器接入后自然提升。
+- 不改 MCP `knowledge.upsert_document`（纯文本文档）语义；不改资料空间 Library 的存储与 UI（后续可复用解析器）。
+- 不做 PDF 文档版本替换/多版本并存（删除后重传；`doc_version/effective_date` 只预留字段）。
 
 ---
 
@@ -34,16 +60,19 @@
 
 | 环节 | 现状 | 证据 |
 |---|---|---|
-| 数据表 | `knowledge_docs(id, tenant_id, dept_id, title, content, sensitivity, owner_id, updated_at)`，**无来源/文件/页码/分块字段** | `packages/platform-core/src/store/metadata.ts:673`、`packages/platform-core/src/store/pg.ts:209` |
-| 控制台写入 | `POST /v1/knowledge/docs`：`title` + 纯文本 `content` 必填 → `requestWrite(...)` 生成审批单（`knowledge.upsert_document`，审批单 args 内嵌整篇正文） | `packages/gateway/src/routes/knowledge.ts:345` |
-| 审批回放 | 审批通过后 `executeApprovedKnowledgeWrite` 用**申请人身份范围**调用 `knowledge.upsert_document` | `packages/gateway/src/routes/knowledge.ts:106`、`packages/gateway/src/routes/admin.ts:1229` |
-| 入库 + 索引 | mcp-hub `knowledge.upsert_document` 写主库后同步 Infinity：**整篇文档一行**（`doc_id`、`title`、`content`、整篇 embedding） | `packages/mcp-hub/src/servers/knowledge.ts:429`、`packages/mcp-hub/src/retrieval/infinity.ts:145` |
-| 检索 | `knowledge.search`：优先 Infinity 混合检索（dense + fulltext + RRF），失败降级本地 BM25（对整篇 `title + content` 打分）；可见性口径在 platform-core 单一来源 | `packages/mcp-hub/src/servers/knowledge.ts:179`、`packages/platform-core/src/knowledge.ts` |
-| 控制台页面 | `KnowledgePage`：检索验证、列表、新增文档（标题 / 部门 / 密级 / 正文 textarea）、详情、删除（审批） | `apps/webui/src/pages/KnowledgePage.tsx` |
-| 对象存储 | 网关持有 `ctx.objects: ObjectStore`（`FsObjectStore` / MinIO），资料空间已用 `express.raw({type: 'application/octet-stream', limit})` + `ctx.objects.put('library/<tenant>/<uuid>', ...)` | `packages/gateway/src/context.ts:42`、`packages/gateway/src/routes/library.ts:174,356` |
-| 依赖 | 各 workspace 都没有 PDF 解析库 | 各 `packages/*/package.json` |
+| 数据表 | `knowledge_docs(id, tenant_id, dept_id, title, content, sensitivity, owner_id, updated_at)`，无来源/文件/页码/分块字段 | `packages/platform-core/src/store/metadata.ts:673`、`packages/platform-core/src/store/pg.ts:209` |
+| 控制台写入 | `POST /v1/knowledge/docs`：`title` + 纯文本 `content` → `requestWrite` 生成审批单（args 内嵌整篇正文） | `packages/gateway/src/routes/knowledge.ts:345` |
+| 审批回放 | 审批通过后 `executeApprovedKnowledgeWrite` 用**申请人身份范围**调 MCP 工具 | `packages/gateway/src/routes/knowledge.ts:106`、`packages/gateway/src/routes/admin.ts:1229` |
+| 入库 + 索引 | mcp-hub 写主库后同步 Infinity：**整篇文档一行**（`doc_id` 唯一 + 整篇 content 一条向量） | `packages/mcp-hub/src/servers/knowledge.ts:429`、`packages/mcp-hub/src/retrieval/infinity.ts:145` |
+| 检索 | Infinity 混合检索（dense + fulltext + RRF）优先，异常降级本地 BM25（整篇打分）；可见性口径单一来源 | `packages/mcp-hub/src/servers/knowledge.ts:179`、`packages/platform-core/src/knowledge.ts` |
+| Infinity 表维护 | 表已存在不会自动加列（`ignore_if_exists` 实测不纠正），靠 `recreateTable` + `onRebuild` 全量回灌 | `packages/mcp-hub/src/retrieval/infinity.ts:150`、`packages/mcp-hub/src/main.ts:197` |
+| 嵌入 | TEI（本地重型栈 `multilingual-e5-small` 384 维；compose 默认示例 `BAAI/bge-m3`） | `deploy/compose/.env:185`、`packages/platform-core/src/config.ts:256` |
+| 控制台 | `KnowledgePage`：检索验证、列表、新增文档（标题/部门/密级/正文 textarea）、详情、删除审批 | `apps/webui/src/pages/KnowledgePage.tsx` |
+| 对象存储 | 网关持有 `ctx.objects`；资料空间已用 `express.raw({type:'application/octet-stream'})` + `objects.put('library/<tenant>/<uuid>')` + 配额/审计 | `packages/gateway/src/context.ts:42`、`packages/gateway/src/routes/library.ts:174,356` |
+| 依赖 | 各 workspace 无任何 PDF 解析库 | 各 `packages/*/package.json` |
+| 评测 | 无知识库检索黄金集（只有证据链与通用测试） | `docs/gating-contract.md` |
 
-**结论**：缺的是四件事 —— ①二进制文件入口（上传 + 对象存储留档）；②PDF 文本抽取（带页码）与失败分类；③长文分块索引（现在的「整篇一行」模型放进几十页 PDF 会丢召回精度、向量也会被截断）；④审批载荷不能内嵌整篇正文（现在的 `approval.args` 自带全文，长 PDF 会把审批表撑爆）。
+**结论**：缺 ①二进制上传与原文留档；②结构化解析与质量分流；③结构感知父子分块（不是固定 1000 字一刀切）；④块级索引与父块返回；⑤reranker（P1）；⑥审批载荷不能内嵌长文（需 staging）。
 
 ---
 
@@ -51,61 +80,94 @@
 
 ```
 控制台「上传 PDF」
-   │  POST /v1/knowledge/pdf  (octet-stream + query: title/deptId/sensitivity/name)
-   ▼
+  │ POST /v1/knowledge/pdf（octet-stream + query 元信息）
+  ▼
 网关 knowledge 路由
-   ├─ 校验：写权限(WRITER_ROLES) / 身份已确认 / magic %PDF- / 大小 / 页数 / 文本量
-   ├─ 原文件 → ctx.objects.put('knowledge/<tenant>/<docId>/<uuid>.pdf')
-   ├─ 抽取文本（unpdf，按页）+ 分块（纯函数）→ 失败直接 4xx，不产生审批单
-   ├─ 解析结果写入 staging 表（knowledge_doc_staging）
-   └─ requestWrite(knowledge.upsert_pdf_document, { stagingId, docId, title, deptId, sensitivity, sha256, pageCount })
-   ▼
-另一位审批人通过（审批单 args 只有元数据，不含正文）
-   ▼
+  ├─ 权限/身份/限额/magic 校验
+  ├─ 原文件 → ctx.objects.put('knowledge/<tenant>/<docId>/<uuid>.pdf')
+  ├─ 解析：PdfParser 接口（P0 = 内置文本层解析器）
+  │    └─ 输出 ParsedDocument { markdown, pages[], elements[]（标题/段落/表格+bbox+page）}
+  │    └─ 质量自检与分流：无文本层/加密/损坏/超限 → 4xx 明确错误码
+  ├─ 分块：结构感知 + 父子块 + 上下文前缀（章节路径 + 页码）
+  ├─ 解析结果写 staging 表（不含原文二进制）
+  └─ requestWrite('knowledge.upsert_pdf_document', { stagingId, 元数据… })
+  ▼
+审批人通过（args 只有元数据，不含正文）
+  ▼
 executeApprovedKnowledgeWrite → knowledge.upsert_pdf_document（mcp-hub）
-   ├─ 读 staging → upsert knowledge_docs（content = 抽取全文，source_type='pdf'，元信息）
-   ├─ 写 knowledge_chunks（逐块，page_no / chunk_index / content_hash）
-   ├─ 同步 Infinity：每块一行（chunk_id / doc_id / page_no / chunk_index / content / embedding）
-   └─ 删除 staging（对象存储里的原 PDF 保留）
-   ▼
-knowledge.search → 命中的是「块」，返回 doc 标题 + 页码 + 片段；权限过滤不变
+  ├─ 读 staging → upsert knowledge_docs（content=全文 Markdown，来源元信息）
+  ├─ 写 knowledge_chunks（parent 行 + child 行；section_path/page/bbox/context）
+  ├─ 同步 Infinity：每个 **child** 一行（chunk_id/doc_id/page_no/section_path/…）
+  └─ 删除 staging（原文对象保留）
+  ▼
+knowledge.search
+  ├─ Infinity 混合（dense+fulltext+RRF）→ 可选 rerank（P1）→ 命中 child
+  ├─ 按 parent 聚合：返回父块上下文 + 页码 + [文件名, p.N] 引用提示
+  └─ Infinity 不可用 → 本地 BM25 对 child 打分（同样返回父块）
 ```
 
-### 3.1 技术选型：PDF 文本抽取
+### 3.1 解析层：接口、基线与 VLM 增强路径
 
-| 候选 | 结论 | 理由 |
-|---|---|---|
-| **`unpdf`（推荐）** | ✅ 采用 | pdfjs 的无服务端依赖封装，`extractText(buf, { mergePages: false })` 直接返回**每页字符串数组**（天然带页码）；Node 22 可用、无需 canvas / worker 文件配置；MIT |
-| `pdfjs-dist` | 备选 | 功能全但需要自己处理 worker / ESM legacy 入口，且体积大；本项目只需要文本与页数，用不上标注/渲染 |
-| `pdf-parse` | ❌ 不选 | 长期缺少维护，错误分类与页码控制弱；返回结构不直接给每页文本 |
-| 外部解析服务（Infinity / RAGFlow） | ❌ P0 不选 | 新增跨服务依赖与网络失败面；与「平台主链路不依赖 RAGFlow」的既定口径冲突 |
+**统一解析器接口（P0 就定下来，避免 P1 返工）**
 
-- 解析放在**网关侧纯函数模块**（`packages/gateway/src/knowledge/pdf.ts`）：输入 `Buffer`，输出 `{ pageCount, pages: string[], charCount }` 或抛带错误码的 `PdfParseError`。
-- 错误分类（响应 4xx，不产生审批单）：
-  - `not_pdf`：魔数不是 `%PDF-` / 扩展名与内容不符（只信内容）；
-  - `pdf_too_large`（> `KNOWLEDGE_MAX_PDF_BYTES`，默认 20MB）；
-  - `pdf_too_many_pages`（> `KNOWLEDGE_MAX_PDF_PAGES`，默认 200 页）；
-  - `pdf_encrypted`：需要密码加密的 PDF；
-  - `pdf_no_text_layer`：全篇抽取字符 < 阈值（如 50 字或「非空页 > 0 时平均每页 < 10 字」）→ 判定为扫描件/纯图片，提示需要 OCR；
-  - `pdf_too_long`：抽取字符 > `KNOWLEDGE_MAX_PDF_CHARS`（默认 2,000,000）；
-  - `pdf_parse_failed`：其余解析异常（损坏文件等），附原始错误摘要（截断）。
+```ts
+export interface ParsedElement {
+  type: 'heading' | 'paragraph' | 'table' | 'caption' | 'list' | 'other';
+  page: number;                 // 1 起
+  text: string;                 // 文本（表格为管道/HTML 文本，保留表头行）
+  level?: number;               // heading 级别
+  bbox?: [number, number, number, number]; // 可选，VLM/版式解析给
+}
+export interface ParsedDocument {
+  parser: string;               // 解析器名，如 "local-text" | "paddleocr-vl"
+  parserVersion: string;        // 写入 parse_version
+  pageCount: number;
+  markdown: string;             // 归一化后的全文（带 # 标题与表格）
+  elements: ParsedElement[];
+  warnings: string[];           // 如 low_text_layer / multi_column_suspect / table_flattened
+  quality: 'ok' | 'low';
+}
+export interface PdfParser {
+  readonly name: string;
+  readonly version: string;
+  available(): boolean;
+  parse(pdf: Buffer, options: { maxPages: number; timeoutMs: number }): Promise<ParsedDocument>;
+}
+```
 
-### 3.2 分块策略（纯函数，可单测）
+- **P0 内置基线 `local-text`**：用 `unpdf`（pdfjs 的无服务端依赖封装，**按页**返回文本，Node 22 兼容，MIT）。定位明确：**只服务「干净的原生文本 PDF」**（参考分析：传统文本抽取只适合这类）。
+  - 页文本 + 简单结构识别：按行长度/编号/中文小标题模式识别 heading（`一、`、`1.`、`（一）`、`第X章` 等，规则在 `parse.ts` 单测），其余按段落；表格暂以「含连续多列分隔/制表符的行组」标 table，整组一个块（P0 不重建表格结构，仅保留表头行）。
+  - 质量自检（决定放行/提示/拒收）：
+    - `no_text_layer`：全篇有效字符 < 50 或「非空页平均 < 10 字」→ 判定扫描件/纯图片，**拒绝上传**（`422 pdf_no_text_layer`，文案提示需要 OCR/VLM 解析器）；
+    - `multi_column_suspect`：单页行长短交替剧烈、或同一行出现多个大间隔——标 warning（P0 不自动重排，提示 `parse_quality=low`，建议后续用增强解析器）；
+    - `table_suspect`：连续行含多段空白分列 → 标 table 元素（整块保留，禁止按固定字符数切断——见 3.2）。
+  - 错误分类：`not_pdf`（不以 `%PDF-` 开头）、`pdf_too_large`、`pdf_too_many_pages`、`pdf_encrypted`、`pdf_no_text_layer`、`pdf_too_long`、`pdf_parse_failed`。
+- **P1 可插拔外部解析器**（适配器，Node 只做 HTTP 调用与归一化）：
+  - 接口约定：`POST <KNOWLEDGE_PDF_PARSER_URL>/parse`，输入 PDF 二进制，输出上述 `ParsedDocument` JSON（元素含 `type/level/page/text/bbox`）；超时与大小限额由配置控制；
+  - 候选与建议（来自参考分析，许可证优先于榜单）：**PaddleOCR-VL（0.9B，Apache-2.0，中文稳）** 或 **Docling（MIT）** 优先；**MinerU 2.5（AGPL-3.0）** 需先过许可证评估；商用 API（Azure DI / Google Document AI / Mistral OCR）仅在数据出网合规允许时考虑；
+  - 开关：`KNOWLEDGE_PDF_PARSER=local|external` + `KNOWLEDGE_PDF_PARSER_URL`；不可用时回退 `local` 并在界面提示「已用基础解析，复杂版面可能需要增强解析」；
+  - OCR/VLM 解析器的产物（Markdown + JSON）同时支持跨页段落/表格合并与页眉页脚清洗（P1 实现规则）；
+  - `parse_version` 固定写入：`<parser>@<version>+chunker@<v>`，便于「固定解析器版本 + 可重解析」。
 
-- 输入：`pages: string[]`；输出：`chunks: { index, page, content, charStart, charEnd, hash }[]`。
-- 规则：
-  1. **按页优先**，块不跨页（页码引用准确、也方便前端按页预览）；
-  2. 页内按空行/换行聚合段落，单块目标上限 `KNOWLEDGE_CHUNK_SIZE=800` 字符（可配），相邻块重叠 `KNOWLEDGE_CHUNK_OVERLAP=80` 字符；
-  3. 单页超长时按段落/句子边界切分，硬切兜底也受上限约束；
-  4. 丢弃纯空白块；记录每块 `page_no`（1 起）、`chunk_index`（全局递增）、`content_hash`（sha256，便于幂等与证据链）；
-  5. 同步产出 `chunkCount`；块数超过 `KNOWLEDGE_MAX_CHUNKS`（默认 5000）时在解析阶段拒绝（`pdf_too_long`）。
-- 文案型旧文档（`source_type='text'`）**不强制回填分块**：检索侧把整篇当一条逻辑块处理（见 3.5），旧数据零迁移成本。
+### 3.2 分块：结构感知 + 父子块 + 上下文前缀
+
+> 参考分析的两个高频坑：**固定 1000 字符一刀切**切断条款/表格；**表格丢表头**。设计逐条规避。
+
+- **结构感知切分**（`chunk.ts` 纯函数，可单测）：
+  1. 以 `elements` 的 heading 为章节边界，维护 `section_path`（`文档标题 > 一级标题 > 二级标题`）；
+  2. **不跨章节**、条款编号开头（`第X条`、`1.2` 等）的段落作为不可拆单元的起点；表格 `table` 元素**整表成块**（保留表头行；超过单块上限时按行组切并**每块重复表头**）；
+  3. 段落按句/行聚合，目标 **child 块 300–500 tokens**（用近似 token = 字符数/1.6 做预算，`KNOWLEDGE_CHUNK_TARGET_TOKENS=400`，中文按 1 字≈1 token 的保守系数可配）；
+  4. **父子两级**：先聚合出 parent 块（目标 1000–2000 tokens，不跨章节，最多跨 `KNOWLEDGE_PARENT_MAX_PAGES=3` 页），再把 parent 细分为 child 块；`parentId` 关联；
+  5. **上下文前缀**：每个 child 存储时前置 `section_path + [第 N 页]`（如 `员工年假管理制度 > 三、年假天数 > 第 4 页`），embedding 与 BM25 都用「前缀 + 正文」；前缀不入展示片段（展示时剥掉）。
+- 输出结构与落库：`knowledge_chunks` 同时存 parent（`level='parent'`，用于返回给 LLM）与 child（`level='child'`，用于检索索引），child 有 `parent_id`、`section_path`、`page_no`（块首所在页；跨页块记 `page_start/page_end`）、`chunk_type`（text/table）、`bbox`（P1 VLM 才有，JSON 文本可空）、`token_count`、`content_hash`。
+- **Contextual Retrieval（P1，开关默认关）**：`KNOWLEDGE_CONTEXTUAL_CHUNKS=true` 时在入库流程里调平台虚拟模型为每个 child 生成 50–100 tokens 背景说明（例如「本段属于《员工年假管理制度》三、年假天数，说明司龄满 1 年的年假档位」），存 `context_summary` 并拼进 `search_text`；失败不阻塞入库（回退无上下文）。失败率收益参考分析：仅 contextual embedding 5.7%→3.7%，加 contextual BM25→2.9%，加 rerank→1.9%。
+- 旧 `source_type='text'` 文档：视作单块、`section_path=标题`、无 parent（检索命中即返回全文片段），不改旧数据。
 
 ### 3.3 数据模型与迁移 `0009_knowledge_pdf`
 
-沿用既有迁移架构（每个迁移自包含、SQLite + PostgreSQL 两端脚本、`computeMigrationChecksum` 覆盖两端脚本、`init()` 内另有老库补列兜底——与 0007/0008 同模式）。
+沿用既有迁移架构：自包含（不 import 迁移目录外模块）、SQLite + PostgreSQL 两端脚本、`computeMigrationChecksum` 覆盖两端、`init()` 另有老库补列（与 0007/0008 同模式）。
 
-**1）`knowledge_docs` 增列**（全部带默认值，老数据自动落 `text`）：
+**1）`knowledge_docs` 增列**（默认值保证老数据为 `text`）：
 
 | 列 | 类型 | 说明 |
 |---|---|---|
@@ -113,36 +175,48 @@ knowledge.search → 命中的是「块」，返回 doc 标题 + 页码 + 片段
 | `source_name` | TEXT | 原文件名（仅展示，**不进对象 key**） |
 | `source_mime` | TEXT | `application/pdf` |
 | `source_size` | INTEGER | 原始字节数 |
-| `source_sha256` | TEXT | 原文件摘要（审计 / 去重 / 重解析校验） |
-| `source_object_key` | TEXT | 对象存储 key：`knowledge/<tenant>/<docId>/<uuid>.pdf` |
+| `source_sha256` | TEXT | 原文件摘要 |
+| `source_object_key` | TEXT | `knowledge/<tenant>/<docId>/<uuid>.pdf` |
 | `page_count` | INTEGER | PDF 页数 |
-| `parse_version` | TEXT | 解析器版本（如 `unpdf@<ver>+chunker@1`），便于将来判断是否需要重解析 |
-| `chunk_count` | INTEGER NOT NULL DEFAULT 0 | 分块数（text 文档为 0） |
+| `parse_quality` | TEXT | `ok` / `low`（复杂版面或降级解析） |
+| `parse_version` | TEXT | 解析器 + 分块器版本，如 `local-text@unpdf-1.2+chunker@1` |
+| `chunk_count` | INTEGER NOT NULL DEFAULT 0 | child 块数 |
+| `doc_version` | TEXT | **预留**：制度版本号（P1 过滤） |
+| `effective_date` | TEXT | **预留**：生效日期（P1 过滤） |
 
-**2）新表 `knowledge_chunks`**（PDF 分块存储，检索降级与证据下钻都用它）：
+**2）`knowledge_chunks`**（父子两级同表，检索只查 child）：
 
 ```sql
 CREATE TABLE IF NOT EXISTS knowledge_chunks (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
   doc_id TEXT NOT NULL,
+  level TEXT NOT NULL,              -- 'parent' | 'child'
+  parent_id TEXT,                   -- child 指向 parent；parent 为 NULL
   chunk_index INTEGER NOT NULL,
-  page_no INTEGER,
+  chunk_type TEXT NOT NULL DEFAULT 'text',
+  section_path TEXT,
+  page_no INTEGER,                  -- child：块首所在页（1 起）
+  page_end INTEGER,                 -- 跨页块结束页
+  bbox TEXT,                        -- JSON 数组或 NULL（VLM 解析器才有）
+  context_summary TEXT,             -- P1 Contextual Retrieval
   content TEXT NOT NULL,
   content_hash TEXT NOT NULL,
+  token_count INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS idx_kchunks_doc ON knowledge_chunks(tenant_id, doc_id, chunk_index);
+CREATE INDEX IF NOT EXISTS idx_kchunks_doc ON knowledge_chunks(tenant_id, doc_id, level, chunk_index);
+CREATE INDEX IF NOT EXISTS idx_kchunks_parent ON knowledge_chunks(tenant_id, parent_id);
 ```
 
-**3）新表 `knowledge_doc_staging`**（审批前暂存解析结果，避免 `approval.args` 内嵌正文）：
+**3）`knowledge_doc_staging`**（审批前暂存解析/分块结果，避免 `approval.args` 内嵌正文）：
 
 ```sql
 CREATE TABLE IF NOT EXISTS knowledge_doc_staging (
   id TEXT PRIMARY KEY,
   tenant_id TEXT NOT NULL,
   doc_id TEXT NOT NULL,
-  payload TEXT NOT NULL,          -- JSON：{ pages, chunks:[{index,page,content,hash,charStart,charEnd}] }
+  payload TEXT NOT NULL,            -- JSON：{ markdown, pageCount, pages?, chunks:[parent/child] }
   payload_chars INTEGER NOT NULL,
   sha256 TEXT NOT NULL,
   object_key TEXT NOT NULL,
@@ -154,95 +228,92 @@ CREATE TABLE IF NOT EXISTS knowledge_doc_staging (
 CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_id, expires_at);
 ```
 
-- staging 的生命周期：审批通过 → 写 docs/chunks/索引后删除；审批驳回 / 过期（默认 24h TTL）/ 显式取消 → 惰性清理（每次上传顺带清理过期行，与 `mcp_assertion_jti` 的惰性清理风格一致）。若审批迟迟未决超过 TTL，执行时按「staging 已过期」失败关闭（不会写空文档）。
-- 仓库层接口（`MetadataStore` / `PgStore` 两端同步实现）：`upsertKnowledgeDocWithChunks`（事务性写 doc + 删旧 chunks + 写新 chunks）、`listKnowledgeChunks(tenantId, docId)`、`deleteKnowledgeDoc` 时级联删 chunks、`createKnowledgeStaging/getKnowledgeStaging/deleteKnowledgeStaging`。
+- staging 生命周期：审批通过 → 写 docs/chunks/索引后删除；审批驳回 / 过期（默认 24h TTL）/ 过期执行 → 惰性清理（上传时顺带清理过期行，与 `mcp_assertion_jti` 风格一致），过期后执行失败关闭（不会写空文档）。
+- 仓库接口（`MetadataStore` / `PgStore` 双端）：`upsertKnowledgeDocWithChunks`（事务写 doc + 删旧 chunks + 写新 chunks）、`listKnowledgeChunks(tenantId, docId, { level })`、`getKnowledgeChunksByParent`、`listKnowledgeChunksForTenant`（Infinity 回灌用）、`deleteKnowledgeDoc` 级联删 chunks、staging CRUD；`deleteKnowledgeDoc` 另需清理对象存储（网关侧编排，与现有删除回放一致）。
 
 ### 3.4 审批载荷与执行链路
 
-- 现有 `requestWrite` 会把 `args` 整段写进 `approvals.args`，且回放时按 `canonicalJson(args)` 校验一致性——**不能**把 PDF 全文塞进去（几 MB 的正文会撑大审批表、拖慢审批中心列表、还可能超过字段限制）。
-- 新工具名：`knowledge.upsert_pdf_document`（仅审批回放与内部使用；`meta` 设 `requiresConfirmation: true`、`readOnly: false`、`dataScope: 'write'`，与 `knowledge.upsert_document` 同级）。
-- 审批单 `args` 只带元数据：`{ stagingId, id, title, deptId, sensitivity, sourceName, sourceSha256, pageCount, chunkCount, charCount }`。
-- `executeApprovedKnowledgeWrite` 需要把 `KB_UPSERT_PDF_TOOL` 也纳入回放白名单（当前只认 upsert/delete 两个常量，见 `packages/gateway/src/routes/knowledge.ts:111`）。
-- 执行时（mcp-hub 侧）：读 staging → 校验 `sourceSha256` 与 `payload` 摘要 → 写 `knowledge_docs`（`content`= 全文、`source_type='pdf'` 等元信息）+ `knowledge_chunks` → 同步 Infinity 分块 → 删除 staging。写库失败则不清 staging（可重试）；成功后的审计由现有审批审计 + `knowledge.write.executed` 承担，另加 `knowledge.pdf.upload` 审计事件（发起时）。
-- 权限沿用：上传仅 `WRITER_ROLES`（`admin` / `platform-admin`）且身份属性已确认；审批人仍按 `APPROVER_ROLES` 且不得自审（与现有知识写入完全一致）。
+- 现有 `requestWrite` 把 `args` 整段写进 `approvals.args` 并参与 `canonicalJson` 一致性校验 —— **不能**内嵌 PDF 全文/分块。
+- 新增内部工具 `knowledge.upsert_pdf_document`（`meta` 同级：`requiresConfirmation: true`、`readOnly: false`、`dataScope: 'write'`），**只供审批回放使用**：对普通 Agent 调用拒绝（按调用上下文区分，见风险 7）。
+- 审批 args 只带：`{ stagingId, id, title, deptId, sensitivity, sourceName, sourceSha256, pageCount, chunkCount, charCount, parseVersion }`；`executeApprovedKnowledgeWrite` 白名单加入该工具。
+- 执行：读 staging → 校验 sha256 → 写 docs（`content`=markdown）+ chunks → 同步 Infinity（每个 child 一行）→ 删 staging。失败保留 staging 可重试；成功审计走现有 `knowledge.write.executed`，发起时新增 `knowledge.pdf.upload`。
+- 权限沿用：上传仅 `WRITER_ROLES`（`admin` / `platform-admin`）+ 身份属性已确认；审批人 `APPROVER_ROLES` 且不得自审；执行时身份 = 申请人真实范围（现有 C2 口径不变）。
 
-### 3.5 检索与索引改造（长文的关键）
+### 3.5 索引与检索（块级 + 父块返回 + 可降级）
 
-**问题**：现在 Infinity `eap_knowledge_chunks` 表虽然叫 chunks，实际是**整篇文档一行**（`doc_id` 唯一 + 整篇 `content` 一条向量，见 `infinity.ts` 的 `upsert` 按 `doc_id` 删旧插新）。几十页 PDF 整篇 embed 会被模型截断，fulltext 打分也被长文稀释，召回质量不可接受。
-
-**方案**：
-
-1. **Infinity 行粒度改为「块」**：表列在 `doc_id / tenant_id / dept_id / sensitivity / title / content / updated_at` 基础上增加 `chunk_id`、`chunk_index`、`page_no`（`title` 仍存文档标题，便于摘要展示）。
-   - 写入：`upsert` 改为按 `doc_id` 先删该文档全部行再批量插入所有块（text 文档合成 1 条逻辑块，`chunk_index=0`、`page_no=null`，保持兼容）；
-   - 重建/回灌：`InfinityClient.recreateTable` 已有 `onRebuild` 全量回灌钩子（`packages/mcp-hub/src/main.ts:197`），扩展为「按 docs + chunks 回灌」；表结构变更（新增列）走同一重建路径——**已有表不会自动加列**（`infinity.ts` 的 `ignore_if_exists` 实测不纠正已存在表结构），所以启动时检测缺列 → 触发重建 + 回灌；回灌不完整则重建失败、降级本地 BM25（现有 fail-closed 口径不变）。
-   - 查询：`search()` 返回 `{ docId, title, pageNo, chunkIndex, content, score }`；`knowledge.search` 把同一 `docId` 的多个块聚合：按块分取 topK 后按文档聚合、每文档最多返回 `KNOWLEDGE_MAX_CHUNKS_PER_DOC`（默认 3）块，总量仍受 `topK` 约束。
-2. **本地 BM25 降级路径**：改为对块打分 —— 有 `knowledge_chunks` 的文档按块取；`source_type='text'` 文档把整篇当单块（不改旧数据）。命中结果同样带 `page`。
-3. **返回结构（向后兼容）**：现有 `hits[]` 字段（`docId/docTitle/snippet/sensitivity/...`）保留，新增 `page`（1 起，text 文档为 `null`）、`chunkIndex`、`chunkId`；`renderHits` 文本里加「第 N 页」标注，方便 Agent 引用与用户溯源。
-4. **证据链**：`evidence_records` 只存 snippet + content_hash（不存全文），本轮可**不加列**；引用复核仍按 `doc_id` 走 `canViewKnowledgeDoc`（口径单一来源不变）。页码仅在证据快照的 `snippet` 前加 `[第 N 页]` 或后续加列，留作 P1 小项。
-5. 可配开关：`KNOWLEDGE_CHUNK_INDEX_ENABLED`（默认开）；出问题可回退到旧的整篇索引方式（回退路径要保留，不能一改就不可用）。
+**Infinity 行模型改为「child 块一行」**：在既有列基础上增加 `chunk_id`、`parent_id`、`chunk_index`、`section_path`、`page_no`、`chunk_type`（title 仍存文档标题）。`doc_id` 不再唯一，`upsert` 改为按 `doc_id` 删该文档全部行 → 批量插入所有 child；text 文档合成 1 行（`chunk_index=0`、`page_no=null`）兼容。
+- 表结构变更走现有 `recreateTable` + `onRebuild` 全量回灌（扩展回灌为 docs+chunks；索引失败/回灌不完整则 Infinity 标不可用、检索回退 BM25，fail-closed 口径不变）。
+- 查询返回 child 命中 → 按 `parent_id` 取父块；`knowledge.search` 聚合规则：召回 topK×N 个 child（默认 `KNOWLEDGE_RECALL_CANDIDATES=30`），按文档去重、每文档最多返回 `KNOWLEDGE_MAX_CHUNKS_PER_DOC=3` 个父块，总量受 `topK` 约束。
+- **返回结构（向后兼容）**：保留 `docId/docTitle/snippet/sensitivity` 等，新增 `page`（child 页）、`pageEnd`、`sectionPath`、`chunkId`、`parentId`、`context`（父块正文，供生成用）；`renderHits` 文本带 `[文件名, p.N]` 标注。
+- **Reranker（P1，可开关）**：`KNOWLEDGE_RERANK_ENABLED`（默认关，待评测）。候选 `bge-reranker-v2-m3`（567M，便宜）或 `Qwen3-Reranker-4B`；接入走 TEI 的 `/rerank` 端点（独立 model id 或独立实例，不挤占 embedding 实例）或外部 rerank API；链路：`recall 50–150 → rerank → 取 top 5–10 父块`；不可用时降级为 RRF 排序。评测驱动开启。
+- **本地 BM25 降级**：按 child 打分（text 文档整篇单块），同样返回父块；**必须保留**（参考分析：BM25 必须有，编号/金额/法条靠它兜底）。
+- **元数据过滤**：租户/部门/密级过滤口径不变（`knowledgeDocScope` 单一来源）；`doc_version`/`effective_date` 过滤 P1 加在存储层查询与 Infinity filter 上。
+- 证据链：`evidence_records` 仍只存 metadata + snippet（不存全文），引用复核仍按 `doc_id` 走 `canViewKnowledgeDoc`；页码体现在 snippet/renders 中（P1 可加列）。
 
 ### 3.6 接口契约
 
-**新增：`POST /v1/knowledge/pdf`**（网关；沿用 library 的 raw body 风格，避免引入 multipart 依赖）
+**新增 `POST /v1/knowledge/pdf`**（网关；沿用 library 的 raw body 风格，避免引入 multipart 依赖）
 
-- 请求：`Content-Type: application/octet-stream`，body 为 PDF 原始字节；query / JSON 元信息（哪个更贴近现有风格？——**统一放 query**，与 `/v1/library/files` 一致）：
-  - `name`（原文件名，必填用于展示，可选）、`title`（必填，缺省取文件名去扩展名）、`deptId`（可选，缺省取身份主部门）、`sensitivity`（`public` / `internal` / `confidential`，默认 `internal`）
-- 成功：`202` `{ data: { approvalId, stagingId, docId, pageCount, chunkCount, charCount } }`（与现有写接口一致走审批）
-- 错误：`400` 解析类错误码（3.1 所列）、`403` 非管理员 / 身份未确认、`413` `pdf_too_large`
-- 限额来自配置：`KNOWLEDGE_MAX_PDF_BYTES`、`KNOWLEDGE_MAX_PDF_PAGES`、`KNOWLEDGE_MAX_PDF_CHARS`、`KNOWLEDGE_MAX_CHUNKS`、`KNOWLEDGE_CHUNK_SIZE`、`KNOWLEDGE_CHUNK_OVERLAP`、`KNOWLEDGE_STAGING_TTL_HOURS`（新增到 `packages/platform-core/src/config.ts` 的 knowledge 段，`.env.example` 登记）。
+- 请求：`Content-Type: application/octet-stream`，body = PDF 字节；元信息走 query（与 `/v1/library/files` 一致）：`name`（原文件名）、`title`（缺省取文件名去扩展名）、`deptId`（缺省取身份主部门）、`sensitivity`（`public`/`internal`/`confidential`，默认 `internal`）
+- 成功 `202`：`{ data: { approvalId, stagingId, docId, pageCount, chunkCount, charCount, parseQuality, warnings } }`
+- 错误码：
+  - `400`：`bad_request`
+  - `401/403`：未登录 / 非管理员 / 身份属性未确认
+  - `413`：`pdf_too_large`
+  - `422`：`not_pdf`、`pdf_encrypted`、`pdf_no_text_layer`、`pdf_too_many_pages`、`pdf_too_long`、`pdf_parse_failed`
+- 限额配置（`packages/platform-core/src/config.ts` 的 knowledge 段，`.env.example` 登记）：`KNOWLEDGE_MAX_PDF_BYTES`（默认 20MB）、`KNOWLEDGE_MAX_PDF_PAGES`（默认 200）、`KNOWLEDGE_MAX_PDF_CHARS`（默认 2,000,000）、`KNOWLEDGE_MAX_CHUNKS`（5000）、`KNOWLEDGE_CHUNK_TARGET_TOKENS`（400）、`KNOWLEDGE_PARENT_TARGET_TOKENS`（1500）、`KNOWLEDGE_STAGING_TTL_HOURS`（24）、`KNOWLEDGE_PDF_ENABLED`（默认开）、`KNOWLEDGE_PDF_PARSER`（`local`）、`KNOWLEDGE_PDF_PARSER_URL`（P1）、`KNOWLEDGE_CONTEXTUAL_CHUNKS`（P1 默认关）、`KNOWLEDGE_RERANK_ENABLED`（P1 默认关）。
 
-**扩展：`GET /v1/knowledge/docs/:id`**
+**扩展 `GET /v1/knowledge/docs/:id`**
 
-- 响应增加 `source: { type, name, mime, size, sha256, pageCount, chunkCount, parseVersion }`；`content` 仍返回抽取全文（受现有详情展示宽度限制，前端折叠/按页展示即可）；另增 `chunks?: { index, page, content }[]`（可选查询参数 `?chunks=1`，默认不带，避免大响应拖慢列表详情）。
+- 增加 `source: { type, name, mime, size, sha256, pageCount, chunkCount, parseVersion, parseQuality }`；`content` 仍是抽取全文；新增可选 `?chunks=1` 返回父块列表（含 `sectionPath/pageNo/pageEnd`），默认不带避免大响应。
 
-**修改：内核（mcp-hub）**
+**内核（mcp-hub）**
 
-- 新增内部工具 `knowledge.upsert_pdf_document`（审批回放调用，见 3.4）；
-- `knowledge.upsert_document` 不变（text 文档）；
-- `knowledge.search` 返回结构向后兼容扩展（见 3.5）；
-- 可选：`knowledge.list_documents` 响应增加 `sourceType` / `pageCount`。
+- 新增 `knowledge.upsert_pdf_document`（审批回放专用）；
+- `knowledge.upsert_document` 不变（text）；
+- `knowledge.search` 返回结构向后兼容扩展（3.5）；
+- `knowledge.list_documents` 增 `sourceType`/`pageCount`。
 
-**修改：审批回放白名单**（`packages/gateway/src/routes/knowledge.ts`）：纳入 `KB_UPSERT_PDF_TOOL`；审批单 `tool` 为新工具名时调用新回放逻辑；其它语义（申请人身份范围、fail-closed、决定审计）不变。
+### 3.7 控制台（`apps/webui/src/pages/KnowledgePage.tsx`）
 
-### 3.7 控制台改造（`apps/webui/src/pages/KnowledgePage.tsx`）
-
-- 顶栏主按钮旁加次按钮「**上传 PDF**」（共享 `btn` 样式，不新造 CSS 类）。点击打开文件选择（隐藏 `<input type="file" accept="application/pdf">`）；选完文件进入上传对话框：
-  - 显示文件名 / 大小；标题自动填文件名（可改）；部门下拉（复用现有 `deptOptions`）；密级选择；「上传并提交审批」。
-  - 前端**不做**复杂校验复制：只拦非 `.pdf` 与超大文件的大小提示；页数 / 加密 / 扫描件等错误以后端返回错误码为准，映射成中文提示显示在对话框内。
-  - 提交成功：toast「已提交 PDF 审批（…）」，关闭对话框。
-- 文档列表：标题前或旁显示来源徽标 `PDF · N 页`（用现有 `Badge`）；列表筛选 / 分页 / 排序行为不变。
-- 文档详情：新增「来源」信息区（用共享 `DetailGrid`：文件名、大小、页数、字符数、SHA-256 前 12 位、解析版本）；正文区对 PDF 按页折叠展示（`<details>` + 页码标题），首屏不展开全文。
-- 检索验证结果：命中条目增加「第 N 页」小字（后端 `page` 为空不显示）。
-- 删除：沿用现有删除审批，弹窗文案补一句「PDF 附件与分块索引会一并清理」。
-- 样式门禁：只使用既有令牌类；新增元素进 `verify-console-layout-baseline.mjs` 的页面几何检查不需要改（同页元素不改变基线测量点，但新增按钮需满足触控 ≥24px 与字号 ≥12px——`btn` 默认满足）。
+- 顶栏加次按钮「**上传 PDF**」（共享 `btn` 样式，不新造 CSS 类）：隐藏 `<input type="file" accept="application/pdf">` → 上传对话框（显示文件名/大小；标题自动带出文件名可改；部门下拉；密级；「上传并提交审批」）。前端只做大小与非 `.pdf` 的基础拦截，解析错误按后端错误码映射中文提示（如 `pdf_no_text_layer` →「未检测到文本层，可能是扫描件，当前需要 OCR 解析能力」）。
+- `parseQuality=low` 的文档在详情显示黄色提示，说明「复杂版面解析质量一般，建议换增强解析器（P1）」。
+- 列表：来源徽标 `PDF · N 页`（现有 `Badge`）；筛选/分页不变。
+- 详情：新增「来源」区（共享 `DetailGrid`：文件名/大小/页数/字符数/SHA-256 前 12 位/解析版本/解析质量）；正文按页折叠预览（`<details>` + 页码标题）。
+- 检索验证结果：显示 `[文件名, p.N]` / 章节路径。
+- 删除：沿用删除审批，弹窗文案补「PDF 附件与分块索引会一并清理」。
+- 触控与字号：新增按钮/徽标满足 ≥24px 与 ≥12px，复用现有令牌类；`verify-console-layout-baseline.mjs` 几何基线不退化。
 
 ---
 
 ## 四、安全、限额与运维
 
-- **权限**：上传仅 `admin` / `platform-admin`（与 `POST /v1/knowledge/docs` 相同的 `assertWriter`）；仍需另一位有审批权限的人通过；受限身份（身份属性未确认）禁止上传；检索侧口径单一来源不变。
-- **内容校验**：只信 magic `%PDF-`，不只看 `Content-Type` / 后缀；拒绝加密 PDF；解析异常不外泄绝对路径 / 堆栈（只返回错误码 + 截断摘要）。
-- **对象存储 key**：`knowledge/<tenantId>/<docId>/<uuid>.pdf`，不含用户输入的文件名（文件名只做展示，防路径穿越 / 头注入）；删除文档时一并 `objects.delete`（幂等）；审计记录对象 key 与 sha256。
-- **资源上限**：见 3.6 配置项；解析在请求内同步做——单请求最多 20MB / 200 页，超限直接拒绝；如后续需要更大 PDF，改为受控后台任务（`KNOWLEDGE_PDF_PARSE_TIMEOUT_MS` 先兜底）。
-- **审批与暂存清理**：staging TTL 默认 24h，惰性清理；审批过期 / 驳回时前端不展示残留；`knowledge_doc_staging` 只存解析文本与分块（不含原始二进制）。
-- **审计**：新增 `knowledge.pdf.upload`（发起）、复用 `knowledge.write.executed` / `knowledge.write.failed`（回放结果）；审计不落正文。
-- **可配置开关**：`KNOWLEDGE_PDF_ENABLED`（默认开，可灰度关掉上传入口与接口；前端读配置或由后端 404 控制）。
+- **权限**：上传仅 `admin`/`platform-admin`（与 `POST /v1/knowledge/docs` 同 `assertWriter`）；双人审批、不得自审；受限身份禁止上传；检索口径单一来源不变。
+- **内容校验**：只信 `%PDF-` magic；拒绝加密/损坏/无文本层/超限；错误不外泄栈与绝对路径。
+- **对象存储 key**：`knowledge/<tenant>/<docId>/<uuid>.pdf`，不含用户文件名（仅展示）；删除文档一并 `objects.delete`（幂等）。
+- **资源上限**：见 3.6；P0 请求内同步解析（单请求 ≤20MB/≤200 页，超限拒绝）；若产品要求支持 100MB/上千页，改受控后台任务 + 进度轮询（M4）。
+- **staging 清理**：TTL 24h 惰性清理；过期后执行失败关闭。
+- **审计**：`knowledge.pdf.upload`（发起）+ 复用 `knowledge.write.executed/failed`（结果）；审计不落正文。
+- **解析器版本**：`parse_version` 入库；更换解析器/分块器版本可触发重解析（P1 管理入口）。
 
 ---
 
-## 五、测试与验收计划
+## 五、评测与验收计划
 
-| 层次 | 内容 | 落点（新增/扩展） |
+> 参考分析：**必须有黄金集，不能只测生成不测召回**；解析器选型用自有样本实测，不只看榜单。
+
+| 层次 | 内容 | 落点 |
 |---|---|---|
-| 纯函数单测 | 分块：按页不跨页、段落聚合、overlap、空页、超长页、块数上限、hash 稳定性；扫描件判定；错误分类（损坏 / 加密 / 非 PDF / 过大 / 无文本层） | `tests/knowledge-pdf.test.ts` + `tests/fixtures/knowledge/*.pdf`（小体积文本 PDF、加密 PDF、纯图 PDF、损坏文件，全部 < 50KB，仓库内生成脚本或直接提交） |
-| 存储契约 | 迁移 0009 两端 DDL 幂等；老库（缺列）由 `init()` 补列并可正常读写；`upsertKnowledgeDocWithChunks` 事务性；删除级联删 chunks；staging CRUD / TTL 清理；SQLite + 真实 PG 都过 | `tests/knowledge-pdf-store.test.ts`（沿用 `workflow-store` 的双端契约写法） |
-| 网关接口 | 上传解析 → 审批单 args **不含正文**；审批通过后 docs/chunks 落库、Infinity upsert 被调用（假 Infinity）、对象写入与删除；非管理员 403；加密 / 非 PDF / 超限 4xx；受限身份被拒 | `tests/knowledge-pdf-api.test.ts`（复用现有 gateway 测试 harness） |
-| MCP 检索 | 分块命中有 `page` / 每文档块数上限 / 跨文档 topK；部门 + 密级过滤不变；Infinity 不可用走 BM25 降级；旧 text 文档回归不破 | `tests/knowledge-pdf-search.test.ts` + 既有 `tests/knowledge.test.ts` 全绿 |
-| 前端纯函数 / 门禁 | 错误码 → 中文文案映射；列表徽标；`tests/ui-tokens.test.ts` / `tests/console-layout.test.ts` 不退化 | `tests/knowledge-pdf-ui.test.ts`（或并入现有 knowledge 测试）、`tests/ui-tokens.test.ts` |
-| 浏览器验收（非 CI） | 管理员上传 PDF → 提交审批 → 审批人通过 → 列表出现 `PDF · N 页` → 详情按页预览 → 检索验证命中显示「第 N 页」→ 删除审批后对象/索引清理 | `scripts/verify-console-knowledge-pdf.mjs`，登记 `docs/guards.md` |
-| 交付前标准动作 | `npm run build`（含新依赖） + `npm run typecheck` + 全量 `npx vitest run`（真实 PG/Redis 自动启用） + CI；交付记录进 `docs/ui-consistency-fixes.md`（或单开 `docs/knowledge-pdf-delivery.md` 视规模） | — |
+| 解析与分块单测 | fixtures（小文本 PDF、加密 PDF、纯图 PDF、损坏、双栏样例）→ 错误分类、元素/标题识别、父子块不跨章节、表格整表、表头重复、前缀、页码、hash 稳定 | `tests/knowledge-pdf.test.ts` + `tests/fixtures/knowledge/*.pdf`（<50KB） |
+| 存储契约 | 迁移 0009 双端幂等；老库补列；chunks 事务写/父子查询/级联删；staging CRUD/TTL；SQLite + 真实 PG | `tests/knowledge-pdf-store.test.ts` |
+| 网关接口 | 上传解析→审批 args 不含正文；审批通过写 docs/chunks + 调 Infinity + 删 staging；对象写入/删除；非管理员 403；各 4xx 错误码 | `tests/knowledge-pdf-api.test.ts` |
+| 检索与证据 | child 命中→父块聚合、页码、`section_path`、每文档块数上限；部门/密级过滤不变；BM25 降级；旧 text 文档回归；`renderHits` 引用格式 | `tests/knowledge-pdf-search.test.ts`、`tests/knowledge.test.ts` |
+| 黄金集回归 | 小型黄金集（12–20 条：问题 → 期望文档/页）：断言 recall@k 与页码命中；`scripts/eval-knowledge-pdf.mjs`（本地/人工扩充） | `tests/knowledge-pdf-eval.test.ts` + `tests/fixtures/knowledge/golden.json` |
+| 前端 / 门禁 | 错误码→中文文案映射；徽标/详情/检索结果；`ui-tokens` / `console-layout` 不退化 | `tests/knowledge-pdf-ui.test.ts`、既有 UI 门禁 |
+| 浏览器验收（非 CI） | 上传 PDF→审批→列表 `PDF · N 页`→详情按页预览→检索验证命中带页码→删除审批清理对象与索引 | `scripts/verify-console-knowledge-pdf.mjs`（登记 `docs/guards.md`） |
+| 交付前 | `npm run build` + `npm run typecheck` + 全量 `npx vitest run`（真实 PG/Redis）+ CI；交付记录 | — |
 
-> 反向验证要求：解析错误分类、分块边界、审批载荷不含正文、检索权限过滤这四条新增判据都要做「故意写坏 → 红 → 改回 → 绿」。
+> 反向验证：解析错误分类、父子块边界、审批载荷不含正文、检索权限过滤、黄金集页码命中 —— 新增判据都要「写坏→红→改回→绿」。
 
 ---
 
@@ -250,41 +321,62 @@ CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_i
 
 | 阶段 | 范围 | 预估 |
 |---|---|---|
-| **M1 解析与落库** | 依赖 `unpdf`；迁移 0009；解析 + 分块纯函数与单测；staging；上传接口；`knowledge.upsert_pdf_document` + 审批回放；对象存储留档 / 删除；存储契约测试 | 2–3 天 |
-| **M2 检索改造** | Infinity 分块 schema + 重建回灌；`knowledge.search` / BM25 降级改块级并返回页码；证据 snippet 标注；MCP 检索测试 | 2 天 |
-| **M3 控制台与验收** | KnowledgePage 上传 / 徽标 / 详情按页预览 / 检索验证页码；样式门禁；浏览器验收脚本；README/门控文档更新 | 1–2 天 |
+| **M1 解析/分块/落库** | 迁移 0009；`PdfParser` 接口 + `local-text`（unpdf）+ 质量分流；结构感知父子分块 + 上下文前缀；staging；上传接口；`knowledge.upsert_pdf_document` + 审批回放；对象留档/删除；单测 + 存储契约（不接外部 VLM） | 3–4 天 |
+| **M2 检索改造** | Infinity child 行 schema + 重建回灌；父块聚合 + 页码/章节/`[文件名, p.N]`；BM25 块级降级；黄金集与评测脚本；P1 预留 rerank 开关（先不强制） | 2–3 天 |
+| **M3 控制台与验收** | KnowledgePage 上传/徽标/详情按页预览/检索显示页码；样式门禁；浏览器验收脚本；README/门控登记 | 1–2 天 |
+| **M4 生产增强（P1/P2，另排期）** | 外部 VLM 解析器适配（PaddleOCR-VL / Docling / MinerU，含 OCR 扫描件）、reranker 接入与调参、Contextual Retrieval、表格局部的 Markdown/HTML 结构、`doc_version/effective_date` 过滤、视觉检索评估 | 依选型另估 |
 
-合计约 **5–7 人日**（不含 OCR 与表格结构化）。
-
----
-
-## 七、风险与待决问题
-
-1. **Infinity 表结构变更需要重建 + 回灌**：现有表无 ALTER 迁移（`ignore_if_exists` 不会加列），只能按现有 `recreateTable` 路径重建并回灌。需要确认：本地 / 生产是否有可接受的短暂索引不可用窗口，或要做到「新表双写 → 切读」零窗口（更复杂）。
-2. **扫描件 / 图片 PDF**：P0 明确拒绝并提示需要 OCR；是否马上立项 OCR（外部服务选型、费用、中文识别率）待产品确认。
-3. **解析质量**：多栏排版、表格、页眉页脚重复文本、竖排中文——`unpdf` 返回的页文本顺序可能不理想；P0 以「可检索、带页码」为验收标准，质量优化放 P1（必要时评估 RAGFlow / 版面分析）。
-4. **大文件解析阻塞**：当前计划在请求内同步解析（受上限约束）。如果产品要求 100MB / 上千页 PDF，需要改为后台任务 + 进度轮询（与工作流一样异步化），工作量和状态机都要加一层。
-5. **审批双人制与 staging 数据**：审批可能几小时后才通过，staging 需 TTL 与过期失败语义（已在 3.3 设计）；如果审批被长期挂起，用户重传会产生新的 staging，需要确保旧 staging 不会被执行（按 approvalId 绑定 staging，过期失效）。
-6. **PDF 原文留存 vs 删除**：默认随知识文档删除一起删原文与对象；如果合规要求保留原件（如审计留档），要改成软删或延长保留期，待确认。
-7. **MCP 外部调用者**：`knowledge.upsert_pdf_document` 只应给审批回放用，是否要在 MCP 工具目录里可见（Agent 可能误调）需要决定：倾向于对普通调用方隐藏/拒绝，只认内部审批回放上下文（沿用现有的 service 身份断言机制）。
-8. **参考分析链接**：本稿未能读取用户给的 Mavis 分析正文（见文首），如果那份分析里有不同的取舍（例如直接引入 RAGFlow 解析、或先做 OCR），以确认后的版本为准修订本设计。
+M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
 
 ---
 
-## 八、改动文件预估（实施时）
+## 七、常见坑 → 本设计的对策（对照参考分析）
+
+| 参考分析的坑 | 本设计的对策 | 门禁 / 落点 |
+|---|---|---|
+| 用 `pypdf`/PyPDF2 直抽，双栏、表格错行 | P0 文本层解析器明确只服务干净原生 PDF；`multi_column_suspect`/`table_suspect` 进 `warnings` 与 `parse_quality=low`；P1 用 VLM 解析器换质量 | 单测双栏 fixture 标 `low`；详情页提示 |
+| 固定 1000 字一刀切切断条款与表格 | 结构感知分块：不跨章节、条款起点不可拆、表格整表（超长按行组切并重复表头）；父子块由 `section_path` 组织 | 单测：超长表格/跨页条款不被切碎、每块有章节路径 |
+| 表格转文本丢表头、数字错位 | table 元素整表保留表头行；超长表格每段重复表头；P1 VLM 产出保留表格结构 | 单测断言每块含表头 |
+| 页眉/页脚/目录/版权行进索引 | P0 基础清洗：重复行（跨页出现 ≥2 次且含页码/标题样式）与孤立页码行剔除；P1 完整清洗（目录/水印） | 清洗单测 |
+| 只做向量、不做 BM25、不做 rerank | Infinity 混合（dense+fulltext+RRF）保留；BM25 降级保留；rerank P1 可开关 | 检索测试覆盖混合与 BM25；rerank 开关测试 |
+| 扫描件没有文本层却走文本路径 | `pdf_no_text_layer` 在上传阶段硬拒收并提示需 OCR/VLM；不产生审批单 | 单测 + 接口测试 |
+| 同一文档多版本混在索引里、无版本过滤 | `doc_source_sha256` + `parse_version` 入库；`doc_version/effective_date` 字段预留；P0 删除后重传，不支持同 ID 多版并存 | 迁移字段 + 详情展示 |
+| 只评测生成、不评测召回；只在榜单比解析器 | 黄金集回归（recall@k、页码命中）进 CI 测试；解析器选型用自有样本评测（`eval-knowledge-pdf.mjs`） | `tests/knowledge-pdf-eval.test.ts` |
+| 基线未跑通就上 GraphRAG / 多 Agent / 视觉检索 | P0–P1 不做 GraphRAG/RAPTOR/ColPali；先跑通「解析→结构块→混合召回→引用」 | 非目标清单 |
+| 小知识库（<20 万 tokens）不必上 RAG | 在实现说明与运维文档中提示该经验值（`<500 页` 可考虑长上下文），不作为自动化行为；工作流/对话侧仍走知识库 | README/运维说明 |
+
+---
+
+## 八、风险与待决问题
+
+1. **Infinity 表结构变更要重建 + 回灌**（表无 ALTER 迁移，`ignore_if_exists` 不纠正已有列）：需确认可接受的短暂索引不可用窗口（或做双表双写切读，成本更高）。
+2. **P0 文本层解析的质量边界**：双栏、表格、复杂排版在 `local-text` 下会质量偏低（标 `low` 并提示）。是否接受 P0 只覆盖「干净原生 PDF」，把复杂版面/扫描件留到 M1 之后的 VLM 适配器？——建议接受，并在产品文案说明。
+3. **VLM 解析器选型与许可证**：PaddleOCR-VL（Apache-2.0）/ Docling（MIT）/ MinerU 2.5（AGPL-3.0）如何取舍，私有化是否要求国产化/离线 GPU；部署资源（GPU/内存）另算。
+4. **Embedding 是否升级到 BGE-M3**：现状 TEI 是 `multilingual-e5-small`（384 维）；升级需重建 Infinity 表 + 全量回灌；建议用黄金集对比后再决定。
+5. **reranker 部署**：TEI 加 rerank 模型需要额外模型实例（内存/显存），本地 VM 是否能承载待确认；否则先用「混合 + 父块」跑通再评估。
+6. **大文件/长 PDF**：P0 请求内同步解析（上限 20MB/200 页）；若业务要求 100MB/上千页，需改后台任务 + 进度（M4）。
+7. **`knowledge.upsert_pdf_document` 的暴露面**：只应审批回放可用、Agent 不可直调；需定实现方式（内部 service 断言 / 工具元数据标记隐藏）。
+8. **审批双人制 + staging 生命周期**：审批可能跨天；TTL 与过期失败语义已在 3.3/3.4，需在界面提示。
+9. **PDF 原文留存 vs 删除合规**：默认随文档删除；若要求留档，改软删/延长保留期待确认。
+10. **参考分析里的产品决策**：它建议「聚焦企业制度库/合同库/研报库、是否允许私有化部署可以收敛出确定表格」——请确认我们首个落地场景（制度/合同为主，还是含财报研报图表类），这会影响是否要提前做 P2 的视觉检索评估。
+
+---
+
+## 九、改动文件预估（实施时）
 
 | 位置 | 改动 |
 |---|---|
 | `packages/platform-core/src/store/migrations/0009_knowledge_pdf/` | 新增迁移（sqlite / postgres DDL + index.ts，自包含） |
 | `packages/platform-core/src/store/migrations/index.ts` | 注册 0009 |
-| `packages/platform-core/src/store/metadata.ts` / `pg.ts` | `KnowledgeDoc` 扩展字段、新表 CRUD、chunks 事务写、staging |
-| `packages/platform-core/src/config.ts` | knowledge PDF 限额与开关配置项 |
-| `packages/gateway/src/knowledge/pdf.ts` | PDF 解析 + 分块 + 错误分类（纯函数） |
-| `packages/gateway/src/routes/knowledge.ts` | `POST /v1/knowledge/pdf`、详情扩展、审批新工具回放白名单 |
-| `packages/mcp-hub/src/servers/knowledge.ts` | `knowledge.upsert_pdf_document`、分块索引同步、search 页码/聚合、BM25 降级分块 |
-| `packages/mcp-hub/src/retrieval/infinity.ts` | 分块行模型（chunk_id/chunk_index/page_no）、重建回灌 |
-| `packages/mcp-hub/src/main.ts` | 回灌函数按 docs+chunks 同步 |
-| `apps/webui/src/pages/KnowledgePage.tsx` | 上传 PDF 入口 / 对话框 / 列表徽标 / 详情来源与按页预览 / 检索命中页码 |
-| `scripts/verify-console-knowledge-pdf.mjs` | 浏览器端验收脚本（登记 guards.md） |
-| `tests/knowledge-pdf*.test.ts`、`tests/fixtures/knowledge/` | 单测 / 存储契约 / 接口 / 检索测试与 fixtures |
-| `.env.example`、`README.md`、`docs/gating-contract.md`、`docs/guards.md` | 配置项、功能表与门禁登记 |
+| `packages/platform-core/src/store/metadata.ts` / `pg.ts` | `KnowledgeDoc` 扩展、`knowledge_chunks`（父子）/ `knowledge_doc_staging`、事务写、级联删、回灌查询 |
+| `packages/platform-core/src/config.ts` | PDF/分块/staging/解析器/rerank 等配置项 |
+| `packages/gateway/src/knowledge/pdf.ts` | `PdfParser` 接口、`local-text` 解析器（unpdf）、元素/标题/表格识别、质量自检、错误分类 |
+| `packages/gateway/src/knowledge/chunk.ts` | 结构感知父子分块 + 上下文前缀 + 清洗 |
+| `packages/gateway/src/routes/knowledge.ts` | `POST /v1/knowledge/pdf`、详情扩展、审批新工具回放白名单、对象存储编排 |
+| `packages/mcp-hub/src/servers/knowledge.ts` | `knowledge.upsert_pdf_document`、child 索引同步、父块聚合、页码/引用、BM25 块级、rerank 开关（P1） |
+| `packages/mcp-hub/src/retrieval/infinity.ts` | child 行模型（chunk_id/parent_id/chunk_index/section_path/page_no/chunk_type）、重建回灌 |
+| `packages/mcp-hub/src/main.ts` | 回灌按 docs + chunks 同步 |
+| `apps/webui/src/pages/KnowledgePage.tsx` | 上传 PDF 入口 / 对话框 / 列表徽标 / 详情来源与按页预览 / 检索命中页码 / `parseQuality` 提示 |
+| `scripts/verify-console-knowledge-pdf.mjs`、`scripts/eval-knowledge-pdf.mjs` | 浏览器验收与黄金集评测（非 CI） |
+| `tests/knowledge-pdf*.test.ts`、`tests/fixtures/knowledge/` | 单测、存储契约、接口、检索、黄金集回归与 fixtures |
+| `.env.example`、`README.md`、`docs/gating-contract.md`、`docs/guards.md` | 配置项、功能表、门禁登记 |
