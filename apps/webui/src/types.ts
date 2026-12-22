@@ -439,12 +439,41 @@ export interface KnowledgeSummary {
   updatedAt: string;
   contentLength: number;
   snippet: string;
+  sourceType?: 'text' | 'pdf';
+  pageCount?: number | null;
+  parseQuality?: 'ok' | 'low' | null;
+}
+
+/** PDF 来源元信息 */
+export interface KnowledgeSource {
+  type: 'text' | 'pdf';
+  name: string | null;
+  mime: string | null;
+  size: number | null;
+  sha256: string | null;
+  pageCount: number | null;
+  chunkCount: number;
+  parseVersion: string | null;
+  parseQuality: 'ok' | 'low' | null;
+}
+
+/** PDF 父块（详情按节/页预览用） */
+export interface KnowledgeChunkView {
+  id: string;
+  chunkIndex: number;
+  sectionPath: string | null;
+  pageNo: number | null;
+  pageEnd: number | null;
+  chunkType: string;
+  content: string;
 }
 
 /** 知识库文档详情（含正文） */
 export interface KnowledgeDoc extends KnowledgeSummary {
   tenantId: string;
   content: string;
+  source?: KnowledgeSource;
+  chunks?: KnowledgeChunkView[];
 }
 
 /** 检索命中项 */
@@ -455,6 +484,15 @@ export interface KnowledgeHit {
   sensitivity: string;
   score: number;
   snippet: string;
+  chunkId?: string;
+  parentId?: string | null;
+  chunkIndex?: number;
+  sectionPath?: string | null;
+  pageNo?: number | null;
+  pageEnd?: number | null;
+  chunkType?: string;
+  /** 父块正文（PDF 文档命中时为上下文） */
+  context?: string;
 }
 
 /** 检索结果 */

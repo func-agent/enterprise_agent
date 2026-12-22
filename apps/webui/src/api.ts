@@ -922,12 +922,58 @@ export async function listKnowledgeDocs(
   return request<KnowledgeListPage>(GATEWAY_URL, `/v1/knowledge/docs?${query.toString()}`, { signal });
 }
 
-/** 知识库文档详情 */
-export async function getKnowledgeDoc(id: string, signal?: AbortSignal): Promise<KnowledgeDoc> {
+/** 知识库文档详情（includeChunks=true 时一并取父块，PDF 详情按节/页预览用） */
+export async function getKnowledgeDoc(
+  id: string,
+  options: { includeChunks?: boolean; signal?: AbortSignal } = {},
+): Promise<KnowledgeDoc> {
+  const query = options.includeChunks ? '?chunks=1' : '';
   const payload = await request<{ data: KnowledgeDoc }>(
     GATEWAY_URL,
-    `/v1/knowledge/docs/${encodeURIComponent(id)}`,
-    { signal },
+    `/v1/knowledge/docs/${encodeURIComponent(id)}${query}`,
+    { signal: options.signal },
+  );
+  return payload.data;
+}
+
+/** 取原 PDF 二进制（权限同详情；用于详情页「查看原 PDF」） */
+export async function getKnowledgePdfBlob(id: string, signal?: AbortSignal): Promise<Blob> {
+  return requestRaw<Blob>(GATEWAY_URL, `/v1/knowledge/docs/${encodeURIComponent(id)}/pdf`, {
+    responseType: 'blob',
+    signal,
+  });
+}
+
+/** PDF 解析摘要（上传接口返回） */
+export interface KnowledgePdfUploadTicket extends KnowledgeWriteTicket {
+  stagingId: string;
+  docId: string;
+  pageCount: number;
+  chunkCount: number;
+  charCount: number;
+  parseQuality: 'ok' | 'low';
+  warnings: string[];
+}
+
+/**
+ * 上传 PDF 到知识库（octet-stream + query 元信息；提交后生成审批单）。
+ * 解析失败由网关返回明确错误码（如 pdf_no_text_layer / pdf_encrypted），错误信息为中文。
+ */
+export async function uploadKnowledgePdf(
+  file: File,
+  meta: { name: string; title: string; deptId: string; sensitivity: string },
+  signal?: AbortSignal,
+): Promise<KnowledgePdfUploadTicket> {
+  const query = new URLSearchParams({
+    name: meta.name,
+    title: meta.title,
+    deptId: meta.deptId,
+    sensitivity: meta.sensitivity,
+  });
+  const payload = await requestRaw<{ data: KnowledgePdfUploadTicket }>(
+    GATEWAY_URL,
+    `/v1/knowledge/pdf?${query.toString()}`,
+    { method: 'POST', body: file, signal },
   );
   return payload.data;
 }
