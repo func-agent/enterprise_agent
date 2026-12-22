@@ -1236,7 +1236,7 @@ function KeyboardConnectionForm({
 
   return (
     <div className="border-border mt-3 flex flex-col gap-2 border-t pt-3">
-      <p className="text-muted-foreground px-1 text-xs font-medium">用表单连接节点（键盘可用）</p>
+      <p className="text-muted-foreground px-1 text-xs font-medium">用表单连接节点</p>
       <Select
         aria-label="连接起点"
         className={selectClass}
