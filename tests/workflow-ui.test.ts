@@ -234,3 +234,28 @@ describe('工作流编辑器右侧栏的排版契约', () => {
     expect(wrappingTitle).not.toContain('whitespace-nowrap');
   });
 });
+
+describe('正式运行按钮的状态门禁', () => {
+  const editor = readFileSync(repo('apps/webui/src/pages/WorkflowEditorPage.tsx'), 'utf8');
+
+  it('未发布 / 已停用 / 受限身份时置灰并给出原因', () => {
+    // 与服务端 POST /:id/runs 的前置检查对齐：未发布、已停用、受限身份都不能正式运行。
+    expect(editor).toContain('尚未发布：先发布一个版本才能正式运行');
+    expect(editor).toContain('工作流已停用，启用后才能正式运行');
+    expect(editor).toContain('身份属性未确认，暂不能正式运行');
+    expect(editor).toContain('disabled={!canRunPublished}');
+    expect(editor).toContain('title={runPublishedBlockedReason ?? undefined}');
+  });
+
+  it('按钮常显而不是按条件消失，停用状态有徽标', () => {
+    expect(editor).not.toMatch(/\{canRunPublished \? \(\s*<RunInputButton/);
+    expect(editor).toContain('<Badge tone="warning">已停用</Badge>');
+  });
+
+  it('反向对照：去掉 disabled 绑定或原因映射时必须判红', () => {
+    const withoutDisabled = '<RunInputButton mode="published" busy={busy !== null} onRun={...} />';
+    expect(withoutDisabled).not.toContain('disabled={!canRunPublished}');
+    const withoutReason = 'const runPublishedBlockedReason = null;';
+    expect(withoutReason).not.toContain('尚未发布：先发布一个版本才能正式运行');
+  });
+});

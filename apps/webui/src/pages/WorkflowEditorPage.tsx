@@ -218,8 +218,25 @@ export function WorkflowEditorPage({
   /** 调试运行：只有已确认身份的属主能调试，且版本必须是 draft / rejected。 */
   const canDebug =
     !restricted && isOwner && (draftVersion?.status === 'draft' || draftVersion?.status === 'rejected');
-  /** 正式运行：需要已确认身份与已发布版本。 */
-  const canRunPublished = !restricted && Boolean(publishedVersion);
+  /**
+   * 正式运行的可用条件 —— 逐条对齐服务端 `POST /:id/runs` 的前置检查：
+   * 能打开本页说明「可见」已满足；剩下三条缺一条按钮就必须置灰：
+   *   1. 身份属性已确认（受限身份会被服务端拒）；
+   *   2. 存在已发布版本（正式运行只跑 published 版本）；
+   *   3. 工作流未停用（`disabledAt` 为空，停用期间服务端返回 409 workflow_disabled）。
+   * 不满足时把原因写进按钮 `title`，让人知道为什么点不了。
+   */
+  const runPublishedBlockedReason =
+    restricted
+      ? '身份属性未确认，暂不能正式运行'
+      : !publishedVersion || publishedVersion.status !== 'published'
+        ? '尚未发布：先发布一个版本才能正式运行'
+        : summary?.disabledAt
+          ? '工作流已停用，启用后才能正式运行'
+          : null;
+  const canRunPublished = runPublishedBlockedReason === null;
+  /** 停用期间调试运行同样会被服务端拒（409 workflow_disabled），按钮一并置灰。 */
+  const debugRunBlockedReason = summary?.disabledAt ? '工作流已停用，启用后才能调试' : null;
 
   /**
    * 最新定义的引用 —— 自动校验要用**当前**定义，
@@ -894,6 +911,7 @@ export function WorkflowEditorPage({
         ) : null}
         {draftVersion?.status === 'in_review' ? <Badge tone="warning">审核中</Badge> : null}
         {draftVersion?.status === 'rejected' ? <Badge tone="warning">已驳回</Badge> : null}
+        {summary?.disabledAt ? <Badge tone="warning">已停用</Badge> : null}
         {dirty ? <Badge tone="warning">有未保存的改动</Badge> : null}
 
         <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -941,19 +959,22 @@ export function WorkflowEditorPage({
               schema={inputProperties}
               required={inputRequired}
               busy={busy !== null}
+              disabled={debugRunBlockedReason !== null}
+              title={debugRunBlockedReason ?? undefined}
               onRun={(input) => void startDebug(input)}
             />
           ) : null}
-          {canRunPublished ? (
-            <RunInputButton
-              mode="published"
-              fields={publishedInputFieldNames}
-              schema={publishedInputProperties}
-              required={publishedInputRequired}
-              busy={busy !== null}
-              onRun={(input) => void startPublished(input)}
-            />
-          ) : null}
+          {/* 正式运行按钮常显：状态不满足时置灰并给出原因，而不是直接消失让人以为没有入口。 */}
+          <RunInputButton
+            mode="published"
+            fields={publishedInputFieldNames}
+            schema={publishedInputProperties}
+            required={publishedInputRequired}
+            busy={busy !== null}
+            disabled={!canRunPublished}
+            title={runPublishedBlockedReason ?? undefined}
+            onRun={(input) => void startPublished(input)}
+          />
         </div>
       </header>
 
@@ -1312,6 +1333,8 @@ function RunInputButton({
   schema,
   required,
   busy,
+  disabled = false,
+  title,
   onRun,
   mockNodeId,
 }: {
@@ -1321,6 +1344,9 @@ function RunInputButton({
   schema: Record<string, JsonSchema>;
   required: string[];
   busy: boolean;
+  /** 状态不满足时置灰（与 busy 的禁用叠加）；原因由 title 说明。 */
+  disabled?: boolean;
+  title?: string;
   onRun: (input: Record<string, unknown>, mockOutputs?: Record<string, Record<string, unknown>>) => void;
   mockNodeId?: string;
 }) {
@@ -1424,8 +1450,9 @@ function RunInputButton({
   const label = actionLabel ?? (mode === 'debug' ? '调试运行' : '正式运行');
 
   return (
-    <div className="relative">
-      <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={toggle}>
+    /* title 放在包裹层：按钮禁用时 `.btn:disabled` 带 pointer-events-none，挂在按钮上的 title 悬停不显示。 */
+    <div className="relative" title={title}>
+      <button type="button" className="btn btn-primary btn-sm" disabled={busy || disabled} onClick={toggle}>
         {mode === 'debug' ? <Play className="size-3.5" aria-hidden="true" /> : <Rocket className="size-3.5" aria-hidden="true" />}
         {label}
       </button>
