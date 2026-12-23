@@ -1,0 +1,36 @@
+# 知识库检索重排（Reranker）—— 独立 TEI 实例，与 embedding 的 TEI 分开（TEI 一个实例只服务一个模型）。
+#
+# 用法（在 deploy/compose 下）：
+#   docker compose -f docker-compose.reranker.yml up -d
+# 模型目录默认 ../../data/models/bge-reranker-v2-m3（可用 TEI_RERANK_MODEL_DIR 覆盖）。
+# 端口默认 127.0.0.1:6385（6380 是 eapheavy-tei embedding，6381 是 eapheavy-redis）。
+# 4 核 CPU 上必须收小批量参数，否则默认 max-batch-tokens 16384 预热会卡住。
+#
+# 之后 .env 配置并重启 mcp-hub：
+#   KNOWLEDGE_RERANK_ENABLED=true
+#   KNOWLEDGE_RERANK_URL=http://127.0.0.1:6385
+#   KNOWLEDGE_RERANK_TIMEOUT_MS=20000
+services:
+  tei-rerank:
+    image: ${TEI_RERANK_IMAGE:-ghcr.io/huggingface/text-embeddings-inference:cpu-1.8}
+    container_name: eap-tei-rerank
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${TEI_RERANK_PORT:-6385}:80"
+    volumes:
+      - ${TEI_RERANK_MODEL_DIR:-../../data/models/bge-reranker-v2-m3}:/data/model:ro
+    environment:
+      RAYON_NUM_THREADS: ${TEI_RERANK_THREADS:-4}
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://hf-mirror.com}
+    command:
+      - "--model-id"
+      - "/data/model"
+      - "--auto-truncate"
+      - "--port"
+      - "80"
+      - "--max-batch-tokens"
+      - "1024"
+      - "--max-client-batch-size"
+      - "8"
+      - "--max-concurrent-requests"
+      - "16"

@@ -2260,7 +2260,13 @@ P0 基线（`local-text` 文本层解析 + 块级检索 + 页图预览）零外�
 
 验证顺序建议：先起 Docling（或轻量 reranker）→ 配 env 重启 gateway 与 mcp-hub → 用 `scripts/verify-console-knowledge-pdf.mjs` 与黄金集验证 → 再逐步打开上下文/视觉开关。
 
-本机 reranker 复现命令（已执行并启用；重启后仍然生效，容器 `--restart unless-stopped`）：
+本机 reranker 复现（推荐用仓库里的 compose 文件；当前运行中的容器 `eap-tei-rerank` 就是按下面同样的参数 `docker run` 起的）：
+
+```bash
+cd deploy/compose && docker compose -f docker-compose.reranker.yml up -d
+```
+
+等价的手工 `docker run` 命令（已执行并启用；重启后仍然生效，容器 `--restart unless-stopped`）：
 
 ```bash
 # 模型：/opt/agent/data/models/bge-reranker-v2-m3（config/tokenizer/model.safetensors，从 hf-mirror 下载）
@@ -2275,6 +2281,7 @@ docker run -d --name eap-tei-rerank --restart unless-stopped \
 # KNOWLEDGE_RERANK_ENABLED=true
 # KNOWLEDGE_RERANK_URL=http://127.0.0.1:6385
 # KNOWLEDGE_RERANK_TIMEOUT_MS=20000
+# KNOWLEDGE_RERANK_MAX_CANDIDATES=20   # CPU 环境只重排前 N 条候选，其余原分排在后面
 ```
 
 Docling 代理（在有 AVX2/GPU 的主机部署 Docling Serve 后，在网关所在主机运行即可）：
