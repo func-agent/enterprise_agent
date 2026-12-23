@@ -235,6 +235,9 @@ describe('资料空间存储（PostgreSQL 契约）', () => {
   let pool: Pool | undefined;
   let store: PgMetadataStore | undefined;
 
+  // ⚠ 真实 PG 契约只在探测到 `WORKFLOW_TEST_POSTGRES_URL` 时跑；并行跑全量时
+  //    这里要「建库 + 全量 init() 迁移」，20s 默认超时会偶发超时（不是实现慢，
+  //    是同一台机上的其它 PG 用例在抢连接）。显式放宽到 60s。
   beforeEach(async () => {
     if (!POSTGRES_URL) return;
     const admin = new PgClient({ connectionString: withDatabase(POSTGRES_URL, 'postgres') });
@@ -248,12 +251,12 @@ describe('资料空间存储（PostgreSQL 契约）', () => {
     pool = new Pool({ connectionString: withDatabase(POSTGRES_URL, PG_DB) });
     store = new PgMetadataStore(withDatabase(POSTGRES_URL, PG_DB));
     await store.init();
-  });
+  }, 60_000);
 
   afterEach(async () => {
     await store?.close();
     await pool?.end();
-  });
+  }, 60_000);
 
   pgIt('与 SQLite 保持相同的授权过滤、重名、容量与回收站行为', async () => {
     await seedAccess(store!);
@@ -286,5 +289,5 @@ describe('资料空间存储（PostgreSQL 契约）', () => {
     await store!.deleteLibraryItem('personal-own', 't-1');
     expect(await store!.purgeLibraryItem('personal-own', 't-1')).toBeTruthy();
     expect(await store!.getLibraryItem('personal-own', 't-1')).toBeUndefined();
-  });
+  }, 60_000);
 });
