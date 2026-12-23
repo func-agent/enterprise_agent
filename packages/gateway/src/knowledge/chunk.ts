@@ -75,18 +75,22 @@ export function splitTextByBudget(text: string, budget: number): string[] {
   return out;
 }
 
-/** 超长表格按行组切分，每段保留首行表头 */
+/** 超长表格按行组切分，每段保留表头；Markdown 表格还要把分隔行一起带上 */
 export function splitTableByBudget(text: string, budget: number): string[] {
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
   if (lines.length <= 2) return splitTextByBudget(text, budget);
-  const header = lines[0];
-  const rows = lines.slice(1);
+  // Markdown 表格（`| a | b |` + `| --- | --- |`）的表头是**两行**：
+  // 丢了分隔行就不是表格了（渲染会变成普通文本），所以按两行表头切。
+  const markdown = lines[0]!.startsWith('|') && /^\|[\s:|-]+\|$/.test(lines[1] ?? '');
+  const headerLines = markdown ? lines.slice(0, 2) : lines.slice(0, 1);
+  const header = headerLines.join('\n');
+  const rows = lines.slice(headerLines.length);
   const out: string[] = [];
   let buf: string[] = [];
   let len = header.length;
   const push = () => {
     if (!buf.length) return;
-    out.push([header, ...buf].join('\n'));
+    out.push([...headerLines, ...buf].join('\n'));
     buf = [];
     len = header.length;
   };

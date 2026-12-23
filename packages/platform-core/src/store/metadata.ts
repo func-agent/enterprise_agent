@@ -536,6 +536,14 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   /** 事务性写文档 + 重建分块（PDF 入库用；先删旧 chunks 再写新） */
   upsertKnowledgeDocWithChunks(d: KnowledgeDoc, chunks: KnowledgeChunkRecord[]): Promise<boolean>;
   listKnowledgeChunks(tenantId: string, docId: string, level?: 'parent' | 'child'): Promise<KnowledgeChunkRecord[]>;
+  /**
+   * 批量回写分块的 `context_summary`（Contextual Retrieval 后台生成结果）。
+   * 只改这一列，不动正文/页码/章节；返回实际更新行数。
+   */
+  updateKnowledgeChunkContexts(
+    tenantId: string,
+    updates: readonly { id: string; contextSummary: string }[],
+  ): Promise<number>;
   getKnowledgeChunksByIds(tenantId: string, ids: string[]): Promise<KnowledgeChunkRecord[]>;
   listAllKnowledgeChunks(tenantId: string): Promise<KnowledgeChunkRecord[]>;
   createKnowledgeStaging(s: KnowledgeDocStaging): Promise<void>;
@@ -2683,6 +2691,25 @@ export class SqliteMetadataStore implements MetadataStore {
       ? this.db.prepare('SELECT * FROM knowledge_chunks WHERE tenant_id=? AND doc_id=? AND level=? ORDER BY chunk_index').all(tenantId, docId, level) as Record<string, unknown>[]
       : this.db.prepare('SELECT * FROM knowledge_chunks WHERE tenant_id=? AND doc_id=? ORDER BY chunk_index').all(tenantId, docId) as Record<string, unknown>[];
     return rows.map(knowledgeChunkFromRow);
+  }
+
+  async updateKnowledgeChunkContexts(
+    tenantId: string,
+    updates: readonly { id: string; contextSummary: string }[],
+  ): Promise<number> {
+    const clean = updates
+      .map((item) => ({ id: String(item.id ?? '').trim(), contextSummary: String(item.contextSummary ?? '').trim() }))
+      .filter((item) => item.id.length > 0 && item.contextSummary.length > 0);
+    if (clean.length === 0) return 0;
+    const run = this.db.transaction(() => {
+      const stmt = this.db.prepare('UPDATE knowledge_chunks SET context_summary=? WHERE tenant_id=? AND id=?');
+      let changed = 0;
+      for (const item of clean) {
+        changed += stmt.run(item.contextSummary, tenantId, item.id).changes;
+      }
+      return changed;
+    });
+    return run();
   }
 
   async getKnowledgeChunksByIds(tenantId: string, ids: string[]): Promise<KnowledgeChunkRecord[]> {

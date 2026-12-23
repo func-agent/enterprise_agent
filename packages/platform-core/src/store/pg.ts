@@ -2431,6 +2431,35 @@ export class PgMetadataStore implements MetadataStore {
     return r.rows.map((row) => knowledgeChunkFromRow(row));
   }
 
+  async updateKnowledgeChunkContexts(
+    tenantId: string,
+    updates: readonly { id: string; contextSummary: string }[],
+  ): Promise<number> {
+    const clean = updates
+      .map((item) => ({ id: String(item.id ?? '').trim(), contextSummary: String(item.contextSummary ?? '').trim() }))
+      .filter((item) => item.id.length > 0 && item.contextSummary.length > 0);
+    if (clean.length === 0) return 0;
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      let changed = 0;
+      for (const item of clean) {
+        const r = await client.query(
+          'UPDATE knowledge_chunks SET context_summary=$1 WHERE tenant_id=$2 AND id=$3',
+          [item.contextSummary, tenantId, item.id],
+        );
+        changed += r.rowCount ?? 0;
+      }
+      await client.query('COMMIT');
+      return changed;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   async getKnowledgeChunksByIds(tenantId: string, ids: string[]): Promise<KnowledgeChunkRecord[]> {
     const clean = ids.filter((id) => id.length > 0);
     if (clean.length === 0) return [];

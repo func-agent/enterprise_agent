@@ -54,6 +54,8 @@ export interface ToolCtx {
    * 只能读全员可见的非涉密资源。
    */
   missing_attributes?: string[];
+  /** 当前应用（应用级绑定：技能/资源只对其绑定的应用可见）。 */
+  app_id?: string;
 }
 
 /**
@@ -91,8 +93,10 @@ export function ctxFrom(args: Record<string, any>): ToolCtx {
   //
   // 现在：租户为空就是**没有租户归属** ⇒ 检索按 `tenant_id=''` 查 ⇒ 空集。
   const tenantId = normalizeIdentityClaim(c.tenant_id) ?? '';
+  const appId = normalizeIdentityClaim(c.app_id);
   return {
     tenant_id: tenantId,
+    ...(appId ? { app_id: appId } : {}),
     user_id: normalizeIdentityClaim(c.user_id) ?? 'anonymous',
     role: normalizeIdentityClaim(c.role) ?? 'employee',
     dept_id: deptId,
@@ -170,6 +174,26 @@ function bm25(queryTerms: string[], docTerms: string[], docLen: number, avgLen: 
     score += idfVal * ((f * (k1 + 1)) / (f + k1 * (1 - b + (b * docLen) / avgLen)));
   }
   return score;
+}
+
+/** 生效日期入参归一：只接受 YYYY-MM-DD，其它（空/非法）当没传。 */
+function normalizeDateArg(value: unknown): string | undefined {
+  const text = String(value ?? '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : undefined;
+}
+
+/** 按 docId 批量取文档元数据（版本 / 生效日期）—— 只为给命中补字段与过滤，不搬正文。 */
+async function knowledgeDocMeta(
+  store: MetadataStore,
+  tenantId: string,
+  docIds: readonly string[],
+): Promise<Map<string, { docVersion?: string; effectiveDate?: string }>> {
+  const out = new Map<string, { docVersion?: string; effectiveDate?: string }>();
+  for (const docId of new Set(docIds)) {
+    const doc = await store.getKnowledgeDoc(tenantId, docId).catch(() => undefined);
+    if (doc) out.set(docId, { docVersion: doc.docVersion, effectiveDate: doc.effectiveDate });
+  }
+  return out;
 }
 
 /** 块级检索文本：章节路径 + 页码前缀（索引时拼，不污染 content） */
@@ -346,6 +370,9 @@ interface KnowledgeHit {
   context?: string;
   /** 命中来源：text / visual / both（融合后才有） */
   source?: string;
+  /** 文档版本 / 生效日期（来源文档元数据；未填为 null） */
+  docVersion?: string | null;
+  effectiveDate?: string | null;
 }
 
 /** 按 parent 聚合命中：同一父块只留最高分，每文档最多 maxPerDoc 块，截到 topK */
@@ -406,6 +433,75 @@ export interface KnowledgeDeps {
   rerankMaxCandidates?: number;
 }
 
+/**
+ * 把文档的 child 块同步到 Infinity 块级索引（含 TEI 向量；不可用时静默跳过）。
+ *
+ * `knowledge.upsert_pdf_document` 与 `knowledge.reindex_pdf_document` 共用同一份口径 ——
+ * 两边各写一份迟早漂移（比如一边带 `contextSummary` 一边不带）。
+ */
+async function syncChunksToInfinity(
+  deps: KnowledgeDeps,
+  doc: { id: string; tenantId: string; deptId: string; sensitivity: string; title: string; updatedAt: string; content?: string },
+  chunks: readonly KnowledgeChunkRecord[],
+): Promise<void> {
+  if (!deps.infinity?.isAvailable) return;
+  const rows = [];
+  for (const chunk of chunks) {
+    let embedding: number[] | undefined;
+    if (deps.tei) {
+      try {
+        const searchText = deps.tei.withPassagePrefix(
+          chunkSearchText(doc.title, chunk.sectionPath, chunk.pageNo, chunk.content, chunk.contextSummary),
+        );
+        embedding = (await deps.tei.embed([searchText]))[0];
+      } catch {
+        embedding = undefined;
+      }
+    }
+    rows.push({
+      docId: doc.id,
+      tenantId: doc.tenantId,
+      deptId: doc.deptId,
+      sensitivity: doc.sensitivity,
+      title: doc.title,
+      content: chunk.content,
+      updatedAt: doc.updatedAt,
+      chunkId: chunk.id,
+      parentId: chunk.parentId ?? null,
+      chunkIndex: chunk.chunkIndex,
+      sectionPath: chunk.sectionPath ?? null,
+      pageNo: chunk.pageNo ?? null,
+      pageEnd: chunk.pageEnd ?? null,
+      chunkType: chunk.chunkType,
+      embedding,
+    });
+  }
+  const replace =
+    typeof (deps.infinity as unknown as { replaceDocument?: unknown }).replaceDocument === 'function'
+      ? deps.infinity.replaceDocument(
+          {
+            docId: doc.id,
+            tenantId: doc.tenantId,
+            deptId: doc.deptId,
+            sensitivity: doc.sensitivity,
+            title: doc.title,
+            updatedAt: doc.updatedAt,
+          },
+          rows as never,
+        )
+      : deps.infinity.upsert({
+          docId: doc.id,
+          tenantId: doc.tenantId,
+          deptId: doc.deptId,
+          sensitivity: doc.sensitivity,
+          title: doc.title,
+          content: doc.content ?? '',
+          updatedAt: doc.updatedAt,
+          embedding: rows[0]?.embedding,
+        });
+  await replace;
+}
+
 export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps = {}): McpToolDef[] {
   return [
     {
@@ -418,6 +514,8 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         query: z.string().describe('自然语言查询或关键词'),
         topK: z.number().optional().describe('返回条数，默认 5（控制 Token 成本）'),
         deptScope: z.string().optional().describe('额外部门范围，逗号分隔'),
+        effectiveAfter: z.string().optional().describe('只看生效日期不早于该日期的文档（YYYY-MM-DD）'),
+        effectiveBefore: z.string().optional().describe('只看生效日期不晚于该日期的文档（YYYY-MM-DD）'),
       },
       meta: { requiresConfirmation: false, readOnly: true, sensitivity: 'internal', dataScope: 'tenant+dept+sensitivity', requiresConfirmedIdentity: false },
       async handler(args) {
@@ -426,6 +524,17 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         // 上下界都归一（负数会让 slice(0, -N) 返回几乎全部候选；NaN 回落默认 5）
         const rawTopK = Number(args.topK ?? 5);
         const topK = Number.isFinite(rawTopK) ? Math.min(20, Math.max(1, Math.trunc(rawTopK))) : 5;
+        // 生效日期区间过滤（YYYY-MM-DD 字符串比较与日期序一致）
+        const effectiveAfter = normalizeDateArg(args.effectiveAfter);
+        const effectiveBefore = normalizeDateArg(args.effectiveBefore);
+        const effectiveInRange = (effectiveDate?: string | null): boolean => {
+          if (!effectiveAfter && !effectiveBefore) return true;
+          // 没填生效日期的文档：有区间过滤时**不命中**（宁缺毋滥，避免把过期/未知版本混进来）
+          if (!effectiveDate) return false;
+          if (effectiveAfter && effectiveDate < effectiveAfter) return false;
+          if (effectiveBefore && effectiveDate > effectiveBefore) return false;
+          return true;
+        };
 
         // —— 召回前过滤（tenant / 部门 / 密级）
         const clearance = CLEARANCE[ctx.sensitivity];
@@ -484,24 +593,29 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
               candidateK,
               queryVector,
             );
+            const metaByDoc = await knowledgeDocMeta(store, ctx.tenant_id, infHits.map((hit) => hit.docId));
             const visibleInfHits: KnowledgeHit[] = (restricted
               ? infHits.filter((hit) => hit.deptId === 'all' && hit.sensitivity !== 'confidential')
               : infHits
-            ).map((hit) => ({
-              docId: hit.docId,
-              title: hit.title,
-              deptId: hit.deptId,
-              sensitivity: hit.sensitivity,
-              score: hit.score,
-              snippet: hit.snippet,
-              chunkId: hit.chunkId,
-              parentId: hit.parentId,
-              chunkIndex: hit.chunkIndex,
-              sectionPath: hit.sectionPath,
-              pageNo: hit.pageNo,
-              pageEnd: hit.pageEnd,
-              chunkType: hit.chunkType,
-            }));
+            )
+              .filter((hit) => effectiveInRange(metaByDoc.get(hit.docId)?.effectiveDate))
+              .map((hit) => ({
+                docId: hit.docId,
+                title: hit.title,
+                deptId: hit.deptId,
+                sensitivity: hit.sensitivity,
+                score: hit.score,
+                snippet: hit.snippet,
+                chunkId: hit.chunkId,
+                parentId: hit.parentId,
+                chunkIndex: hit.chunkIndex,
+                sectionPath: hit.sectionPath,
+                pageNo: hit.pageNo,
+                pageEnd: hit.pageEnd,
+                chunkType: hit.chunkType,
+                docVersion: metaByDoc.get(hit.docId)?.docVersion ?? null,
+                effectiveDate: metaByDoc.get(hit.docId)?.effectiveDate ?? null,
+              }));
             if (visibleInfHits.length) {
               const reranked = await rerankHits(visibleInfHits, query, deps.rerank, deps.rerankMaxCandidates);
               const parents = await parentContextMap(store, ctx.tenant_id, reranked);
@@ -522,16 +636,17 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         // —— 本地 BM25 降级路径：这时才把候选集从存储层取回来。
         //    scope 已经**下推到 SQL** ⇒ 取回的就是能看见的那些，不用把全库搬进内存。
         const all = await store.listKnowledgeDocs(ctx.tenant_id, scope);
-        const visible = all.filter((d) =>
-          canViewKnowledgeDoc(
-            {
-              tenantId: ctx.tenant_id,
-              deptIds: [...searchDepts],
-              sensitivity: ctx.sensitivity,
-              restricted,
-            },
-            d,
-          ),
+        const visible = all.filter(
+          (d) =>
+            canViewKnowledgeDoc(
+              {
+                tenantId: ctx.tenant_id,
+                deptIds: [...searchDepts],
+                sensitivity: ctx.sensitivity,
+                restricted,
+              },
+              d,
+            ) && effectiveInRange(d.effectiveDate),
         );
 
         if (visible.length === 0) {
@@ -633,6 +748,8 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           pageNo: x.candidate.pageNo,
           pageEnd: x.candidate.pageEnd,
           chunkType: x.candidate.chunkType,
+          docVersion: x.candidate.doc.docVersion ?? null,
+          effectiveDate: x.candidate.doc.effectiveDate ?? null,
         }));
         const reranked = await rerankHits(rawHits, query, deps.rerank, deps.rerankMaxCandidates);
         const hits = aggregateChunkHits(reranked, parentMap, topK);
@@ -805,6 +922,8 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         charCount: z.number().optional(),
         parseVersion: z.string().optional(),
         parseQuality: z.enum(['ok', 'low']).optional(),
+        docVersion: z.string().optional().describe('文档版本（如 v2.1 / 2026修订版）'),
+        effectiveDate: z.string().optional().describe('生效日期（YYYY-MM-DD）'),
       },
       meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write', requiresConfirmedIdentity: true, internalOnly: true },
       async handler(args) {
@@ -812,6 +931,11 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         const sessionId = String((args.__ctx as { session_id?: string } | undefined)?.session_id ?? '');
         if (sessionId !== 'console') {
           return errorResult('knowledge.upsert_pdf_document 仅供控制台 PDF 上传的审批回放使用，不可由 Agent 直接调用。');
+        }
+        const docVersion = args.docVersion ? String(args.docVersion).trim().slice(0, 64) : undefined;
+        const effectiveDate = args.effectiveDate ? String(args.effectiveDate).trim() : undefined;
+        if (effectiveDate && !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
+          return errorResult('生效日期格式必须是 YYYY-MM-DD。');
         }
         const id = String(args.id ?? '');
         const stagingId = String(args.stagingId ?? '');
@@ -881,72 +1005,49 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           parseQuality: (args.parseQuality as 'ok' | 'low' | undefined) ?? payload.parseQuality ?? 'ok',
           parseVersion: args.parseVersion ? String(args.parseVersion) : payload.parseVersion,
           chunkCount: childChunks.length,
+          ...(docVersion ? { docVersion } : {}),
+          ...(effectiveDate ? { effectiveDate } : {}),
         };
         const written = await store.upsertKnowledgeDocWithChunks(doc, chunks);
         if (!written) return errorResult(`文档 ${id} 属于其他租户，拒绝覆盖。`);
 
         // 同步块级索引到 Infinity（不可用时忽略，本地 BM25 仍生效）
-        if (deps.infinity?.isAvailable) {
-          const rows = [];
-          for (const chunk of childChunks) {
-            let embedding: number[] | undefined;
-            if (deps.tei) {
-              try {
-                const searchText = deps.tei.withPassagePrefix(
-                  chunkSearchText(doc.title, chunk.sectionPath, chunk.pageNo, chunk.content, chunk.contextSummary),
-                );
-                embedding = (await deps.tei.embed([searchText]))[0];
-              } catch {
-                embedding = undefined;
-              }
-            }
-            rows.push({
-              docId: doc.id,
-              tenantId: doc.tenantId,
-              deptId: doc.deptId,
-              sensitivity: doc.sensitivity,
-              title: doc.title,
-              content: chunk.content,
-              updatedAt: doc.updatedAt,
-              chunkId: chunk.id,
-              parentId: chunk.parentId ?? null,
-              chunkIndex: chunk.chunkIndex,
-              sectionPath: chunk.sectionPath ?? null,
-              pageNo: chunk.pageNo ?? null,
-              pageEnd: chunk.pageEnd ?? null,
-              chunkType: chunk.chunkType,
-              embedding,
-            });
-          }
-          const replace =
-            typeof (deps.infinity as unknown as { replaceDocument?: unknown }).replaceDocument === 'function'
-              ? deps.infinity.replaceDocument(
-                  {
-                    docId: doc.id,
-                    tenantId: doc.tenantId,
-                    deptId: doc.deptId,
-                    sensitivity: doc.sensitivity,
-                    title: doc.title,
-                    updatedAt: doc.updatedAt,
-                  },
-                  rows as never,
-                )
-              : deps.infinity.upsert({
-                  docId: doc.id,
-                  tenantId: doc.tenantId,
-                  deptId: doc.deptId,
-                  sensitivity: doc.sensitivity,
-                  title: doc.title,
-                  content: doc.content,
-                  updatedAt: doc.updatedAt,
-                  embedding: rows[0]?.embedding,
-                });
-          await replace;
-        }
+        await syncChunksToInfinity(deps, doc, childChunks);
         await store.deleteKnowledgeStaging(ctx.tenant_id, stagingId).catch(() => false);
         return textResult(`PDF 文档 ${id} 已写入知识库（${childChunks.length} 个检索块）。`, {
           id,
           chunkCount: childChunks.length,
+        });
+      },
+    },
+    {
+      name: 'knowledge.reindex_pdf_document',
+      title: '刷新 PDF 文档的块级索引',
+      description: '内部流程专用：按库里的分块（含 context_summary）重建该文档在检索引擎里的块级索引。',
+      inputSchema: {
+        id: z.string().describe('文档 ID'),
+      },
+      // 不做人工确认：这是**系统内部刷新**（审批通过后的后台 Contextual 回写），
+      // 不是用户发起的新写操作；只允许控制台内部调用（session_id === 'console'）。
+      meta: { requiresConfirmation: false, sensitivity: 'internal', dataScope: 'write', requiresConfirmedIdentity: true, internalOnly: true },
+      async handler(args) {
+        const ctx = ctxFrom(args);
+        const sessionId = String((args.__ctx as { session_id?: string } | undefined)?.session_id ?? '');
+        if (sessionId !== 'console') {
+          return errorResult('knowledge.reindex_pdf_document 仅供控制台内部流程调用。');
+        }
+        const id = String(args.id ?? '');
+        if (!id) return errorResult('必须给出文档 ID');
+        if (!ctx.tenant_id) return errorResult('当前身份没有租户归属，拒绝刷新索引。');
+        const doc = await store.getKnowledgeDoc(ctx.tenant_id, id);
+        if (!doc) return errorResult(`文档 ${id} 不存在或不属于当前租户。`);
+        const chunks = await store.listKnowledgeChunks(ctx.tenant_id, id, 'child');
+        if (chunks.length === 0) return errorResult(`文档 ${id} 没有可索引的分块。`);
+        await syncChunksToInfinity(deps, doc, chunks);
+        return textResult(`文档 ${id} 的块级索引已刷新（${chunks.length} 块）。`, {
+          id,
+          chunkCount: chunks.length,
+          indexed: Boolean(deps.infinity?.isAvailable),
         });
       },
     },

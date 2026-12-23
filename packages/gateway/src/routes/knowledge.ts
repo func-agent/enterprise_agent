@@ -49,6 +49,8 @@ export const KB_UPSERT_TOOL = 'knowledge.upsert_document';
 export const KB_DELETE_TOOL = 'knowledge.delete_document';
 /** PDF 上传（审批回放专用，见 docs/knowledge-pdf-design.md 3.4） */
 export const KB_UPSERT_PDF_TOOL = 'knowledge.upsert_pdf_document';
+/** 内部流程专用：按库里的分块重建块级索引（审批通过后的后台 Contextual 回写用） */
+export const KB_REINDEX_PDF_TOOL = 'knowledge.reindex_pdf_document';
 
 /** 文档摘要 —— 列表接口不返回全文，避免一次拉取大量正文 */
 export interface KnowledgeSummary {
@@ -118,6 +120,159 @@ function toSummary(doc: KnowledgeDoc): KnowledgeSummary {
  * 关联工作流运行的审批不经过这里，避免与工作流节点恢复执行重复。
  * 用**申请人**的身份上下文执行（owner 记为申请人），审批人另行记入审计。
  */
+/**
+ * Contextual Retrieval 的**后台**生成（审批通过、分块已入库之后才跑）。
+ *
+ * 为什么不在上传请求里同步跑：上传接口要等模型把每个子块都概括完（2 块已 ~26s），
+ * 审批人点通过时再造一遍同样的等待，控制台就像卡死一样。
+ * 这里改成：
+ *   ① 上传/审批立即返回（正文与分块先落库，无上下文也能检索）；
+ *   ② 后台生成 `context_summary` → 回写 DB（本地 BM25 直接读库，立刻生效）
+ *      → 通知 mcp-hub 重建该文档的 Infinity 块级索引（带上下文重新向量化）；
+ *   ③ 失败只记日志，不影响已入库文档（Contextual 是增强，不是前提）。
+ */
+function schedulePdfContextual(
+  ctx: AppContext,
+  identity: Identity,
+  approval: ApprovalRequest,
+  docId: string,
+  title: string,
+): void {
+  if (!config.knowledge.contextualChunks) return;
+  const external = Boolean(config.knowledge.contextualUrl && config.knowledge.contextualModel);
+  if (!external && !ctx.router) return;
+  const tenantId = approval.tenantId;
+  if (!docId) return;
+  void (async () => {
+    const startedAt = Date.now();
+    const chunks = await ctx.store.listKnowledgeChunks(tenantId, docId, 'child');
+    if (chunks.length === 0) return;
+    const targets = chunks.map((chunk) => ({
+      level: chunk.level,
+      sectionPath: chunk.sectionPath,
+      content: chunk.content,
+      contextSummary: chunk.contextSummary,
+    }));
+    let generated = 0;
+    if (external) {
+      generated = await generateChunkContexts(targets, title, {
+        url: config.knowledge.contextualUrl,
+        model: config.knowledge.contextualModel,
+        apiKey: config.knowledge.contextualApiKey,
+        timeoutMs: config.knowledge.contextualTimeoutMs,
+        maxChunks: config.knowledge.contextualMaxChunks,
+      }).catch((err) => {
+        log.warn('Contextual Retrieval（外部端点）后台生成失败，跳过上下文说明', { error: String(err) });
+        return 0;
+      });
+    } else {
+      const model = config.knowledge.contextualModel || 'fast-model';
+      generated = await generateChunkContextsWithChat(
+        targets,
+        title,
+        async (messages) => {
+          const result = await ctx.router!.chat(
+            {
+              model,
+              messages,
+              temperature: 0,
+              maxTokens: 1024,
+              sessionId: 'console',
+              traceId: `knowledge-ctx-${uuid()}`,
+            },
+            identity,
+          );
+          return result.content;
+        },
+        config.knowledge.contextualMaxChunks,
+      ).catch((err) => {
+        log.warn('Contextual Retrieval（平台模型）后台生成失败，跳过上下文说明', {
+          model,
+          error: String(err).slice(0, 200),
+        });
+        return 0;
+      });
+    }
+    const updates = targets
+      .map((chunk, index) => ({ id: chunks[index]!.id, contextSummary: (chunk.contextSummary ?? '').trim() }))
+      .filter((item) => item.contextSummary.length > 0);
+    if (updates.length === 0) {
+      log.info('Contextual Retrieval 后台结束（未生成上下文）', {
+        docId,
+        chunks: chunks.length,
+        latencyMs: Date.now() - startedAt,
+      });
+      return;
+    }
+    const updated = await ctx.store.updateKnowledgeChunkContexts(tenantId, updates);
+    // 刷新块级索引（带上下文重新向量化）；失败只记日志 —— BM25 读库已经生效。
+    const reindexed = await ctx.mcp
+      .call({
+        identity,
+        serverId: 'knowledge',
+        toolName: KB_REINDEX_PDF_TOOL,
+        args: { id: docId },
+        traceId: `knowledge-ctx-${uuid()}`,
+        sessionId: 'console',
+      })
+      .catch((err) => ({ ok: false, content: String(err) }));
+    log.info('Contextual Retrieval 后台完成', {
+      docId,
+      chunks: chunks.length,
+      withContext: generated,
+      updated,
+      reindexOk: Boolean((reindexed as { ok?: boolean }).ok),
+      latencyMs: Date.now() - startedAt,
+    });
+  })().catch((err) => {
+    log.warn('Contextual Retrieval 后台生成失败（不影响已入库文档）', { docId, error: String(err) });
+  });
+}
+
+/**
+ * 审批**未通过**（驳回 / 过期 / 取消）时立刻清掉 PDF 上传留下的暂存物。
+ *
+ * 以前只靠 TTL 惰性清理（`deleteExpiredKnowledgeStaging`）—— 被驳回了，解析结果、
+ * 上传的 PDF 对象与页图还一直躺在库里/对象存储里直到过期，既占空间也留数据。
+ * 这里在审批终态为非 approved 时立刻清：staging 行 + PDF 对象 + 页图（对象与行）。
+ */
+export async function cleanupRejectedKnowledgeStaging(
+  ctx: AppContext,
+  approval: ApprovalRequest,
+): Promise<void> {
+  if (approval.tool !== KB_UPSERT_PDF_TOOL) return;
+  const args = (approval.args ?? {}) as Record<string, unknown>;
+  const stagingId = String(args.stagingId ?? '');
+  const docId = String(args.id ?? '');
+  const tenantId = approval.tenantId;
+  let objectKey = typeof args.sourceObjectKey === 'string' ? args.sourceObjectKey : '';
+  if (stagingId) {
+    const staging = await ctx.store.getKnowledgeStaging(tenantId, stagingId).catch(() => undefined);
+    if (staging?.objectKey) objectKey = staging.objectKey;
+    await ctx.store.deleteKnowledgeStaging(tenantId, stagingId).catch((err) => {
+      log.warn('驳回后清理 PDF 暂存失败', { stagingId, error: String(err) });
+    });
+  }
+  if (objectKey) {
+    await ctx.objects.delete(objectKey).catch((err) => {
+      log.warn('驳回后清理 PDF 对象失败', { docId, error: String(err) });
+    });
+  }
+  if (docId) {
+    const images = await ctx.store.listKnowledgePageImages(tenantId, docId).catch(() => []);
+    for (const image of images) {
+      await ctx.objects.delete(image.objectKey).catch((err) => {
+        log.warn('驳回后清理页图对象失败', { docId, page: image.pageNo, error: String(err) });
+      });
+    }
+    if (images.length > 0) {
+      await ctx.store.replaceKnowledgePageImages(tenantId, docId, []).catch((err) => {
+        log.warn('驳回后清理页图记录失败', { docId, error: String(err) });
+      });
+    }
+  }
+}
+
 export async function executeApprovedKnowledgeWrite(
   ctx: AppContext,
   approval: ApprovalRequest,
@@ -197,6 +352,10 @@ export async function executeApprovedKnowledgeWrite(
         log.warn('知识库旧页图对象清理失败', { docId: image.docId, page: image.pageNo, error: String(err) });
       });
     }
+  }
+  if (outcome.ok && approval.tool === KB_UPSERT_PDF_TOOL) {
+    // 分块已入库 ⇒ 后台补 Contextual 上下文说明（不阻塞审批响应）。
+    schedulePdfContextual(ctx, identity, approval, String(args.id ?? ''), String(args.title ?? ''));
   }
   return {
     ok: outcome.ok,
@@ -348,6 +507,8 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       chunkCount: doc.chunkCount ?? 0,
       parseVersion: doc.parseVersion ?? null,
       parseQuality: doc.parseQuality ?? null,
+      docVersion: doc.docVersion ?? null,
+      effectiveDate: doc.effectiveDate ?? null,
     };
     const pageImages = await ctx.store
       .listKnowledgePageImages(identity.tenantId, id)
@@ -424,6 +585,19 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       res.status(400).json({ error: 'bad_request', message: '检索词不能为空' });
       return;
     }
+    // 生效日期区间（可选）：过滤跨版本/跨时间线的命中
+    const effectiveAfter = String(req.body?.effectiveAfter ?? '').trim() || undefined;
+    const effectiveBefore = String(req.body?.effectiveBefore ?? '').trim() || undefined;
+    for (const [label, value] of [['effectiveAfter', effectiveAfter], ['effectiveBefore', effectiveBefore]] as const) {
+      if (value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        res.status(400).json({ error: 'bad_request', message: `${label} 格式必须是 YYYY-MM-DD` });
+        return;
+      }
+    }
+    if (effectiveAfter && effectiveBefore && effectiveAfter > effectiveBefore) {
+      res.status(400).json({ error: 'bad_request', message: 'effectiveAfter 不能晚于 effectiveBefore' });
+      return;
+    }
     // topK 必须显式校验上下界：负数会让「条数上限」失效（slice(0, -N) 返回几乎全部候选），
     // 非数字经 JSON 序列化变 null 后由 MCP 参数校验拒绝，用户只会看到含糊的「检索失败」
     const rawTopK = req.body?.topK;
@@ -444,7 +618,13 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       identity,
       serverId: 'knowledge',
       toolName: 'knowledge.search',
-      args: { query, topK, ...(deptScope?.length ? { deptScope: deptScope.join(',') } : {}) },
+      args: {
+        query,
+        topK,
+        ...(deptScope?.length ? { deptScope: deptScope.join(',') } : {}),
+        ...(effectiveAfter ? { effectiveAfter } : {}),
+        ...(effectiveBefore ? { effectiveBefore } : {}),
+      },
       traceId: `knowledge-search-${uuid()}`,
     });
     if (!outcome.ok) {
@@ -456,6 +636,8 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       data: {
         query,
         topK,
+        ...(effectiveAfter ? { effectiveAfter } : {}),
+        ...(effectiveBefore ? { effectiveBefore } : {}),
         engine: structured.engine ?? 'unknown',
         count: structured.count ?? 0,
         hits: structured.hits ?? [],
@@ -520,7 +702,15 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       return;
     }
     const deptId = String(query.deptId ?? identity.deptId);
+    // 文档版本 / 生效日期（可选；生效日期用于检索时按时间过滤）
+    const docVersion = String(query.docVersion ?? '').trim().slice(0, 64) || undefined;
+    const effectiveDate = String(query.effectiveDate ?? '').trim() || undefined;
+    if (effectiveDate && !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
+      res.status(400).json({ error: 'bad_request', message: '生效日期格式必须是 YYYY-MM-DD' });
+      return;
+    }
     const now = new Date().toISOString();
+    const parseStartedAt = Date.now();
 
     let parsed;
     try {
@@ -542,11 +732,33 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       );
     } catch (err) {
       if (err instanceof PdfParseError) {
+        // 失败也留审计 + 延迟（哪类 PDF 解析不了、卡了多久，是排障与选型的依据）。
+        const latencyMs = Date.now() - parseStartedAt;
+        const traceId = `knowledge-pdf-${uuid()}`;
+        await ctx.audit
+          .record({
+            kind: 'admin',
+            identity,
+            traceId,
+            status: 'error',
+            reason: 'knowledge.pdf.parse_failed',
+            detail: {
+              code: err.code,
+              httpStatus: err.status,
+              bytes: buf.length,
+              sourceName,
+              parser: typeof query.parser === 'string' ? query.parser : config.knowledge.parser,
+              latencyMs,
+            },
+          })
+          .catch(() => undefined);
+        log.warn('PDF 解析失败', { code: err.code, bytes: buf.length, latencyMs, user: identity.userId });
         res.status(err.status).json({ error: err.code, message: err.message });
         return;
       }
       throw err;
     }
+    const parseLatencyMs = Date.now() - parseStartedAt;
 
     const drafts = chunkParsedDocument(parsed, {
       docTitle: title,
@@ -574,64 +786,38 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       tokenCount: c.tokenCount,
       createdAt: now,
     }));
-    // P1 Contextual Retrieval（默认关）：给子块生成背景说明，失败不阻塞入库。
-    // 优先级：外部 OpenAI 兼容端点（配了 URL+model）→ 平台虚拟模型（走 LlmRouter，
-    // 直接复用已配置的 MiniMax 等厂商凭据，无需在这里放 key；涉密身份被出网策略拒绝时跳过）。
-    if (config.knowledge.contextualChunks) {
-      const contextualChunks = chunkRecords as Array<{
-        level: 'parent' | 'child';
-        sectionPath?: string;
-        content: string;
-        contextSummary?: string;
-      }>;
-      if (config.knowledge.contextualUrl && config.knowledge.contextualModel) {
-        await generateChunkContexts(contextualChunks, title, {
-          url: config.knowledge.contextualUrl,
-          model: config.knowledge.contextualModel,
-          apiKey: config.knowledge.contextualApiKey,
-          timeoutMs: config.knowledge.contextualTimeoutMs,
-          maxChunks: config.knowledge.contextualMaxChunks,
-        }).catch((err) => {
-          log.warn('Contextual Retrieval（外部端点）生成失败，跳过上下文说明', { error: String(err) });
-          return 0;
-        });
-      } else if (ctx.router) {
-        const model = config.knowledge.contextualModel || 'fast-model';
-        // 推理模型会把 maxTokens 先花在 thinking 上：给足预算（120 时正文常为空），
-        // router 在正文为空时还会再翻倍重试一次。
-        const contextualCount = await generateChunkContextsWithChat(
-          contextualChunks,
-          title,
-          async (messages) => {
-            const result = await ctx.router.chat(
-              {
-                model,
-                messages,
-                temperature: 0,
-                maxTokens: 1024,
-                sessionId: 'console',
-                traceId: `knowledge-ctx-${uuid()}`,
-              },
-              identity,
-            );
-            return result.content;
-          },
-          config.knowledge.contextualMaxChunks,
-        ).catch((err) => {
-          log.warn('Contextual Retrieval（平台模型）生成失败，跳过上下文说明', {
-            model,
-            error: String(err).slice(0, 200),
-          });
-          return 0;
-        });
-        log.info('Contextual Retrieval（平台模型）完成', {
-          model,
-          chunks: contextualChunks.filter((c) => c.level === 'child').length,
-          withContext: contextualCount,
-        });
-      }
-    }
+    // Contextual Retrieval（默认关）现在**不在上传请求里同步跑**：
+    // 审批通过、分块落库后由 `schedulePdfContextual` 在后台生成并回写 + 刷新索引
+    // （见 `executeApprovedKnowledgeWrite`）—— 上传与审批都立即返回。
     const childCount = chunkRecords.filter((c) => c.level === 'child').length;
+    // 解析成功审计 + 延迟指标（parser / 页数 / 块数 / 质量 / 字符数）
+    await ctx.audit
+      .record({
+        kind: 'admin',
+        identity,
+        traceId: `knowledge-pdf-${uuid()}`,
+        status: parsed.quality === 'ok' ? 'ok' : 'blocked',
+        reason: 'knowledge.pdf.parse_completed',
+        detail: {
+          parser: parsed.parser,
+          parserVersion: parsed.parserVersion,
+          pageCount: parsed.pageCount,
+          chunkCount: childCount,
+          charCount: parsed.charCount,
+          quality: parsed.quality,
+          warnings: parsed.warnings,
+          bytes: buf.length,
+          latencyMs: parseLatencyMs,
+        },
+      })
+      .catch(() => undefined);
+    log.info('PDF 解析完成', {
+      parser: parsed.parser,
+      pageCount: parsed.pageCount,
+      chunkCount: childCount,
+      quality: parsed.quality,
+      latencyMs: parseLatencyMs,
+    });
 
     // P2/P3 原页图片：渲染前 N 页存入对象存储；启用视觉索引时按路由策略生成页向量
     const pageImageObjects: string[] = [];
@@ -727,6 +913,8 @@ export function knowledgeRoutes(ctx: AppContext): Router {
           charCount: parsed.charCount,
           parseVersion: parsed.parserVersion,
           parseQuality: parsed.quality,
+          ...(docVersion ? { docVersion } : {}),
+          ...(effectiveDate ? { effectiveDate } : {}),
         },
         `控制台上传 PDF 知识文档《${title}》`,
         {
@@ -737,6 +925,8 @@ export function knowledgeRoutes(ctx: AppContext): Router {
           charCount: parsed.charCount,
           parseQuality: parsed.quality,
           warnings: parsed.warnings,
+          ...(docVersion ? { docVersion } : {}),
+          ...(effectiveDate ? { effectiveDate } : {}),
         },
       );
     } catch (err) {

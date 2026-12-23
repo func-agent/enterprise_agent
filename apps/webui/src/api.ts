@@ -979,7 +979,16 @@ export interface KnowledgePdfUploadTicket extends KnowledgeWriteTicket {
  */
 export async function uploadKnowledgePdf(
   file: File,
-  meta: { name: string; title: string; deptId: string; sensitivity: string },
+  meta: {
+    name: string;
+    title: string;
+    deptId: string;
+    sensitivity: string;
+    /** 文档版本（可选，如 v2.1 / 2026修订版） */
+    docVersion?: string;
+    /** 生效日期（可选，YYYY-MM-DD；检索时可据此过滤） */
+    effectiveDate?: string;
+  },
   signal?: AbortSignal,
 ): Promise<KnowledgePdfUploadTicket> {
   const query = new URLSearchParams({
@@ -988,6 +997,8 @@ export async function uploadKnowledgePdf(
     deptId: meta.deptId,
     sensitivity: meta.sensitivity,
   });
+  if (meta.docVersion?.trim()) query.set('docVersion', meta.docVersion.trim());
+  if (meta.effectiveDate?.trim()) query.set('effectiveDate', meta.effectiveDate.trim());
   const payload = await requestRaw<{ data: KnowledgePdfUploadTicket }>(
     GATEWAY_URL,
     `/v1/knowledge/pdf?${query.toString()}`,

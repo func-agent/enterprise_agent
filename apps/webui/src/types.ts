@@ -446,6 +446,9 @@ export interface KnowledgeSummary {
   sourceType?: 'text' | 'pdf';
   pageCount?: number | null;
   parseQuality?: 'ok' | 'low' | null;
+  /** 文档版本 / 生效日期（JSON 字段与后端一致；未填为 null/undefined） */
+  docVersion?: string | null;
+  effectiveDate?: string | null;
 }
 
 /** PDF 来源元信息 */
@@ -459,6 +462,8 @@ export interface KnowledgeSource {
   chunkCount: number;
   parseVersion: string | null;
   parseQuality: 'ok' | 'low' | null;
+  docVersion?: string | null;
+  effectiveDate?: string | null;
 }
 
 /** PDF 父块（详情按节/页预览用） */
@@ -500,6 +505,9 @@ export interface KnowledgeHit {
   chunkType?: string;
   /** 父块正文（PDF 文档命中时为上下文） */
   context?: string;
+  /** 文档版本 / 生效日期（检索命中带出） */
+  docVersion?: string | null;
+  effectiveDate?: string | null;
 }
 
 /** 检索结果 */
