@@ -538,7 +538,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
                         type="button"
                         /* min-h-6：纯 line-height 只有 20px 高，抬到 24px 触控下限。
                            inline-flex + items-center 让文字在加高后仍然垂直居中。 */
-                        className="inline-flex min-h-6 items-center truncate text-sm font-medium hover:underline"
+                        className="inline-flex min-h-6 min-w-6 items-center truncate text-sm font-medium hover:underline"
                         onClick={() => navigateWorkflow({ kind: 'editor', workflowId: workflow.id })}
                       >
                         {workflow.name}
