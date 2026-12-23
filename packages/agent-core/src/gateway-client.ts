@@ -24,6 +24,13 @@ export interface AgentChatResponse {
   traceId?: string;
 }
 
+/** 给 URL 拼上 `appId` 查询参数（空值不拼，避免 `?appId=` 这种脏参数）。 */
+function withAppId(path: string, appId?: string): string {
+  const value = String(appId ?? '').trim();
+  if (!value) return path;
+  return `${path}${path.includes('?') ? '&' : '?'}appId=${encodeURIComponent(value)}`;
+}
+
 export interface WorkflowGatewayContext {
   workflowId: string;
   runId: string;
@@ -84,8 +91,8 @@ export class GatewayClient {
    * `<skills-system>` 段 —— 目录里只有 name/description/location，
    * 目录段里只有名称与描述 —— **正文不在目录里**（按需走 skill.read 或用户 @）。
    */
-  async listSkillCatalog(token: string): Promise<{ data: SkillCatalogEntry[]; prompt: string }> {
-    const res = await fetch(this.url('/v1/skills/catalog'), {
+  async listSkillCatalog(token: string, appId?: string): Promise<{ data: SkillCatalogEntry[]; prompt: string }> {
+    const res = await fetch(this.url(withAppId('/v1/skills/catalog', appId)), {
       method: 'GET',
       headers: this.headers(token),
     });
@@ -107,8 +114,8 @@ export class GatewayClient {
    * 取不到就返回 undefined —— 技能是**增强**不是**前提**，
    * 拉不到正文不该让整轮对话失败。
    */
-  async getSkillContent(token: string, id: string): Promise<{ name: string; description: string; bodyMd: string } | undefined> {
-    const res = await fetch(this.url(`/v1/skills/${encodeURIComponent(id)}/content`), {
+  async getSkillContent(token: string, id: string, appId?: string): Promise<{ name: string; description: string; bodyMd: string } | undefined> {
+    const res = await fetch(this.url(withAppId(`/v1/skills/${encodeURIComponent(id)}/content`, appId)), {
       method: 'GET',
       headers: this.headers(token),
     });
@@ -119,15 +126,44 @@ export class GatewayClient {
     return { name: String(data.name ?? ''), description: String(data.description ?? ''), bodyMd: data.bodyMd };
   }
 
-  /** 技能触发规则（运行面只读）—— 关键词 ⇒ 技能的映射。 */
-  async listSkillTriggers(token: string): Promise<SkillTriggerRecord[]> {
-    const res = await fetch(this.url('/v1/skills/triggers'), {
+  /**
+   * 技能触发规则（运行面只读）—— 关键词 ⇒ 技能的映射。
+   *
+   * `appId` 透传给网关：应用级绑定了其它应用的技能，其规则不会下发到本应用。
+   */
+  async listSkillTriggers(token: string, appId?: string): Promise<SkillTriggerRecord[]> {
+    const res = await fetch(this.url(withAppId('/v1/skills/triggers', appId)), {
       method: 'GET',
       headers: this.headers(token),
     });
     if (!res.ok) return [];
     const payload = (await res.json().catch(() => ({}))) as { data?: SkillTriggerRecord[] };
     return payload.data ?? [];
+  }
+
+  /**
+   * 上报触发规则命中（命中计数 + 最近命中时间）。
+   *
+   * 统计是**旁路**：失败只记日志，绝不影响这一轮对话。
+   */
+  async recordSkillTriggerHits(token: string, triggerIds: readonly string[]): Promise<number> {
+    const ids = [...new Set(triggerIds.map((id) => String(id ?? '').trim()).filter((id) => id.length > 0))];
+    if (ids.length === 0) return 0;
+    const res = await fetch(this.url('/v1/skills/triggers/hits'), {
+      method: 'POST',
+      headers: this.headers(token),
+      body: JSON.stringify({ triggerIds: ids }),
+    });
+    if (!res.ok) {
+      throw new GatewayRequestError(
+        '触发规则命中上报失败',
+        res.status,
+        (await res.text().catch(() => '')).slice(0, 500),
+        'skill_trigger_hit_failed',
+      );
+    }
+    const payload = (await res.json().catch(() => ({}))) as { data?: { recorded?: number } };
+    return Number(payload.data?.recorded ?? 0);
   }
 
   async listTools(token: string): Promise<ToolSpec[]> {

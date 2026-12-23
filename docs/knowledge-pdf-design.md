@@ -501,3 +501,43 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
 ### 11.7 新增配置项（均已登记 `.env.example`）
 
 `KNOWLEDGE_PDF_DOCLING_URL`、`KNOWLEDGE_PDF_MINERU_URL`、`KNOWLEDGE_PDF_PARSER_TIMEOUT_MS`、`KNOWLEDGE_PAGE_IMAGES_ENABLED`、`KNOWLEDGE_PAGE_IMAGE_MAX_PAGES`、`KNOWLEDGE_PAGE_IMAGE_SCALE`、`KNOWLEDGE_RERANK_ENABLED`、`KNOWLEDGE_RERANK_URL`、`KNOWLEDGE_RERANK_TIMEOUT_MS`、`KNOWLEDGE_CONTEXTUAL_CHUNKS`、`KNOWLEDGE_CONTEXTUAL_LLM_URL`、`KNOWLEDGE_CONTEXTUAL_LLM_MODEL`、`KNOWLEDGE_CONTEXTUAL_LLM_API_KEY`、`KNOWLEDGE_CONTEXTUAL_TIMEOUT_MS`、`KNOWLEDGE_CONTEXTUAL_MAX_CHUNKS`、`KNOWLEDGE_VISUAL_ENABLED`、`KNOWLEDGE_VISUAL_URL`、`KNOWLEDGE_VISUAL_TIMEOUT_MS`、`KNOWLEDGE_VISUAL_ALL_PAGES`。
+
+## 十二、收尾批次（2026-12-23）：异步 Contextual、驳回清理、解析增强
+
+### 12.1 Contextual Retrieval 改为**审批通过后后台生成**
+
+- 原来在上传请求里同步生成（2 块 ~26s），上传与审批都跟着等模型。现在拆成两步：
+  1. 上传/审批立即返回（正文与分块先落库，无 `context_summary` 也能检索）；
+  2. 审批通过、分块写库后，`executeApprovedKnowledgeWrite` 触发 `schedulePdfContextual(...)`
+     （**不 await**）：读该文档 child 块 → 生成 `context_summary` → `updateKnowledgeChunkContexts`
+     批量回写 → 调内部工具 `knowledge.reindex_pdf_document` 重建 Infinity 块级索引（带上下文重新向量化）。
+- 本地 BM25 直接查库，回写后立刻生效；Infinity 索引刷新失败只记日志（不阻塞、不回滚已入库文档）。
+- 后台完成日志带 `chunks` / `withContext` / `updated` / `reindexOk` / `latencyMs`（见第八节后续观测约定）。
+- 内部工具 `knowledge.reindex_pdf_document`：`internalOnly: true`、`requiresConfirmation: false`
+  （系统刷新，不是用户发起的新写操作），handler 强制 `session_id === 'console'`；与
+  `knowledge.upsert_pdf_document` 共用 `syncChunksToInfinity()`（一处口径，避免两处漂移）。
+
+### 12.2 审批驳回 / 过期 / 取消：立刻清理暂存
+
+- 之前只靠 TTL 惰性清理（`deleteExpiredKnowledgeStaging`）。现在审批终态**不是 approved** 时
+  （且不是工作流审批、工具是 `knowledge.upsert_pdf_document`）立刻 `cleanupRejectedKnowledgeStaging`：
+  删除 `knowledge_doc_staging` 行、对象存储里的 PDF 原件、原页图片（对象 + `knowledge_page_images` 行）。
+- 清理失败只记 warn，不推翻已经生效的审批结论。
+
+### 12.3 解析增强：文档版本 / 生效日期、表格结构化、清洗、审计与延迟
+
+- **文档版本 / 生效日期**：`POST /v1/knowledge/pdf` 新增查询参数 `docVersion`（≤64 字）与
+  `effectiveDate`（`YYYY-MM-DD`，非法 400）；随审批 args 传回 `knowledge.upsert_pdf_document` 落库
+  （`knowledge_docs.doc_version` / `effective_date`）；详情接口（含 `source` 视图）返回；
+  `knowledge.search` 新增 `effectiveAfter` / `effectiveBefore` 过滤（**没填生效日期的文档在有区间过滤时不命中**），
+  命中项带 `docVersion` / `effectiveDate`。
+- **表格结构化**：按文字项坐标重排一页文本（`extractTextItems` + y 聚行 + x 间距；pdf.js 用「纯空白项 +
+  超宽 width」表示列间距），列间插入两个空格 ⇒ `looksLikeTableRow` 能识别；`tableToMarkdown()` 把
+  表格行转成 Markdown 表格（表头 + 分隔行、补齐列、转义竖线）；`splitTableByBudget` 对 Markdown 表格
+  连同**表头两行**一起重复。
+- **清洗增强**：页码行扩展支持 `Page 1 of 10`；水印（严格词表、独立成行且跨页重复）与目录
+  （目录标题行 + 点线引导 + 页码条目）在「跨页重复行」判定之前清洗并计数；`ParsedDocument.removed`
+  记录 `repeated / pageNumbers / watermark / toc`，便于观测清洗是否过度。
+- **审计与延迟**：解析成功记 `knowledge.pdf.parse_completed`（parser / parserVersion / pageCount /
+  chunkCount / charCount / quality / warnings / bytes / latencyMs），解析失败记
+  `knowledge.pdf.parse_failed`（code / httpStatus / bytes / sourceName / parser / latencyMs），并同步打日志。

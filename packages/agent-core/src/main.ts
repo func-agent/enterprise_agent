@@ -220,7 +220,7 @@ async function main() {
       // 每次对话加载本次运行专属的工具快照，避免并发会话互相覆盖。
       const tools = await runtime.loadTools(req.rawToken!);
       // 技能目录：只列名称与描述；正文由模型按需 skill.read 或用户 @ 带上。
-      const skills = await runtime.loadSkillCatalog(req.rawToken!);
+      const skills = await runtime.loadSkillCatalog(req.rawToken!, body.appId);
 
       const result = await runtime.run({
         identity,

@@ -8,7 +8,7 @@
  * 后续 P1 的外部 VLM 解析器（Docling / MinerU）适配器复用同一份 ParsedDocument 结构。
  */
 import { createHash } from 'node:crypto';
-import { extractText, getDocumentProxy } from 'unpdf';
+import { extractTextItems, getDocumentProxy } from 'unpdf';
 
 export type PdfErrorCode =
   | 'not_pdf'
@@ -46,6 +46,8 @@ export interface ParsedDocument {
   warnings: string[];
   quality: 'ok' | 'low';
   charCount: number;
+  /** 清洗统计（页眉页脚 / 页码 / 水印 / 目录行各去掉多少行）—— 便于观测清洗是否过度。 */
+  removed?: { repeated: number; pageNumbers: number; watermark: number; toc: number };
 }
 
 export interface ParseLimits {
@@ -55,8 +57,41 @@ export interface ParseLimits {
   maxChunks: number;
 }
 
-/** 纯数字页码行 / 「第 N 页」「- N -」之类 */
-const PAGE_NUMBER_LINE = /^(?:[-—–\s]*\d{1,4}[-—–\s]*|第\s*\d+\s*页(?:\s*[/，,]?\s*共\s*\d+\s*页)?)$/;
+/** 纯数字页码行 / 「第 N 页」「- N -」「Page 1 of 10」之类 */
+const PAGE_NUMBER_LINE = /^(?:[-—–\s]*\d{1,4}[-—–\s]*|第\s*\d+\s*页(?:\s*[/，,]?\s*共\s*\d+\s*页)?|page\s+\d+(?:\s*(?:of|\/)\s*\d+)?)$/i;
+
+/** 目录条目行：标题 + 点线/省略号引导 + 页码（如 `第一章 总则 ........ 3`） */
+const TOC_ENTRY_LINE = /^.{1,60}?(?:\.{3,}|…{2,}|·{3,}|-{4,})\s*\d{1,4}$/;
+/** 目录标题行（单独出现时去掉） */
+const TOC_HEADING_LINE = /^(?:目\s*录|contents|table\s+of\s+contents)$/i;
+/** 水印词（**独立成行**且跨页重复才去，避免误删正文里的「机密」二字） */
+const WATERMARK_LINE = /^(?:内部资料|仅供内部使用|内部使用|内部传阅|机密|绝密|保密|样本|样稿|水印|confidential|draft|sample|watermark|unclassified|for\s+internal\s+use\s+only)$/i;
+
+/**
+ * 表格行（制表符 / 连续空格分列）→ Markdown 表格。
+ *
+ * 为什么转：检索与生成侧对 Markdown 表格的列语义理解远好于「列之间一串空白」，
+ * 而且 `elementsToMarkdown()` 本来就在产 Markdown —— 表格不该是里面唯一的例外。
+ * 已经是 Markdown 表格（首行以 `|` 开头）或只有一列的，原样返回。
+ */
+export function tableToMarkdown(text: string): string {
+  const lines = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (lines.length === 0) return '';
+  if (lines[0]!.startsWith('|')) return lines.join('\n');
+  const rows = lines.map((line) => line.split(/\t+| {2,}/).map((cell) => cell.trim()));
+  const width = Math.max(...rows.map((row) => row.length));
+  if (width < 2) return lines.join('\n');
+  const pad = (row: string[]): string[] => [...row, ...Array.from({ length: width - row.length }, () => '')];
+  const cell = (value: string): string => value.replace(/\|/g, '\\|');
+  const out: string[] = [];
+  out.push(`| ${pad(rows[0]!).map(cell).join(' | ')} |`);
+  out.push(`| ${Array.from({ length: width }, () => '---').join(' | ')} |`);
+  for (const row of rows.slice(1)) out.push(`| ${pad(row).map(cell).join(' | ')} |`);
+  return out.join('\n');
+}
 
 /** 中文 / 数字标题模式 → 标题级别 */
 export function headingLevel(line: string): number | undefined {
@@ -71,6 +106,61 @@ export function headingLevel(line: string): number | undefined {
   if (/^\d+(?:\.\d+){1,3}\s*\S/.test(text) && text.length <= 40) return 3;
   if (/^[0-9]+[.、]\s*\S/.test(text) && text.length <= 30) return 4;
   return undefined;
+}
+
+/**
+ * 按文字项坐标重排一页文本。
+ *
+ * 为什么不用 `extractText()` 的直出：pdf.js 会把同一行里按坐标排开的单元格直接拼成
+ * 一串（`Seniority Days`），表格列信息就丢了。这里按 y 聚行、按 x 间距判断列分隔：
+ * 间距超过 1.2 个字宽 ⇒ 插入两个空格（`looksLikeTableRow` 认这个），普通词距 ⇒ 一个空格。
+ */
+function reconstructPageText(
+  items: readonly { str: string; x: number; y: number; width: number; fontSize: number }[],
+): string {
+  if (items.length === 0) return '';
+  const sorted = [...items].sort((a, b) => (Math.abs(b.y - a.y) > 0.5 ? b.y - a.y : a.x - b.x));
+  const lines: Array<{ y: number; items: { str: string; x: number; width: number; fontSize: number }[] }> = [];
+  for (const item of sorted) {
+    const fontSize = item.fontSize > 0 ? item.fontSize : 10;
+    const line = lines.find((candidate) => Math.abs(candidate.y - item.y) <= Math.max(1.5, fontSize * 0.4));
+    if (line) {
+      line.items.push({ str: item.str, x: item.x, width: item.width, fontSize });
+    } else {
+      lines.push({ y: item.y, items: [{ str: item.str, x: item.x, width: item.width, fontSize }] });
+    }
+  }
+  const out: string[] = [];
+  for (const line of lines) {
+    const cells = [...line.items].sort((a, b) => a.x - b.x);
+    let text = '';
+    let cursorEnd: number | undefined;
+    let cursorSize = 10;
+    for (const cell of cells) {
+      const raw = String(cell.str ?? '');
+      const reference = Math.max(cursorSize, cell.fontSize, 6);
+      // pdf.js 用「纯空白项 + 超宽 width」来表达大间距（表格列之间就是这样）：
+      // 宽度超过一个字宽 ⇒ 当列分隔符（两个空格），否则当普通词间空格。
+      if (/^\s+$/.test(raw)) {
+        if (cell.width > reference) text += '  ';
+        else if (!/\s$/.test(text)) text += ' ';
+        cursorEnd = cell.x + (cell.width > 0 ? cell.width : 0);
+        cursorSize = cell.fontSize;
+        continue;
+      }
+      if (cursorEnd !== undefined) {
+        const gap = cell.x - cursorEnd;
+        if (gap > reference * 1.2) text += '  ';
+        else if (gap > reference * 0.15 && !/\s$/.test(text) && !/^\s/.test(raw)) text += ' ';
+      }
+      text += raw;
+      cursorEnd = cell.x + (cell.width > 0 ? cell.width : 0);
+      cursorSize = cell.fontSize;
+    }
+    const trimmed = text.replace(/\s+$/, '');
+    if (trimmed.trim()) out.push(trimmed);
+  }
+  return out.join('\n');
 }
 
 /** 多列 / 制表符分隔的表格行判定 */
@@ -101,8 +191,9 @@ export async function parsePdf(
   let pages: string[];
   try {
     const pdf = await getDocumentProxy(new Uint8Array(buf));
-    const result = await extractText(pdf, { mergePages: false });
-    pages = Array.isArray(result.text) ? result.text.map((t) => String(t ?? '')) : [String(result.text ?? '')];
+    const result = await extractTextItems(pdf);
+    pages = (result.items ?? []).map((pageItems) => reconstructPageText(pageItems));
+    if (pages.length === 0) pages = [''];
   } catch (err) {
     const name = String((err as { name?: string })?.name ?? '');
     const message = String((err as { message?: string })?.message ?? err);
@@ -139,18 +230,38 @@ export async function parsePdf(
   const warnings = new Set<string>();
   let charCount = 0;
 
+  const removed = { repeated: 0, pageNumbers: 0, watermark: 0, toc: 0 };
+  const cleanedLine = (raw: string): boolean => {
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    if (PAGE_NUMBER_LINE.test(trimmed)) {
+      removed.pageNumbers += 1;
+      return false;
+    }
+    // 水印：独立成行 + 严格词表 + 跨页重复（只在单页出现的「机密」可能是正文，不删）
+    if (WATERMARK_LINE.test(trimmed) && (lineFreq.get(trimmed.replace(/\s+/g, ' ')) ?? 0) >= 2) {
+      removed.watermark += 1;
+      return false;
+    }
+    // 目录：目录标题 + 「标题……页码」条目（点线引导是强特征，不会误伤普通正文）。
+    // 放在「跨页重复行」之前：目录行/目录标题也会跨页重复，先判目录计数才准。
+    if (TOC_HEADING_LINE.test(trimmed) || TOC_ENTRY_LINE.test(trimmed)) {
+      removed.toc += 1;
+      return false;
+    }
+    if (pageCount >= 2 && repeatedHeader(trimmed)) {
+      removed.repeated += 1;
+      return false;
+    }
+    return true;
+  };
+
   pages.forEach((pageText, index) => {
     const page = index + 1;
     const rawLines = pageText.split(/\r?\n/);
     const lines = rawLines
       .map((l) => l.replace(/\s+$/, ''))
-      .filter((l) => {
-        const trimmed = l.trim();
-        if (!trimmed) return false;
-        if (PAGE_NUMBER_LINE.test(trimmed)) return false;
-        if (pageCount >= 2 && repeatedHeader(trimmed)) return false;
-        return true;
-      });
+      .filter(cleanedLine);
     charCount += lines.reduce((sum, l) => sum + l.trim().length, 0);
 
     // 多栏 / 错行风险提示：长短行剧烈交替的页
@@ -170,7 +281,8 @@ export async function parsePdf(
     };
     const flushTable = () => {
       if (!tableBuf.length) return;
-      elements.push({ type: 'table', page, text: tableBuf.join('\n') });
+      // 表格结构化：列之间空白 → Markdown 表格（表头 + 分隔行）
+      elements.push({ type: 'table', page, text: tableToMarkdown(tableBuf.join('\n')) });
       tableBuf = [];
     };
     for (const raw of lines) {
@@ -219,6 +331,7 @@ export async function parsePdf(
     warnings: [...warnings],
     quality,
     charCount,
+    removed,
   };
 }
 

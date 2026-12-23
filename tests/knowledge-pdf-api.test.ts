@@ -10,9 +10,11 @@
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
-import { SqliteMetadataStore, uuid, type Identity } from '@eap/platform-core';
+import { SqliteMetadataStore, config, uuid, type Identity } from '@eap/platform-core';
 import {
+  KB_REINDEX_PDF_TOOL,
   KB_UPSERT_PDF_TOOL,
+  cleanupRejectedKnowledgeStaging,
   executeApprovedKnowledgeWrite,
   knowledgeRoutes,
 } from '../packages/gateway/src/routes/knowledge.js';
@@ -33,6 +35,7 @@ describe('PDF 上传接口', () => {
   let baseUrl: string;
   const objects = new Map<string, Buffer>();
   const mcpCalls: Array<{ toolName: string; args: Record<string, unknown> }> = [];
+  const audits: Array<{ reason?: string; status?: string; detail?: Record<string, unknown> }> = [];
 
   const ctx = () =>
     ({
@@ -48,12 +51,17 @@ describe('PDF 上传接口', () => {
           return { ok: true, content: '写入成功', structured: {}, traceId: 't' };
         },
       },
-      audit: { record: async () => undefined },
+      audit: {
+        record: async (event: { reason?: string; status?: string; detail?: Record<string, unknown> }) => {
+          audits.push(event);
+        },
+      },
     }) as never;
 
   beforeEach(async () => {
     objects.clear();
     mcpCalls.length = 0;
+    audits.length = 0;
     store = new SqliteMetadataStore(':memory:');
     await store.init();
     const app = express();
@@ -214,5 +222,157 @@ describe('PDF 上传接口', () => {
     );
     expect(outcome2.ok).toBe(true);
     expect(mcpCalls[0]?.toolName).toBe(KB_UPSERT_PDF_TOOL);
+  });
+
+  it('审批驳回：立刻清理 staging 行 + PDF 对象 + 页图（不等 TTL）', async () => {
+    await store.createKnowledgeStaging({
+      id: 'stg-rej', tenantId: 't-1', docId: 'pdf-rej', payload: '{"chunks":[]}', payloadChars: 2,
+      sha256: 'sha', objectKey: 'knowledge/t-1/pdf-rej/x.pdf', createdBy: 'u-admin',
+      createdAt: '2026-12-22T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+    objects.set('knowledge/t-1/pdf-rej/x.pdf', Buffer.from('%PDF-1.4'));
+    objects.set('knowledge/t-1/pdf-rej/page-1.png', Buffer.from('png'));
+    await store.replaceKnowledgePageImages('t-1', 'pdf-rej', [{
+      id: 'img-1', tenantId: 't-1', docId: 'pdf-rej', pageNo: 1,
+      objectKey: 'knowledge/t-1/pdf-rej/page-1.png', embeddingDim: 0, createdAt: '2026-12-22T00:00:00.000Z',
+    }]);
+    const approval = {
+      id: 'a-rej', tenantId: 't-1', userId: 'u-admin', sessionId: 'console', traceId: 'tr-rej',
+      tool: KB_UPSERT_PDF_TOOL, args: { stagingId: 'stg-rej', id: 'pdf-rej', title: '待驳回 PDF' },
+      reason: '上传 PDF', status: 'pending' as const, createdAt: '2026-12-22T00:00:00.000Z',
+    };
+    await cleanupRejectedKnowledgeStaging(ctx(), approval as never);
+    expect(await store.getKnowledgeStaging('t-1', 'stg-rej')).toBeUndefined();
+    expect(objects.has('knowledge/t-1/pdf-rej/x.pdf')).toBe(false);
+    expect(objects.has('knowledge/t-1/pdf-rej/page-1.png')).toBe(false);
+    expect(await store.listKnowledgePageImages('t-1', 'pdf-rej')).toEqual([]);
+
+    // 与 PDF 上传无关的审批单：原样不动
+    objects.set('knowledge/t-1/other/x.pdf', Buffer.from('%PDF-1.4'));
+    await cleanupRejectedKnowledgeStaging(
+      ctx(),
+      { ...approval, id: 'a-del', tool: 'knowledge.delete_document', args: { id: 'other' } } as never,
+    );
+    expect(objects.has('knowledge/t-1/other/x.pdf')).toBe(true);
+  });
+
+  it('审批通过后：Contextual 在**后台**生成并回写，审批调用本身不等模型', async () => {
+    const previous = config.knowledge.contextualChunks;
+    (config.knowledge as { contextualChunks: boolean }).contextualChunks = true;
+    try {
+      const parentId = uuid();
+      const childId = uuid();
+      await store.upsertKnowledgeDocWithChunks(
+        {
+          id: 'pdf-bg', tenantId: 't-1', deptId: 'dept-general', title: '员工年假制度', content: '第一条 本制度适用于全体员工。',
+          sensitivity: 'internal', ownerId: 'u-admin', updatedAt: '2026-12-22T00:00:00.000Z',
+          sourceType: 'pdf', sourceName: 'leave.pdf', sourceMime: 'application/pdf', sourceSize: 2048,
+          sourceSha256: 'sha', sourceObjectKey: 'knowledge/t-1/pdf-bg/x.pdf', pageCount: 1,
+          parseQuality: 'ok', parseVersion: 'local-text@test', chunkCount: 1,
+        },
+        [
+          { id: parentId, tenantId: 't-1', docId: 'pdf-bg', level: 'parent', chunkIndex: 0, chunkType: 'parent', sectionPath: '制度 > 一、总则', pageNo: 1, pageEnd: 1, content: '父块正文', contentHash: 'hp', tokenCount: 18, createdAt: '2026-12-22T00:00:00.000Z' },
+          { id: childId, tenantId: 't-1', docId: 'pdf-bg', level: 'child', parentId, chunkIndex: 1, chunkType: 'text', sectionPath: '制度 > 一、总则', pageNo: 1, pageEnd: 1, content: '第一条 本制度适用于全体员工。', contentHash: 'hc', tokenCount: 14, createdAt: '2026-12-22T00:00:00.000Z' },
+        ],
+      );
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let chatCalls = 0;
+      const localCtx = {
+        ...(ctx() as unknown as Record<string, unknown>),
+        router: {
+          chat: async () => {
+            chatCalls += 1;
+            await gate;
+            return { content: '背景：本章说明员工年假天数与申请流程' };
+          },
+        },
+      };
+      const approval = {
+        id: 'a-bg', tenantId: 't-1', userId: 'u-admin', sessionId: 'console', traceId: 'tr-bg',
+        tool: KB_UPSERT_PDF_TOOL, args: { id: 'pdf-bg', title: '员工年假制度' },
+        reason: '上传 PDF', status: 'pending' as const, createdAt: '2026-12-22T00:00:00.000Z',
+        identityScope: { role: 'platform-admin', deptId: 'dept-general', sensitivity: 'internal' as const },
+      };
+      const outcome = await executeApprovedKnowledgeWrite(localCtx as never, approval as never, 'u-approver');
+      expect(outcome.ok).toBe(true);
+      // 审批返回时模型还没吐字 ⇒ 上下文尚未落库（证明不阻塞）
+      expect((await store.listKnowledgeChunks('t-1', 'pdf-bg', 'child'))[0]?.contextSummary).toBeUndefined();
+      release();
+      let summary: string | undefined;
+      for (let i = 0; i < 100; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        summary = (await store.listKnowledgeChunks('t-1', 'pdf-bg', 'child'))[0]?.contextSummary;
+        if (summary) break;
+      }
+      expect(summary).toBe('背景：本章说明员工年假天数与申请流程');
+      expect(chatCalls).toBeGreaterThan(0);
+      // 父块不生成上下文
+      expect((await store.listKnowledgeChunks('t-1', 'pdf-bg', 'parent'))[0]?.contextSummary).toBeUndefined();
+      // 后台完成后通知 mcp-hub 刷新块级索引
+      for (let i = 0; i < 100; i += 1) {
+        if (mcpCalls.some((call) => call.toolName === KB_REINDEX_PDF_TOOL)) break;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(mcpCalls.some((call) => call.toolName === KB_REINDEX_PDF_TOOL)).toBe(true);
+    } finally {
+      (config.knowledge as { contextualChunks: boolean }).contextualChunks = previous;
+    }
+  });
+
+  it('上传可填文档版本 / 生效日期；解析成功与失败都留审计与延迟', async () => {
+    const pdf = makePdf([
+      ['Leave Policy', 'Article 1 Leave days', 'Staff with 1 year service get 5 days leave.'],
+    ]);
+    const res = await upload(pdf, 'admin', 'name=leave.pdf&title=Leave&docVersion=v2.1&effectiveDate=2026-06-01');
+    expect(res.status).toBe(202);
+    const body = (await res.json()) as { data: Record<string, unknown> };
+    expect(body.data.docVersion).toBe('v2.1');
+    expect(body.data.effectiveDate).toBe('2026-06-01');
+    const approvalId = String(body.data.approvalId);
+    const approval = await store.getApproval(approvalId);
+    expect(approval?.args).toMatchObject({ docVersion: 'v2.1', effectiveDate: '2026-06-01' });
+
+    // 解析成功审计带延迟指标
+    const parsed = audits.find((event) => event.reason === 'knowledge.pdf.parse_completed');
+    expect(parsed).toBeDefined();
+    expect(parsed?.status).toBe('ok');
+    expect(typeof parsed?.detail?.latencyMs).toBe('number');
+    expect(parsed?.detail?.pageCount).toBe(1);
+    expect(parsed?.detail?.parser).toBe('local-text');
+    expect(audits.some((event) => event.reason === 'knowledge.pdf.upload.requested')).toBe(true);
+
+    // 非法生效日期 → 400（不产生审批单）
+    const bad = await upload(pdf, 'admin', 'name=leave.pdf&title=Leave&effectiveDate=2026/06/01');
+    expect(bad.status).toBe(400);
+
+    // 非 PDF → 明确错误码 + 失败审计带延迟
+    audits.length = 0;
+    const notPdf = await upload(Buffer.from('plain text, not a pdf'), 'admin', 'name=x.pdf&title=X');
+    expect(notPdf.status).toBe(422);
+    expect(((await notPdf.json()) as { error: string }).error).toBe('not_pdf');
+    const failed = audits.find((event) => event.reason === 'knowledge.pdf.parse_failed');
+    expect(failed).toBeDefined();
+    expect(failed?.status).toBe('error');
+    expect(failed?.detail?.code).toBe('not_pdf');
+    expect(typeof failed?.detail?.latencyMs).toBe('number');
+  });
+
+  it('详情接口返回文档版本 / 生效日期（含 source 视图）', async () => {
+    await store.upsertKnowledgeDocWithChunks(
+      {
+        id: 'pdf-meta', tenantId: 't-1', deptId: 'dept-general', title: '带元数据 PDF', content: '正文',
+        sensitivity: 'internal', ownerId: 'u-admin', updatedAt: '2026-12-22T00:00:00.000Z',
+        sourceType: 'pdf', pageCount: 2, chunkCount: 1, docVersion: 'v3', effectiveDate: '2026-03-01',
+      },
+      [],
+    );
+    const res = await fetch(`${baseUrl}/v1/knowledge/docs/pdf-meta`, { headers: { 'x-test-user': 'admin' } });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { data: { docVersion?: string; effectiveDate?: string; source: Record<string, unknown> } };
+    expect(body.data.docVersion).toBe('v3');
+    expect(body.data.effectiveDate).toBe('2026-03-01');
+    expect(body.data.source.docVersion).toBe('v3');
+    expect(body.data.source.effectiveDate).toBe('2026-03-01');
   });
 });

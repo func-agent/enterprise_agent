@@ -12,7 +12,7 @@ import {
 import { SqliteMetadataStore, uuid, type KnowledgeChunkRecord } from '@eap/platform-core';
 import { createKnowledgeTools } from '../packages/mcp-hub/src/servers/knowledge.js';
 import { readFileSync } from 'node:fs';
-import { makePdf } from './helpers/make-pdf.js';
+import { makePdf, makePositionedPdf } from './helpers/make-pdf.js';
 
 const LIMITS = { maxBytes: 1024 * 1024, maxPages: 10, maxChars: 50_000, maxChunks: 100 };
 
@@ -264,6 +264,254 @@ describe('MCP：PDF 写入工具与块级检索', () => {
     const out = await upsertPdf.handler({ __ctx: ADMIN_CTX, stagingId: 'stg-old', id: 'pdf-2', title: 'x', deptId: 'dept-general', sensitivity: 'internal' });
     expect(out.isError).toBe(true);
     expect(await store.getKnowledgeDoc('t-1', 'pdf-2')).toBeUndefined();
+    await store.close();
+  });
+});
+
+describe('Contextual 后台回写与块级索引刷新（P1 异步化）', () => {
+  const seedDoc = async (store: SqliteMetadataStore, docId: string) => {
+    const parentId = uuid();
+    const childId = uuid();
+    await store.upsertKnowledgeDocWithChunks(
+      {
+        id: docId, tenantId: 't-1', deptId: 'dept-general', title: '员工年假制度', content: '第一条 本制度适用于全体员工。',
+        sensitivity: 'internal', ownerId: 'u-admin', updatedAt: '2026-12-22T00:00:00.000Z',
+        sourceType: 'pdf', sourceName: 'leave.pdf', sourceMime: 'application/pdf', sourceSize: 2048,
+        sourceSha256: 'sha', sourceObjectKey: 'knowledge/t-1/pdf-1/x.pdf', pageCount: 1,
+        parseQuality: 'ok', parseVersion: 'local-text@test', chunkCount: 1,
+      },
+      [
+        { id: parentId, tenantId: 't-1', docId, level: 'parent', chunkIndex: 0, chunkType: 'parent', sectionPath: '制度 > 一、总则', pageNo: 1, pageEnd: 1, content: '父块：第一条 本制度适用于全体员工。', contentHash: 'hp', tokenCount: 18, createdAt: '2026-12-22T00:00:00.000Z' },
+        { id: childId, tenantId: 't-1', docId, level: 'child', parentId, chunkIndex: 1, chunkType: 'text', sectionPath: '制度 > 一、总则', pageNo: 1, pageEnd: 1, content: '第一条 本制度适用于全体员工。', contentHash: 'hc', tokenCount: 14, createdAt: '2026-12-22T00:00:00.000Z' },
+      ],
+    );
+    return { parentId, childId };
+  };
+
+  it('updateKnowledgeChunkContexts 只改 context_summary，按租户限定并返回行数', async () => {
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const { childId, parentId } = await seedDoc(store, 'pdf-ctx');
+    const changed = await store.updateKnowledgeChunkContexts('t-1', [
+      { id: childId, contextSummary: '背景：本章讲员工年假的天数' },
+      { id: childId, contextSummary: '背景：本章讲员工年假的天数' },
+      { id: 'missing', contextSummary: 'x' },
+      { id: parentId, contextSummary: '   ' },
+    ]);
+    expect(changed).toBe(2);
+    const chunks = await store.listKnowledgeChunks('t-1', 'pdf-ctx');
+    expect(chunks.find((c) => c.id === childId)?.contextSummary).toBe('背景：本章讲员工年假的天数');
+    expect(chunks.find((c) => c.id === parentId)?.contextSummary).toBeUndefined();
+    // 别的租户改不动
+    expect(await store.updateKnowledgeChunkContexts('t-2', [{ id: childId, contextSummary: '越权' }])).toBe(0);
+    expect(await store.updateKnowledgeChunkContexts('t-1', [])).toBe(0);
+    await store.close();
+  });
+
+  it('reindex_pdf_document：仅控制台内部可调，按库里的分块（含 context_summary）重建 Infinity 行', async () => {
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const { childId } = await seedDoc(store, 'pdf-reindex');
+    const replaceDocument = vi.fn().mockResolvedValue(true);
+    const infinity = { isAvailable: true, capabilities: { vector: false, fullText: true }, search: vi.fn().mockResolvedValue([]), replaceDocument };
+    const embedded: string[] = [];
+    const tei = {
+      withPassagePrefix: (t: string) => t,
+      embed: vi.fn(async (texts: string[]) => {
+        embedded.push(...texts);
+        return texts.map(() => [0.1, 0.2]);
+      }),
+    };
+    const tools = createKnowledgeTools(store, { infinity: infinity as never, tei: tei as never });
+    const reindex = tools.find((t) => t.name === 'knowledge.reindex_pdf_document')!;
+    expect(reindex.meta?.internalOnly).toBe(true);
+    expect(reindex.meta?.requiresConfirmation).toBe(false);
+
+    // Agent 会话不可调
+    const denied = await reindex.handler({ __ctx: { ...ADMIN_CTX, session_id: 'sess-chat-1' }, id: 'pdf-reindex' });
+    expect(denied.isError).toBe(true);
+    expect(replaceDocument).not.toHaveBeenCalled();
+
+    // 先回写上下文，再刷新
+    await store.updateKnowledgeChunkContexts('t-1', [{ id: childId, contextSummary: '背景：本章讲员工年假的天数' }]);
+    const out = await reindex.handler({ __ctx: ADMIN_CTX, id: 'pdf-reindex' });
+    expect(out.isError).not.toBe(true);
+    expect(replaceDocument).toHaveBeenCalledTimes(1);
+    const rows = replaceDocument.mock.calls[0][1] as Array<Record<string, unknown>>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0].chunkId).toBe(childId);
+    // 上下文说明进检索文本（索引时拼），不污染 content
+    expect(embedded[0]).toContain('背景：本章讲员工年假的天数');
+    expect(rows[0].content).toBe('第一条 本制度适用于全体员工。');
+
+    // 不存在的文档 / 跨租户 → 报错
+    const missing = await reindex.handler({ __ctx: ADMIN_CTX, id: 'pdf-nope' });
+    expect(missing.isError).toBe(true);
+    const otherTenant = await reindex.handler({ __ctx: { ...ADMIN_CTX, tenant_id: 't-2' }, id: 'pdf-reindex' });
+    expect(otherTenant.isError).toBe(true);
+    await store.close();
+  });
+});
+
+describe('表格结构化与清洗增强（P1.5）', () => {
+  it('表格行转 Markdown 表格；已结构化的表格幂等不重复转换', async () => {
+    const { tableToMarkdown } = await import('../packages/gateway/src/knowledge/pdf.js');
+    expect(tableToMarkdown('司龄\t年假天数\n1-3年\t5 天\n3-5年\t10 天')).toBe(
+      ['| 司龄 | 年假天数 |', '| --- | --- |', '| 1-3年 | 5 天 |', '| 3-5年 | 10 天 |'].join('\n'),
+    );
+    // 列数不齐补齐；竖线转义；单列/已 Markdown 原样返回
+    expect(tableToMarkdown('a  b\nc')).toBe(['| a | b |', '| --- | --- |', '| c |  |'].join('\n'));
+    expect(tableToMarkdown('a|b\tc').split('\n')[0]).toBe('| a\\|b | c |');
+    const already = '| a | b |\n| --- | --- |\n| 1 | 2 |';
+    expect(tableToMarkdown(already)).toBe(already);
+    expect(tableToMarkdown('only one column')).toBe('only one column');
+  });
+
+  it('PDF 解析按坐标识别表格列并产出 Markdown 表格元素，进 Markdown 正文', async () => {
+    // 两列单元格按坐标摆开（x=72 与 x=320，间距远超 1.2 字宽）⇒ 坐标重排插入列分隔
+    const pdf = makePositionedPdf([
+      [
+        { x: 72, y: 720, text: 'Leave Policy' },
+        { x: 72, y: 700, text: 'Seniority' },
+        { x: 320, y: 700, text: 'Days' },
+        { x: 72, y: 680, text: '1-3 years' },
+        { x: 320, y: 680, text: '5 days' },
+        { x: 72, y: 660, text: '3-5 years' },
+        { x: 320, y: 660, text: '10 days' },
+        { x: 72, y: 640, text: 'Staff with 1 year service get 5 days leave (details above).' },
+      ],
+    ]);
+    const doc = await parsePdf(pdf, LIMITS);
+    const table = doc.elements.find((e) => e.type === 'table');
+    expect(table).toBeDefined();
+    expect(table!.text).toContain('| Seniority | Days |');
+    expect(table!.text).toContain('| --- | --- |');
+    expect(table!.text).toContain('| 1-3 years | 5 days |');
+    expect(table!.text).toContain('| 3-5 years | 10 days |');
+    expect(doc.markdown).toContain('| Seniority | Days |');
+    // 表格后的整句段落没被卷进表格
+    expect(doc.elements.some((e) => e.type === 'paragraph' && e.text.includes('Staff with 1 year service'))).toBe(true);
+  });
+
+  it('Markdown 表格超长切分：每段都保留表头行 + 分隔行', async () => {
+    const rows = ['| 姓名 | 部门 |', '| --- | --- |', ...Array.from({ length: 20 }, (_, i) => `| 员工${i} | 生产部 |`)];
+    const parts = splitTableByBudget(rows.join('\n'), 80);
+    expect(parts.length).toBeGreaterThan(1);
+    for (const part of parts) {
+      const lines = part.split('\n');
+      expect(lines[0]).toBe('| 姓名 | 部门 |');
+      expect(lines[1]).toBe('| --- | --- |');
+    }
+    // 所有数据行都还在
+    const joined = parts.join('\n');
+    expect(joined).toContain('| 员工0 | 生产部 |');
+    expect(joined).toContain('| 员工19 | 生产部 |');
+  });
+
+  it('清洗增强：页眉页脚、页码、水印与目录行都会去掉并计数', async () => {
+    // makePdf 走 latin1，用 ASCII 词表水印/目录（中文水印词表本身在 table/水印词正则里有单独单测）
+    const page = (n: number) => [
+      'Confidential',
+      'ACME Employee Handbook',
+      'Table of Contents',
+      'Chapter 1 General ........ 2',
+      `Page ${n} of 3`,
+      `Chapter ${n} body text explaining the policy in detail for employees.`,
+    ];
+    const pdf = makePdf([page(1), page(2), page(3)]);
+    const doc = await parsePdf(pdf, LIMITS);
+    const allText = doc.elements.map((e) => e.text).join('\n');
+    expect(allText).not.toContain('Confidential');
+    expect(allText).not.toContain('ACME Employee Handbook');
+    expect(allText).not.toContain('Table of Contents');
+    expect(allText).not.toContain('........');
+    expect(allText).not.toContain('Page 1 of 3');
+    expect(allText).toContain('Chapter 2 body text');
+    expect(doc.removed?.watermark).toBe(3);
+    expect(doc.removed?.pageNumbers).toBe(3);
+    expect(doc.removed?.toc).toBe(6);
+    expect(doc.removed?.repeated).toBe(3);
+  });
+});
+
+describe('文档版本 / 生效日期与检索过滤', () => {
+  const seedStaging = async (
+    store: SqliteMetadataStore,
+    input: { stagingId: string; docId: string; content: string; pageCount?: number },
+  ) => {
+    const parentId = uuid();
+    const childId = uuid();
+    const chunks: KnowledgeChunkRecord[] = [
+      { id: parentId, tenantId: 't-1', docId: input.docId, level: 'parent', chunkIndex: 0, chunkType: 'parent', sectionPath: '制度', pageNo: 1, pageEnd: 1, content: input.content, contentHash: 'hp', tokenCount: 20, createdAt: '2026-12-22T00:00:00.000Z' },
+      { id: childId, tenantId: 't-1', docId: input.docId, level: 'child', parentId, chunkIndex: 1, chunkType: 'text', sectionPath: '制度', pageNo: 1, pageEnd: 1, content: input.content, contentHash: 'hc', tokenCount: 20, createdAt: '2026-12-22T00:00:00.000Z' },
+    ];
+    await store.createKnowledgeStaging({
+      id: input.stagingId, tenantId: 't-1', docId: input.docId,
+      payload: JSON.stringify({ markdown: input.content, pageCount: input.pageCount ?? 1, parseQuality: 'ok', parseVersion: 'local-text@test', chunks }),
+      payloadChars: input.content.length, sha256: 'sha', objectKey: `knowledge/t-1/${input.docId}/x.pdf`, createdBy: 'u-admin',
+      createdAt: '2026-12-22T00:00:00.000Z', expiresAt: '2099-01-01T00:00:00.000Z',
+    });
+  };
+
+  it('upsert_pdf_document 落 docVersion / effectiveDate；非法日期被拒', async () => {
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const tools = createKnowledgeTools(store);
+    const upsertPdf = tools.find((t) => t.name === 'knowledge.upsert_pdf_document')!;
+    await seedStaging(store, { stagingId: 'stg-v', docId: 'pdf-ver', content: '版本化文档正文。' });
+
+    const bad = await upsertPdf.handler({
+      __ctx: ADMIN_CTX, stagingId: 'stg-v', id: 'pdf-ver', title: '版本化文档', deptId: 'dept-general',
+      sensitivity: 'internal', effectiveDate: '2026/01/01',
+    });
+    expect(bad.isError).toBe(true);
+    expect(bad.content?.[0]?.text ?? '').toContain('YYYY-MM-DD');
+
+    const out = await upsertPdf.handler({
+      __ctx: ADMIN_CTX, stagingId: 'stg-v', id: 'pdf-ver', title: '版本化文档', deptId: 'dept-general',
+      sensitivity: 'internal', docVersion: ' v2.1 ', effectiveDate: '2026-06-01',
+    });
+    expect(out.isError).not.toBe(true);
+    const doc = await store.getKnowledgeDoc('t-1', 'pdf-ver');
+    expect(doc?.docVersion).toBe('v2.1');
+    expect(doc?.effectiveDate).toBe('2026-06-01');
+    await store.close();
+  });
+
+  it('knowledge.search 按生效日期区间过滤，并在命中里带版本/生效日期', async () => {
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const tools = createKnowledgeTools(store);
+    const upsertPdf = tools.find((t) => t.name === 'knowledge.upsert_pdf_document')!;
+    const search = tools.find((t) => t.name === 'knowledge.search')!;
+    await seedStaging(store, { stagingId: 'stg-old', docId: 'pdf-old', content: '差旅报销制度：报销上限三百元。' });
+    await seedStaging(store, { stagingId: 'stg-new', docId: 'pdf-new', content: '差旅报销制度：报销上限五百元。' });
+    await upsertPdf.handler({
+      __ctx: ADMIN_CTX, stagingId: 'stg-old', id: 'pdf-old', title: '旧版报销制度', deptId: 'dept-general',
+      sensitivity: 'internal', docVersion: 'v1', effectiveDate: '2024-01-01',
+    });
+    await upsertPdf.handler({
+      __ctx: ADMIN_CTX, stagingId: 'stg-new', id: 'pdf-new', title: '新版报销制度', deptId: 'dept-general',
+      sensitivity: 'internal', docVersion: 'v2', effectiveDate: '2026-01-01',
+    });
+
+    const hitsOf = async (extra: Record<string, unknown>) => {
+      const out = await search.handler({ __ctx: ADMIN_CTX, query: '差旅报销制度', topK: 5, ...extra });
+      expect(out.isError).not.toBe(true);
+      return (out.structuredContent as { hits: Array<Record<string, unknown>> }).hits;
+    };
+
+    const all = await hitsOf({});
+    expect(all.map((h) => h.docId).sort()).toEqual(['pdf-new', 'pdf-old']);
+    const newest = all.find((h) => h.docId === 'pdf-new');
+    expect(newest?.docVersion).toBe('v2');
+    expect(newest?.effectiveDate).toBe('2026-01-01');
+
+    expect((await hitsOf({ effectiveAfter: '2025-01-01' })).map((h) => h.docId)).toEqual(['pdf-new']);
+    expect((await hitsOf({ effectiveBefore: '2025-01-01' })).map((h) => h.docId)).toEqual(['pdf-old']);
+    expect((await hitsOf({ effectiveAfter: '2026-01-01', effectiveBefore: '2026-12-31' })).map((h) => h.docId)).toEqual(['pdf-new']);
+    // 反向区间没人 (§ 由上层拦，这里只是返回空)
+    expect(await hitsOf({ effectiveAfter: '2030-01-01' })).toEqual([]);
     await store.close();
   });
 });

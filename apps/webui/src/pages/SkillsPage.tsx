@@ -54,6 +54,31 @@ import {
   type SkillTriggerView,
 } from '../api';
 
+/** 技能状态文案（缺省按草稿显示，兼容老后端响应）。 */
+function skillStatusLabel(status: SkillSummary['status']): string {
+  if (status === 'published') return '已发布';
+  if (status === 'archived') return '已归档';
+  return '草稿';
+}
+
+function skillStatusTone(status: SkillSummary['status']): 'success' | 'neutral' | 'warning' {
+  if (status === 'published') return 'success';
+  if (status === 'archived') return 'warning';
+  return 'neutral';
+}
+
+/** 应用绑定输入 → 数组（逗号/中文逗号/空白分隔，去重）。 */
+function parseAppIdInput(value: string): string[] {
+  const out: string[] = [];
+  for (const item of value.split(/[,，\s]+/)) {
+    const id = item.trim();
+    if (!id || out.includes(id)) continue;
+    out.push(id);
+    if (out.length >= 20) break;
+  }
+  return out;
+}
+
 /**
  * **技能**页 —— 平台管理员维护技能。
  *
@@ -288,7 +313,7 @@ export function SkillsPage({
           ) : (
             <div className="table-wrap">
               <table className="table">
-                <thead><tr><th>技能</th><th>关键词</th><th>启用方式</th><th className="text-end">操作</th></tr></thead>
+                <thead><tr><th>技能</th><th>关键词</th><th>启用方式</th><th>命中</th><th className="text-end">操作</th></tr></thead>
                 <tbody>
                   {triggers.map((rule) => (
                     <tr key={rule.id}>
@@ -298,6 +323,18 @@ export function SkillsPage({
                         <Badge tone={rule.mode === 'body' ? 'warning' : 'neutral'}>
                           {rule.mode === 'body' ? '带正文' : '只推荐'}
                         </Badge>
+                      </td>
+                      <td className="td-nowrap">
+                        {rule.hitCount > 0 ? (
+                          <span className="text-xs">
+                            {rule.hitCount} 次
+                            {rule.lastHitAt ? (
+                              <span className="text-muted-foreground"> · 最近 {rule.lastHitAt.slice(0, 10)}</span>
+                            ) : null}
+                          </span>
+                        ) : (
+                          <span className="text-muted-foreground text-xs">未命中</span>
+                        )}
                       </td>
                       <td className="text-end">
                         <button
@@ -371,6 +408,7 @@ export function SkillsPage({
                 <thead>
                   <tr>
                     <th>名称</th>
+                    <th>状态</th>
                     <th>作用域</th>
                     <th>版本</th>
                     <th>描述</th>
@@ -384,6 +422,16 @@ export function SkillsPage({
                         <span className="inline-flex min-h-6 items-center truncate text-sm font-medium">
                           {skill.name}
                         </span>
+                        <span className="text-muted-foreground block text-xs">
+                          {skill.appIds && skill.appIds.length > 0
+                            ? `应用：${skill.appIds.join('、')}`
+                            : '应用：全局可见'}
+                        </span>
+                      </td>
+                      <td>
+                        <Badge tone={skillStatusTone(skill.status)}>
+                          {skillStatusLabel(skill.status)}
+                        </Badge>
                       </td>
                       <td>
                         <Badge tone={skill.scope === 'platform' ? 'primary' : 'neutral'}>
@@ -408,26 +456,31 @@ export function SkillsPage({
                               >
                                 <Pencil className="size-3.5" aria-hidden="true" />
                               </button>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm min-h-6"
-                                title="发布技能"
-                                aria-label="发布"
-                                disabled={busy === skill.id}
-                                onClick={() => void act(skill.id, () => publishSkill(skill.id), '技能已发布')}
-                              >
-                                <Power className="size-3.5" aria-hidden="true" />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-sm min-h-6"
-                                title="下线技能"
-                                aria-label="下线"
-                                disabled={busy === skill.id}
-                                onClick={() => void act(skill.id, () => archiveSkill(skill.id), '技能已下线')}
-                              >
-                                <PowerOff className="size-3.5" aria-hidden="true" />
-                              </button>
+                              {/* 按状态只摆**可用**的操作：已发布的只能下线，草稿/已归档的只能发布 ——
+                                  两个按钮同时摆出来，等于让用户点一个必然报错的按钮。 */}
+                              {skill.status !== 'published' ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm min-h-6"
+                                  title="发布技能"
+                                  aria-label="发布"
+                                  disabled={busy === skill.id}
+                                  onClick={() => void act(skill.id, () => publishSkill(skill.id), '技能已发布')}
+                                >
+                                  <Power className="size-3.5" aria-hidden="true" />
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm min-h-6"
+                                  title="下线技能"
+                                  aria-label="下线"
+                                  disabled={busy === skill.id}
+                                  onClick={() => void act(skill.id, () => archiveSkill(skill.id), '技能已下线')}
+                                >
+                                  <PowerOff className="size-3.5" aria-hidden="true" />
+                                </button>
+                              )}
                               <button
                                 type="button"
                                 className="btn btn-ghost btn-sm min-h-6 text-destructive hover:text-destructive"
@@ -533,6 +586,9 @@ function SkillViewer({ detail, onClose }: { detail: SkillDetail; onClose: () => 
         </DialogHeader>
 
         <div className="flex flex-col gap-3">
+          <div className="text-muted-foreground text-xs">
+            应用绑定：{detail.appIds && detail.appIds.length > 0 ? detail.appIds.join('、') : '全局可见（不限应用）'}
+          </div>
           {detail.allowedTools.length ? (
             <div className="text-muted-foreground text-xs">
               可用工具：{detail.allowedTools.join('、')}
@@ -567,6 +623,7 @@ function SkillEditor({
   const [name, setName] = useState(detail?.name ?? '');
   const [description, setDescription] = useState(detail?.description ?? '');
   const [bodyMd, setBodyMd] = useState(detail?.bodyMd ?? '');
+  const [appIdsText, setAppIdsText] = useState((detail?.appIds ?? []).join('、'));
   const [saving, setSaving] = useState(false);
 
   /** 粘贴 SKILL.md 原文 → 解析 frontmatter（与官方格式一致）。 */
@@ -605,7 +662,12 @@ function SkillEditor({
   const save = useCallback(async (): Promise<void> => {
     setSaving(true);
     try {
-      const input: SkillInput = { name: name.trim(), description: description.trim(), bodyMd };
+      const input: SkillInput = {
+        name: name.trim(),
+        description: description.trim(),
+        bodyMd,
+        appIds: parseAppIdInput(appIdsText),
+      };
       if (detail) await updateSkill(detail.id, input);
       else await createSkill(input);
       toast.push(detail ? '技能已保存（已发布版本会生成新草稿）' : '技能已创建', 'success');
@@ -616,7 +678,7 @@ function SkillEditor({
     } finally {
       setSaving(false);
     }
-  }, [bodyMd, description, detail, name, onSaved, onUnauthorized, toast]);
+  }, [appIdsText, bodyMd, description, detail, name, onSaved, onUnauthorized, toast]);
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
@@ -636,6 +698,15 @@ function SkillEditor({
           <label className="flex flex-col gap-1 text-sm">
             <span className="text-muted-foreground">描述（决定模型会不会用到它，≤200 字）</span>
             <Textarea rows={3} value={description} maxLength={200} onChange={(event) => setDescription(event.target.value)} />
+          </label>
+          <label className="flex flex-col gap-1 text-sm">
+            <span className="text-muted-foreground">应用绑定（可选；逗号分隔应用 ID，留空 = 所有应用可见）</span>
+            <Input
+              value={appIdsText}
+              onChange={(event) => setAppIdsText(event.target.value)}
+              placeholder="例如 app-finance、app-hr"
+              aria-label="技能的应用绑定"
+            />
           </label>
           <label className="flex flex-col gap-1 text-sm">
             <span className="text-muted-foreground">正文（Markdown）</span>

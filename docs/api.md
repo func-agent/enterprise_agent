@@ -307,8 +307,11 @@ POST /v1/mcp/call
 | 方法 | 路径 | 说明 | 权限 |
 |---|---|---|---|
 | GET | `/v1/knowledge/docs?dept_id=&sensitivity=&q=&page=&pageSize=` | 分页文档列表（摘要，不含正文，返回 `pagination`） | 任意登录用户（按可见性过滤） |
-| GET | `/v1/knowledge/docs/:id` | 文档详情（含正文）；不可见返回 **404**（不泄露是否存在） | 同上 |
-| POST | `/v1/knowledge/search` | 检索测试，走与 Agent 完全相同的检索链路 | 同上 |
+| GET | `/v1/knowledge/docs/:id` | 文档详情（含正文、`source` 元信息、`docVersion` / `effectiveDate`）；`?chunks=1` 追加父块列表（含 `contextSummary`）；不可见返回 **404**（不泄露是否存在） | 同上 |
+| GET | `/v1/knowledge/docs/:id/pdf` | 原 PDF 原件（`Content-Disposition: inline`，浏览器内联预览） | 同上 |
+| GET | `/v1/knowledge/docs/:id/pages/:page` | 第 N 页原图（PNG；渲染时前 `KNOWLEDGE_PAGE_IMAGE_MAX_PAGES` 页） | 同上 |
+| POST | `/v1/knowledge/search` | 检索测试，走与 Agent 完全相同的检索链路；可传 `effectiveAfter` / `effectiveBefore`（`YYYY-MM-DD`）按生效日期过滤 | 同上 |
+| POST | `/v1/knowledge/pdf?name=&title=&deptId=&sensitivity=&docVersion=&effectiveDate=&parser=` | 上传 PDF（`application/octet-stream`）→ 解析 + 分块 + 暂存 → **202 + 审批单**；解析失败直接 4xx（`not_pdf` / `pdf_too_large` / `pdf_too_many_pages` / `pdf_encrypted` / `pdf_no_text_layer` / `pdf_too_long` / `pdf_parse_failed`），不产生审批单 | platform-admin / admin |
 | POST | `/v1/knowledge/docs` | 新增/更新文档 → **202 + 审批单**，不直接落库 | platform-admin / admin |
 | DELETE | `/v1/knowledge/docs/:id` | 删除文档 → **202 + 审批单** | platform-admin / admin |
 
@@ -316,7 +319,16 @@ POST /v1/mcp/call
 > 需由**另一位**有审批权限的人在「审批中心」通过后才真正落库
 > （沿用 4.1 HITL 链路；发起人不得审批自己发起的单）。
 > 审批通过时由网关回放对应的 `knowledge.upsert_document` /
-> `knowledge.delete_document` 工具，写入以**申请人**身份执行（owner 记申请人）。
+> `knowledge.delete_document` / `knowledge.upsert_pdf_document` 工具，写入以**申请人**身份执行（owner 记申请人）。
+>
+> **PDF 上传的审批载荷只带元数据**（`stagingId` + 页数/块数/解析版本等），解析结果与分块暂存在
+> `knowledge_doc_staging`（TTL 见 `KNOWLEDGE_STAGING_TTL_HOURS`）；审批**未通过**（驳回 / 过期 / 取消）时
+> 立刻清理 staging 行、PDF 对象与原页图片，不再等 TTL 惰性清理。
+>
+> **Contextual Retrieval 是后台任务**：`KNOWLEDGE_CONTEXTUAL_CHUNKS=true` 时，审批通过、分块落库**之后**
+> 由网关后台生成各子块的 `context_summary` 并回写（外部 OpenAI 兼容端点优先，未配则复用平台模型路由
+> `KNOWLEDGE_CONTEXTUAL_LLM_MODEL`，默认 `fast-model`；涉密身份被出网策略拒绝时自动跳过），
+> 回写后调用内部工具 `knowledge.reindex_pdf_document` 重建该文档的块级索引。**上传与审批接口都不等待模型**。
 
 ```bash
 # 列出当前身份可见的文档
@@ -337,6 +349,16 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 
 > `engine` 字段标明本次检索实际走的引擎：`infinity` = 向量 + 全文融合召回；
 > `local-bm25` = Infinity 不可用时的本地兜底（全文 BM25，无向量语义）。
+>
+> 检索命中（`hits[]`）在 PDF 文档上带 `chunkId` / `parentId` / `sectionPath` / `pageNo` / `pageEnd` /
+> `chunkType` / `context`（父块正文）/ `docVersion` / `effectiveDate`；命中按父块聚合、每文档最多 3 块。
+> 给了 `effectiveAfter` / `effectiveBefore` 时，**没有填生效日期的文档不命中**，且两个日期必须
+> `effectiveAfter <= effectiveBefore`（否则 400）。
+>
+> PDF 解析产物：标题进章节路径；表格行按列（坐标间距或制表符）转成 **Markdown 表格**；页眉/页脚
+> （跨页重复行）、页码（`- 3 -` / `第 3 页` / `Page 3 of 9`）、水印（严格词表且跨页重复）与目录行
+> （点线引导 + 页码）在解析阶段清洗；解析成功/失败都记审计（`knowledge.pdf.parse_completed` /
+> `knowledge.pdf.parse_failed`）并带 `latencyMs`。
 
 ### 1.9 资料空间接口（控制台「资料空间」页）
 
@@ -361,6 +383,28 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 资料视图带两个权限标记：`canEdit`（可改名 / 移动 / 替换正文）与 `canManage`（可改密级 / 删除 / 还原）。团队空间同空间成员可协作改名，**改密级与删除只限所有者与平台管理员** —— 降级会让原本不可见的资料变得可见，删除不可逆，两者都不能由同空间普通成员发起（`403 library_sensitivity_forbidden` / `403 library_delete_forbidden`）；不可见资料一律 404，不泄露存在性。
 
 单文件上限为 `LIBRARY_MAX_FILE_BYTES`；每个个人或团队空间容量上限为 `LIBRARY_SPACE_QUOTA_BYTES`，**租户总量上限为 `LIBRARY_TENANT_QUOTA_BYTES`**（否则「每空间一份」会随部门数放大）；容量校验在元数据事务内执行，超限返回 `409 library_quota_exceeded` / `409 library_tenant_quota_exceeded`，还原也重新校验容量。`limit` 必须是正整数，`offset` 必须是非负整数，非法值返回 `400 invalid_pagination`；最近更新在分页前排除文件夹。资料写操作是用户在控制台主动管理文件，记录审计但不新增审批单；Agent 仅通过当前用户鉴权后的只读上下文接口使用资料，首版不提供 Agent 写回工具，因此没有新增写工具审批路径。文本加入任务只填入输入框草稿，不自动发送；涉密内容仍由既有模型出域策略处理。**下载、预览和加入任务的文件读取都记审计**（`library.file.read`），密级变更记录变更前后的值。彻底删除只接受已在回收站中的资料，前端要求二次确认。
+
+### 1.10 技能接口（控制台「技能」页 + 运行面）
+
+技能（Skill）是给 Agent 的领域操作指引。**已发布版本不可变**：编辑已发布技能会生成 `version+1` 的草稿，
+发布后旧版本转 `archived`。**应用级绑定**（`appIds`）：空数组 = 所有应用可见；非空 = 只有请求
+`appId`（查询参数 `?appId=` 或请求头 `x-app-id`）命中的应用可见（不传 `appId` 时绑定技能一律不可见）。
+
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| GET | `/v1/skills?status=&q=&page=&pageSize=` | 技能列表（平台管理员看全部；普通用户只看已发布且可见的） | 登录用户 |
+| GET | `/v1/skills/:id` | 技能详情 + 版本历史 | 同上（普通用户草稿 404） |
+| POST / PUT | `/v1/skills`、`/v1/skills/:id` | 新建 / 编辑（可改 `appIds`、`allowedTools` 等） | 平台管理员 |
+| POST | `/v1/skills/:id/publish`、`/archive` | 发布 / 下线 | 平台管理员 |
+| DELETE | `/v1/skills/:id` | 删除技能（连同其版本） | 平台管理员 |
+| GET | `/v1/skills/catalog?appId=` | **运行面目录**：已发布 + 可见 + 应用可见的技能，返回 `{ data, prompt }`（`prompt` 是可直接注入系统提示的目录段）。条目含 `status` 与 `appIds` | 登录用户 |
+| GET | `/v1/skills/:id/content?appId=` | **运行面正文**（`skill.read` / `@技能` / 会话常驻 / 工作流节点绑定共用）；不可见或应用不匹配返回 **404** | 登录用户 |
+| GET | `/v1/skills/triggers?appId=` | **运行面触发规则**（关键词 → 技能）；只返回「目标技能对该应用可见」的规则，含命中统计 `hitCount` / `lastHitAt` | 登录用户 |
+| POST | `/v1/skills/triggers/hits` | 运行面命中上报：`{ triggerIds: string[] }`（只记本租户规则、去重、单次最多 50 条）→ `{ data: { recorded } }`；agent-core 命中后异步调用，不阻塞对话 | 登录用户 |
+| GET / POST / PUT / DELETE | `/v1/admin/skill-triggers`、`/v1/admin/skill-triggers/:id` | 触发规则管理 CRUD（`mode`：`recommend` 只推荐 / `body` 带正文；默认 `recommend`） | 平台管理员 |
+
+> 编辑触发规则不会重置命中统计（`hit_count` / `last_hit_at` 只在命中上报时变化）。
+> 目录与触发规则按应用过滤时先取全量再过滤，避免分页截断导致「同一个应用偶发看不见某技能」。
 
 ---
 

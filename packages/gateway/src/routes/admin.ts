@@ -22,7 +22,7 @@ import {
 import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { Tenant } from '@eap/platform-core';
-import { KB_DELETE_TOOL, KB_UPSERT_PDF_TOOL, KB_UPSERT_TOOL, executeApprovedKnowledgeWrite } from './knowledge.js';
+import { KB_DELETE_TOOL, KB_UPSERT_PDF_TOOL, KB_UPSERT_TOOL, cleanupRejectedKnowledgeStaging, executeApprovedKnowledgeWrite } from './knowledge.js';
 import { CredentialError } from '../llm/credentials.js';
 import { ModelConfigError, parseVirtualModel } from '../llm/model-config.js';
 import { ProviderConfigError, parseProviderDefinition } from '../llm/provider-config.js';
@@ -1226,6 +1226,15 @@ export function adminRoutes(ctx: AppContext): Router {
     // 普通知识库写操作：审批通过后才真正落库。工作流审批不在这里执行，
     // 必须留给工作流节点按原身份与参数经网关恢复，避免提前消费审批或双执行。
     let executed: { ok: boolean; message: string } | undefined;
+    // PDF 上传被驳回/过期/取消：立刻清理暂存（解析结果 + PDF 对象 + 页图），
+    // 不再只等 TTL 惰性清理。失败只记日志，不推翻已经生效的审批结论。
+    if (finalStatus !== 'approved' && !workflowRun && approval.tool === KB_UPSERT_PDF_TOOL) {
+      try {
+        await cleanupRejectedKnowledgeStaging(ctx, approval);
+      } catch (error) {
+        log.warn('审批未通过后的 PDF 暂存清理失败', { approvalId: id, error: String(error) });
+      }
+    }
     if (finalStatus === 'approved' && !workflowRun &&
         (approval.tool === KB_UPSERT_TOOL || approval.tool === KB_DELETE_TOOL || approval.tool === KB_UPSERT_PDF_TOOL)) {
       // ⚠ 这里**不做**「意图审计先行」：

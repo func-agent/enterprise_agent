@@ -304,6 +304,8 @@ export class McpRegistry {
       // 会话 ID：PDF 写入工具（knowledge.upsert_pdf_document）据此限制为「控制台审批回放」专用，
       // 防止 Agent 在对话会话里直接调用（见 docs/knowledge-pdf-design.md 第八节第 4 条）。
       session_id: params.sessionId,
+      // 应用级绑定：skill.read 据此过滤「只绑定到其它应用」的技能。
+      app_id: params.appId,
     };
 
     // —— 6) 预算预检（应用级）

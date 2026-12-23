@@ -51,6 +51,11 @@ export interface SkillRecord {
   bodyMd: string;
   /** frontmatter 的 allowed-tools（收窄用的工具名白名单） */
   allowedTools: string[];
+  /**
+   * 应用级绑定：非空时只有 `appId` 命中其中一项的应用会话能看见/使用该技能；
+   * 空数组 = 不限应用（全局可见，兼容既有技能）。
+   */
+  appIds?: string[];
   sensitivity: SensitivityLevel;
   createdBy: string;
   createdAt: string;
@@ -132,7 +137,32 @@ export function renderSkillDocument(input: {
   return `${lines.join('\n')}\n${input.bodyMd.trim()}\n`;
 }
 
-/** 把 `allowed-tools` 字段解析成数组（逗号/空格分隔）。 */
+/** `app_ids` 列（JSON 文本）→ 字符串数组；坏数据按空数组（= 全局）处理。 */
+export function parseAppIds(value: unknown): string[] {
+  if (Array.isArray(value)) {
+    return [...new Set(value.map((item) => String(item ?? '').trim()).filter((item) => item.length > 0))];
+  }
+  if (typeof value !== 'string' || !value.trim()) return [];
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) {
+      return [...new Set(parsed.map((item) => String(item ?? '').trim()).filter((item) => item.length > 0))];
+    }
+  } catch {
+    // 容错：老数据/手写值可能是逗号分隔
+  }
+  return [...new Set(value.split(',').map((item) => item.trim()).filter((item) => item.length > 0))];
+}
+
+/** 应用级可见性：未绑定应用（appIds 为空）的技能对所有应用可见；绑定后只对命中的应用可见。 */
+export function skillVisibleForApp(record: { appIds?: readonly string[] }, appId?: string | null): boolean {
+  const bound = (record.appIds ?? []).filter(Boolean);
+  if (bound.length === 0) return true;
+  const app = String(appId ?? '').trim();
+  return app.length > 0 && bound.includes(app);
+}
+
+/** 只把 `allowed-tools` 字段解析成数组（逗号/空格分隔）。 */
 export function parseAllowedTools(value: unknown): string[] {
   if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
   if (typeof value !== 'string') return [];
@@ -148,6 +178,10 @@ export interface SkillCatalogEntry {
   version: number;
   scope: SkillScope;
   allowedTools: string[];
+  /** 版本状态（控制台列表据此显示「状态」列与可用操作）。 */
+  status?: SkillStatus;
+  /** 应用级绑定：空 = 全局可见；非空 = 只有这些应用可见。 */
+  appIds?: string[];
 }
 
 /**
@@ -270,6 +304,7 @@ export function skillFromRow(row: Record<string, unknown>): SkillRecord {
     status: row.status as SkillStatus,
     bodyMd: String(row.body_md ?? ''),
     allowedTools,
+    appIds: parseAppIds(row.app_ids),
     sensitivity: (row.sensitivity ?? 'internal') as SensitivityLevel,
     createdBy: String(row.created_by),
     createdAt: String(row.created_at),

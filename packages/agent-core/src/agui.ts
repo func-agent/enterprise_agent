@@ -454,7 +454,7 @@ export function createAguiHandler(deps: AguiDeps) {
         // 技能目录：只列名称与描述；正文由模型按需 skill.read 或用户 @ 带上。
         // ⚠ 这里以前**漏了** —— 非流式 `/api/chat` 路径有加载，控制台实际走的流式路径没有，
         //   结果是「目录段从未进入模型请求」，技能对模型等于不存在。
-        const skills = await deps.runtime.loadSkillCatalog(token);
+        const skills = await deps.runtime.loadSkillCatalog(token, appId);
         const result = await deps.runtime.runStream(
           {
             identity,

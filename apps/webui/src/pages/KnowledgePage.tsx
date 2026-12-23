@@ -172,33 +172,22 @@ function DocumentDetail({
                 </div>
               </>
             ) : null}
+            {detail.docVersion || detail.source?.docVersion ? (
+              <div>
+                <span className="detail-label">文档版本</span>
+                <span className="break-all">{detail.docVersion ?? detail.source?.docVersion}</span>
+              </div>
+            ) : null}
+            {detail.effectiveDate || detail.source?.effectiveDate ? (
+              <div>
+                <span className="detail-label">生效日期</span>
+                <span>{detail.effectiveDate ?? detail.source?.effectiveDate}</span>
+              </div>
+            ) : null}
           </DetailGrid>
 
           {detail.pageImages && detail.pageImages.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-muted-foreground text-xs">原页图片：</span>
-              {detail.pageImages.slice(0, 12).map((image) => (
-                <button
-                  key={image.pageNo}
-                  type="button"
-                  className="btn btn-ghost btn-sm min-h-6"
-                  onClick={() => {
-                    void getKnowledgePageImageBlob(detail.id, image.pageNo)
-                      .then((blob) => {
-                        const url = URL.createObjectURL(blob);
-                        window.open(url, '_blank', 'noopener');
-                        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
-                      })
-                      .catch((err) => window.alert(errorMessage(err)));
-                  }}
-                >
-                  第 {image.pageNo} 页{image.hasEmbedding ? '（已建视觉索引）' : ''}
-                </button>
-              ))}
-              {detail.pageImages.length > 12 ? (
-                <span className="text-muted-foreground text-xs">共 {detail.pageImages.length} 页</span>
-              ) : null}
-            </div>
+            <PageImagePreview docId={detail.id} pages={detail.pageImages} />
           ) : null}
 
           {detail.source?.parseQuality === 'low' ? (
@@ -247,6 +236,101 @@ function DocumentDetail({
         </>
       ) : null}
     </section>
+  );
+}
+
+/**
+ * 原页图片内嵌预览：缩略图 + 翻页（不用开新窗口看 blob）。
+ *
+ * 每次翻页取一页 blob 并 `createObjectURL`，切换/卸载时 `revokeObjectURL`，
+ * 避免长会话里攒下一堆不释放的 blob URL（内存泄漏的经典来源）。
+ */
+function PageImagePreview({
+  docId,
+  pages,
+}: {
+  docId: string;
+  pages: Array<{ pageNo: number; hasEmbedding: boolean }>;
+}) {
+  const [index, setIndex] = useState(0);
+  const [url, setUrl] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const current = pages[Math.min(index, pages.length - 1)]!;
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl: string | null = null;
+    setBusy(true);
+    setError(null);
+    setUrl(null);
+    void getKnowledgePageImageBlob(docId, current.pageNo)
+      .then((blob) => {
+        if (!active) return;
+        objectUrl = URL.createObjectURL(blob);
+        setUrl(objectUrl);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setUrl(null);
+        setError(errorMessage(err));
+      })
+      .finally(() => {
+        if (active) setBusy(false);
+      });
+    return () => {
+      active = false;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [docId, current.pageNo]);
+
+  const move = (delta: number) => {
+    setIndex((value) => Math.min(pages.length - 1, Math.max(0, value + delta)));
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-muted-foreground text-xs">原页图片：</span>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm min-h-6"
+          aria-label="上一页原图"
+          disabled={index <= 0}
+          onClick={() => move(-1)}
+        >
+          上一页
+        </button>
+        <span className="text-xs">
+          第 {current.pageNo} 页 / 共 {pages.length} 页
+          {current.hasEmbedding ? '（已建视觉索引）' : ''}
+        </span>
+        <button
+          type="button"
+          className="btn btn-ghost btn-sm min-h-6"
+          aria-label="下一页原图"
+          disabled={index >= pages.length - 1}
+          onClick={() => move(1)}
+        >
+          下一页
+        </button>
+      </div>
+      <figure className="border-border bg-muted/20 w-full max-w-[280px] overflow-hidden rounded-lg border p-2">
+        {error ? (
+          <p className="text-destructive text-xs" role="alert">{error}</p>
+        ) : busy || !url ? (
+          <p className="text-muted-foreground text-xs">加载中…</p>
+        ) : (
+          <img
+            src={url}
+            alt={`第 ${current.pageNo} 页原图`}
+            className="block h-auto w-full rounded"
+            loading="lazy"
+          />
+        )}
+        <figcaption className="text-muted-foreground mt-1 text-center text-xs">第 {current.pageNo} 页</figcaption>
+      </figure>
+    </div>
   );
 }
 
@@ -303,6 +387,8 @@ export function KnowledgePage({
   const [pdfTitle, setPdfTitle] = useState('');
   const [pdfDeptId, setPdfDeptId] = useState(identity.dept_id ?? 'dept-general');
   const [pdfSensitivity, setPdfSensitivity] = useState('internal');
+  const [pdfDocVersion, setPdfDocVersion] = useState('');
+  const [pdfEffectiveDate, setPdfEffectiveDate] = useState('');
   const [pdfError, setPdfError] = useState<string | null>(null);
   const [pdfUploading, setPdfUploading] = useState(false);
 
@@ -420,7 +506,14 @@ export function KnowledgePage({
     try {
       const ticket = await uploadKnowledgePdf(
         pdfFile,
-        { name: pdfFile.name, title: finalTitle, deptId: pdfDeptId, sensitivity: pdfSensitivity },
+        {
+          name: pdfFile.name,
+          title: finalTitle,
+          deptId: pdfDeptId,
+          sensitivity: pdfSensitivity,
+          docVersion: pdfDocVersion.trim() || undefined,
+          effectiveDate: pdfEffectiveDate.trim() || undefined,
+        },
       );
       toast.push(
         `已提交 PDF 审批（${ticket.approvalId.slice(0, 8)}…）：${ticket.pageCount} 页 / ${ticket.chunkCount} 块`,
@@ -429,12 +522,14 @@ export function KnowledgePage({
       setPdfOpen(false);
       setPdfFile(null);
       setPdfTitle('');
+      setPdfDocVersion('');
+      setPdfEffectiveDate('');
     } catch (err) {
       setPdfError(errorMessage(err));
     } finally {
       setPdfUploading(false);
     }
-  }, [pdfFile, pdfTitle, pdfDeptId, pdfSensitivity, toast]);
+  }, [pdfFile, pdfTitle, pdfDeptId, pdfSensitivity, pdfDocVersion, pdfEffectiveDate, toast]);
 
   const submitDelete = useCallback(
     async (doc: KnowledgeSummary): Promise<void> => {
@@ -803,6 +898,26 @@ export function KnowledgePage({
                     <option key={o.key} value={o.key}>{o.label}</option>
                   ))}
                 </Select>
+              </label>
+            </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-pdf-version">
+                文档版本（可选）
+                <Input
+                  id="knowledge-pdf-version"
+                  value={pdfDocVersion}
+                  onChange={(e) => setPdfDocVersion(e.target.value)}
+                  placeholder="例如 v2.1 / 2026修订版"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-pdf-effective">
+                生效日期（可选）
+                <Input
+                  id="knowledge-pdf-effective"
+                  type="date"
+                  value={pdfEffectiveDate}
+                  onChange={(e) => setPdfEffectiveDate(e.target.value)}
+                />
               </label>
             </div>
             {pdfError ? <ErrorNotice message={pdfError} /> : null}

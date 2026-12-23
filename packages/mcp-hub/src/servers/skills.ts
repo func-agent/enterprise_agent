@@ -14,6 +14,7 @@
 import { z } from 'zod';
 import {
   createLogger,
+  skillVisibleForApp,
   type MetadataStore,
 } from '@eap/platform-core';
 import { errorResult, textResult, type McpToolDef } from '../server-base.js';
@@ -61,6 +62,10 @@ export function createSkillTools(store: MetadataStore): McpToolDef[] {
           }
           if (!record || record.status !== 'published' || !visibleTo(record, ctx)) {
             return errorResult(`技能 ${key} 不存在、未发布或当前身份不可见`);
+          }
+          // 应用级绑定：只绑定到别的应用的技能，在本应用里等同不可见。
+          if (!skillVisibleForApp(record, ctx.app_id)) {
+            return errorResult(`技能 ${key} 未绑定到当前应用，不可用`);
           }
           log.info('读取技能正文', { skillId: record.id, name: record.name, user: ctx.user_id });
           return textResult(

@@ -160,7 +160,7 @@
 > 如果不跑反向验证，这个恒绿的判据会被当成「已经守住了」。
 
 
-### 知识库与数据（11 个）
+### 知识库与数据（12 个）
 
 | 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
 |---|---|---|---|
@@ -179,6 +179,7 @@
 | `tests/evidence-eval.test.ts` | **证据链评测集（Batch 2 / C1）**：17 条样本 / 9 类别，统计**误报**（有效被判无效）与**漏报**（无效被判有效）。实测：误报 **0** · 漏报 **0** · 拒绝原因不符 **0**。**形态守卫**守着样本集不被掏空 | ① 样本是**构造**的，不是真实模型产出 —— 真实分布可能更刁钻；② 不覆盖「部分引用有效、部分无效」这类混合答案；③ 类别只有 9 类 | ✅ —— **形态守卫**：六类必须全覆盖、每类至少两条、**类别声明的期望与样本一致**、样本 ID 唯一、总数不少于 12 条。守卫自身实测拦下过缺样本（补齐后才绿） |
 | `tests/evidence-gateway.test.ts` | **网关侧证据签发契约（Batch 2 / C1）**：检索成功时签发记录并在工具结果里附「可引用来源」块；钉住的是**真实文档**的内容 hash 与版本；开关关闭不签发；命中为空留空结果记录；工具报错留报错标记；**签发失败不阻断工具调用**；非检索工具不签发 | ① `config` 必须从**包入口**导入（改的是另一个对象就测不出来）；② 不覆盖真实 MCP Server 的返回形状（用桩）；③ 工具目录按租户过滤，租户没播种就等于「没有工具」 | ✅ —— **正反成对**。**反向验证已实测**：网关不签发 → 3 条红；对非检索工具也签发 → 1 条红；开关关闭仍签发 → 1 条红 |
 | `tests/agent-stream-verification-block.test.ts` | **流式路径必须把【来源核验】块推给客户端（C1 台账 #8 · 第二十八批）**：**6 用例**（含 1 条前提断言）。① 正 —— 答案带引用 → **事件流**里有【来源核验】且该条「引用有效」；② 正 —— 事件流拼出的正文 **===** `runStream()` 的返回值（不能只推一半）；③ 正 —— 非流式 `run()` 仍然带块（别把既有行为改坏）；④ 反 —— 答案**没有**引用 → **不得**凭空出现核验块；⑤ 反 —— 引用无效 → 块出现但标「引用无效」且**答案没被吞掉**；⑥ 前提 —— `config.evidence.enabled` 为真。落点：`packages/agent-core/src/runtime.ts` 的 `emitFinalSuffix()` | ① **只验 agent-core 的事件流**，**不验**浏览器渲染（客户端是 assistant-ui 的 AG-UI 适配器 —— 那一格靠**真实浏览器端到端**实测，见路线图第二十八批的交付记录）；② 网关与模型用**桩**（不连真实 Provider）；③ **不覆盖**工作流那条路径（`workflow/nodes.ts` 是**一次性返回最终输出**，核验块本来就在输出里）；④ **不覆盖**「达到最大工具调用轮次」那条补发分支（判据只钉最终答案那一条）；⑤ 前提断言依赖 `EVIDENCE_ENABLED` **未被显式关掉** | ✅ —— **正反成对**。**红-绿闭环已实测**：修复前跑新判据 → **3 条红**（判据 1 / 2 / 5）；修复 → **6 条全绿**。**反向验证已实测 2 组（各 1 条红）**：① 去掉两处补发 → **3 条红**；② 改成「整段重发」→ **判据 2 变红**（正文重复被抓） |
+| `tests/knowledge-pdf-parity.test.ts` | **迁移 0009（知识库 PDF）与 `init()` 建表逐条一致**：4 用例。① 建表/建索引语句与 `store/knowledge-pdf.ts` 常量一致（SQLite / PG 两端）；② `ALTER TABLE … ADD COLUMN` 与 `metadata.ts` / `pg.ts` 的补列逐条一致（单双引号两种写法都认）；③ 迁移目录文件不 import 目录外模块（自包含） | 只做文本一致性；真实迁移执行仍靠 `tests/storage-migration*.test.ts` 与老库升级用例覆盖 | ✅ —— 一致性 + 自包含两条判据；改动迁移脚本或 store 常量任一侧都会红 |
 
 ### MCP（7 个）
 
@@ -255,13 +256,15 @@
 | `tests/migration-baseline.test.ts` | **V1 baseline 冻结快照的守卫（Batch 1 / B6）**：**2 用例**。① V1 已存在 → 脚本**拒绝覆盖**（退出码 1 + 指名是哪些文件）且 **V1 一个字都没改**（内容前后相等）；② **反向对照**：把 V1 暂时挪开 → 脚本**不再拒绝**（守卫不是「永远失败」，否则恒红等于没有）。落点：`scripts/gen-migration-baseline.mjs` | ① **反例必须用 `--dry-run`** —— 真跑一遍就会把 V1 覆写掉；② **挪动 V1 必须能还原** —— 用 `copyFileSync` 备份而不是靠 `renameSync` 挪回来（万一脚本真的写了文件也覆盖得回去），挪动与还原都在 `try/finally` 里；③ **守卫现在排在读 dist 之前** —— 所以没构建产物时它也守得住（**正例**不依赖 dist，不会因本地没构建而假红）；④ ⚠ **测试不许动仓库** —— 第一版反例把真实 V1 **临时挪开**再跑脚本，而 vitest **并行**跑文件、别的文件正在 `import` 迁移模块 → 那个窗口里**别的文件整份套件加载失败**（时好时坏）。现在反例用**临时布局**（脚本按自己的位置推算根目录，dist 用符号链接指向真实构建产物）→ **真实仓库一个字节都不动**；④ 这道守卫失效的后果是 **V1 的 checksum 变了 → 所有已迁移的库报「checksum 不一致」→ 平台集体拒绝启动** —— 所以它必须有测试 | ✅ —— **正反成对**：既断言「该拒绝时拒绝」，也断言「不该拒绝时不拒绝」。**反向验证已实测 1 组**：把拒绝的退出码从 1 改成 0 → **1 条红** |
 | `tests/storage-migration.test.ts` | **迁移器内核（Batch 1 / B6）**：**61 用例**（SQLite 18 + PG 19 + 纯逻辑 18 + PG 专属 6）。覆盖**场景 1 / 2 / 5 / 6 / 7 / 8 / 11 两端**（空库 · 上一版本库 · 已应用脚本被改 · 文件被删 · 库比代码新 · 乱序 · 不能进事务的 DDL）+ **演练 2 / 3 / 4 两端**（版本历史被抹掉 · 脚本被改 · 库比代码新）+ `planMigrations` 的六类失败分支 + **§9.2 检测缺口**（尾部版本记录被删 → 必须失败）与**反向对照**（待应用迁移的对象不在库里 → 正常应用，不误报）+ **§9.2 的剩余盲区**（**只加列**的迁移 —— 不建任何表/索引 → 记录被删时会被重跑 → 必须失败）与它的反向对照（待加的列不在库里 → 正常应用）+ **对象建在 `nonTransactional` 里**的迁移（PG 端）+ **发布包缺 baseline**（从 `0002` 开始 → 必须失败）+ **`execution_failed`**（脚本里有非法 SQL → 显式失败**且不登记版本**）+ **目标 schema 不是 `public`**（PG 端，「库里有没有内容」与「版本记录在哪」必须口径一致 · 迁移脚本的 DDL 必须落到目标 schema · **视图**不算「有内容」）+ **取锁超时**（PG advisory lock 与 SQLite 写锁 → 必须**显式失败**（`lock_timeout`），不能无限等）+ **迁移结束后锁不能留在连接池里**（带**正向对照**证明这条查询查得到锁，否则「查不到」是恒绿）+ **改数据的迁移必须声明 `dataSafety`**（没声明 → `invalid_manifest` 显式失败 · 声明为不可重复执行 → 被列进「需要人工留意」· **反向对照**：只有 DDL 的迁移**不声明**也放行 · DDL 字符串里带 `update` 等关键字**不**当成改数据）。落点：`packages/platform-core/src/store/migrations/` 的**纯函数**（`plan.ts` / `checksum.ts`）+ 两端 driver + V1 冻结快照 | ① **场景 3 / 4 由另一个文件覆盖**（`tests/storage-migration-schema.test.ts`）—— 本文件不重复；② **场景 9 与演练 ① 由另两个文件覆盖**（`tests/storage-migration-concurrency.test.ts` / `tests/storage-migration-interrupt.test.ts`）—— 本文件不重复；④ **迁移器刻意不接线** —— 现有 `init()` 行为完全不变，本文件不证明任何生产路径会跑迁移；⑤ **残留检测边界** —— 第四批关掉「删掉最高序号那一行查不出」，第六批把**只加列**的迁移纳入，第八批把**建在 `nonTransactional` 里**的对象也纳入，**第十批**把「改数据的迁移**必须显式声明 `dataSafety`**」纳入（没声明 → **不许进发布包**）；**仍查不出**的是：`ADD CONSTRAINT` / `DROP COLUMN` / `ALTER COLUMN TYPE` / `RENAME` 这类**改形态**的迁移；纯 `UPDATE` backfill（**不带 DDL**）在结构上**不可见** → 第十批改用「**必须声明**」来拦住没声明的，但**声明是否属实**工具不验证；⑥ **迁移脚本怎么落到非 `public` 的 schema** —— 属**设计评审**要定的事（`search_path` 还是脚本写限定名），本仓只统一了 driver 的**查询口径**；⑥ PG 端用**独立数据库**（`eap_migration_test`），不能与 `workflow-store.test.ts` 共用；⑦ **刻意从源码路径导入**而非包根 —— 避免测到旧的 `dist` 产物 | ✅ —— **正反成对**。**反向验证已实测 21 组**：去掉 checksum 校验 → **2 条红**；去掉「库里有的版本代码里没有」检查 → **3 条红**；去掉序号连续检查 → **1 条红**；去掉「历史被抹空」检查 → **2 条红**；PG 把非事务 DDL 放进事务 → **1 条红**（PG 报原文 `CREATE INDEX CONCURRENTLY cannot run inside a transaction block`）；去掉「待应用迁移的对象」检查 → **1 条红**；去掉**列级**检查（只加列的迁移）→ **2 条红**；去掉「首项必须是 1」→ **1 条红**；不看 `nonTransactional` → **1 条红**；不排除 `CONCURRENTLY` 修饰词 → **1 条红**；不包装 `execution_failed` → **2 条红**；`hasSchemaContent` 硬编码 `public` → **1 条红**；版本记录表不限定 schema → **1 条红**；不设 `search_path` → **1 条红**；不设 `lock_timeout` → **1 条红**；不过滤 `table_type` → **1 条红**；SQLite 抛裸 `SqliteError` → **1 条红**；拆掉 `dataSafety` 声明守卫 → **3 条红**（1 纯逻辑 + 2 端到端）；把「需要人工留意」退回成「包里所有 `not-idempotent`」→ **1 条红**；把 DML 识别退回「整段扫关键字」→ **1 条红**（外键级联 / 触发器 / `FOR UPDATE` 全被判成改数据）；把 `dataSafety` 守卫退回成「查全部迁移」→ **1 条红**（已应用 / 已接管的被误拦） |
 
+
 ---
 
-### 技能（Skills，1 个）
+### 技能（Skills，2 个）
 
 | 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
 |---|---|---|---|
 | `tests/skill-playbook.test.ts` | **技能契约**：SKILL.md 解析/渲染往返（frontmatter + 正文）、目录段与**官方 AgentScope `getSkillsPrompt()` 同构**（含「Skill names are NOT callable functions」与 `<location>` 用 技能ID@版本）、存储端版本语义（发布后旧版本自动归档 · 同一技能同时只有一个 published）、**可见性**（平台级跨租户 / 租户级只本租户；**普通用户只读得到已发布技能、草稿不可见**）、**PostgreSQL 端同构**（多条件过滤：可见性 + 状态 + 关键词 + skillId，占位符按入参顺序递增）、网关门控（写操作仅平台管理员 · 非管理员 403 · 发布前目录不可见 · 未发布技能取不到正文 · 工具白名单只接受真实存在的工具 · 读取留审计）、运行时系统提示拼装 | ① **不覆盖真实模型** —— 目录段进系统提示的效果只做了纯函数断言，未做「模型看到目录后会不会乱用」的端到端；② **不覆盖自动加载** —— 本期「只做显示」，`AGENT_SKILL_AUTO_INVOKE` 开关留作后续灰度；③ PG 端只覆盖存储层，**网关接口的 PG 路径靠本地栈实测**（PG 端的接口级用例未纳入 CI） | ✅ —— **正反成对**：反向验证已实测：① 目录段去掉官方那句说明 → 目录断言红；② 存储的发布语义改成「不归档旧版本」→ 可见性断言红；③ 网关写操作放开到租户管理员 → 403 断言红；④ 正文接口放开未发布版本 → 404 断言红 |
+| `tests/skill-app-binding.test.ts` | **技能应用级绑定 + 触发规则命中统计（迁移 0010）**：12 用例。`parseAppIds` / `skillVisibleForApp` 口径（空 = 全局、非空需命中、无 appId 不可见）；`matchSkillTriggers` 回传规则 id 去重；SQLite 存取 `appIds`、`recordSkillTriggerHits` 自增与 `lastHitAt`（不改 `updatedAt`）；迁移 0010 与 `init()` 补列逐字一致 + 自包含；网关接口层：目录/正文按 `appId` 过滤、`appIds` 更新、触发规则按应用过滤、命中上报只记本租户且编辑规则不重置统计 | ① 只测 SQLite 端存储行为（PG 端靠 `init()` 同构补列 + `tests/skill-playbook.test.ts` 的 PG 用例），未加独立 PG 库用例；② 未覆盖浏览器端技能页状态列与「应用绑定」输入框（人工复核 + `verify-console-skills.mjs` 回归） | ✅ —— 正反成对：可见性既断言「命中应用可见」也断言「错应用 / 无应用不可见」；命中上报既断言「本租户规则计数 +1」也断言「陌生 id 不计」；迁移判据同时校验两端 DDL 与源码补列 |
 
 ## 四、不在 CI 的验收脚本
 
@@ -276,7 +279,7 @@
 | `scripts/verify-console-stream.mjs` | 流式对话浏览器验收（20 处断言） | 同上 | 3/4（R-01） | ❌ |
 | `scripts/verify-console-workflows.mjs` | 工作流页浏览器验收（153 处断言） | 不覆盖工作流的**真实执行**（只覆盖 UI 与接口）；其中「运行记录内容可滚动」断言依赖库里运行条数（≥9 条才成立，见 `docs/ui-consistency-fixes.md` 第二十节） | 153/153 通过 | ❌ |
 | `scripts/verify-console-knowledge.mjs` | 知识库页浏览器验收（28 处断言） | 不覆盖文档**写入**的部门/密级判定 | 26/26 通过 | ❌ |
-| `scripts/verify-console-knowledge-pdf.mjs` | 知识库 PDF 上传 / 审批 / 页面徽标 / 详情按页预览 / 检索页码的浏览器验收 | 仅覆盖 P0 文本层解析；扫描件与增强解析（Docling/MinerU）不在内 | 见交付记录 | ❌ |
+| `scripts/verify-console-knowledge-pdf.mjs` | 知识库 PDF 上传 / 审批 / 页面徽标 / 详情按页预览 / 检索页码的浏览器验收（14 项） | 仅覆盖本地文本层解析；扫描件与增强解析（Docling/MinerU）不在内；表单里新增的文档版本 / 生效日期字段与内嵌页图翻页未纳入该脚本（由单测与人工复核覆盖） | 14/14（2026-12-23 复跑） | ❌ |
 | `scripts/verify-console-login.mjs` | 登录流程浏览器验收（23 处断言） | 不覆盖 IdP 侧的真实异常流 | 21/21 通过 | ❌ |
 | `scripts/verify-console-management-pages.mjs` | 管理页布局与权限浏览器验收（30 处断言） | 只验布局与可达性，不验数据正确性 | 全通过 | ❌ |
 | `scripts/verify-console-model-selector.mjs` | 模型选择器浏览器验收（13 处断言） | 不覆盖模型**调用**成功率 | 全通过 | ❌ |
@@ -286,7 +289,9 @@
 | `scripts/check-production-readiness.mjs` | **生产准入检查**（B7）：拉网关 `/readiness` 报告并打印成可读的表，**有 blocker → 退出码 1**，**拿不到报告 → 退出码 2** | **拉的是网关的实时报告**，网关本身起不来时用不了（那种情况由启动守卫负责报错）；不校验部署编排文件；**浏览器 HTTPS / 出网白名单**两条判据尚未纳入（**示例密钥**一条已于 2026-12-09 补齐，会以 blocker 形式让本脚本退出码 1） | **实测**：正常形态 0 blocker（退出码 0）；危险生产配置 3 blocker（退出码 1） | ✅ —— 判定逻辑的正反对照在 `tests/production-readiness.test.ts`；端到端两种形态都实测过 |
 | `scripts/verify-console-layout-baseline.mjs` | **控制台布局几何基线**（12 个页面 × 4 档宽度 = 48 条）：把每页的标题文字左基线、**每行说明**的左基线、首个内容块左缘、侧边栏右缘、滚动容器内容宽度、横向溢出量与 `scrollbar-gutter` 计算值记下来，与 `tests/fixtures/console-layout-baseline.json` 比对（容差 1px） | 比的是**几何**不是像素 —— 页面内容是活的（文档列表、用户数、时间戳每次都变），按像素比必然天天红；**不覆盖窄屏下没有页头的页面**（聊天页窄屏走另一套布局）；不覆盖非默认主题 | 全通过 | ✅ —— **反向验证实测**：给页头说明行加 `ps-9`（左移 36px）⇒ 立刻报「第 N 行说明与标题文字左缘不一致（308 / 272）」变红；改回后全绿 |
 | `scripts/verify-console-skill-model.mjs` | **真实模型验证「技能只做显示」**（6 处断言）：目录接口返回 `<skills-system>`、目录里**没有正文**、真实对话里模型**知道技能存在**（回答里点名它）、模型**取不到正文** | 必须用 **internal 密级**账号（confidential 身份会被 `deny-confidential-egress` 策略拦住 —— 那是策略故意 fail-closed，不算失败）；不覆盖 `AGENT_SKILL_AUTO_INVOKE` 打开后的自动加载 | 全通过 | ✅ —— 反向验证：把 `skills-system` 段从请求里去掉后，「模型知道技能存在」一条必红 |
-| `scripts/verify-console-auto-skills.mjs` | **自动调用入口真实链路验收**（8 处断言）：管理面能建触发规则、普通用户建规则被拒（403）、运行面能读到规则、关键词命中 ⇒ 那一轮 system 里有 `<skills-recommended>`、会话钉住技能 ⇒ 下一轮 system 里有 `<skills-active>` 且**带的是正文** | 证据取自**网关 trace 的 system 消息**（网关把上游请求的 messages 落进 trace），不做「模型回答里提到技能名」那种会假阳的断言；不覆盖**应用级**（appId）绑定与规则命中率统计 | 全通过 | ✅ |
+| `scripts/verify-console-auto-skills.mjs` | **自动调用入口真实链路验收**（8 处断言）：管理面能建触发规则、普通用户建规则被拒（403）、运行面能读到规则、关键词命中 ⇒ 那一轮 system 里有 `<skills-recommended>`、会话钉住技能 ⇒ 下一轮 system 里有 `<skills-active>` 且**带的是正文** | 证据取自**网关 trace 的 system 消息**（网关把上游请求的 messages 落进 trace），不做「模型回答里提到技能名」那种会假阳的断言；不覆盖**应用级**（appId）绑定与规则命中率统计的**浏览器端**（两者由 `tests/skill-app-binding.test.ts` 从接口层覆盖） | 全通过 | ✅ |
+| `scripts/eval-knowledge-pdf.mjs` | **知识库 PDF 检索评测**（黄金集，非 CI）：读 `tests/fixtures/knowledge/golden.*.json` → 逐条走 `/v1/knowledge/search` → 打 Hit@K / Recall@K / 页码命中率；换 embedding / reranker 模型时用同一份黄金集对比 | 需要全栈 + Keycloak 账号（默认 `eap-demo`，口令走 `scripts/demo-credentials.mjs`）；**不设通过阈值**（只输出指标，不做门禁）；黄金集样本量小（本地 10 条），不代表真实分布；必须用 internal 身份（confidential 出网被策略拦住） | 本地黄金集 10/10（2026-12-22） | — （评测脚本，无阈值判据） |
+| `scripts/bench-knowledge-page-images.mjs` | **原页图片渲染基准**（非 CI）：合成 N 页 PDF → `renderPdfPageImages` → 打总耗时 / 单页耗时 / PNG 平均体积；可 `--pages` / `--scale` / `--repeat` / `--json` | 依赖 `npm run build:backend` 产物（读 `packages/gateway/dist`）；**不设耗时阈值**（机器与负载差异会让阈值变假红）；只测纯文本合成页，不测含大图/矢量图的页面 | 本机 30 页满渲染 2873ms（95.8 ms/页，均 134.9 KB/页，2026-12-23） | ✅ —— 硬断言「页数符合 + PNG 魔数合法」，渲染坏直接退出码 1 |
 | `scripts/capture-console-pages.mjs` | 页面截图采集 | **不是断言型门禁**，只产出截图供人工看 | 未在 CI | — （截图无判据） |
 
 ---
@@ -310,6 +315,7 @@
 | G-12 | **R3 脚本不在 CI，且它自己也不在 CI** | 它需要 Keycloak + 全栈运行。**门禁存在这件事本身**由 `tests/ui-tokens.test.ts` 的元守卫看守（脚本被删或阈值被放宽会变红），但「脚本被改了但没人跑」仍然挡不住 | 挂 nightly runner；本地发布前清单 | C 批 |
 | G-13 | **判据可能只在「够快的机器」上成立** —— 机器速度差异与「文件是否存在」一样，会让本地绿、CI 红 | 本仓库 **2026-12-08 踩过一次（R-10）**：`tests/start-all.test.ts` 用「等固定 100ms」同步「子进程变僵尸」，实测该转换要 **84–215ms**，慢机器上必然把「还活着」误判成「不是僵尸」 → CI run `48063633965` 的 `npm test` 红，**后面 3 个 step 全部 skipped** | ① 状态同步一律**轮询到条件成立**，不写固定等待；② `tests/timing-guards.test.ts` 守住「观察进程状态的测试不得用固定等待同步」；③ **CI 里没有「让机器变慢」的步骤** —— 慢机器只由测试内部模拟，真实 runner 的速度差异**仍未被门禁覆盖**（本条仍未闭合） | B 批 |
 | G-14 | **证据链只覆盖 `knowledge.search` 一条链，且没有真实模型端到端** —— 评测集的「误报 0 · 漏报 0」只在这 **17 条构造样本**上成立；写工具、无工具支撑的 `public_web` 类内容**都不在证据链内**；证据记录**没有清理机制**（只增不减） | 其它来源的编造照样能通过；真实模型产出的引用分布完全没测；长期运行的存储增长未量化 | ① 按 B5 的副作用与审批分类扩展到其它工具；② 接真实模型跑一轮回归样本，把真实误报率写进**默认开关**的决策依据；③ 补保留期清理任务 | C 批 |
+| G-16 | **`docs/guards.md` §三 的测试登记表已落后于磁盘**（2026-12-23 实测：磁盘 130 个 `tests/*.test.ts`，登记 110 个，缺 20 个） | 「逐个登记」是这份文档的核心承诺之一；漏登记的用例意味着它的盲区与判据自检状态**没有记录**，评审时看不到 | 补登 20 个历史用例（知识库 PDF P0–P3 / 收尾批），并加一个脚本化核对（登记集合 vs 磁盘集合）免得再漂；本轮只补登了新加的两个 | R-03 / B1 |
 | G-15 | **门控契约矩阵的「格子属于哪一列」机器判不了** —— 守卫能查列数、状态词、引用是否存在，**查不出「这格写的是不是这一列该管的事」**。**2026-12-08 实测踩过**：C2 矩阵的「工作流节点执行」与「工具调用写」两行**列错位**（「证据真实性」列里装的是中断恢复的内容），而行列数是对的 → `tests/gating-contract.test.ts` 一直全绿 | 一张**权威表格**的某一列写着另一列的内容，读表的人会照着错的内容做判断，而且没有任何门禁会红 | ① 本轮已修正两行（随 C1 一起）；② 长期靠**人工复核 + 改动时的逐格比对**；③ 若要机检，需要给每类门控定义**可判定的标记**（例如「证据真实性」列必须出现 `evidence` 字样），否则只能靠人 | C 批 |
 
 ---
@@ -318,16 +324,15 @@
 
 | 判据自检 | 数量 | 清单 |
 |---|---|---|
-| ✅ | **97 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
+| ✅ | **109 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
 | ❌ | **1 个测试文件** + CI 的 3 项 | `tests/workflow-package.test.ts`；CI 的「当前 HEAD 的 typecheck 步骤未实测」「跨 ref 隔离未实测」「缺 PG/Redis 变量无告警」 |
-| — （无判据） | 1 个 | `scripts/capture-console-pages.mjs`（截图采集，无断言） |
+| — （无判据） | 2 个脚本 | `scripts/capture-console-pages.mjs`（截图采集，无断言）、`scripts/eval-knowledge-pdf.mjs`（评测指标，无阈值） |
 
-> 98 个测试文件全部登记，无遗漏（脚本核对：登记去重后 98 == 磁盘上 98 个 `tests/*.test.ts`）：
-> §二 收录 14 个结构守卫（涉及 15 个测试文件，其中 2 行各自同时提到 2 个文件）；§三 列出 94 行（涉及 94 个测试文件），
-> 其中 `workflow-package.test.ts` / `start-all.test.ts` / `demo-credentials.test.ts` / `ci-gates.test.ts`
-> / `ui-tokens.test.ts` / `agents-doc.test.ts` / `production-readiness.test.ts` / `timing-guards.test.ts`
-> / `gating-contract.test.ts` / `gateway-async-routes.test.ts`
-> 其中 11 个与 §二 重复计数——去重后恰好 98 个唯一文件（94 + 15 − 11 = 98）。
+> **登记缺口（2026-12-23 实测核对）**：磁盘上共 **130** 个 `tests/*.test.ts`，本文件已登记 **110** 个
+> （含本轮新增的 `skill-app-binding.test.ts` 与 `knowledge-pdf-parity.test.ts`），剩余 **20** 个
+> （上一轮 PDF P0–P3 与若干收尾用例：`knowledge-pdf*.test.ts`、`knowledge-docling-proxy.test.ts`、
+> `mcp-internal-tool-catalog.test.ts`、`knowledge-task-starter.test.ts`、`demo-seed-templates.test.ts` 等）
+> **尚未逐条登记**。与之前「全部登记、无遗漏」的表述相比这是**回退**：新增用例没有同步补 §三，见 §五 G-16。
 >
 > **R3 浏览器尺寸检查（`scripts/verify-console-touch-targets.mjs`）的判据自检 —— 4 组反向验证全部实测变红**：
 >
