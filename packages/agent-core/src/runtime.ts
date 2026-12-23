@@ -244,10 +244,10 @@ export class AgentRuntime {
    *
    * 目录拉不到时**不影响对话**（降级为「没有技能」），不因技能功能拖垮对话。
    */
-  async loadSkillCatalog(token: string): Promise<{ data: SkillCatalogEntry[]; prompt: string }> {
+  async loadSkillCatalog(token: string, appId?: string): Promise<{ data: SkillCatalogEntry[]; prompt: string }> {
     if (!config.agent.skillCatalogEnabled) return { data: [], prompt: '' };
     try {
-      return await this.gateway.listSkillCatalog(token);
+      return await this.gateway.listSkillCatalog(token, appId);
     } catch (err) {
       log.warn('技能目录读取失败，本次对话不带技能目录', { error: String(err) });
       return { data: [], prompt: '' };
@@ -265,7 +265,7 @@ export class AgentRuntime {
    * 上限：`body` 最多 5 张（正文进上下文，不能无限加），
    * `recommend` 最多 3 张（只给 name/description，成本低）。
    */
-  private async resolveSkills(opts: RunOptions): Promise<{ body: string[]; recommend: string[] }> {
+  private async resolveSkills(opts: RunOptions): Promise<{ body: string[]; recommend: string[]; triggerIds: string[] }> {
     const body = new Set<string>();
     const recommend = new Set<string>();
     for (const id of opts.activeSkillIds ?? []) {
@@ -283,17 +283,25 @@ export class AgentRuntime {
       log.warn('会话常驻技能读取失败', { sessionId: opts.sessionId, error: String(err) });
     }
     // —— 关键词规则
+    const triggerIds: string[] = [];
     try {
-      const triggers = await this.gateway.listSkillTriggers(opts.token);
+      const triggers = await this.gateway.listSkillTriggers(opts.token, opts.appId);
       const matched = matchSkillTriggers(triggers, opts.message ?? '');
       for (const id of matched.body) body.add(id);
       for (const id of matched.recommend) recommend.add(id);
+      triggerIds.push(...matched.triggerIds);
+      if (matched.triggerIds.length > 0) {
+        // 命中统计走旁路：失败不影响本轮对话。
+        void this.gateway.recordSkillTriggerHits(opts.token, matched.triggerIds)
+          .catch((err) => log.warn('触发规则命中上报失败', { error: String(err) }));
+      }
     } catch (err) {
       log.warn('技能触发规则读取失败，本轮不带规则命中的技能', { error: String(err) });
     }
     return {
       body: [...body].slice(0, MAX_ACTIVE_SKILLS),
       recommend: [...recommend].slice(0, MAX_RECOMMENDED_SKILLS),
+      triggerIds,
     };
   }
 
@@ -308,13 +316,14 @@ export class AgentRuntime {
   async loadActiveSkills(
     token: string,
     ids: readonly string[] | undefined,
+    appId?: string,
   ): Promise<{ name: string; description: string; bodyMd: string }[]> {
     const wanted = (ids ?? []).map((id) => String(id ?? '').trim()).filter((id) => id.length > 0);
     if (wanted.length === 0) return [];
     const out: { name: string; description: string; bodyMd: string }[] = [];
     for (const id of wanted.slice(0, 5)) {
       try {
-        const content = await this.gateway.getSkillContent(token, id);
+        const content = await this.gateway.getSkillContent(token, id, appId);
         if (content) out.push(content);
       } catch (err) {
         log.warn('技能正文读取失败，跳过该技能', { skillId: id, error: String(err) });
@@ -422,9 +431,9 @@ export class AgentRuntime {
     // 技能目录段（官方 AgentScope 同构）：只暴露 name/description/location。
     // 正文不在目录里 —— 用户 @ / 关键词规则直接带上，其余由模型按需 skill.read。
     const resolved = await this.resolveSkills(opts);
-    const activeSkills = await this.loadActiveSkills(opts.token, resolved.body);
+    const activeSkills = await this.loadActiveSkills(opts.token, resolved.body, opts.appId);
     // 推荐组只要 name/description —— 目录接口已经给全了，不用再拉一次正文。
-    const recommended = (opts.skillCatalogPrompt ? await this.loadSkillCatalog(opts.token) : { data: [], prompt: '' })
+    const recommended = (opts.skillCatalogPrompt ? await this.loadSkillCatalog(opts.token, opts.appId) : { data: [], prompt: '' })
       .data.filter((entry) => resolved.recommend.includes(entry.id) || resolved.recommend.includes(entry.skillId));
     const systemContent = buildAgentSystemContent({
       evidenceEnabled: config.evidence.enabled,

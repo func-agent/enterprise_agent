@@ -402,6 +402,8 @@ export interface SkillInput {
   bodyMd: string;
   scope?: 'platform' | 'tenant';
   allowedTools?: string[];
+  /** 应用级绑定：空数组 = 所有应用可见；省略则（编辑时）保留原绑定。 */
+  appIds?: string[];
 }
 
 export async function listSkills(
@@ -480,6 +482,9 @@ export interface SkillTriggerView {
   keywords: string[];
   mode: 'body' | 'recommend';
   enabled: boolean;
+  /** 命中统计：命中次数 / 最近一次命中时间（未命中过为 null）。 */
+  hitCount: number;
+  lastHitAt: string | null;
   createdAt: string;
   updatedAt: string;
 }

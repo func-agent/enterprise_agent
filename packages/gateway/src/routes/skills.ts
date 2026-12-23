@@ -28,6 +28,7 @@ import {
   renderSkillDocument,
   renderSkillsSystemPrompt,
   resolveSkillListLimit,
+  skillVisibleForApp,
   uuid,
   type Identity,
   type SkillCatalogEntry,
@@ -118,6 +119,8 @@ export function skillRoutes(ctx: AppContext): Router {
     keywords: record.keywords,
     mode: record.mode,
     enabled: record.enabled,
+    hitCount: record.hitCount ?? 0,
+    lastHitAt: record.lastHitAt ?? null,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,
   });
@@ -129,24 +132,58 @@ export function skillRoutes(ctx: AppContext): Router {
     description: record.description,
     version: record.version,
     scope: record.scope,
+    status: record.status,
+    appIds: record.appIds ?? [],
     allowedTools: record.allowedTools,
   });
+
+  /** 应用级绑定入参：字符串数组（也容忍逗号分隔串），去重、截断。 */
+  const appIdList = (value: unknown): string[] => {
+    const raw = Array.isArray(value)
+      ? value
+      : typeof value === 'string'
+        ? value.split(',')
+        : [];
+    const out: string[] = [];
+    for (const item of raw) {
+      const id = String(item ?? '').trim();
+      if (!id) continue;
+      if (id.length > 64) continue;
+      if (!out.includes(id)) out.push(id);
+      if (out.length >= 20) break;
+    }
+    return out;
+  };
+
+  /** 请求携带的当前应用（查询串优先，其次 `x-app-id` 头；缺省为空）。 */
+  const requestAppId = (req: Request): string => {
+    const fromQuery = typeof req.query.appId === 'string' ? req.query.appId.trim() : '';
+    if (fromQuery) return fromQuery;
+    const header = req.headers['x-app-id'];
+    return typeof header === 'string' ? header.trim() : '';
+  };
 
   // ── 运行面：目录（给模型看）─────────────────────────────────────
   // ⚠ 注册在 '/:id' 之前，否则会被当成 id 命中。
   router.get('/v1/skills/catalog', asyncHandler(async (req: Request, res: Response) => {
     try {
       const identity = requireIdentity(req);
+      const appId = requestAppId(req);
+      const limit = resolveSkillListLimit(Number(req.query.limit ?? 100) || undefined);
       const records = await ctx.store.listSkills({
         visibility: 'tenant',
         tenantId: identity.tenantId,
         status: 'published',
-        limit: resolveSkillListLimit(Number(req.query.limit ?? 100) || undefined),
+        // 先取全量再按应用过滤：应用级绑定不能因为分页截断而「偶发看不见」。
+        limit: 200,
       });
+      const visible = records
+        .filter((record) => skillVisibleForApp(record, appId))
+        .slice(0, limit);
       res.json({
-        data: records.map(toCatalogEntry),
+        data: visible.map(toCatalogEntry),
         // 目录段（与官方 Toolkit.getSkillsPrompt() 同构）—— agent-core 直接用这段拼系统提示
-        prompt: renderSkillsSystemPrompt(records.map(toCatalogEntry)),
+        prompt: renderSkillsSystemPrompt(visible.map(toCatalogEntry)),
       });
     } catch (err) {
       log.error('技能目录读取失败', { error: String(err) });
@@ -158,8 +195,9 @@ export function skillRoutes(ctx: AppContext): Router {
   router.get('/v1/skills/:id/content', asyncHandler(async (req: Request, res: Response) => {
     try {
       const identity = requireIdentity(req);
+      const appId = requestAppId(req);
       const record = await ctx.store.getSkill(String(req.params.id ?? ''));
-      if (!record || record.status !== 'published' || !visibleTo(record, identity)) {
+      if (!record || record.status !== 'published' || !visibleTo(record, identity) || !skillVisibleForApp(record, appId)) {
         res.status(404).json({ error: 'skill_not_found', message: '技能不存在或未发布' });
         return;
       }
@@ -193,15 +231,66 @@ export function skillRoutes(ctx: AppContext): Router {
   router.get('/v1/skills/triggers', asyncHandler(async (req: Request, res: Response) => {
     try {
       const identity = requireIdentity(req);
+      const appId = requestAppId(req);
+      const limit = resolveSkillListLimit(Number(req.query.limit ?? 100) || undefined);
       const records = await ctx.store.listSkillTriggers({
         tenantId: identity.tenantId,
         enabled: true,
-        limit: resolveSkillListLimit(Number(req.query.limit ?? 100) || undefined),
+        limit: 200,
       });
-      res.json({ data: records.map(toTriggerView) });
+      // 应用级绑定在**技能**上：规则命中后最终能不能用由技能的 appIds 决定，
+      // 所以这里先把「目标技能对该应用不可见」的规则滤掉，避免算了命中却拿不到正文。
+      const skills = await ctx.store.listSkills({
+        visibility: 'tenant',
+        tenantId: identity.tenantId,
+        status: 'published',
+        limit: 200,
+      });
+      // 规则的 `skillId` 存的是**技能行 id**（运行面按它取正文 / 对推荐项 id），
+      // 所以这里用 `skill.id` 对齐 —— 用逻辑标识 `skillId` 会一条都匹配不上。
+      const allowed = new Set(
+        skills.filter((skill) => skillVisibleForApp(skill, appId)).map((skill) => skill.id),
+      );
+      const visible = records
+        .filter((record) => allowed.has(record.skillId))
+        .slice(0, limit);
+      res.json({ data: visible.map(toTriggerView) });
     } catch (err) {
       log.error('技能触发规则读取失败', { error: String(err) });
       res.status(500).json({ error: 'skill_trigger_list_failed', message: '技能触发规则读取失败' });
+    }
+  }));
+
+  // ── 运行面：触发规则命中上报 ────────────────────────────────────
+  //   关键词匹配发生在 agent-core（纯函数、可单测），命中后把规则 id 回传计数。
+  //   只允许记本租户的规则，且按 id 去重、单次上限 50 条。
+  router.post('/v1/skills/triggers/hits', asyncHandler(async (req: Request, res: Response) => {
+    try {
+      const identity = requireIdentity(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const raw = Array.isArray(body.triggerIds)
+        ? body.triggerIds
+        : Array.isArray(body.ids)
+          ? body.ids
+          : [];
+      const wanted = [...new Set(raw.map((item) => String(item ?? '').trim()).filter((item) => item.length > 0))];
+      if (wanted.length === 0) {
+        res.json({ data: { recorded: 0 } });
+        return;
+      }
+      const own = await ctx.store.listSkillTriggers({
+        tenantId: identity.tenantId,
+        limit: 200,
+      });
+      const ownIds = new Set(own.map((record) => record.id));
+      const ids = wanted.filter((id) => ownIds.has(id)).slice(0, 50);
+      const recorded = ids.length === 0
+        ? 0
+        : await ctx.store.recordSkillTriggerHits(ids, new Date().toISOString());
+      res.json({ data: { recorded } });
+    } catch (err) {
+      log.error('技能触发规则命中上报失败', { error: String(err) });
+      res.status(500).json({ error: 'skill_trigger_hit_failed', message: '技能触发规则命中上报失败' });
     }
   }));
 
@@ -299,6 +388,7 @@ export function skillRoutes(ctx: AppContext): Router {
       return;
     }
     const scope: SkillScope = body.scope === 'tenant' ? 'tenant' : 'platform';
+    const appIds = appIdList(body.appIds);
     const allowedTools = Array.isArray(body.allowedTools)
       ? body.allowedTools.map((item) => String(item)).filter(Boolean)
       : [];
@@ -324,6 +414,7 @@ export function skillRoutes(ctx: AppContext): Router {
       status: 'draft',
       bodyMd,
       allowedTools,
+      appIds,
       sensitivity: (body.sensitivity === 'public' || body.sensitivity === 'confidential'
         ? body.sensitivity
         : 'internal') as SkillRecord['sensitivity'],
@@ -337,6 +428,7 @@ export function skillRoutes(ctx: AppContext): Router {
       version: record.version,
       scope: record.scope,
       allowedTools: record.allowedTools,
+      appIds: record.appIds,
     });
     res.status(201).json({ data: toCatalogEntry(record) });
   }));
@@ -360,6 +452,7 @@ export function skillRoutes(ctx: AppContext): Router {
     const allowedTools = Array.isArray(body.allowedTools)
       ? body.allowedTools.map((item) => String(item)).filter(Boolean)
       : current.allowedTools;
+    const appIds = body.appIds === undefined ? (current.appIds ?? []) : appIdList(body.appIds);
     const now = new Date().toISOString();
     // 已发布的版本**不可变**：编辑已发布技能 ⇒ 新建一个草稿版本（version+1）。
     // 这样「线上跑的是哪一版」始终有唯一答案，也能回滚。
@@ -373,19 +466,21 @@ export function skillRoutes(ctx: AppContext): Router {
         description,
         bodyMd,
         allowedTools,
+        appIds,
         createdBy: identity.userId,
         createdAt: now,
         updatedAt: now,
         publishedAt: undefined,
         publishedBy: undefined,
       }
-      : { ...current, name, description, bodyMd, allowedTools, updatedAt: now };
+      : { ...current, name, description, bodyMd, allowedTools, appIds, updatedAt: now };
     await ctx.store.createSkill(draft);
     await audit(req, 'skill.updated', {
       skillId: draft.skillId,
       version: draft.version,
       status: draft.status,
       fromVersion: current.version,
+      appIds: draft.appIds,
     });
     res.json({ data: toCatalogEntry(draft) });
   }));
@@ -507,6 +602,9 @@ export function skillRoutes(ctx: AppContext): Router {
       const id = String(req.params.id ?? '');
       const input = triggerInput(req.body);
       const now = new Date().toISOString();
+      // 命中统计/创建时间是**规则自身**的属性，编辑规则不能把它们重置。
+      const existing = (await ctx.store.listSkillTriggers({ tenantId: identity.tenantId, limit: 200 }))
+        .find((item) => item.id === id);
       const record: SkillTriggerRecord = {
         id,
         tenantId: identity.tenantId,
@@ -514,9 +612,11 @@ export function skillRoutes(ctx: AppContext): Router {
         keywords: input.keywords,
         mode: input.mode,
         enabled: input.enabled,
-        createdBy: identity.userId,
-        createdAt: now,
+        createdBy: existing?.createdBy ?? identity.userId,
+        createdAt: existing?.createdAt ?? now,
         updatedAt: now,
+        hitCount: existing?.hitCount ?? 0,
+        lastHitAt: existing?.lastHitAt,
       };
       await ctx.store.upsertSkillTrigger(record);
       await audit(req, 'skill.trigger.update', { skillId: record.skillId, mode: record.mode });

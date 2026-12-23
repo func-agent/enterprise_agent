@@ -231,6 +231,10 @@ export interface SkillSummary {
   version: number;
   scope: 'platform' | 'tenant';
   allowedTools: string[];
+  /** 版本状态（控制台据此显示状态列与按状态给操作）。 */
+  status?: 'draft' | 'published' | 'archived';
+  /** 应用级绑定：空数组 = 所有应用可见；非空 = 只对这些应用可见。 */
+  appIds?: string[];
 }
 
 export interface SkillVersion {

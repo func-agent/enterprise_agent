@@ -1,6 +1,7 @@
 import {
   config,
   createLogger,
+  skillVisibleForApp,
   type ApprovalRequest,
   type Identity,
   type MetadataStore,
@@ -359,6 +360,10 @@ async function nodeSkillsPrompt(
     : [];
   if (ids.length === 0) return '';
   const tenantId = context.run.tenantId;
+  // 应用级绑定：节点运行在哪个应用下，就只认「该应用可见」的技能。
+  const appId = isRecord(context.executionContext) && typeof context.executionContext.appId === 'string'
+    ? context.executionContext.appId
+    : undefined;
   const blocks: string[] = [];
   for (const id of ids) {
     let record = await store.getSkill(id).catch(() => undefined);
@@ -369,6 +374,7 @@ async function nodeSkillsPrompt(
     }
     if (!record || record.status !== 'published') continue;
     if (record.scope !== 'platform' && record.tenantId !== tenantId) continue;
+    if (!skillVisibleForApp(record, appId)) continue;
     blocks.push(
       [
         `<skill name="${record.name}">`,

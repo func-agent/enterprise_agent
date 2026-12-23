@@ -631,6 +631,11 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   listSkillTriggers(filter: SkillTriggerFilter): Promise<SkillTriggerRecord[]>;
   upsertSkillTrigger(record: SkillTriggerRecord): Promise<void>;
   deleteSkillTrigger(id: string): Promise<boolean>;
+  /**
+   * 记录触发规则命中（按 id 去重）：`hit_count+1`、`last_hit_at=now`。
+   * 只动统计列，不改 `updated_at`（那条用于「最近编辑」排序）。
+   */
+  recordSkillTriggerHits(ids: readonly string[], now: string): Promise<number>;
   /** 技能条数（与 listSkills 同一套过滤条件）。 */
   countSkills(filter: SkillFilter): Promise<number>;
   getSkill(id: string): Promise<SkillRecord | undefined>;
@@ -839,6 +844,10 @@ export class SqliteMetadataStore implements MetadataStore {
     this.addColumnIfMissing('workflow_budget_reservations', 'settled', 'INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0,1))');
     // 会话常驻技能：每轮自动带正文的那几张（用户钉住的）。
     this.addColumnIfMissing('sessions', 'skill_ids', "TEXT NOT NULL DEFAULT '[]'");
+    // 技能应用级绑定 + 触发规则命中统计（迁移 0010 同口径；老库补列）。
+    this.addColumnIfMissing('skills', 'app_ids', "TEXT NOT NULL DEFAULT '[]'");
+    this.addColumnIfMissing('skill_triggers', 'hit_count', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumnIfMissing('skill_triggers', 'last_hit_at', 'TEXT');
     // 知识库 PDF 支持（见 docs/knowledge-pdf-design.md）：来源/解析元信息列（老库补列）。
     this.addColumnIfMissing('knowledge_docs', 'source_type', "TEXT NOT NULL DEFAULT 'text'");
     this.addColumnIfMissing('knowledge_docs', 'source_name', 'TEXT');
@@ -2386,6 +2395,16 @@ export class SqliteMetadataStore implements MetadataStore {
     return this.db.prepare('DELETE FROM skill_triggers WHERE id=?').run(id).changes > 0;
   }
 
+  async recordSkillTriggerHits(ids: readonly string[], now: string): Promise<number> {
+    const unique = [...new Set(ids.map((id) => String(id ?? '').trim()).filter((id) => id.length > 0))].slice(0, 50);
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map(() => '?').join(',');
+    const result = this.db
+      .prepare(`UPDATE skill_triggers SET hit_count = hit_count + 1, last_hit_at = ? WHERE id IN (${placeholders})`)
+      .run(now, ...unique);
+    return result.changes;
+  }
+
   /** 技能条数（与 listSkills 同一套过滤条件）。 */
   async countSkills(filter: SkillFilter): Promise<number> {
     const { clause, args } = skillWhereSqlite(filter);
@@ -2410,8 +2429,8 @@ export class SqliteMetadataStore implements MetadataStore {
     this.db
       .prepare(
         `INSERT INTO skills (id,skill_id,tenant_id,scope,name,description,version,status,body_md,
-           allowed_tools,sensitivity,created_by,created_at,updated_at,published_at,published_by)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+           allowed_tools,app_ids,sensitivity,created_by,created_at,updated_at,published_at,published_by)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(
         record.id,
@@ -2424,6 +2443,7 @@ export class SqliteMetadataStore implements MetadataStore {
         record.status,
         record.bodyMd,
         JSON.stringify(record.allowedTools),
+        JSON.stringify(record.appIds ?? []),
         record.sensitivity,
         record.createdBy,
         record.createdAt,

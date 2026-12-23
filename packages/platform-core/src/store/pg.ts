@@ -374,6 +374,10 @@ export class PgMetadataStore implements MetadataStore {
         await addColumn('workflow_step_runs', 'repair_attempts', 'INTEGER CHECK (repair_attempts >= 0)');
         // 会话常驻技能：每轮自动带正文的那几张（用户钉住的）。
         await addColumn('sessions', 'skill_ids', "TEXT NOT NULL DEFAULT '[]'");
+        // 技能应用级绑定 + 触发规则命中统计（迁移 0010 同口径；老库补列）。
+        await addColumn('skills', 'app_ids', "TEXT NOT NULL DEFAULT '[]'");
+        await addColumn('skill_triggers', 'hit_count', 'INTEGER NOT NULL DEFAULT 0');
+        await addColumn('skill_triggers', 'last_hit_at', 'TEXT');
         await addColumn('workflows', 'dept_id', 'TEXT');
         await addColumn('workflows', 'source_template_id', 'TEXT');
         await addColumn('workflows', 'source_template_version', 'INTEGER');
@@ -2121,6 +2125,17 @@ export class PgMetadataStore implements MetadataStore {
     return (r.rowCount ?? 0) > 0;
   }
 
+  async recordSkillTriggerHits(ids: readonly string[], now: string): Promise<number> {
+    const unique = [...new Set(ids.map((id) => String(id ?? '').trim()).filter((id) => id.length > 0))].slice(0, 50);
+    if (unique.length === 0) return 0;
+    const placeholders = unique.map((_, index) => `$${index + 2}`).join(',');
+    const r = await this.pool.query(
+      `UPDATE skill_triggers SET hit_count = hit_count + 1, last_hit_at = $1 WHERE id IN (${placeholders})`,
+      [now, ...unique],
+    );
+    return r.rowCount ?? 0;
+  }
+
   /** 技能条数（与 listSkills 同一套过滤条件）。 */
   async countSkills(filter: SkillFilter): Promise<number> {
     const { clause, args } = skillWherePostgres(filter);
@@ -2143,11 +2158,12 @@ export class PgMetadataStore implements MetadataStore {
   async createSkill(record: SkillRecord): Promise<SkillRecord> {
     await this.pool.query(
       `INSERT INTO skills (id,skill_id,tenant_id,scope,name,description,version,status,body_md,
-         allowed_tools,sensitivity,created_by,created_at,updated_at,published_at,published_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+         allowed_tools,app_ids,sensitivity,created_by,created_at,updated_at,published_at,published_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)`,
       [
         record.id, record.skillId, record.tenantId, record.scope, record.name, record.description,
         record.version, record.status, record.bodyMd, JSON.stringify(record.allowedTools),
+        JSON.stringify(record.appIds ?? []),
         record.sensitivity, record.createdBy, record.createdAt, record.updatedAt,
         record.publishedAt ?? null, record.publishedBy ?? null,
       ],

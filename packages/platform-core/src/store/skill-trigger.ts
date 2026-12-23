@@ -29,6 +29,9 @@ export interface SkillTriggerRecord {
   createdBy: string;
   createdAt: string;
   updatedAt: string;
+  /** 命中统计：规则命中次数 / 最近一次命中时间 */
+  hitCount?: number;
+  lastHitAt?: string;
 }
 
 export interface SkillTriggerFilter {
@@ -44,6 +47,8 @@ export interface SkillTriggerMatch {
   body: string[];
   /** 命中且只**推荐**给模型的技能 id。 */
   recommend: string[];
+  /** 本次命中的规则 id（用于命中统计，按规则去重） */
+  triggerIds: string[];
 }
 
 export const SKILL_TRIGGER_SQLITE_DDL = `
@@ -104,6 +109,8 @@ export function skillTriggerFromRow(row: Record<string, unknown>): SkillTriggerR
     createdBy: String(row.created_by ?? ''),
     createdAt: String(row.created_at ?? ''),
     updatedAt: String(row.updated_at ?? ''),
+    hitCount: Number(row.hit_count ?? 0),
+    lastHitAt: row.last_hit_at ? String(row.last_hit_at) : undefined,
   };
 }
 
@@ -155,6 +162,7 @@ export function matchSkillTriggers(
   const text = (message ?? '').toLowerCase();
   const body: string[] = [];
   const recommend: string[] = [];
+  const triggerIds: string[] = [];
   for (const trigger of triggers) {
     if (!trigger.enabled) continue;
     const keywords = trigger.keywords.map((keyword) => keyword.toLowerCase()).filter(Boolean);
@@ -162,6 +170,7 @@ export function matchSkillTriggers(
     if (!keywords.some((keyword) => text.includes(keyword))) continue;
     const bucket = trigger.mode === 'body' ? body : recommend;
     if (!bucket.includes(trigger.skillId)) bucket.push(trigger.skillId);
+    if (!triggerIds.includes(trigger.id)) triggerIds.push(trigger.id);
   }
-  return { body, recommend };
+  return { body, recommend, triggerIds };
 }
