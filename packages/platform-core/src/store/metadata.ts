@@ -46,9 +46,11 @@ import {
 import {
   KNOWLEDGE_PDF_SQLITE_DDL,
   knowledgeChunkFromRow,
+  knowledgePageImageFromRow,
   knowledgeStagingFromRow,
   type KnowledgeChunkRecord,
   type KnowledgeDocStaging,
+  type KnowledgePageImageRecord,
 } from './knowledge-pdf.js';
 import {
   SQLITE_WORKFLOW_SCHEMA,
@@ -540,6 +542,8 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   getKnowledgeStaging(tenantId: string, id: string): Promise<KnowledgeDocStaging | undefined>;
   deleteKnowledgeStaging(tenantId: string, id: string): Promise<boolean>;
   deleteExpiredKnowledgeStaging(nowIso: string): Promise<number>;
+  replaceKnowledgePageImages(tenantId: string, docId: string, rows: KnowledgePageImageRecord[]): Promise<void>;
+  listKnowledgePageImages(tenantId: string, docId?: string): Promise<KnowledgePageImageRecord[]>;
 
   // 资料空间
   listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage>;
@@ -2563,7 +2567,10 @@ export class SqliteMetadataStore implements MetadataStore {
   async deleteKnowledgeDoc(id: string, tenantId: string): Promise<boolean> {
     const changes = this.db.prepare('DELETE FROM knowledge_docs WHERE id=? AND tenant_id=?').run(id, tenantId).changes;
     // 级联清理分块：否则已删文档的块会留在 chunks 表里被 BM25 兜底命中（空壳结果）。
-    if (changes === 1) this.db.prepare('DELETE FROM knowledge_chunks WHERE tenant_id=? AND doc_id=?').run(tenantId, id);
+    if (changes === 1) {
+      this.db.prepare('DELETE FROM knowledge_chunks WHERE tenant_id=? AND doc_id=?').run(tenantId, id);
+      this.db.prepare('DELETE FROM knowledge_page_images WHERE tenant_id=? AND doc_id=?').run(tenantId, id);
+    }
     return changes === 1;
   }
 
@@ -2695,6 +2702,27 @@ export class SqliteMetadataStore implements MetadataStore {
 
   async deleteExpiredKnowledgeStaging(nowIso: string): Promise<number> {
     return this.db.prepare('DELETE FROM knowledge_doc_staging WHERE expires_at <= ?').run(nowIso).changes;
+  }
+
+  async replaceKnowledgePageImages(tenantId: string, docId: string, rows: KnowledgePageImageRecord[]): Promise<void> {
+    const run = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM knowledge_page_images WHERE tenant_id=? AND doc_id=?').run(tenantId, docId);
+      const insert = this.db.prepare(
+        `INSERT INTO knowledge_page_images (id,tenant_id,doc_id,page_no,object_key,embedding,embedding_dim,created_at)
+         VALUES (?,?,?,?,?,?,?,?)`,
+      );
+      for (const r of rows) {
+        insert.run(r.id, r.tenantId, r.docId, r.pageNo, r.objectKey, r.embedding ?? null, r.embeddingDim, r.createdAt);
+      }
+    });
+    run();
+  }
+
+  async listKnowledgePageImages(tenantId: string, docId?: string): Promise<KnowledgePageImageRecord[]> {
+    const rows = docId
+      ? (this.db.prepare('SELECT * FROM knowledge_page_images WHERE tenant_id=? AND doc_id=? ORDER BY page_no').all(tenantId, docId) as Record<string, unknown>[])
+      : (this.db.prepare('SELECT * FROM knowledge_page_images WHERE tenant_id=? ORDER BY doc_id, page_no').all(tenantId) as Record<string, unknown>[]);
+    return rows.map(knowledgePageImageFromRow);
   }
 
   async listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage> {

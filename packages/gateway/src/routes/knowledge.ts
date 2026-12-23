@@ -31,8 +31,11 @@ import {
 } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
-import { PdfParseError, parsePdf, sha256Hex } from '../knowledge/pdf.js';
+import { PdfParseError, sha256Hex } from '../knowledge/pdf.js';
+import { parsePdfWithFallback } from '../knowledge/parsers.js';
 import { chunkParsedDocument, materializeChunks } from '../knowledge/chunk.js';
+import { generateChunkContexts } from '../knowledge/contextual.js';
+import { embedWithVisualService, renderPdfPageImages } from '../knowledge/page-images.js';
 
 const log = createLogger('gateway:route:knowledge');
 
@@ -133,6 +136,9 @@ export async function executeApprovedKnowledgeWrite(
     approval.tool === KB_DELETE_TOOL || approval.tool === KB_UPSERT_PDF_TOOL
       ? await ctx.store.getKnowledgeDoc(approval.tenantId, String(args.id ?? ''))
       : undefined;
+  const oldPageImages = oldDoc
+    ? await ctx.store.listKnowledgePageImages(approval.tenantId, oldDoc.id).catch(() => [])
+    : [];
 
   // —— **用审批单里记录的申请人身份范围**执行（Batch 2 / C2 第十九批 ·
   //    门控契约 §3 第 4 条）。
@@ -180,10 +186,17 @@ export async function executeApprovedKnowledgeWrite(
     sessionId: approval.sessionId,
   });
   if (outcome.ok && oldDoc?.sourceObjectKey) {
-    // 删除文档或重传覆盖：旧 PDF 对象一并清理（幂等，失败只记日志不推翻已成功的写入）。
+    // 删除文档或重传覆盖：旧 PDF 对象 + 原页图片一并清理（幂等，失败只记日志不推翻已成功的写入）。
     await ctx.objects.delete(oldDoc.sourceObjectKey).catch((err) => {
       log.warn('知识库旧 PDF 对象清理失败', { docId: oldDoc.id, error: String(err) });
     });
+  }
+  if (outcome.ok) {
+    for (const image of oldPageImages) {
+      await ctx.objects.delete(image.objectKey).catch((err) => {
+        log.warn('知识库旧页图对象清理失败', { docId: image.docId, page: image.pageNo, error: String(err) });
+      });
+    }
   }
   return {
     ok: outcome.ok,
@@ -336,6 +349,9 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       parseVersion: doc.parseVersion ?? null,
       parseQuality: doc.parseQuality ?? null,
     };
+    const pageImages = await ctx.store
+      .listKnowledgePageImages(identity.tenantId, id)
+      .catch(() => []);
     const wantChunks = String((req.query as Record<string, unknown>).chunks ?? '') === '1';
     const chunks = wantChunks
       ? (await ctx.store.listKnowledgeChunks(identity.tenantId, id, 'parent')).map((c) => ({
@@ -348,7 +364,41 @@ export function knowledgeRoutes(ctx: AppContext): Router {
           content: c.content,
         }))
       : undefined;
-    res.json({ data: { ...doc, source, ...(chunks ? { chunks } : {}) } });
+    res.json({
+      data: {
+        ...doc,
+        source,
+        pageImages: pageImages.map((p) => ({ pageNo: p.pageNo, hasEmbedding: p.embeddingDim > 0 })),
+        ...(chunks ? { chunks } : {}),
+      },
+    });
+  }));
+
+  // —— 原页图片（页图预览；权限口径与详情一致）——
+  router.get('/v1/knowledge/docs/:id/pages/:page', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const id = String(req.params.id);
+    const pageNo = Number(req.params.page);
+    if (!Number.isInteger(pageNo) || pageNo < 1) {
+      res.status(400).json({ error: 'bad_request', message: '页码必须是正整数' });
+      return;
+    }
+    const raw = await ctx.store.getKnowledgeDoc(identity.tenantId, id);
+    const doc = raw && isDocVisible(raw, identity) ? raw : undefined;
+    if (!doc) {
+      res.status(404).json({ error: 'not_found', message: '文档不存在或无权查看' });
+      return;
+    }
+    const images = await ctx.store.listKnowledgePageImages(identity.tenantId, id);
+    const image = images.find((item) => item.pageNo === pageNo);
+    if (!image) {
+      res.status(404).json({ error: 'not_found', message: '该页原图不存在' });
+      return;
+    }
+    const body = await ctx.objects.get(image.objectKey);
+    res.setHeader('Content-Type', 'image/png');
+    res.setHeader('Cache-Control', 'private, max-age=300');
+    res.send(body);
   }));
 
   // —— 原 PDF 查看（权限与详情同一口径；inline 给浏览器内置 PDF 阅读器）——
@@ -473,12 +523,22 @@ export function knowledgeRoutes(ctx: AppContext): Router {
 
     let parsed;
     try {
-      parsed = await parsePdf(buf, {
-        maxBytes: config.knowledge.maxPdfBytes,
-        maxPages: config.knowledge.maxPdfPages,
-        maxChars: config.knowledge.maxPdfChars,
-        maxChunks: config.knowledge.maxChunks,
-      });
+      parsed = await parsePdfWithFallback(
+        buf,
+        {
+          maxBytes: config.knowledge.maxPdfBytes,
+          maxPages: config.knowledge.maxPdfPages,
+          maxChars: config.knowledge.maxPdfChars,
+          maxChunks: config.knowledge.maxChunks,
+        },
+        {
+          requested: typeof query.parser === 'string' ? query.parser : undefined,
+          defaultParser: config.knowledge.parser,
+          doclingUrl: config.knowledge.doclingUrl,
+          mineruUrl: config.knowledge.mineruUrl,
+          timeoutMs: config.knowledge.parserTimeoutMs,
+        },
+      );
     } catch (err) {
       if (err instanceof PdfParseError) {
         res.status(err.status).json({ error: err.code, message: err.message });
@@ -513,7 +573,73 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       tokenCount: c.tokenCount,
       createdAt: now,
     }));
+    // P1 Contextual Retrieval（默认关）：给子块生成背景说明，失败不阻塞入库
+    if (config.knowledge.contextualChunks && config.knowledge.contextualUrl) {
+      await generateChunkContexts(
+        chunkRecords as Array<{ level: 'parent' | 'child'; sectionPath?: string; content: string; contextSummary?: string }>,
+        title,
+        {
+          url: config.knowledge.contextualUrl,
+          model: config.knowledge.contextualModel,
+          apiKey: config.knowledge.contextualApiKey,
+          timeoutMs: config.knowledge.contextualTimeoutMs,
+          maxChunks: config.knowledge.contextualMaxChunks,
+        },
+      ).catch((err) => {
+        log.warn('Contextual Retrieval 生成失败，跳过上下文说明', { error: String(err) });
+        return 0;
+      });
+    }
     const childCount = chunkRecords.filter((c) => c.level === 'child').length;
+
+    // P2/P3 原页图片：渲染前 N 页存入对象存储；启用视觉索引时按路由策略生成页向量
+    const pageImageObjects: string[] = [];
+    if (config.knowledge.pageImagesEnabled) {
+      try {
+        const rendered = await renderPdfPageImages(buf, {
+          maxPages: config.knowledge.pageImageMaxPages,
+          scale: config.knowledge.pageImageScale,
+        });
+        const shouldIndexVisual =
+          config.knowledge.visualEnabled &&
+          Boolean(config.knowledge.visualUrl) &&
+          (config.knowledge.visualAllPages || parsed.quality === 'low' || parsed.parser !== 'local-text');
+        let embeddings: number[][] | undefined;
+        if (shouldIndexVisual) {
+          try {
+            embeddings = await embedWithVisualService(
+              config.knowledge.visualUrl,
+              { images: rendered.map((r) => Buffer.from(r.png).toString('base64')) },
+              config.knowledge.visualTimeoutMs,
+            );
+          } catch (err) {
+            log.warn('页图向量化失败，仅保留页图预览', { error: String(err) });
+          }
+        }
+        const records = [];
+        for (let i = 0; i < rendered.length; i++) {
+          const page = rendered[i];
+          const key = `knowledge/${encodeURIComponent(identity.tenantId)}/${docId}/page-${page.pageNo}.png`;
+          await ctx.objects.put(key, Buffer.from(page.png), 'image/png');
+          pageImageObjects.push(key);
+          const vector = embeddings?.[i];
+          records.push({
+            id: uuid(),
+            tenantId: identity.tenantId,
+            docId,
+            pageNo: page.pageNo,
+            objectKey: key,
+            embedding: vector?.length ? JSON.stringify(vector) : undefined,
+            embeddingDim: vector?.length ?? 0,
+            createdAt: now,
+          });
+        }
+        await ctx.store.replaceKnowledgePageImages(identity.tenantId, docId, records);
+      } catch (err) {
+        log.warn('页图渲染失败，跳过页图（不影响 PDF 入库）', { error: String(err) });
+      }
+    }
+
     const stagingId = uuid();
     const expiresAt = new Date(Date.now() + config.knowledge.stagingTtlHours * 3600_000).toISOString();
     const payload = JSON.stringify({
@@ -575,6 +701,8 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     } catch (err) {
       await ctx.store.deleteKnowledgeStaging(identity.tenantId, stagingId).catch(() => false);
       await ctx.objects.delete(objectKey).catch(() => undefined);
+      for (const key of pageImageObjects) await ctx.objects.delete(key).catch(() => undefined);
+      await ctx.store.replaceKnowledgePageImages(identity.tenantId, docId, []).catch(() => undefined);
       throw err;
     }
   }));

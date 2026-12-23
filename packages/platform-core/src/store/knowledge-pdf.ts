@@ -37,6 +37,19 @@ export interface KnowledgeChunkRecord {
   createdAt: string;
 }
 
+/** 原页图片（页图预览 + 视觉检索向量；见设计文档第十节） */
+export interface KnowledgePageImageRecord {
+  id: string;
+  tenantId: string;
+  docId: string;
+  pageNo: number;
+  objectKey: string;
+  /** 视觉向量（JSON 数组文本）；未启用视觉索引或非索引页为 undefined */
+  embedding?: string;
+  embeddingDim: number;
+  createdAt: string;
+}
+
 export interface KnowledgeDocStaging {
   id: string;
   tenantId: string;
@@ -87,6 +100,18 @@ CREATE TABLE IF NOT EXISTS knowledge_doc_staging (
   expires_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_id, expires_at);
+
+CREATE TABLE IF NOT EXISTS knowledge_page_images (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  page_no INTEGER NOT NULL,
+  object_key TEXT NOT NULL,
+  embedding TEXT,
+  embedding_dim INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kpage_doc ON knowledge_page_images(tenant_id, doc_id, page_no);
 `;
 
 export const KNOWLEDGE_PDF_POSTGRES_DDL = `
@@ -124,6 +149,18 @@ CREATE TABLE IF NOT EXISTS knowledge_doc_staging (
   expires_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_id, expires_at);
+
+CREATE TABLE IF NOT EXISTS knowledge_page_images (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  page_no INTEGER NOT NULL,
+  object_key TEXT NOT NULL,
+  embedding TEXT,
+  embedding_dim INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kpage_doc ON knowledge_page_images(tenant_id, doc_id, page_no);
 `;
 
 /** 两端通用：把数据库行映射成 KnowledgeChunkRecord */
@@ -168,5 +205,21 @@ export function knowledgeStagingFromRow(row: Record<string, unknown>): Knowledge
     approvalId: str(row.approval_id),
     createdAt: String(row.created_at ?? ''),
     expiresAt: String(row.expires_at ?? ''),
+  };
+}
+
+/** 两端通用：把数据库行映射成 KnowledgePageImageRecord */
+export function knowledgePageImageFromRow(row: Record<string, unknown>): KnowledgePageImageRecord {
+  const str = (value: unknown): string | undefined =>
+    value === null || value === undefined ? undefined : String(value);
+  return {
+    id: String(row.id ?? ''),
+    tenantId: String(row.tenant_id ?? ''),
+    docId: String(row.doc_id ?? ''),
+    pageNo: Number(row.page_no ?? 0),
+    objectKey: String(row.object_key ?? ''),
+    embedding: str(row.embedding),
+    embeddingDim: Number(row.embedding_dim ?? 0),
+    createdAt: String(row.created_at ?? ''),
   };
 }

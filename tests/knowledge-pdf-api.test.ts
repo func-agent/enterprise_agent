@@ -108,8 +108,13 @@ describe('PDF 上传接口', () => {
     const staging = await store.getKnowledgeStaging('t-1', String(body.data.stagingId));
     expect(staging).toBeDefined();
     expect(JSON.parse(staging!.payload).chunks.length).toBeGreaterThan(0);
-    expect(objects.size).toBe(1);
-    expect(String([...objects.values()][0]).slice(0, 5)).toBe('%PDF-');
+    // 原 PDF + 前 N 页原页图片都进对象存储
+    const stored = [...objects.entries()];
+    const pdfEntry = stored.find(([key]) => key.endsWith('.pdf'));
+    expect(pdfEntry?.[1].subarray(0, 5).toString()).toBe('%PDF-');
+    const pageEntries = stored.filter(([key]) => key.includes('/page-') && key.endsWith('.png'));
+    expect(pageEntries.length).toBe(1);
+    expect(pageEntries[0][1].subarray(0, 4).toString('hex')).toBe('89504e47');
   });
 
   it('非管理员 403；非 PDF / 无文本层返回 4xx 且不产生审批单', async () => {
@@ -152,6 +157,31 @@ describe('PDF 上传接口', () => {
     expect((body.data.source as Record<string, unknown>).pageCount).toBe(1);
     expect((body.data.chunks as Array<Record<string, unknown>>)[0].content).toBe('父块正文');
     expect((body.data.chunks as Array<Record<string, unknown>>)[0].pageNo).toBe(1);
+  });
+
+  it('原页图片接口：按页返回 PNG，不可见文档 404', async () => {
+    const docId = 'pdf-page-1';
+    await store.upsertKnowledgeDocWithChunks(
+      {
+        id: docId, tenantId: 't-1', deptId: 'dept-general', title: '带页图的 PDF', content: '正文',
+        sensitivity: 'confidential', ownerId: 'u-admin', updatedAt: '2026-12-22T00:00:00.000Z',
+        sourceType: 'pdf', pageCount: 1,
+      },
+      [],
+    );
+    await store.replaceKnowledgePageImages('t-1', docId, [
+      { id: uuid(), tenantId: 't-1', docId, pageNo: 1, objectKey: 'knowledge/t-1/pdf-page-1/page-1.png', embeddingDim: 0, createdAt: '2026-12-22T00:00:00.000Z' },
+    ]);
+    objects.set('knowledge/t-1/pdf-page-1/page-1.png', Buffer.from('89504e470d0a1a0a', 'hex'));
+
+    const ok = await fetch(`${baseUrl}/v1/knowledge/docs/${docId}/pages/1`, { headers: { 'x-test-user': 'admin' } });
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('content-type')).toBe('image/png');
+    expect(Buffer.from(await ok.arrayBuffer()).subarray(0, 4).toString('hex')).toBe('89504e47');
+    const missing = await fetch(`${baseUrl}/v1/knowledge/docs/${docId}/pages/9`, { headers: { 'x-test-user': 'admin' } });
+    expect(missing.status).toBe(404);
+    const denied = await fetch(`${baseUrl}/v1/knowledge/docs/${docId}/pages/1`, { headers: { 'x-test-user': 'emp' } });
+    expect(denied.status).toBe(404);
   });
 
   it('审批回放白名单包含 PDF 工具；删除 PDF 文档后清理旧对象', async () => {

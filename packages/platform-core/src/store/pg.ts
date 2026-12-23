@@ -117,9 +117,11 @@ import {
 import {
   KNOWLEDGE_PDF_POSTGRES_DDL,
   knowledgeChunkFromRow,
+  knowledgePageImageFromRow,
   knowledgeStagingFromRow,
   type KnowledgeChunkRecord,
   type KnowledgeDocStaging,
+  type KnowledgePageImageRecord,
 } from './knowledge-pdf.js';
 import {
   SKILL_TRIGGER_POSTGRES_DDL,
@@ -2305,6 +2307,7 @@ export class PgMetadataStore implements MetadataStore {
     const result = await this.pool.query('DELETE FROM knowledge_docs WHERE id=$1 AND tenant_id=$2', [id, tenantId]);
     if (result.rowCount === 1) {
       await this.pool.query('DELETE FROM knowledge_chunks WHERE tenant_id=$1 AND doc_id=$2', [tenantId, id]);
+      await this.pool.query('DELETE FROM knowledge_page_images WHERE tenant_id=$1 AND doc_id=$2', [tenantId, id]);
     }
     return result.rowCount === 1;
   }
@@ -2448,6 +2451,34 @@ export class PgMetadataStore implements MetadataStore {
   async deleteExpiredKnowledgeStaging(nowIso: string): Promise<number> {
     const r = await this.pool.query('DELETE FROM knowledge_doc_staging WHERE expires_at <= $1', [nowIso]);
     return r.rowCount ?? 0;
+  }
+
+  async replaceKnowledgePageImages(tenantId: string, docId: string, rows: KnowledgePageImageRecord[]): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM knowledge_page_images WHERE tenant_id=$1 AND doc_id=$2', [tenantId, docId]);
+      for (const r of rows) {
+        await client.query(
+          `INSERT INTO knowledge_page_images (id,tenant_id,doc_id,page_no,object_key,embedding,embedding_dim,created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [r.id, r.tenantId, r.docId, r.pageNo, r.objectKey, r.embedding ?? null, r.embeddingDim, r.createdAt],
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listKnowledgePageImages(tenantId: string, docId?: string): Promise<KnowledgePageImageRecord[]> {
+    const r = docId
+      ? await this.pool.query('SELECT * FROM knowledge_page_images WHERE tenant_id=$1 AND doc_id=$2 ORDER BY page_no', [tenantId, docId])
+      : await this.pool.query('SELECT * FROM knowledge_page_images WHERE tenant_id=$1 ORDER BY doc_id, page_no', [tenantId]);
+    return r.rows.map((row) => knowledgePageImageFromRow(row));
   }
 
   async listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage> {

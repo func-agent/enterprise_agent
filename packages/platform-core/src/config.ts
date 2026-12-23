@@ -536,8 +536,34 @@ export const config = {
     parentTargetTokens: positiveInt('KNOWLEDGE_PARENT_TARGET_TOKENS', 1500),
     /** 审批前暂存（staging）TTL（小时） */
     stagingTtlHours: positiveInt('KNOWLEDGE_STAGING_TTL_HOURS', 24),
-    /** 解析器：P0 为 local；P1 预留 docling / mineru（当前不识别时退回 local） */
+    /** 解析器：local（文本层基线）| docling | mineru（P1 外部 VLM 解析器，需配置 URL） */
     parser: env('KNOWLEDGE_PDF_PARSER', 'local'),
+    /** 外部解析器地址（P1）：Docling Serve / MinerU 服务的网关地址（POST <url>/parse） */
+    doclingUrl: env('KNOWLEDGE_PDF_DOCLING_URL', ''),
+    mineruUrl: env('KNOWLEDGE_PDF_MINERU_URL', ''),
+    /** 外部解析器超时（毫秒） */
+    parserTimeoutMs: num('KNOWLEDGE_PDF_PARSER_TIMEOUT_MS', 120_000),
+    /** 页码渲染（原页预览 / 视觉检索的基础）：默认开，单篇最多渲染 N 页 */
+    pageImagesEnabled: bool('KNOWLEDGE_PAGE_IMAGES_ENABLED', true),
+    pageImageMaxPages: positiveInt('KNOWLEDGE_PAGE_IMAGE_MAX_PAGES', 30),
+    pageImageScale: num('KNOWLEDGE_PAGE_IMAGE_SCALE', 1.2),
+    /** 视觉检索（P2/P3）：只有显式开启且配置了多模态 embedding 服务才生效 */
+    visualEnabled: bool('KNOWLEDGE_VISUAL_ENABLED', false),
+    visualUrl: env('KNOWLEDGE_VISUAL_URL', ''),
+    visualTimeoutMs: num('KNOWLEDGE_VISUAL_TIMEOUT_MS', 20_000),
+    /** 是否对全部文档页建视觉索引（默认只对解析质量低 / 外部解析器产物建索引） */
+    visualAllPages: bool('KNOWLEDGE_VISUAL_ALL_PAGES', false),
+    /** Reranker（P1，TEI /rerank 端点） */
+    rerankEnabled: bool('KNOWLEDGE_RERANK_ENABLED', false),
+    rerankUrl: env('KNOWLEDGE_RERANK_URL', ''),
+    rerankTimeoutMs: num('KNOWLEDGE_RERANK_TIMEOUT_MS', 10_000),
+    /** Contextual Retrieval（P1，默认关）：用 OpenAI 兼容接口给每个子块生成背景说明 */
+    contextualChunks: bool('KNOWLEDGE_CONTEXTUAL_CHUNKS', false),
+    contextualUrl: env('KNOWLEDGE_CONTEXTUAL_LLM_URL', ''),
+    contextualModel: env('KNOWLEDGE_CONTEXTUAL_LLM_MODEL', ''),
+    contextualApiKey: env('KNOWLEDGE_CONTEXTUAL_LLM_API_KEY', ''),
+    contextualTimeoutMs: num('KNOWLEDGE_CONTEXTUAL_TIMEOUT_MS', 15_000),
+    contextualMaxChunks: positiveInt('KNOWLEDGE_CONTEXTUAL_MAX_CHUNKS', 100),
   },
 
   library: {

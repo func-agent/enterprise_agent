@@ -22,6 +22,8 @@ import { createSkillTools } from './servers/skills.js';
 import { createChatbiTools } from './servers/chatbi.js';
 import { createBusinessTools } from './servers/business.js';
 import { InfinityClient } from './retrieval/infinity.js';
+import { TeiReranker } from './retrieval/rerank.js';
+import { HttpVisualClient } from './retrieval/visual.js';
 import { TeiClient } from './retrieval/tei.js';
 
 const log = createLogger('mcp-hub');
@@ -213,6 +215,24 @@ async function main() {
       })
     : undefined;
 
+  // —— P1 Reranker（TEI /rerank）与 P2/P3 视觉检索（多模态 embedding 服务）：默认关闭 ——
+  const reranker =
+    process.env.KNOWLEDGE_RERANK_ENABLED === 'true' && process.env.KNOWLEDGE_RERANK_URL
+      ? new TeiReranker({
+          baseUrl: process.env.KNOWLEDGE_RERANK_URL,
+          timeoutMs: Number(process.env.KNOWLEDGE_RERANK_TIMEOUT_MS ?? 10_000),
+        })
+      : undefined;
+  const visual = 
+    process.env.KNOWLEDGE_VISUAL_ENABLED === 'true' && process.env.KNOWLEDGE_VISUAL_URL
+      ? new HttpVisualClient({
+          baseUrl: process.env.KNOWLEDGE_VISUAL_URL,
+          timeoutMs: Number(process.env.KNOWLEDGE_VISUAL_TIMEOUT_MS ?? 20_000),
+        })
+      : undefined;
+  if (reranker) log.info('知识检索重排已启用', { url: process.env.KNOWLEDGE_RERANK_URL });
+  if (visual) log.info('知识库视觉检索已启用', { url: process.env.KNOWLEDGE_VISUAL_URL });
+
   if (infinity) {
     const syncOnce = async (): Promise<SyncResult> => {
       // 重建可能发生在运行期，必须读取当前主库，不能复用启动时的快照。
@@ -339,7 +359,7 @@ async function main() {
       version: '1.0.0',
       port: Number(process.env.MCP_KNOWLEDGE_PORT ?? 8091),
       tools: [
-        ...createKnowledgeTools(store, { infinity, tei }),
+        ...createKnowledgeTools(store, { infinity, tei, rerank: reranker, visual }),
         ...(skillAutoInvoke ? createSkillTools(store) : []),
       ],
       assertion: internalAssertion,

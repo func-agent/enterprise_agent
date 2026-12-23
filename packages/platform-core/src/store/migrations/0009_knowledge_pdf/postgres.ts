@@ -50,4 +50,16 @@ CREATE TABLE IF NOT EXISTS knowledge_doc_staging (
   expires_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_id, expires_at);
+
+CREATE TABLE IF NOT EXISTS knowledge_page_images (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  page_no INTEGER NOT NULL,
+  object_key TEXT NOT NULL,
+  embedding TEXT,
+  embedding_dim INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_kpage_doc ON knowledge_page_images(tenant_id, doc_id, page_no);
 `;
