@@ -162,6 +162,40 @@ describe('Reranker（命中重排）', () => {
   });
 });
 
+describe('Reranker 候选上限与内部工具标记', () => {
+  it('重排只送前 N 条候选（rerankMaxCandidates），尾部命中按原分保留在后面', async () => {
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    for (const id of ['d-1', 'd-2', 'd-3']) {
+      await store.upsertKnowledgeDoc({
+        id, tenantId: 't-1', deptId: 'dept-general', title: id,
+        content: '年假 年假 制度 说明 年假天数', sensitivity: 'internal', ownerId: 'o',
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    const rerank = vi.fn(async (_q: string, texts: string[]) => texts.map((_t, i) => ({ index: i, score: 0.5 + i * 0.1 })));
+    const tools = createKnowledgeTools(store, { rerank: { rerank } as never, rerankMaxCandidates: 2 });
+    const out = await tools.find((t) => t.name === 'knowledge.search')!.handler({
+      __ctx: { tenant_id: 't-1', user_id: 'u', role: 'platform-admin', dept_id: 'dept-general', sensitivity: 'confidential' },
+      query: '年假 制度', topK: 5,
+    });
+    expect(rerank).toHaveBeenCalledTimes(1);
+    expect((rerank.mock.calls[0][1] as string[]).length).toBe(2);
+    const hits = (out.structuredContent as { hits: Array<{ docId: string }> }).hits;
+    expect(hits).toHaveLength(3);
+    await store.close();
+  });
+
+  it('knowledge.upsert_pdf_document 标记 internalOnly（目录不下发）', () => {
+    const store = new SqliteMetadataStore(':memory:');
+    const tools = createKnowledgeTools(store);
+    const pdfTool = tools.find((t) => t.name === 'knowledge.upsert_pdf_document')!;
+    expect(pdfTool.meta?.internalOnly).toBe(true);
+    const searchTool = tools.find((t) => t.name === 'knowledge.search')!;
+    expect(searchTool.meta?.internalOnly).toBeUndefined();
+  });
+});
+
 describe('视觉检索（页图向量）', () => {
   it('文本无命中时按页图向量返回页面命中；跨密级不可见', async () => {
     const store = new SqliteMetadataStore(':memory:');

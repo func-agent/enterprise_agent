@@ -73,7 +73,7 @@ export function authRoutes(): Router {
    */
   // ⚠ 这条路由**同步**（不发 Promise）—— 但**统一**包上 `asyncHandler`：
   //   守卫的口径是「**所有**路由 handler 都必须包」⇒ 运行时守卫**零盲区**
-  //   （不再需要「先判断它是不是 async」这种源���形态判断）。
+  //   （不再需要「先判断它是不是 async」这种源码形态判断）。
   router.get('/v1/auth/config', asyncHandler((req: Request, res: Response) => {
     const base = keycloakPublicBase(req);
     const endpoint = `${base}/realms/${config.auth.realm}/protocol/openid-connect`;

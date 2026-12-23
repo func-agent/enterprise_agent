@@ -11,6 +11,7 @@ import {
 } from '../packages/gateway/src/knowledge/chunk.js';
 import { SqliteMetadataStore, uuid, type KnowledgeChunkRecord } from '@eap/platform-core';
 import { createKnowledgeTools } from '../packages/mcp-hub/src/servers/knowledge.js';
+import { readFileSync } from 'node:fs';
 import { makePdf } from './helpers/make-pdf.js';
 
 const LIMITS = { maxBytes: 1024 * 1024, maxPages: 10, maxChars: 50_000, maxChunks: 100 };
@@ -53,6 +54,10 @@ describe('PDF 文本层解析（P0 基线）', () => {
 
     const broken = Buffer.concat([Buffer.from('%PDF-1.4\n'), Buffer.from('garbage-not-a-pdf')]);
     await expect(parsePdf(broken, LIMITS)).rejects.toMatchObject({ code: 'pdf_parse_failed' });
+
+    // 真实加密 PDF 夹具（qpdf --encrypt 256 位）：必须归到 pdf_encrypted，而不是笼统解析失败
+    const encrypted = readFileSync(new URL('./fixtures/knowledge/encrypted.pdf', import.meta.url));
+    await expect(parsePdf(encrypted, LIMITS)).rejects.toMatchObject({ code: 'pdf_encrypted' });
   });
 
   it('解析失败抛出的是带错误码的 PdfParseError', async () => {
