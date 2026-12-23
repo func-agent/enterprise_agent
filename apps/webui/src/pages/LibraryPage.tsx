@@ -508,8 +508,8 @@ export function LibraryPage({
             <span className="truncate">{node.item.name}</span>
           </button>
           {node.item.canEdit ? (
-            <button type="button" className="text-muted-foreground hover:bg-accent hover:text-foreground size-6 rounded" aria-label={`编辑文件夹 ${node.item.name}`} title="重命名或移动" onClick={() => openRename(node.item)}>
-              <Pencil aria-hidden="true" className="mx-auto size-3" />
+            <button type="button" className="btn btn-ghost btn-sm min-h-6" aria-label={`编辑文件夹 ${node.item.name}`} title="重命名或移动" onClick={() => openRename(node.item)}>
+              <Pencil aria-hidden="true" className="size-3.5" />
             </button>
           ) : null}
         </div>
