@@ -34,7 +34,7 @@ import { requireIdentity } from '@eap/auth-middleware';
 import { PdfParseError, sha256Hex } from '../knowledge/pdf.js';
 import { parsePdfWithFallback } from '../knowledge/parsers.js';
 import { chunkParsedDocument, materializeChunks } from '../knowledge/chunk.js';
-import { generateChunkContexts } from '../knowledge/contextual.js';
+import { generateChunkContexts, generateChunkContextsWithChat } from '../knowledge/contextual.js';
 import { embedWithVisualService, renderPdfPageImages } from '../knowledge/page-images.js';
 
 const log = createLogger('gateway:route:knowledge');
@@ -362,6 +362,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
           pageEnd: c.pageEnd ?? null,
           chunkType: c.chunkType,
           content: c.content,
+          contextSummary: c.contextSummary ?? null,
         }))
       : undefined;
     res.json({
@@ -573,22 +574,62 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       tokenCount: c.tokenCount,
       createdAt: now,
     }));
-    // P1 Contextual Retrieval（默认关）：给子块生成背景说明，失败不阻塞入库
-    if (config.knowledge.contextualChunks && config.knowledge.contextualUrl) {
-      await generateChunkContexts(
-        chunkRecords as Array<{ level: 'parent' | 'child'; sectionPath?: string; content: string; contextSummary?: string }>,
-        title,
-        {
+    // P1 Contextual Retrieval（默认关）：给子块生成背景说明，失败不阻塞入库。
+    // 优先级：外部 OpenAI 兼容端点（配了 URL+model）→ 平台虚拟模型（走 LlmRouter，
+    // 直接复用已配置的 MiniMax 等厂商凭据，无需在这里放 key；涉密身份被出网策略拒绝时跳过）。
+    if (config.knowledge.contextualChunks) {
+      const contextualChunks = chunkRecords as Array<{
+        level: 'parent' | 'child';
+        sectionPath?: string;
+        content: string;
+        contextSummary?: string;
+      }>;
+      if (config.knowledge.contextualUrl && config.knowledge.contextualModel) {
+        await generateChunkContexts(contextualChunks, title, {
           url: config.knowledge.contextualUrl,
           model: config.knowledge.contextualModel,
           apiKey: config.knowledge.contextualApiKey,
           timeoutMs: config.knowledge.contextualTimeoutMs,
           maxChunks: config.knowledge.contextualMaxChunks,
-        },
-      ).catch((err) => {
-        log.warn('Contextual Retrieval 生成失败，跳过上下文说明', { error: String(err) });
-        return 0;
-      });
+        }).catch((err) => {
+          log.warn('Contextual Retrieval（外部端点）生成失败，跳过上下文说明', { error: String(err) });
+          return 0;
+        });
+      } else if (ctx.router) {
+        const model = config.knowledge.contextualModel || 'fast-model';
+        // 推理模型会把 maxTokens 先花在 thinking 上：给足预算（120 时正文常为空），
+        // router 在正文为空时还会再翻倍重试一次。
+        const contextualCount = await generateChunkContextsWithChat(
+          contextualChunks,
+          title,
+          async (messages) => {
+            const result = await ctx.router.chat(
+              {
+                model,
+                messages,
+                temperature: 0,
+                maxTokens: 1024,
+                sessionId: 'console',
+                traceId: `knowledge-ctx-${uuid()}`,
+              },
+              identity,
+            );
+            return result.content;
+          },
+          config.knowledge.contextualMaxChunks,
+        ).catch((err) => {
+          log.warn('Contextual Retrieval（平台模型）生成失败，跳过上下文说明', {
+            model,
+            error: String(err).slice(0, 200),
+          });
+          return 0;
+        });
+        log.info('Contextual Retrieval（平台模型）完成', {
+          model,
+          chunks: contextualChunks.filter((c) => c.level === 'child').length,
+          withContext: contextualCount,
+        });
+      }
     }
     const childCount = chunkRecords.filter((c) => c.level === 'child').length;
 

@@ -477,7 +477,7 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
 
 ### 11.3 P1：Contextual Retrieval（`packages/gateway/src/knowledge/contextual.ts`）
 
-- `KNOWLEDGE_CONTEXTUAL_CHUNKS=true` 且配置 `KNOWLEDGE_CONTEXTUAL_LLM_URL/_MODEL`（OpenAI 兼容 `/chat/completions`）时，上传入库前为每个 **child** 块生成 50–100 字背景说明（并发 4、单块超时 15s、最多 `KNOWLEDGE_CONTEXTUAL_MAX_CHUNKS=100` 块）；
+- `KNOWLEDGE_CONTEXTUAL_CHUNKS=true` 时，上传入库前为每个 **child** 块生成 50–100 字背景说明（并发 4、最多 `KNOWLEDGE_CONTEXTUAL_MAX_CHUNKS=100` 块）；模型端点二选一：配了 `KNOWLEDGE_CONTEXTUAL_LLM_URL`+`_MODEL` 走外部 OpenAI 兼容 `/chat/completions`，否则**走平台虚拟模型（`LlmRouter`，默认 `fast-model`，自动复用已配置的 MiniMax 等厂商凭据，无需另配 key）**；推理模型需 `maxTokens=1024` 的预算（120 时正文被 thinking 占满）；涉密身份受 `deny-confidential-egress` 限制会自动跳过；
 - 生成的 `context_summary` 落 `knowledge_chunks.context_summary`，并拼进 Infinity 向量化/searchText 与本地 BM25 的检索文本（`chunkSearchText` 第 5 参），不改 `content` 展示片段；单块失败/服务不可用只跳过，不阻塞入库。
 
 ### 11.4 P1：黄金集与评测（`tests/knowledge-pdf-eval.test.ts` + `scripts/eval-knowledge-pdf.mjs`）

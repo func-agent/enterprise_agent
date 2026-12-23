@@ -466,6 +466,7 @@ export interface KnowledgeChunkView {
   pageEnd: number | null;
   chunkType: string;
   content: string;
+  contextSummary?: string | null;
 }
 
 /** 知识库文档详情（含正文） */

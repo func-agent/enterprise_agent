@@ -10,7 +10,7 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { SqliteMetadataStore, uuid } from '@eap/platform-core';
 import { parsePdfWithFallback } from '../packages/gateway/src/knowledge/parsers.js';
-import { generateChunkContexts, type ContextualizableChunk } from '../packages/gateway/src/knowledge/contextual.js';
+import { generateChunkContexts, generateChunkContextsWithChat, type ContextualizableChunk } from '../packages/gateway/src/knowledge/contextual.js';
 import { renderPdfPageImages } from '../packages/gateway/src/knowledge/page-images.js';
 import { createKnowledgeTools } from '../packages/mcp-hub/src/servers/knowledge.js';
 import { makePdf } from './helpers/make-pdf.js';
@@ -122,6 +122,25 @@ describe('Contextual Retrieval', () => {
       url: 'http://llm.local/v1', model: 'm', timeoutMs: 5000, maxChunks: 10,
     }, failing as unknown as typeof fetch);
     expect(failedCount).toBe(0);
+  });
+
+  it('平台模型路径（generateChunkContextsWithChat）：注入 chat 即可生成；chat 抛错跳过不阻塞', async () => {
+    const chunks: ContextualizableChunk[] = [
+      { level: 'child', content: '第一条 本制度适用于全体员工。', sectionPath: '制度 > 一、总则' },
+    ];
+    const seen: string[] = [];
+    const chat = vi.fn(async (messages: Array<{ role: string; content: string }>) => {
+      seen.push(messages[1].content);
+      return '本节说明制度适用对象。';
+    });
+    expect(await generateChunkContextsWithChat(chunks, '年假制度', chat, 10)).toBe(1);
+    expect(chunks[0].contextSummary).toBe('本节说明制度适用对象。');
+    expect(seen[0]).toContain('年假制度');
+
+    const failingChat = vi.fn(async () => { throw new Error('router blocked'); });
+    const chunks2: ContextualizableChunk[] = [{ level: 'child', content: '片段' }];
+    expect(await generateChunkContextsWithChat(chunks2, 'doc', failingChat, 10)).toBe(0);
+    expect(chunks2[0].contextSummary).toBeUndefined();
   });
 });
 
