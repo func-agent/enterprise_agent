@@ -2250,12 +2250,36 @@ P0 基线（`local-text` 文本层解析 + 块级检索 + 页图预览）零外�
 
 | 能力 | 开关 / 变量 | 外部服务契约 | 本机建议 |
 |---|---|---|---|
-| Docling 增强解析（推荐，MIT、CPU 可跑） | `KNOWLEDGE_PDF_PARSER=docling` 或上传 `?parser=docling`；`KNOWLEDGE_PDF_DOCLING_URL` | `POST <url>/parse`，body 为 PDF 二进制（`application/pdf`），返回统一 `ParsedDocument` JSON（`elements` / `markdown` / `pages` 任一种；Docling Serve 的 `document.md_content` 也可映射） | 需一层薄包装把 Docling Serve 的 `/v1/convert/file` 输出转成上述 JSON；CPU 可跑但百页级 PDF 解析为分钟级，建议异步/错峰 |
+| Docling 增强解析（推荐，MIT、CPU 可跑） | `KNOWLEDGE_PDF_PARSER=docling` 或上传 `?parser=docling`；`KNOWLEDGE_PDF_DOCLING_URL` | `POST <url>/parse`，body 为 PDF 二进制（`application/pdf`），返回统一 `ParsedDocument` JSON（`elements` / `markdown` / `pages` 任一种；Docling Serve 的 `document.md_content` 也可映射） | 官方 `quay.io/docling-project/docling-serve-cpu` 镜像要求 **x86-64-v3（AVX2）** 指令集；本机 Xeon E5-2697 v2 只有 AVX，容器直接 `Fatal glibc error: CPU does not support x86-64-v3`，**须部署在有 AVX2/GPU 的主机**上，再把 `KNOWLEDGE_PDF_DOCLING_URL` 指过去。仓库自带薄代理 `node scripts/knowledge-docling-proxy.mjs`（`127.0.0.1:5002/parse` → Docling Serve `/v1/convert/source`，把 `md_content`/`json_content` 归一化并保留 `prov.page_no` 页码） |
 | MinerU 2.5 高精度/OCR | `KNOWLEDGE_PDF_MINERU_URL`；上传 `?parser=mineru` 或全局切换 | 同 `POST <url>/parse` 契约（包装 MinerU 的 `/file_parse` 输出） | **AGPL-3.0** 上线前过合规；1.2B VLM 建议 GPU 主机；本机 4 vCPU 无 GPU 默认关闭 |
 | 扫描件 OCR | 配置了 Docling 或 MinerU 即可：扫件 `pdf_no_text_layer` 时自动改走外部解析器 | 同上 | 无外部解析器时仍明确拒收（`pdf_no_text_layer`） |
-| Reranker（TEI `/rerank`） | `KNOWLEDGE_RERANK_ENABLED=true`、`KNOWLEDGE_RERANK_URL`（指向独立 TEI 实例）、`KNOWLEDGE_RERANK_TIMEOUT_MS` | TEI 重排接口：`POST <url>/rerank { query, texts }` → `[{ index, score }]`；TEI 一个实例只服务一个模型，需与 embedding 实例分开起容器 | 先试 `Alibaba-NLP/gte-multilingual-reranker-base`（305M，CPU 轻）；`bge-reranker-v2-m3` 质量更高但 CPU 慢；失败自动回落原排序 |
+| Reranker（TEI `/rerank`） | `KNOWLEDGE_RERANK_ENABLED=true`、`KNOWLEDGE_RERANK_URL`（指向独立 TEI 实例）、`KNOWLEDGE_RERANK_TIMEOUT_MS` | TEI 重排接口：`POST <url>/rerank { query, texts }` → `[{ index, score }]`；TEI 一个实例只服务一个模型，需与 embedding 实例分开起容器 | **本机已部署并开启**：容器 `eap-tei-rerank`（`ghcr.io/huggingface/text-embeddings-inference:cpu-1.8` + `BAAI/bge-reranker-v2-m3` 2.27GB 模型，绑定 `127.0.0.1:6385`——6381 被 `eapheavy-redis` 占用），启动参数需降批量 `--max-batch-tokens 1024 --max-client-batch-size 8 --max-concurrent-requests 16`（默认 16384 在 4 核 CPU 上预热会卡住）。注意 `Alibaba-NLP/gte-multilingual-reranker-base`（`GteForSequenceClassification`）**不被该 TEI 镜像的 Candle 后端支持**（实测 `Model is not supported`）；ORT 后端需要 `onnx/model.onnx`。**实测**：4 条黄金查询带重排共 ~7s（约 1.7s/次），Hit@K 4/4 |
 | Contextual Retrieval | `KNOWLEDGE_CONTEXTUAL_CHUNKS=true`、`KNOWLEDGE_CONTEXTUAL_LLM_URL`（OpenAI 兼容 base，如 `http://127.0.0.1:8080/v1`）、`KNOWLEDGE_CONTEXTUAL_LLM_MODEL`、`KNOWLEDGE_CONTEXTUAL_LLM_API_KEY`、`KNOWLEDGE_CONTEXTUAL_MAX_CHUNKS` | `POST <url>/chat/completions` OpenAI 兼容 | 用便宜模型即可；生成失败/超时只跳过不阻塞入库 |
 | 视觉检索（P2/P3） | `KNOWLEDGE_VISUAL_ENABLED=true`、`KNOWLEDGE_VISUAL_URL`、`KNOWLEDGE_VISUAL_ALL_PAGES`（默认只对 `quality=low` / 外部解析器产物建向量） | `POST <url>/embed { texts?: string[], images?: base64[] }` → `{ embeddings: number[][] }`（单向量；多向量 MaxSim 放服务侧适配） | 需 GPU 多模态模型（ColQwen/ColPali 系）；无 GPU 不开 |
 | 黄金集评测 | `node scripts/eval-knowledge-pdf.mjs --golden <文件> --user eap-demo --top-k 5` | 无（直接调 `/v1/knowledge/search`） | 样例 `tests/fixtures/knowledge/golden.local.json`（本机演示库 4 条基线）与 `golden.sample.json`（PDF 页码版式样例）；换 embedding/reranker 前用同一份黄金集对比 Hit@K / 页码命中 |
 
 验证顺序建议：先起 Docling（或轻量 reranker）→ 配 env 重启 gateway 与 mcp-hub → 用 `scripts/verify-console-knowledge-pdf.mjs` 与黄金集验证 → 再逐步打开上下文/视觉开关。
+
+本机 reranker 复现命令（已执行并启用；重启后仍然生效，容器 `--restart unless-stopped`）：
+
+```bash
+# 模型：/opt/agent/data/models/bge-reranker-v2-m3（config/tokenizer/model.safetensors，从 hf-mirror 下载）
+docker run -d --name eap-tei-rerank --restart unless-stopped \
+  -p 127.0.0.1:6385:80 \
+  -v /opt/agent/data/models/bge-reranker-v2-m3:/data/model:ro \
+  -e RAYON_NUM_THREADS=4 -e HF_ENDPOINT=https://hf-mirror.com \
+  ghcr.io/huggingface/text-embeddings-inference:cpu-1.8 \
+  --model-id /data/model --auto-truncate --port 80 \
+  --max-batch-tokens 1024 --max-client-batch-size 8 --max-concurrent-requests 16
+# .env：
+# KNOWLEDGE_RERANK_ENABLED=true
+# KNOWLEDGE_RERANK_URL=http://127.0.0.1:6385
+# KNOWLEDGE_RERANK_TIMEOUT_MS=20000
+```
+
+Docling 代理（在有 AVX2/GPU 的主机部署 Docling Serve 后，在网关所在主机运行即可）：
+
+```bash
+node scripts/knowledge-docling-proxy.mjs   # 默认 127.0.0.1:5002/parse → DOCLING_URL=http://127.0.0.1:5001
+# .env：KNOWLEDGE_PDF_DOCLING_URL=http://127.0.0.1:5002  KNOWLEDGE_PDF_PARSER=docling
+```
