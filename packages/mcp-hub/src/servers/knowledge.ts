@@ -186,19 +186,35 @@ export function chunkSearchText(
   return head + '\n' + content;
 }
 
-/** 命中候选重排（失败回落原顺序，不阻塞检索） */
-async function rerankHits(hits: KnowledgeHit[], query: string, reranker?: Reranker): Promise<KnowledgeHit[]> {
+/**
+ * 命中候选重排（失败回落原顺序，不阻塞检索）。
+ *
+ * 只把前 `maxCandidates`（默认 20）条送进 4 核 CPU 上的 TEI rerank，其余命中保持原分
+ * 排在重排后的头部之后 —— 语料越大候选越多，全量重排会把检索拖成几十秒。
+ */
+async function rerankHits(
+  hits: KnowledgeHit[],
+  query: string,
+  reranker?: Reranker,
+  maxCandidates = 20,
+): Promise<KnowledgeHit[]> {
   if (!reranker || hits.length < 2) return hits;
+  const limit = Math.max(2, Math.trunc(maxCandidates));
+  const head = hits.slice(0, limit);
+  const tail = hits.slice(head.length);
+  const startedAt = Date.now();
   try {
-    const texts = hits.map((h) => `${h.title}\n${h.sectionPath ?? ''}\n${(h.context ?? h.snippet).slice(0, 1500)}`);
+    const texts = head.map((h) => `${h.title}\n${h.sectionPath ?? ''}\n${(h.context ?? h.snippet).slice(0, 1500)}`);
     const scores = await reranker.rerank(query, texts);
     if (!scores.length) return hits;
     const scoreMap = new Map(scores.map((item) => [item.index, item.score]));
-    return hits
+    log.debug?.('rerank 完成', { candidates: head.length, durationMs: Date.now() - startedAt });
+    const reranked = head
       .map((h, i) => ({ ...h, score: Number((scoreMap.get(i) ?? h.score).toFixed(4)) }))
       .sort((a, b) => b.score - a.score);
+    return [...reranked, ...tail];
   } catch (err) {
-    log.warn('rerank 失败，回落原排序', { error: String(err) });
+    log.warn('rerank 失败，回落原排序', { error: String(err), durationMs: Date.now() - startedAt });
     return hits;
   }
 }
@@ -386,6 +402,8 @@ export interface KnowledgeDeps {
   rerank?: Reranker;
   /** 视觉检索客户端（P2/P3，可选；默认未配置 = 关闭） */
   visual?: VisualClient;
+  /** 重排候选上限（CPU 环境防重排过慢；默认 20，其余命中按原分排在后面） */
+  rerankMaxCandidates?: number;
 }
 
 export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps = {}): McpToolDef[] {
@@ -394,7 +412,8 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
       name: 'knowledge.search',
       title: '文档检索',
       description:
-        '在企业文档知识库中检索（制度/合同/手册）。检索阶段即按用户部门与密级过滤，返回带来源的片段。',
+        '在企业文档知识库中检索（制度/合同/手册）。检索阶段即按用户部门与密级过滤，返回带来源的片段；' +
+        '命中带页码时会给出 [文件名, p.N] 与章节路径，回答时请按此格式标注引用，资料不足时明确说明未检索到。',
       inputSchema: {
         query: z.string().describe('自然语言查询或关键词'),
         topK: z.number().optional().describe('返回条数，默认 5（控制 Token 成本）'),
@@ -484,7 +503,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
               chunkType: hit.chunkType,
             }));
             if (visibleInfHits.length) {
-              const reranked = await rerankHits(visibleInfHits, query, deps.rerank);
+              const reranked = await rerankHits(visibleInfHits, query, deps.rerank, deps.rerankMaxCandidates);
               const parents = await parentContextMap(store, ctx.tenant_id, reranked);
               const aggregated = aggregateChunkHits(reranked, parents, topK);
               const visual = await visualPageHits(store, ctx, query, deps, searchDepts, restricted, topK);
@@ -615,7 +634,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           pageEnd: x.candidate.pageEnd,
           chunkType: x.candidate.chunkType,
         }));
-        const reranked = await rerankHits(rawHits, query, deps.rerank);
+        const reranked = await rerankHits(rawHits, query, deps.rerank, deps.rerankMaxCandidates);
         const hits = aggregateChunkHits(reranked, parentMap, topK);
         const visual = await visualPageHits(store, ctx, query, deps, searchDepts, restricted, topK);
         const fused = fuseVisualHits(hits, visual, topK);
@@ -787,7 +806,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         parseVersion: z.string().optional(),
         parseQuality: z.enum(['ok', 'low']).optional(),
       },
-      meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write', requiresConfirmedIdentity: true },
+      meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write', requiresConfirmedIdentity: true, internalOnly: true },
       async handler(args) {
         const ctx = ctxFrom(args);
         const sessionId = String((args.__ctx as { session_id?: string } | undefined)?.session_id ?? '');

@@ -345,6 +345,7 @@ export class McpClientManager {
         requiresConfirmedIdentity: typeof meta.requiresConfirmedIdentity === 'boolean'
           ? meta.requiresConfirmedIdentity
           : undefined,
+        internalOnly: meta.internalOnly === true,
       };
     });
     return tools;

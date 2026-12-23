@@ -42,7 +42,10 @@ export function mcpRoutes(ctx: AppContext): Router {
   router.get('/v1/mcp/tools', asyncHandler(async (req: Request, res: Response) => {
     try {
       const identity = requireIdentity(req);
-      const tools = await ctx.mcp.catalog(identity);
+      const all = await ctx.mcp.catalog(identity);
+      // 内部流程专用工具（如 knowledge.upsert_pdf_document 审批回放）不下发给 Agent/控制台目录，
+      // 但仍保留在 registry.catalog 里供审批回放调用。
+      const tools = all.filter((t) => !t.internalOnly);
       res.json({
         object: 'list',
         data: tools.map((t) => ({

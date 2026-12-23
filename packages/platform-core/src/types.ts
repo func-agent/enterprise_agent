@@ -289,6 +289,8 @@ export interface ToolSpec {
    * 第三方适配器漏传该字段时不能默认放行，否则元数据漂移会变成权限旁路。
    */
   requiresConfirmedIdentity?: boolean;
+  /** 仅内部流程（审批回放）使用的工具：不出现在 `/v1/mcp/tools` 目录，不暴露给 Agent。 */
+  internalOnly?: boolean;
 }
 
 /** MCP 工具目录（按租户下发，MCP Federation，见 4.3） */

@@ -359,7 +359,13 @@ async function main() {
       version: '1.0.0',
       port: Number(process.env.MCP_KNOWLEDGE_PORT ?? 8091),
       tools: [
-        ...createKnowledgeTools(store, { infinity, tei, rerank: reranker, visual }),
+        ...createKnowledgeTools(store, {
+          infinity,
+          tei,
+          rerank: reranker,
+          visual,
+          rerankMaxCandidates: Number(process.env.KNOWLEDGE_RERANK_MAX_CANDIDATES ?? 20) || 20,
+        }),
         ...(skillAutoInvoke ? createSkillTools(store) : []),
       ],
       assertion: internalAssertion,

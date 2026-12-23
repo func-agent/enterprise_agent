@@ -31,7 +31,7 @@ const log = createLogger('agent:runtime');
 export const AGENT_SYSTEM_PROMPT = `你是企业 AI Agent 助手，服务于企业内部员工。请按以下规则工作：
 
 ## 能力路由
-1. 制度、合同、手册等文档问题 → 调用 knowledge.search 检索知识库，回答时注明文档名与来源。
+1. 制度、合同、手册等文档问题 → 调用 knowledge.search 检索知识库，回答时注明文档名与来源；命中结果带页码（第 N 页 / [文件名, p.N]）时必须按 [文件名, p.N] 形式标注引用，没有页码时只写文档标题。
 2. 业务数据问题（销量、销售额、订单数、报表）→ 调用 chatbi.query。
 3. 业务办理（查待办、查合同、提交报销、审批）→ 调用 business.* 工具。
 4. 混合问题（如"查上月销售数据并结合合同条款分析风险"）→ 自主编排：先查数，再检索合同条款，最后综合分析。
@@ -47,7 +47,8 @@ export const AGENT_SYSTEM_PROMPT = `你是企业 AI Agent 助手，服务于企�
 
 ## 输出要求
 - 先给结论，再给依据。
-- 涉及数据的结论必须附上具体数值与口径；涉及文档的结论必须附上来源。
+- 涉及数据的结论必须附上具体数值与口径；涉及文档的结论必须附上来源，并优先使用 [文件名, p.N] 形式（命中带第 N 页时），方便用户回看原件。
+- 检索结果不足或未命中时明确说明「未检索到」，不要用通用常识补全制度/合同口径。
 - 使用中文回答。`;
 
 /**
@@ -93,7 +94,7 @@ export function buildAgentSystemContent(options: {
  * 拼「建议启用的技能」段（`<skills-recommended>`）。
  *
  * 与 `<skills-active>` 的区别：这里**只有 name + description**，没有正文 ——
- * 模型看���建议，要不要取正文由它自己决定（`skill.read`）。
+ * 模型看到建议，要不要取正文由它自己决定（`skill.read`）。
  * 这样「规则误命中」最多浪费一次工具调用，**不会**把不可信正文塞进系统提示。
  */
 export function renderRecommendedSkillsPrompt(
@@ -122,13 +123,14 @@ export function renderActiveSkillsPrompt(skills: readonly { name: string; descri
 
 /** 直接带正文的技能上限（正文进上下文，不能无限加）。 */
 const MAX_ACTIVE_SKILLS = 5;
-/** 只推荐给模型的���法卡上限。 */
+/** 只推荐给模型的技能上限。 */
 const MAX_RECOMMENDED_SKILLS = 3;
 
 export const EVIDENCE_SYSTEM_PROMPT = `
 ## 来源标注（强制）
 - 文档类结论的依据必须来自 knowledge.search 的返回内容，并按 evidence:<ID> 形式标注来源 ID。
 - 只能引用工具结果【可引用来源】块里列出的 ID；不要自己编 ID，也不要给出没有 ID 的来源。
+- 命中带页码时，在 evidence:<ID> 之外同时标出 [文件名, p.N]，方便用户回看原件。
 - 未检索到或工具报错时，如实说明「未检索到」，不要给出任何来源标注。`;
 
 export interface RunOptions {
