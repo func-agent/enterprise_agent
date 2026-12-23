@@ -10,7 +10,7 @@ import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { SqliteMetadataStore, uuid } from '@eap/platform-core';
 import { parsePdfWithFallback } from '../packages/gateway/src/knowledge/parsers.js';
-import { generateChunkContexts } from '../packages/gateway/src/knowledge/contextual.js';
+import { generateChunkContexts, type ContextualizableChunk } from '../packages/gateway/src/knowledge/contextual.js';
 import { createKnowledgeTools } from '../packages/mcp-hub/src/servers/knowledge.js';
 import { makePdf } from './helpers/make-pdf.js';
 
@@ -94,10 +94,10 @@ describe('解析器注册表（Docling / MinerU 适配器）', () => {
 
 describe('Contextual Retrieval', () => {
   it('为 child 块生成背景说明；parent 跳过；失败不抛错', async () => {
-    const chunks = [
-      { level: 'parent' as const, content: '父块内容', sectionPath: '制度 > 一、总则' },
-      { level: 'child' as const, content: '第一条 本制度适用于全体员工。', sectionPath: '制度 > 一、总则' },
-      { level: 'child' as const, content: '第二条 年假天数按司龄计算。', sectionPath: '制度 > 二、年假' },
+    const chunks: ContextualizableChunk[] = [
+      { level: 'parent', content: '父块内容', sectionPath: '制度 > 一、总则' },
+      { level: 'child', content: '第一条 本制度适用于全体员工。', sectionPath: '制度 > 一、总则' },
+      { level: 'child', content: '第二条 年假天数按司龄计算。', sectionPath: '制度 > 二、年假' },
     ];
     let calls = 0;
     const fetchOk = vi.fn(async (_url: unknown, init?: RequestInit) => {
@@ -116,7 +116,7 @@ describe('Contextual Retrieval', () => {
 
     // 失败不阻塞：所有请求 500 时返回 0，不抛错
     const failing = vi.fn(async () => new Response('err', { status: 500 }));
-    const chunks2 = [{ level: 'child' as const, content: '片段' }];
+    const chunks2: ContextualizableChunk[] = [{ level: 'child', content: '片段' }];
     const failedCount = await generateChunkContexts(chunks2, 'doc', {
       url: 'http://llm.local/v1', model: 'm', timeoutMs: 5000, maxChunks: 10,
     }, failing as unknown as typeof fetch);
