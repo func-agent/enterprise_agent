@@ -1,6 +1,6 @@
 # 知识库支持 PDF —— 设计方案（v2，参考《PDF RAG 最佳实践》）
 
-- 状态：**P0（M1–M3）已实施并通过浏览器端到端验收**（见交付记录第六十五节）；P1/P2 待排期（2026-12-22 确认 5 项待决，见「决策记录」）
+- 状态：**P0–P3 已实现**：P0（M1–M3）通过浏览器端到端验收（交付记录第六十五节）；P1（Docling/MinerU 适配器 + OCR 兜底、reranker、Contextual Retrieval、黄金集评测）与 P2/P3（原页图片、视觉检索接入 + RRF 融合）默认关闭/需外部服务，见第十一节（交付记录第六十六节；全量 125 文件 / 1707 用例通过）
 - 分支：`feat/knowledge-pdf`（自 `main` `e7f4582` 切出）
 - 日期：2026-12-22
 - 参考：
@@ -454,3 +454,50 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
 4. 分流策略：**只对** `parse_quality=low`、扫描件（无文本层）或用户标记「含图表/盖章页」的文档建页图索引，文本检索仍为主路径；
 5. 权限与存储配额：页图继承文档的租户/部门/密级，计入对象存储配额，删除文档时一并清理；
 6. 评测：黄金集必须包含「图表/扫描页」问题，证明增益覆盖 GPU 与存储成本后才上线。
+
+---
+
+## 十一、P1–P3 实施说明（2026-12-23）
+
+按用户要求把 P1/P2/P3 也实现进代码库。**原则：全部做成可开关/可插拔，默认行为与 P0 完全一致；没有外部服务时自动降级，不拖垮主链路。**
+
+### 11.1 P1：解析器适配器与 OCR 兜底（`packages/gateway/src/knowledge/parsers.ts`）
+
+- 解析器注册表：`local`（P0 基线）、`docling`（`KNOWLEDGE_PDF_DOCLING_URL`）、`mineru`（`KNOWLEDGE_PDF_MINERU_URL`），单次上传可用 `?parser=docling|mineru|local` 覆盖默认（`KNOWLEDGE_PDF_PARSER`）。
+- 外部解析器统一 HTTP 契约：`POST <baseUrl>/parse`（body=PDF 二进制，`Content-Type: application/pdf`）→ 返回 `ParsedDocument` JSON；`normalizeExternalDocument` 同时兼容 `{ elements }`、`{ markdown }`、`{ pages: string[] }`、`{ document: { md_content } }` 形态，部署时只需一层薄包装把 Docling Serve / MinerU 输出转成该结构（Docling 默认增强解析器、MinerU 可选高精度，许可证与 GPU 限制见第八节）。
+- **回退**：显式选外部解析器但不可用/超时/报错 → 回退 `local-text`，结果加 `warnings: ['parser_fallback_local']` 且 `quality='low'`；
+- **OCR 兜底**：`local-text` 报 `pdf_no_text_layer`（扫描件）时，若配置了 Docling/MinerU → 自动改走外部解析器，结果加 `warnings: ['ocr_via_external_parser']`；否则仍明确拒收。
+- 未在本机部署真实 Docling/MinerU 服务（需 GPU/大模型，见第八节）：适配器用假 HTTP 服务做了契约与回退测试。
+
+### 11.2 P1：Reranker（`packages/mcp-hub/src/retrieval/rerank.ts`）
+
+- `KNOWLEDGE_RERANK_ENABLED=true` 且配置 `KNOWLEDGE_RERANK_URL`（TEI `/rerank` 端点，独立容器/端口）时启用；
+- 检索链路：候选命中（Infinity 或 BM25）→ `rerank(query, texts)` → 按 rerank 分排序 → 按父块聚合并截断到 `topK`；rerank 失败自动回落原排序（记 warn），不影响检索可用性；
+- 候选规模沿用 `topK × 4`（上限 60），CPU 环境可把 `topK` 调小或后续把候选数做成配置。
+
+### 11.3 P1：Contextual Retrieval（`packages/gateway/src/knowledge/contextual.ts`）
+
+- `KNOWLEDGE_CONTEXTUAL_CHUNKS=true` 且配置 `KNOWLEDGE_CONTEXTUAL_LLM_URL/_MODEL`（OpenAI 兼容 `/chat/completions`）时，上传入库前为每个 **child** 块生成 50–100 字背景说明（并发 4、单块超时 15s、最多 `KNOWLEDGE_CONTEXTUAL_MAX_CHUNKS=100` 块）；
+- 生成的 `context_summary` 落 `knowledge_chunks.context_summary`，并拼进 Infinity 向量化/searchText 与本地 BM25 的检索文本（`chunkSearchText` 第 5 参），不改 `content` 展示片段；单块失败/服务不可用只跳过，不阻塞入库。
+
+### 11.4 P1：黄金集与评测（`tests/knowledge-pdf-eval.test.ts` + `scripts/eval-knowledge-pdf.mjs`）
+
+- 单测内建 3 条黄金用例（文档 + 页码），走块级 BM25 路径断言「《文档》第 N 页」命中，作为换 embedding/reranker 前的回归基线；
+- `scripts/eval-knowledge-pdf.mjs`（非 CI）读取黄金集 JSON（样例 `tests/fixtures/knowledge/golden.sample.json`），真实调用 `/v1/knowledge/search` 输出 Hit@K、Recall@K 与页码命中率；换 Qwen3-Embedding-0.6B / BGE-M3 或 reranker 时用同一份黄金集对比。
+
+### 11.5 P2/P3：原页图片（`packages/gateway/src/knowledge/page-images.ts`）
+
+- 上传时用 `unpdf.renderPageAsImage` + `@napi-rs/canvas` 把 PDF 前 `KNOWLEDGE_PAGE_IMAGE_MAX_PAGES`（默认 30）页渲染为 PNG，存对象存储 `knowledge/<tenant>/<docId>/page-<n>.png`，元数据落 `knowledge_page_images` 表（随文档级联删除，删除文档时同步清理对象）；
+- `GET /v1/knowledge/docs/:id/pages/:page`（权限同详情）返回 PNG；详情接口返回 `pageImages: [{ pageNo, hasEmbedding }]`；控制台详情显示「第 N 页」原图按钮（blob 新开标签页）；
+- 渲染失败只记 warn 并跳过页图，不影响 PDF 入库（`KNOWLEDGE_PAGE_IMAGES_ENABLED=false` 可整体关闭）。
+
+### 11.6 P2/P3：视觉检索（`packages/mcp-hub/src/retrieval/visual.ts` + 检索融合）
+
+- 外部多模态 embedding 服务契约：`POST <baseUrl>/embed { images?: base64[], texts?: string[] } → { embeddings: number[][] }`；
+- 上传时**分流策略**：只有 `KNOWLEDGE_VISUAL_ENABLED=true` 且（`parsed.quality === 'low'` 或使用外部解析器 或 `KNOWLEDGE_VISUAL_ALL_PAGES=true`）才为页图生成向量（存 `knowledge_page_images.embedding` JSON），普通干净 PDF 只留页图预览不建向量；
+- 检索时若启用且配置了 `KNOWLEDGE_VISUAL_URL`：查询文本向量化 → 对**当前用户可见文档**的页图算余弦相似度取 topK 页 → 以 `chunkType='page_image'` 命中返回（带 `pageNo` 与「按页图匹配：第 N 页」说明）；与文本命中用 RRF（k=60）融合，权限过滤沿用 `canViewKnowledgeDoc` 同一口径（跨密级/跨部门在视觉路径同样被挡）；
+- **未在真实 GPU 模型上验证**：本机无 GPU（4 vCPU），ColQwen/ColPali 类多向量模型未部署；本实现按「外部服务返回单向量」接入并配假服务单测（渲染、入库、权限、融合）。若接 late-interaction 多向量模型，需要在视觉服务侧做 MaxSim 或用支持多向量的索引，属服务侧适配，检索侧契约不变。
+
+### 11.7 新增配置项（均已登记 `.env.example`）
+
+`KNOWLEDGE_PDF_DOCLING_URL`、`KNOWLEDGE_PDF_MINERU_URL`、`KNOWLEDGE_PDF_PARSER_TIMEOUT_MS`、`KNOWLEDGE_PAGE_IMAGES_ENABLED`、`KNOWLEDGE_PAGE_IMAGE_MAX_PAGES`、`KNOWLEDGE_PAGE_IMAGE_SCALE`、`KNOWLEDGE_RERANK_ENABLED`、`KNOWLEDGE_RERANK_URL`、`KNOWLEDGE_RERANK_TIMEOUT_MS`、`KNOWLEDGE_CONTEXTUAL_CHUNKS`、`KNOWLEDGE_CONTEXTUAL_LLM_URL`、`KNOWLEDGE_CONTEXTUAL_LLM_MODEL`、`KNOWLEDGE_CONTEXTUAL_LLM_API_KEY`、`KNOWLEDGE_CONTEXTUAL_TIMEOUT_MS`、`KNOWLEDGE_CONTEXTUAL_MAX_CHUNKS`、`KNOWLEDGE_VISUAL_ENABLED`、`KNOWLEDGE_VISUAL_URL`、`KNOWLEDGE_VISUAL_TIMEOUT_MS`、`KNOWLEDGE_VISUAL_ALL_PAGES`。

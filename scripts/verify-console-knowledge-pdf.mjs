@@ -172,6 +172,7 @@ async function main() {
       detailText.includes('来源文件') && detailText.includes('解析版本') && detailText.includes('2 页'));
     check('详情按页/章节折叠预览', detailText.includes('第 1 页'));
     check('详情有「查看原 PDF」按钮', (await page.getByRole('button', { name: /查看原 PDF/ }).count()) > 0);
+    check('详情有原页图片入口（第 1 页）', detailText.includes('原页图片') && detailText.includes('第 1 页'));
 
     // 4) 检索验证命中带页码
     await page.fill('input[aria-label="检索问题"]', 'Annual leave days approval');
