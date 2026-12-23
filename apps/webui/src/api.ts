@@ -944,6 +944,19 @@ export async function getKnowledgePdfBlob(id: string, signal?: AbortSignal): Pro
   });
 }
 
+/** 取某页原图 PNG（权限同详情；用于详情页按页查看原图） */
+export async function getKnowledgePageImageBlob(
+  id: string,
+  pageNo: number,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  return requestRaw<Blob>(
+    GATEWAY_URL,
+    `/v1/knowledge/docs/${encodeURIComponent(id)}/pages/${pageNo}`,
+    { responseType: 'blob', signal },
+  );
+}
+
 /** PDF 解析摘要（上传接口返回） */
 export interface KnowledgePdfUploadTicket extends KnowledgeWriteTicket {
   stagingId: string;

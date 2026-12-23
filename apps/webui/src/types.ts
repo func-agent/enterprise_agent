@@ -474,6 +474,8 @@ export interface KnowledgeDoc extends KnowledgeSummary {
   content: string;
   source?: KnowledgeSource;
   chunks?: KnowledgeChunkView[];
+  /** 已渲染的原页图片（页图预览 / 视觉索引标记） */
+  pageImages?: Array<{ pageNo: number; hasEmbedding: boolean }>;
 }
 
 /** 检索命中项 */

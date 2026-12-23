@@ -22,6 +22,7 @@ import {
   deleteKnowledgeDoc,
   errorMessage,
   getKnowledgeDoc,
+  getKnowledgePageImageBlob,
   getKnowledgePdfBlob,
   listKnowledgeDocs,
   searchKnowledge,
@@ -172,6 +173,33 @@ function DocumentDetail({
               </>
             ) : null}
           </DetailGrid>
+
+          {detail.pageImages && detail.pageImages.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-muted-foreground text-xs">原页图片：</span>
+              {detail.pageImages.slice(0, 12).map((image) => (
+                <button
+                  key={image.pageNo}
+                  type="button"
+                  className="btn btn-ghost btn-sm min-h-6"
+                  onClick={() => {
+                    void getKnowledgePageImageBlob(detail.id, image.pageNo)
+                      .then((blob) => {
+                        const url = URL.createObjectURL(blob);
+                        window.open(url, '_blank', 'noopener');
+                        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                      })
+                      .catch((err) => window.alert(errorMessage(err)));
+                  }}
+                >
+                  第 {image.pageNo} 页{image.hasEmbedding ? '（已建视觉索引）' : ''}
+                </button>
+              ))}
+              {detail.pageImages.length > 12 ? (
+                <span className="text-muted-foreground text-xs">共 {detail.pageImages.length} 页</span>
+              ) : null}
+            </div>
+          ) : null}
 
           {detail.source?.parseQuality === 'low' ? (
             <WarningNotice
