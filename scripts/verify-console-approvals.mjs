@@ -395,9 +395,10 @@ async function main() {
     await adminPage.waitForSelector('h1:has-text("知识库")', { timeout: 15000 });
     await adminPage.waitForSelector('table tbody tr', { timeout: 15000 });
     adminPage.once('dialog', (d) => d.accept());
+    // 知识库列表的删除按钮已改为纯图标（title/aria-label 带文档名），按文本「删除」找不到
     await adminPage
       .locator('table tbody tr', { hasText: TEST_TITLE })
-      .locator('button', { hasText: '删除' })
+      .locator(`button[aria-label="删除 ${TEST_TITLE}"]`)
       .click();
     await adminPage.waitForSelector('text=已提交删除审批', { timeout: 20000 });
     const delSubmit = await listPending(adminPage);

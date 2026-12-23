@@ -138,20 +138,34 @@ check(
   !systemPrompts.some((content) => /##\s*适用范围/.test(content)),
   'system 消息里的目录段**不含正文**（只做显示）',
 );
-// —— 行为侧（参考性）：模型拿不到正文，只能去检索知识库兜底 ——
+// —— 行为侧（参考性）：目录段仍然只含名称/描述；AGENT_SKILL_AUTO_INVOKE 默认开时
+// 模型可以按需调 skill.read 取正文（也可能一次读多个技能），所以这里按工具目录判断口径。
+const toolsRes = await fetch(`${GATEWAY_URL}/v1/mcp/tools`, {
+  headers: { Authorization: `Bearer ${adminToken}` },
+});
+const toolNames = ((await toolsRes.json().catch(() => ({}))).data ?? []).map((t) => String(t.name ?? ''));
+const autoInvoke = toolNames.includes('skill.read');
 const named = entries
   .map((entry) => (typeof entry.name === 'string' ? entry.name : ''))
   .filter((name) => name && answer.includes(name));
-console.log(`  （参考）回答里提到的技能名：${named.length ? named.join('、') : '无'}`);
-check(
-  /无法|不能|未能|取不到|没有找到|不知道|没有检索到/i.test(answer) || named.length > 0,
-  '模型拿不到技能正文（符合「只做显示」的语义）',
-  answer.slice(0, 120).replace(/\s+/g, ' '),
-);
+console.log(`  （参考）回答里提到的技能名：${named.length ? named.join('、') : '无'}；skill.read ${autoInvoke ? '已注册' : '未注册'}`);
+if (autoInvoke) {
+  check(
+    named.length > 0 || /技能|skill\.read/i.test(answer),
+    '自动触发已开启：模型能基于目录继续回答问题（正文可按需 skill.read，目录段仍不含正文）',
+    answer.slice(0, 120).replace(/\s+/g, ' '),
+  );
+} else {
+  check(
+    /无法|不能|未能|取不到|没有找到|不知道|没有检索到/i.test(answer) || named.length > 0,
+    '模型拿不到技能正文（符合「只做显示」的语义）',
+    answer.slice(0, 120).replace(/\s+/g, ' '),
+  );
+}
 console.log(`\n—— 模型回答节选 ——\n${answer.slice(0, 600)}`);
 
 if (failures.length > 0) {
-  console.error(`\n技能（只做显示）真实模型验收失败：${failures.length} 项`);
+  console.error(`\n技能目录真实模型验收失败：${failures.length} 项`);
   process.exit(1);
 }
-console.log('\n技能目录（只做显示）真实模型验收全部通过。');
+console.log('\n技能目录真实模型验收全部通过。');
