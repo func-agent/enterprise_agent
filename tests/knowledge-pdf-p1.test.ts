@@ -11,6 +11,7 @@ import type { AddressInfo } from 'node:net';
 import { SqliteMetadataStore, uuid } from '@eap/platform-core';
 import { parsePdfWithFallback } from '../packages/gateway/src/knowledge/parsers.js';
 import { generateChunkContexts, type ContextualizableChunk } from '../packages/gateway/src/knowledge/contextual.js';
+import { renderPdfPageImages } from '../packages/gateway/src/knowledge/page-images.js';
 import { createKnowledgeTools } from '../packages/mcp-hub/src/servers/knowledge.js';
 import { makePdf } from './helpers/make-pdf.js';
 
@@ -205,4 +206,21 @@ describe('视觉检索（页图向量）', () => {
     expect(deniedHits.length).toBe(0);
     await store.close();
   });
+});
+
+
+describe('原页图片渲染', () => {
+  it('按页渲染 PNG 并遵守 maxPages 上限（不会把整本长 PDF 一次渲染完）', async () => {
+    const pdf = makePdf([
+      ['Page one text for render test', 'Second line on page one.'],
+      ['Page two text for render test', 'Second line on page two.'],
+      ['Page three text for render test'],
+    ]);
+    const pages = await renderPdfPageImages(pdf, { maxPages: 2, scale: 1 });
+    expect(pages.map((p) => p.pageNo)).toEqual([1, 2]);
+    for (const page of pages) {
+      expect(Buffer.from(page.png).subarray(0, 4).toString('hex')).toBe('89504e47');
+      expect(page.png.length).toBeGreaterThan(1000);
+    }
+  }, 30_000);
 });

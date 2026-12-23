@@ -790,6 +790,10 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
       meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write', requiresConfirmedIdentity: true },
       async handler(args) {
         const ctx = ctxFrom(args);
+        const sessionId = String((args.__ctx as { session_id?: string } | undefined)?.session_id ?? '');
+        if (sessionId !== 'console') {
+          return errorResult('knowledge.upsert_pdf_document 仅供控制台 PDF 上传的审批回放使用，不可由 Agent 直接调用。');
+        }
         const id = String(args.id ?? '');
         const stagingId = String(args.stagingId ?? '');
         const targetDept = String(args.deptId ?? ctx.dept_id);

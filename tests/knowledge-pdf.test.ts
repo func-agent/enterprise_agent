@@ -21,6 +21,7 @@ const ADMIN_CTX = {
   role: 'platform-admin',
   dept_id: 'dept-general',
   sensitivity: 'confidential',
+  session_id: 'console',
 };
 
 describe('PDF 文本层解析（P0 基线）', () => {
@@ -228,6 +229,20 @@ describe('MCP：PDF 写入工具与块级检索', () => {
     expect(hits[0].pageNo).toBe(1);
     expect(hits[0].sectionPath).toBe('制度 > 一、总则');
     expect(String(hits[0].context)).toContain('父块：');
+    await store.close();
+  });
+
+  it('upsert_pdf_document 拒绝非控制台会话（Agent 不可直调）', async () => {
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const tools = createKnowledgeTools(store);
+    const upsertPdf = tools.find((t) => t.name === 'knowledge.upsert_pdf_document')!;
+    const out = await upsertPdf.handler({
+      __ctx: { ...ADMIN_CTX, session_id: 'sess-chat-1' },
+      stagingId: 'whatever', id: 'pdf-agent', title: 'x', deptId: 'dept-general', sensitivity: 'internal',
+    });
+    expect(out.isError).toBe(true);
+    expect(out.content?.[0]?.text ?? '').toContain('仅供控制台');
     await store.close();
   });
 
