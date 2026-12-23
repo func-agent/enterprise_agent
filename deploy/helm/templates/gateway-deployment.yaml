@@ -60,6 +60,29 @@ spec:
               value: {{ printf "http://%s-agentgateway.%s.svc:%v/v1" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.gatewayLayer.gateway.service.port | quote }}
             - name: AGENT_API_ROOT
               value: {{ printf "http://%s-agent-core.%s.svc:%v" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.appLayer.agentCore.service.port | quote }}
+            # —— 知识库 PDF 支持（默认值即 P0；增强能力按 values 开启）
+            - name: KNOWLEDGE_PDF_ENABLED
+              value: {{ .Values.knowledgePdf.enabled | default true | quote }}
+            - name: KNOWLEDGE_PDF_PARSER
+              value: {{ .Values.knowledgePdf.parser | default "local" | quote }}
+            - name: KNOWLEDGE_PDF_DOCLING_URL
+              value: {{ .Values.knowledgePdf.doclingUrl | default "" | quote }}
+            - name: KNOWLEDGE_PDF_MINERU_URL
+              value: {{ .Values.knowledgePdf.mineruUrl | default "" | quote }}
+            - name: KNOWLEDGE_PAGE_IMAGES_ENABLED
+              value: {{ .Values.knowledgePdf.pageImagesEnabled | default true | quote }}
+            - name: KNOWLEDGE_CONTEXTUAL_CHUNKS
+              value: {{ .Values.knowledgePdf.contextualChunks | default false | quote }}
+            - name: KNOWLEDGE_CONTEXTUAL_LLM_MODEL
+              value: {{ .Values.knowledgePdf.contextualLlmModel | default "" | quote }}
+            - name: KNOWLEDGE_CONTEXTUAL_LLM_URL
+              value: {{ .Values.knowledgePdf.contextualLlmUrl | default "" | quote }}
+            - name: KNOWLEDGE_CONTEXTUAL_LLM_API_KEY
+              value: {{ .Values.knowledgePdf.contextualLlmApiKey | default "" | quote }}
+            - name: KNOWLEDGE_VISUAL_ENABLED
+              value: {{ .Values.knowledgePdf.visualEnabled | default false | quote }}
+            - name: KNOWLEDGE_VISUAL_URL
+              value: {{ .Values.knowledgePdf.visualUrl | default "" | quote }}
             - name: WORKFLOW_APPROVAL_NOTIFY_TIMEOUT_MS
               value: {{ .Values.appLayer.workflow.approvalNotifyTimeoutMs | quote }}
             # —— 出网代理：唯一出口（见 8.3 / 9.3）

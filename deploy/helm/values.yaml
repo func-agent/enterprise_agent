@@ -550,3 +550,22 @@ nodeSelector: {}
 tolerations: []
 affinity: {}
 priorityClassName: ""
+
+# —— 知识库 PDF 支持 / 增强能力（对应 .env.example 的 KNOWLEDGE_*；默认值与 P0 一致）
+knowledgePdf:
+  enabled: true
+  parser: local            # local | docling | mineru（外部解析器需配对应的 url）
+  doclingUrl: ""
+  mineruUrl: ""
+  pageImagesEnabled: true  # 原页图片渲染（页图预览 / 视觉检索地基）
+  contextualChunks: false  # Contextual Retrieval（不配 URL 时走平台虚拟模型，复用已配置凭据）
+  contextualLlmModel: ""   # 空 = fast-model
+  contextualLlmUrl: ""     # 空 = 平台 LlmRouter；配了才走外部 OpenAI 兼容端点
+  contextualLlmApiKey: ""  # 建议用 --set / secret 覆盖，不要写进版本库
+  rerankEnabled: false
+  rerankUrl: ""            # 如 http://eap-tei-rerank:80（独立 TEI reranker 实例）
+  rerankTimeoutMs: 10000
+  rerankMaxCandidates: 20
+  visualEnabled: false
+  visualUrl: ""            # 多模态 embedding 服务（POST /embed）
+  visualTimeoutMs: 20000

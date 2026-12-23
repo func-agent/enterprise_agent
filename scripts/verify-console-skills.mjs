@@ -88,7 +88,7 @@ try {
   await dialog.getByLabel('正文（Markdown）').fill('# 临时技能\n\n1. 第一步');
   await dialog.getByRole('button', { name: '保存草稿', exact: true }).click();
   await admin.getByRole('dialog').waitFor({ state: 'detached' });
-  await admin.getByText(SKILL_NAME, { exact: true }).first().waitFor();
+  await admin.locator('table tbody tr', { hasText: SKILL_NAME }).first().waitFor();
   console.log('通过：新建技能成功并在列表出现');
 
   // ③ 发布
@@ -102,7 +102,8 @@ try {
     .getByRole('button', { name: '删除', exact: true }).click();
   await admin.getByRole('dialog').waitFor();
   await admin.getByRole('button', { name: '确认删除', exact: true }).click();
-  await admin.getByText(SKILL_NAME, { exact: true }).first().waitFor({ state: 'detached', timeout: 15000 })
+  await admin.locator('table tbody tr', { hasText: SKILL_NAME }).first()
+    .waitFor({ state: 'detached', timeout: 15000 })
     .catch(() => undefined);
   console.log('通过：删除临时技能并清理');
 
