@@ -240,6 +240,21 @@ spec:
             # 技能正文工具（skill.read）：打开后模型可自行取技能正文
             - name: AGENT_SKILL_AUTO_INVOKE
               value: {{ .Values.gatewayLayer.mcpHub.skillAutoInvoke | default true | quote }}
+            # 知识库检索重排 / 视觉检索（默认关）
+            - name: KNOWLEDGE_RERANK_ENABLED
+              value: {{ .Values.knowledgePdf.rerankEnabled | default false | quote }}
+            - name: KNOWLEDGE_RERANK_URL
+              value: {{ .Values.knowledgePdf.rerankUrl | default "" | quote }}
+            - name: KNOWLEDGE_RERANK_TIMEOUT_MS
+              value: {{ .Values.knowledgePdf.rerankTimeoutMs | default 10000 | quote }}
+            - name: KNOWLEDGE_RERANK_MAX_CANDIDATES
+              value: {{ .Values.knowledgePdf.rerankMaxCandidates | default 20 | quote }}
+            - name: KNOWLEDGE_VISUAL_ENABLED
+              value: {{ .Values.knowledgePdf.visualEnabled | default false | quote }}
+            - name: KNOWLEDGE_VISUAL_URL
+              value: {{ .Values.knowledgePdf.visualUrl | default "" | quote }}
+            - name: KNOWLEDGE_VISUAL_TIMEOUT_MS
+              value: {{ .Values.knowledgePdf.visualTimeoutMs | default 20000 | quote }}
             - name: GATEWAY_API_ROOT
               value: {{ printf "http://%s-agentgateway.%s.svc:%v" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.gatewayLayer.gateway.service.port | quote }}
           livenessProbe:
