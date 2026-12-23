@@ -33,6 +33,8 @@ export interface McpToolDef {
     dataScope?: string;
     /** true=必须已确认；false=显式支持受限读取；缺省=未声明，受限调用失败关闭。 */
     requiresConfirmedIdentity?: boolean;
+    /** 仅内部流程（如审批回放）使用：不出现在 /v1/mcp/tools 目录，不暴露给 Agent。 */
+    internalOnly?: boolean;
   };
   handler: (args: Record<string, any>) => Promise<McpToolResult> | McpToolResult;
 }
