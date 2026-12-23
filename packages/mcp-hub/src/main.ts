@@ -17,11 +17,13 @@ import {
   type McpAssertionReplayGuard,
 } from '@eap/platform-core';
 import { startMcpHttpServer } from './server-base.js';
-import { createKnowledgeTools } from './servers/knowledge.js';
+import { chunkSearchText, createKnowledgeTools } from './servers/knowledge.js';
 import { createSkillTools } from './servers/skills.js';
 import { createChatbiTools } from './servers/chatbi.js';
 import { createBusinessTools } from './servers/business.js';
 import { InfinityClient } from './retrieval/infinity.js';
+import { TeiReranker } from './retrieval/rerank.js';
+import { HttpVisualClient } from './retrieval/visual.js';
 import { TeiClient } from './retrieval/tei.js';
 
 const log = createLogger('mcp-hub');
@@ -213,6 +215,24 @@ async function main() {
       })
     : undefined;
 
+  // —— P1 Reranker（TEI /rerank）与 P2/P3 视觉检索（多模态 embedding 服务）：默认关闭 ——
+  const reranker =
+    process.env.KNOWLEDGE_RERANK_ENABLED === 'true' && process.env.KNOWLEDGE_RERANK_URL
+      ? new TeiReranker({
+          baseUrl: process.env.KNOWLEDGE_RERANK_URL,
+          timeoutMs: Number(process.env.KNOWLEDGE_RERANK_TIMEOUT_MS ?? 10_000),
+        })
+      : undefined;
+  const visual = 
+    process.env.KNOWLEDGE_VISUAL_ENABLED === 'true' && process.env.KNOWLEDGE_VISUAL_URL
+      ? new HttpVisualClient({
+          baseUrl: process.env.KNOWLEDGE_VISUAL_URL,
+          timeoutMs: Number(process.env.KNOWLEDGE_VISUAL_TIMEOUT_MS ?? 20_000),
+        })
+      : undefined;
+  if (reranker) log.info('知识检索重排已启用', { url: process.env.KNOWLEDGE_RERANK_URL });
+  if (visual) log.info('知识库视觉检索已启用', { url: process.env.KNOWLEDGE_VISUAL_URL });
+
   if (infinity) {
     const syncOnce = async (): Promise<SyncResult> => {
       // 重建可能发生在运行期，必须读取当前主库，不能复用启动时的快照。
@@ -226,29 +246,65 @@ async function main() {
       }
       let synced = 0;
       let embedded = 0;
-      for (const d of docs) {
-        let embedding: number[] | undefined;
-        if (tei && infinity.capabilities.vector) {
-          try {
-            // 文档侧用 passage 前缀（e5 / bge-m3 约定），与查询侧区分
-            const passagePrefix = process.env.TEI_PASSAGE_PREFIX ?? '';
-            const text = `${passagePrefix}${d.title}\n${d.content}`;
-            embedding = (await tei.embed([text]))[0];
-            if (embedding?.length) embedded++;
-          } catch {
-            embedding = undefined;
-          }
+      const passagePrefix = process.env.TEI_PASSAGE_PREFIX ?? '';
+      const embed = async (text: string): Promise<number[] | undefined> => {
+        if (!(tei && infinity.capabilities.vector)) return undefined;
+        try {
+          const vector = (await tei.embed([`${passagePrefix}${text}`]))[0];
+          if (vector?.length) embedded++;
+          return vector;
+        } catch {
+          return undefined;
         }
-        const done = await infinity.upsert({
-          docId: d.id,
-          tenantId: d.tenantId,
-          deptId: d.deptId,
-          sensitivity: d.sensitivity,
-          title: d.title,
-          content: d.content,
-          updatedAt: d.updatedAt,
-          embedding,
-        });
+      };
+      for (const d of docs) {
+        // 块级回灌：PDF 文档按 child 分块写行；纯文本文档（无分块）合成一行兼容。
+        const chunks = await store.listKnowledgeChunks(d.tenantId, d.id, 'child').catch(() => []);
+        let done = false;
+        if (chunks.length) {
+          const rows = [];
+          for (const chunk of chunks) {
+            rows.push({
+              docId: d.id,
+              tenantId: d.tenantId,
+              deptId: d.deptId,
+              sensitivity: d.sensitivity,
+              title: d.title,
+              content: chunk.content,
+              updatedAt: d.updatedAt,
+              chunkId: chunk.id,
+              parentId: chunk.parentId ?? null,
+              chunkIndex: chunk.chunkIndex,
+              sectionPath: chunk.sectionPath ?? null,
+              pageNo: chunk.pageNo ?? null,
+              pageEnd: chunk.pageEnd ?? null,
+              chunkType: chunk.chunkType,
+              embedding: await embed(chunkSearchText(d.title, chunk.sectionPath, chunk.pageNo, chunk.content)),
+            });
+          }
+          done = await infinity.replaceDocument(
+            {
+              docId: d.id,
+              tenantId: d.tenantId,
+              deptId: d.deptId,
+              sensitivity: d.sensitivity,
+              title: d.title,
+              updatedAt: d.updatedAt,
+            },
+            rows,
+          );
+        } else {
+          done = await infinity.upsert({
+            docId: d.id,
+            tenantId: d.tenantId,
+            deptId: d.deptId,
+            sensitivity: d.sensitivity,
+            title: d.title,
+            content: d.content,
+            updatedAt: d.updatedAt,
+            embedding: await embed(`${d.title}\n${d.content}`),
+          });
+        }
         if (done) synced++;
       }
       return { synced, embedded, total: docs.length, tenants: tenants.length };
@@ -303,7 +359,7 @@ async function main() {
       version: '1.0.0',
       port: Number(process.env.MCP_KNOWLEDGE_PORT ?? 8091),
       tools: [
-        ...createKnowledgeTools(store, { infinity, tei }),
+        ...createKnowledgeTools(store, { infinity, tei, rerank: reranker, visual }),
         ...(skillAutoInvoke ? createSkillTools(store) : []),
       ],
       assertion: internalAssertion,

@@ -182,7 +182,9 @@ async function main() {
       (res) => res.url().includes('/v1/knowledge/search') && res.request().method() === 'POST',
       { timeout: 20000 },
     );
-    await page.fill('input[placeholder*="年假"]', '年假怎么计算');
+    // 检索输入框的可访问名是「检索问题」；旧选择器按 placeholder 里的「年假」匹配，
+    // 示例文案改成差旅费后（交付记录第五十七节）这里会找不到输入框 → 用 aria-label 稳定定位。
+    await page.fill('input[aria-label="检索问题"]', '年假怎么计算');
     await page.getByRole('button', { name: '检索', exact: true }).click();
     const searchPayload = await (await searchResponse).json();
     const engine = searchPayload.data?.engine ?? '';

@@ -14,6 +14,7 @@ export * from './store/skill.js';
 export * from './store/skill-trigger.js';
 export * from './store/workflow-budget.js';
 export * from './store/object.js';
+export * from './store/knowledge-pdf.js';
 export * from './store/library.js';
 export * from './store/library-pg.js';
 export * from './store/pg.js';

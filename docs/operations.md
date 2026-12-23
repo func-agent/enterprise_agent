@@ -2242,3 +2242,20 @@ s=socket.create_connection(('host.docker.internal',8080),5); s.close(); print('�
 > 报错只写「端口被占用」会让调用方以为栈还跑着，把环境问题误判成代码问题；
 > 现在失败信息一律说明「本机旧实例已停止、新实例未启动」。
 
+
+### 知识库 PDF 增强能力（外部解析器 / 重排 / 上下文检索 / 视觉检索）
+
+P0 基线（`local-text` 文本层解析 + 块级检索 + 页图预览）零外部依赖、默认可用。
+以下 P1–P3 能力**默认关闭**，需部署外部服务并在 `.env` 配好对应变量后开启（设计见 `docs/knowledge-pdf-design.md` 第十、十一节）：
+
+| 能力 | 开关 / 变量 | 外部服务契约 | 本机建议 |
+|---|---|---|---|
+| Docling 增强解析（推荐，MIT、CPU 可跑） | `KNOWLEDGE_PDF_PARSER=docling` 或上传 `?parser=docling`；`KNOWLEDGE_PDF_DOCLING_URL` | `POST <url>/parse`，body 为 PDF 二进制（`application/pdf`），返回统一 `ParsedDocument` JSON（`elements` / `markdown` / `pages` 任一种；Docling Serve 的 `document.md_content` 也可映射） | 需一层薄包装把 Docling Serve 的 `/v1/convert/file` 输出转成上述 JSON；CPU 可跑但百页级 PDF 解析为分钟级，建议异步/错峰 |
+| MinerU 2.5 高精度/OCR | `KNOWLEDGE_PDF_MINERU_URL`；上传 `?parser=mineru` 或全局切换 | 同 `POST <url>/parse` 契约（包装 MinerU 的 `/file_parse` 输出） | **AGPL-3.0** 上线前过合规；1.2B VLM 建议 GPU 主机；本机 4 vCPU 无 GPU 默认关闭 |
+| 扫描件 OCR | 配置了 Docling 或 MinerU 即可：扫件 `pdf_no_text_layer` 时自动改走外部解析器 | 同上 | 无外部解析器时仍明确拒收（`pdf_no_text_layer`） |
+| Reranker（TEI `/rerank`） | `KNOWLEDGE_RERANK_ENABLED=true`、`KNOWLEDGE_RERANK_URL`（指向独立 TEI 实例）、`KNOWLEDGE_RERANK_TIMEOUT_MS` | TEI 重排接口：`POST <url>/rerank { query, texts }` → `[{ index, score }]`；TEI 一个实例只服务一个模型，需与 embedding 实例分开起容器 | 先试 `Alibaba-NLP/gte-multilingual-reranker-base`（305M，CPU 轻）；`bge-reranker-v2-m3` 质量更高但 CPU 慢；失败自动回落原排序 |
+| Contextual Retrieval | `KNOWLEDGE_CONTEXTUAL_CHUNKS=true`、`KNOWLEDGE_CONTEXTUAL_LLM_URL`（OpenAI 兼容 base，如 `http://127.0.0.1:8080/v1`）、`KNOWLEDGE_CONTEXTUAL_LLM_MODEL`、`KNOWLEDGE_CONTEXTUAL_LLM_API_KEY`、`KNOWLEDGE_CONTEXTUAL_MAX_CHUNKS` | `POST <url>/chat/completions` OpenAI 兼容 | 用便宜模型即可；生成失败/超时只跳过不阻塞入库 |
+| 视觉检索（P2/P3） | `KNOWLEDGE_VISUAL_ENABLED=true`、`KNOWLEDGE_VISUAL_URL`、`KNOWLEDGE_VISUAL_ALL_PAGES`（默认只对 `quality=low` / 外部解析器产物建向量） | `POST <url>/embed { texts?: string[], images?: base64[] }` → `{ embeddings: number[][] }`（单向量；多向量 MaxSim 放服务侧适配） | 需 GPU 多模态模型（ColQwen/ColPali 系）；无 GPU 不开 |
+| 黄金集评测 | `node scripts/eval-knowledge-pdf.mjs --golden <文件> --user eap-demo --top-k 5` | 无（直接调 `/v1/knowledge/search`） | 样例 `tests/fixtures/knowledge/golden.local.json`（本机演示库 4 条基线）与 `golden.sample.json`（PDF 页码版式样例）；换 embedding/reranker 前用同一份黄金集对比 Hit@K / 页码命中 |
+
+验证顺序建议：先起 Docling（或轻量 reranker）→ 配 env 重启 gateway 与 mcp-hub → 用 `scripts/verify-console-knowledge-pdf.mjs` 与黄金集验证 → 再逐步打开上下文/视觉开关。

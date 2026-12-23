@@ -1,0 +1,17 @@
+{
+  "description": "知识库 PDF 检索黄金集样例（供 scripts/eval-knowledge-pdf.mjs 使用；请按实际导入的文档标题/页码扩充到 100–300 条）",
+  "cases": [
+    {
+      "query": "年假天数 司龄",
+      "expect": [
+        { "docTitle": "员工年假管理制度", "page": 2 }
+      ]
+    },
+    {
+      "query": "差旅住宿标准 一线城市",
+      "expect": [
+        { "docTitle": "差旅费管理办法", "page": 1 }
+      ]
+    }
+  ]
+}

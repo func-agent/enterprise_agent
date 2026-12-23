@@ -9,6 +9,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import {
   Eye,
   FileText,
+  FileUp,
   Plus,
   RefreshCw,
   Search,
@@ -21,8 +22,11 @@ import {
   deleteKnowledgeDoc,
   errorMessage,
   getKnowledgeDoc,
+  getKnowledgePageImageBlob,
+  getKnowledgePdfBlob,
   listKnowledgeDocs,
   searchKnowledge,
+  uploadKnowledgePdf,
 } from '../api';
 import type { Identity, KnowledgeDoc, KnowledgeSearchResult, KnowledgeSummary } from '../types';
 import { formatDateTime, sensitivityTone } from '../format';
@@ -108,6 +112,23 @@ function DocumentDetail({
               <span className="text-muted-foreground text-xs">{detail.deptId}</span>
             </div>
             <h2 className="mt-2 text-base leading-snug font-semibold">{detail.title}</h2>
+            {detail.source?.type === 'pdf' ? (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm mt-2"
+                onClick={() => {
+                  void getKnowledgePdfBlob(detail.id)
+                    .then((blob) => {
+                      const url = URL.createObjectURL(blob);
+                      window.open(url, '_blank', 'noopener');
+                      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                    })
+                    .catch((err) => window.alert(errorMessage(err)));
+                }}
+              >
+                <FileText className="size-4" aria-hidden="true" />查看原 PDF
+              </button>
+            ) : null}
           </div>
 
           {/* 详情字段用共享的 DetailGrid（与审计页行内详情同款），不再自造一套 dl/grid */}
@@ -128,16 +149,94 @@ function DocumentDetail({
               <span className="detail-label">文档 ID</span>
               <code className="code-name break-all">{detail.id}</code>
             </div>
+            {detail.source?.type === 'pdf' ? (
+              <>
+                <div>
+                  <span className="detail-label">来源文件</span>
+                  <span className="break-all">{detail.source.name ?? '—'}</span>
+                </div>
+                <div>
+                  <span className="detail-label">页数 / 分块数</span>
+                  <span>{detail.source.pageCount ?? '—'} 页 / {detail.source.chunkCount} 块</span>
+                </div>
+                <div>
+                  <span className="detail-label">解析版本</span>
+                  <span className="break-all">{detail.source.parseVersion ?? '—'}</span>
+                </div>
+                <div>
+                  <span className="detail-label">文件大小 / 摘要</span>
+                  <span>
+                    {detail.source.size ? `${Math.max(1, Math.round(detail.source.size / 1024))} KB` : '—'}
+                    {detail.source.sha256 ? ` · ${detail.source.sha256.slice(0, 12)}` : ''}
+                  </span>
+                </div>
+              </>
+            ) : null}
           </DetailGrid>
+
+          {detail.pageImages && detail.pageImages.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-muted-foreground text-xs">原页图片：</span>
+              {detail.pageImages.slice(0, 12).map((image) => (
+                <button
+                  key={image.pageNo}
+                  type="button"
+                  className="btn btn-ghost btn-sm min-h-6"
+                  onClick={() => {
+                    void getKnowledgePageImageBlob(detail.id, image.pageNo)
+                      .then((blob) => {
+                        const url = URL.createObjectURL(blob);
+                        window.open(url, '_blank', 'noopener');
+                        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                      })
+                      .catch((err) => window.alert(errorMessage(err)));
+                  }}
+                >
+                  第 {image.pageNo} 页{image.hasEmbedding ? '（已建视觉索引）' : ''}
+                </button>
+              ))}
+              {detail.pageImages.length > 12 ? (
+                <span className="text-muted-foreground text-xs">共 {detail.pageImages.length} 页</span>
+              ) : null}
+            </div>
+          ) : null}
+
+          {detail.source?.parseQuality === 'low' ? (
+            <WarningNotice
+              title="解析质量一般"
+              message="该 PDF 可能是多栏或复杂版面，文本抽取顺序可能不完整；增强解析（Docling/MinerU）接入后可重新解析提升质量。"
+            />
+          ) : null}
 
           <div>
             <div className="mb-2 flex items-center justify-between gap-3">
               <h3 className="text-xs font-medium">正文</h3>
-              <span className="text-muted-foreground text-xs">{detail.contentLength} 字</span>
+              <span className="text-muted-foreground text-xs">
+                {detail.contentLength} 字{detail.chunks && detail.chunks.length > 0 ? ` · ${detail.chunks.length} 节` : ''}
+              </span>
             </div>
-            <div className="border-border bg-muted/30 max-h-96 overflow-y-auto rounded-lg border p-3">
-              <p className="text-foreground text-sm leading-6 whitespace-pre-wrap">{detail.content}</p>
-            </div>
+            {detail.chunks && detail.chunks.length > 0 ? (
+              <div className="flex max-h-96 flex-col gap-2 overflow-y-auto">
+                {detail.chunks.map((chunk, index) => (
+                  <details
+                    key={chunk.id}
+                    className="border-border bg-muted/30 rounded-lg border p-3"
+                    open={index === 0}
+                  >
+                    <summary className="text-xs font-medium">
+                      {chunk.pageNo ? `第 ${chunk.pageNo} 页` : '正文'}
+                      {chunk.sectionPath ? ` · ${chunk.sectionPath}` : ''}
+                      {chunk.chunkType === 'table' ? ' · 表格' : ''}
+                    </summary>
+                    <p className="text-foreground mt-2 text-sm leading-6 whitespace-pre-wrap">{chunk.content}</p>
+                  </details>
+                ))}
+              </div>
+            ) : (
+              <div className="border-border bg-muted/30 max-h-96 overflow-y-auto rounded-lg border p-3">
+                <p className="text-foreground text-sm leading-6 whitespace-pre-wrap">{detail.content}</p>
+              </div>
+            )}
           </div>
 
           {canWrite ? (
@@ -198,6 +297,15 @@ export function KnowledgePage({
   const [sensitivity, setSensitivity] = useState('internal');
   const [submitting, setSubmitting] = useState(false);
 
+  // —— 上传 PDF 对话框 ——
+  const [pdfOpen, setPdfOpen] = useState(false);
+  const [pdfFile, setPdfFile] = useState<File | null>(null);
+  const [pdfTitle, setPdfTitle] = useState('');
+  const [pdfDeptId, setPdfDeptId] = useState(identity.dept_id ?? 'dept-general');
+  const [pdfSensitivity, setPdfSensitivity] = useState('internal');
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfUploading, setPdfUploading] = useState(false);
+
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     setError(null);
@@ -245,7 +353,7 @@ export function KnowledgePage({
       setDetailLoading(true);
       setDetail(null);
       try {
-        const doc = await getKnowledgeDoc(id);
+        const doc = await getKnowledgeDoc(id, { includeChunks: true });
         if (requestId === detailRequest.current) setDetail(doc);
       } catch (err) {
         if (requestId !== detailRequest.current) return;
@@ -297,9 +405,40 @@ export function KnowledgePage({
     }
   }, [title, content, deptId, sensitivity, toast]);
 
+  const submitPdf = useCallback(async (): Promise<void> => {
+    if (!pdfFile) {
+      setPdfError('请先选择 PDF 文件');
+      return;
+    }
+    const finalTitle = (pdfTitle.trim() || pdfFile.name.replace(/\.pdf$/i, '')).trim();
+    if (!finalTitle) {
+      setPdfError('标题不能为空');
+      return;
+    }
+    setPdfUploading(true);
+    setPdfError(null);
+    try {
+      const ticket = await uploadKnowledgePdf(
+        pdfFile,
+        { name: pdfFile.name, title: finalTitle, deptId: pdfDeptId, sensitivity: pdfSensitivity },
+      );
+      toast.push(
+        `已提交 PDF 审批（${ticket.approvalId.slice(0, 8)}…）：${ticket.pageCount} 页 / ${ticket.chunkCount} 块`,
+        'success',
+      );
+      setPdfOpen(false);
+      setPdfFile(null);
+      setPdfTitle('');
+    } catch (err) {
+      setPdfError(errorMessage(err));
+    } finally {
+      setPdfUploading(false);
+    }
+  }, [pdfFile, pdfTitle, pdfDeptId, pdfSensitivity, toast]);
+
   const submitDelete = useCallback(
     async (doc: KnowledgeSummary): Promise<void> => {
-      if (!window.confirm(`确认删除《${doc.title}》？\n删除同样需要审批，通过后才会真正移除。`)) return;
+      if (!window.confirm(`确认删除《${doc.title}》？\n删除同样需要审批，通过后才会真正移除；PDF 附件与分块索引会一并清理。`)) return;
       try {
         const ticket = await deleteKnowledgeDoc(doc.id);
         toast.push(`已提交删除审批（${ticket.approvalId.slice(0, 8)}…）`, 'success');
@@ -354,10 +493,20 @@ export function KnowledgePage({
               刷新
             </button>
             {canWrite ? (
-              <button type="button" className="btn btn-primary" onClick={() => setFormOpen(true)}>
-                <Plus className="size-4" aria-hidden="true" />
-                新增文档
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => { setPdfError(null); setPdfOpen(true); }}
+                >
+                  <FileUp className="size-4" aria-hidden="true" />
+                  上传 PDF
+                </button>
+                <button type="button" className="btn btn-primary" onClick={() => setFormOpen(true)}>
+                  <Plus className="size-4" aria-hidden="true" />
+                  新增文档
+                </button>
+              </>
             ) : null}
           </>
         }
@@ -437,7 +586,10 @@ export function KnowledgePage({
                             >
                               <span className="line-clamp-2">{hit.title}</span>
                             </button>
-                            <div className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">{hit.snippet}</div>
+                            <div className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">
+                              {hit.pageNo ? `第 ${hit.pageNo} 页${hit.sectionPath ? ` · ${hit.sectionPath}` : ''} · ` : ''}
+                              {hit.snippet}
+                            </div>
                           </td>
                           <td className="td-nowrap text-muted-foreground">{hit.deptId}</td>
                           <td>
@@ -534,7 +686,12 @@ export function KnowledgePage({
                               <button type="button" className="max-w-64 min-h-6 text-start font-medium hover:text-primary" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
                                 <span className="line-clamp-2">{doc.title}</span>
                               </button>
-                              <div className="text-muted-foreground mt-0.5 text-xs">{doc.contentLength} 字</div>
+                              <div className="text-muted-foreground mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
+                                {doc.sourceType === 'pdf' ? (
+                                  <Badge tone="neutral">PDF · {doc.pageCount ?? '?'} 页</Badge>
+                                ) : null}
+                                <span>{doc.contentLength} 字</span>
+                              </div>
                             </td>
                             <td className="text-muted-foreground">{doc.deptId}</td>
                             <td><Badge tone={sensitivityTone(doc.sensitivity)}>{SENSITIVITY_LABEL[doc.sensitivity] ?? doc.sensitivity}</Badge></td>
@@ -579,6 +736,87 @@ export function KnowledgePage({
             )
           ) : null}
       </Panel>
+
+      <Dialog open={pdfOpen} onOpenChange={(open) => { if (!pdfUploading) setPdfOpen(open); }}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl" showCloseButton={!pdfUploading}>
+          <DialogHeader>
+            <DialogTitle>上传 PDF</DialogTitle>
+            <DialogDescription>
+              提交后生成审批单，审批通过后文档才会生效；解析失败不会产生审批单。
+            </DialogDescription>
+          </DialogHeader>
+          <form
+            className="flex flex-col gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void submitPdf();
+            }}
+          >
+            <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-pdf-file">
+              PDF 文件
+              <Input
+                id="knowledge-pdf-file"
+                type="file"
+                accept="application/pdf,.pdf"
+                aria-label="选择 PDF 文件"
+                onChange={(event) => {
+                  const file = event.target.files?.[0] ?? null;
+                  setPdfFile(file);
+                  setPdfError(null);
+                  if (file && !pdfTitle.trim()) setPdfTitle(file.name.replace(/\.pdf$/i, ''));
+                }}
+              />
+            </label>
+            {pdfFile ? (
+              <p className="text-muted-foreground text-xs">
+                已选择：{pdfFile.name}（{Math.max(1, Math.round(pdfFile.size / 1024))} KB）
+              </p>
+            ) : null}
+            <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-pdf-title">
+              标题
+              <Input
+                id="knowledge-pdf-title"
+                value={pdfTitle}
+                onChange={(e) => setPdfTitle(e.target.value)}
+                placeholder="缺省取文件名"
+              />
+            </label>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-pdf-dept">
+                归属部门
+                <Input
+                  id="knowledge-pdf-dept"
+                  value={pdfDeptId}
+                  onChange={(e) => setPdfDeptId(e.target.value)}
+                  placeholder="dept-general"
+                />
+              </label>
+              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-pdf-sensitivity">
+                密级
+                <Select
+                  id="knowledge-pdf-sensitivity"
+                  aria-label="PDF 密级"
+                  value={pdfSensitivity}
+                  onChange={(e) => setPdfSensitivity(e.target.value)}
+                >
+                  {SENSITIVITY_OPTIONS.filter((o) => o.key).map((o) => (
+                    <option key={o.key} value={o.key}>{o.label}</option>
+                  ))}
+                </Select>
+              </label>
+            </div>
+            {pdfError ? <ErrorNotice message={pdfError} /> : null}
+            <DialogFooter className="border-border border-t pt-4">
+              <DialogClose asChild>
+                <button type="button" className="btn btn-ghost" disabled={pdfUploading}>取消</button>
+              </DialogClose>
+              <button type="submit" className="btn btn-primary" disabled={pdfUploading || !pdfFile}>
+                {pdfUploading ? '解析并提交中…' : '上传并提交审批'}
+              </button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* 提交中不接受 Esc / 遮罩关闭 —— 与用户页、模型页、工作流页、资料空间页同口径 */}
       <Dialog open={formOpen} onOpenChange={(open) => { if (!submitting) setFormOpen(open); }}>

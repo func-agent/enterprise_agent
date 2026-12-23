@@ -18,12 +18,15 @@ import {
   SqliteMetadataStore,
   uuid,
   type Identity,
+  type KnowledgeChunkRecord,
   type MetadataStore,
   type SensitivityLevel,
 } from '@eap/platform-core';
 import { errorResult, textResult, type McpToolDef } from '../server-base.js';
 import type { InfinityClient } from '../retrieval/infinity.js';
 import type { TeiClient } from '../retrieval/tei.js';
+import type { Reranker } from '../retrieval/rerank.js';
+import type { VisualClient } from '../retrieval/visual.js';
 
 const log = createLogger('mcp:knowledge');
 
@@ -169,11 +172,220 @@ function bm25(queryTerms: string[], docTerms: string[], docLen: number, avgLen: 
   return score;
 }
 
+/** 块级检索文本：章节路径 + 页码前缀（索引时拼，不污染 content） */
+export function chunkSearchText(
+  title: string,
+  sectionPath?: string | null,
+  pageNo?: number | null,
+  content = '',
+  contextSummary?: string | null,
+): string {
+  const section = (sectionPath ?? title).trim();
+  const page = pageNo ? `第 ${pageNo} 页` : '';
+  const head = [section, page, contextSummary ?? ''].filter(Boolean).join(' ');
+  return head + '\n' + content;
+}
+
+/** 命中候选重排（失败回落原顺序，不阻塞检索） */
+async function rerankHits(hits: KnowledgeHit[], query: string, reranker?: Reranker): Promise<KnowledgeHit[]> {
+  if (!reranker || hits.length < 2) return hits;
+  try {
+    const texts = hits.map((h) => `${h.title}\n${h.sectionPath ?? ''}\n${(h.context ?? h.snippet).slice(0, 1500)}`);
+    const scores = await reranker.rerank(query, texts);
+    if (!scores.length) return hits;
+    const scoreMap = new Map(scores.map((item) => [item.index, item.score]));
+    return hits
+      .map((h, i) => ({ ...h, score: Number((scoreMap.get(i) ?? h.score).toFixed(4)) }))
+      .sort((a, b) => b.score - a.score);
+  } catch (err) {
+    log.warn('rerank 失败，回落原排序', { error: String(err) });
+    return hits;
+  }
+}
+
+function cosine(a: number[], b: number[]): number {
+  let dot = 0;
+  let na = 0;
+  let nb = 0;
+  for (let i = 0; i < a.length; i++) {
+    dot += a[i] * b[i];
+    na += a[i] * a[i];
+    nb += b[i] * b[i];
+  }
+  if (!na || !nb) return 0;
+  return dot / (Math.sqrt(na) * Math.sqrt(nb));
+}
+
+/** 视觉（页图）检索：按页图向量相似度取候选页，权限口径与文本检索完全一致 */
+async function visualPageHits(
+  store: MetadataStore,
+  ctx: ToolCtx,
+  query: string,
+  deps: KnowledgeDeps,
+  searchDepts: Set<string>,
+  restricted: boolean,
+  topK: number,
+): Promise<KnowledgeHit[]> {
+  if (!deps.visual || typeof store.listKnowledgePageImages !== 'function') return [];
+  let queryVector: number[];
+  try {
+    queryVector = await deps.visual.embedText(query);
+  } catch (err) {
+    log.warn('视觉检索查询向量化失败，跳过视觉路径', { error: String(err) });
+    return [];
+  }
+  if (!queryVector.length) return [];
+  const rows = await store.listKnowledgePageImages(ctx.tenant_id).catch(() => []);
+  if (!rows.length) return [];
+  const docCache = new Map<string, Awaited<ReturnType<MetadataStore['getKnowledgeDoc']>>>();
+  const scored: Array<{ row: (typeof rows)[number]; score: number; doc: NonNullable<Awaited<ReturnType<MetadataStore['getKnowledgeDoc']>>> }> = [];
+  for (const row of rows) {
+    if (!row.embedding) continue;
+    let vector: number[];
+    try {
+      vector = JSON.parse(row.embedding) as number[];
+    } catch {
+      continue;
+    }
+    if (!Array.isArray(vector) || vector.length !== queryVector.length) continue;
+    let doc = docCache.get(row.docId);
+    if (doc === undefined) {
+      doc = await store.getKnowledgeDoc(ctx.tenant_id, row.docId);
+      docCache.set(row.docId, doc);
+    }
+    if (!doc) continue;
+    if (
+      !canViewKnowledgeDoc(
+        { tenantId: ctx.tenant_id, deptIds: [...searchDepts], sensitivity: ctx.sensitivity, restricted },
+        doc,
+      )
+    ) {
+      continue;
+    }
+    scored.push({ row, score: cosine(queryVector, vector), doc });
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return scored.slice(0, Math.max(1, topK)).map((item) => ({
+    docId: item.doc.id,
+    title: item.doc.title,
+    deptId: item.doc.deptId,
+    sensitivity: item.doc.sensitivity,
+    score: Number(item.score.toFixed(4)),
+    snippet: `按页图匹配：第 ${item.row.pageNo} 页`,
+    chunkId: `page-${item.row.id}`,
+    parentId: null,
+    chunkIndex: 0,
+    sectionPath: null,
+    pageNo: item.row.pageNo,
+    pageEnd: item.row.pageNo,
+    chunkType: 'page_image',
+    source: 'visual',
+  }));
+}
+
+/** 文本命中与视觉页命中的 RRF 融合（文本为主路径，视觉作为第二路证据） */
+function fuseVisualHits(textHits: KnowledgeHit[], visualHits: KnowledgeHit[], topK: number): KnowledgeHit[] {
+  if (!visualHits.length) return textHits;
+  if (!textHits.length) return visualHits.slice(0, topK);
+  const k = 60;
+  const merged = new Map<string, KnowledgeHit & { rrf?: number }>();
+  const keyOf = (h: KnowledgeHit): string =>
+    h.chunkType === 'page_image' ? `img:${h.docId}:${h.pageNo}` : (h.parentId || h.chunkId || h.docId);
+  const add = (list: KnowledgeHit[], source: string) => {
+    list.forEach((hit, rank) => {
+      const key = keyOf(hit);
+      const rrf = 1 / (k + rank + 1);
+      const prev = merged.get(key);
+      if (prev) {
+        prev.rrf = (prev.rrf ?? 0) + rrf;
+        prev.source = prev.source === source ? source : 'both';
+      } else {
+        merged.set(key, { ...hit, source, rrf });
+      }
+    });
+  };
+  add(textHits, 'text');
+  add(visualHits, 'visual');
+  return [...merged.values()]
+    .sort((a, b) => (b.rrf ?? 0) - (a.rrf ?? 0))
+    .slice(0, topK)
+    .map(({ rrf, ...hit }) => ({ ...hit, score: Number((rrf ?? hit.score).toFixed(4)) }));
+}
+
+interface KnowledgeHit {
+  docId: string;
+  title: string;
+  deptId: string;
+  sensitivity: string;
+  score: number;
+  snippet: string;
+  chunkId?: string;
+  parentId?: string | null;
+  chunkIndex?: number;
+  sectionPath?: string | null;
+  pageNo?: number | null;
+  pageEnd?: number | null;
+  chunkType?: string;
+  /** 父块正文（供生成侧使用；text 文档为空） */
+  context?: string;
+  /** 命中来源：text / visual / both（融合后才有） */
+  source?: string;
+}
+
+/** 按 parent 聚合命中：同一父块只留最高分，每文档最多 maxPerDoc 块，截到 topK */
+export function aggregateChunkHits(
+  hits: KnowledgeHit[],
+  parents: Map<string, string>,
+  topK: number,
+  maxPerDoc = 3,
+): KnowledgeHit[] {
+  const best = new Map<string, KnowledgeHit>();
+  const order: string[] = [];
+  for (const hit of hits) {
+    const key = hit.parentId || hit.chunkId || hit.docId;
+    const prev = best.get(key);
+    const withContext: KnowledgeHit = parents.has(key)
+      ? { ...hit, context: parents.get(key)!.slice(0, 1500) }
+      : hit;
+    if (!prev) {
+      best.set(key, withContext);
+      order.push(key);
+    } else if (withContext.score > prev.score) {
+      best.set(key, withContext);
+    }
+  }
+  const sorted = order.map((k) => best.get(k)!).sort((a, b) => b.score - a.score);
+  const perDoc = new Map<string, number>();
+  const out: KnowledgeHit[] = [];
+  for (const hit of sorted) {
+    const count = perDoc.get(hit.docId) ?? 0;
+    if (count >= maxPerDoc) continue;
+    perDoc.set(hit.docId, count + 1);
+    out.push(hit);
+    if (out.length >= topK) break;
+  }
+  return out;
+}
+
+async function parentContextMap(store: MetadataStore, tenantId: string, hits: KnowledgeHit[]): Promise<Map<string, string>> {
+  if (typeof store.getKnowledgeChunksByIds !== 'function') return new Map();
+  const ids = [...new Set(hits.map((h) => h.parentId).filter((id): id is string => Boolean(id)))];
+  if (!ids.length) return new Map();
+  const rows = await store.getKnowledgeChunksByIds(tenantId, ids);
+  const map = new Map<string, string>();
+  for (const row of rows) map.set(row.id, row.content);
+  return map;
+}
+
 export interface KnowledgeDeps {
   /** Infinity 检索引擎（可选）；不可用时自动回退本地 BM25 */
   infinity?: InfinityClient;
   /** TEI 本地嵌入（可选）；用于向量化查询 */
   tei?: TeiClient;
+  /** 重排器（P1，可选）：命中候选先 rerank 再按父块聚合 */
+  rerank?: Reranker;
+  /** 视觉检索客户端（P2/P3，可选；默认未配置 = 关闭） */
+  visual?: VisualClient;
 }
 
 export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps = {}): McpToolDef[] {
@@ -241,6 +453,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
                 queryVector = undefined;
               }
             }
+            const candidateK = Math.min(60, Math.max(topK, topK * 4));
             const infHits = await deps.infinity.search(
               query,
               {
@@ -249,16 +462,36 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
                 maxSensitivity: restricted ? 'internal' : ctx.sensitivity,
                 extraDepts: restricted ? ['all'] : [...searchDepts],
               },
-              topK,
+              candidateK,
               queryVector,
             );
-            const visibleInfHits = restricted
+            const visibleInfHits: KnowledgeHit[] = (restricted
               ? infHits.filter((hit) => hit.deptId === 'all' && hit.sensitivity !== 'confidential')
-              : infHits;
+              : infHits
+            ).map((hit) => ({
+              docId: hit.docId,
+              title: hit.title,
+              deptId: hit.deptId,
+              sensitivity: hit.sensitivity,
+              score: hit.score,
+              snippet: hit.snippet,
+              chunkId: hit.chunkId,
+              parentId: hit.parentId,
+              chunkIndex: hit.chunkIndex,
+              sectionPath: hit.sectionPath,
+              pageNo: hit.pageNo,
+              pageEnd: hit.pageEnd,
+              chunkType: hit.chunkType,
+            }));
             if (visibleInfHits.length) {
-              return textResult(renderHits(visibleInfHits), {
-                count: visibleInfHits.length,
-                hits: visibleInfHits,
+              const reranked = await rerankHits(visibleInfHits, query, deps.rerank);
+              const parents = await parentContextMap(store, ctx.tenant_id, reranked);
+              const aggregated = aggregateChunkHits(reranked, parents, topK);
+              const visual = await visualPageHits(store, ctx, query, deps, searchDepts, restricted, topK);
+              const fused = fuseVisualHits(aggregated, visual, topK);
+              return textResult(renderHits(fused), {
+                count: fused.length,
+                hits: fused,
                 engine: 'infinity',
               });
             }
@@ -287,35 +520,107 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         }
 
         const queryTerms = tokenize(query);
-        const docTokens = visible.map((d) => tokenize(`${d.title}\n${d.content}`));
-        const avgLen = docTokens.reduce((a, t) => a + t.length, 0) / Math.max(1, docTokens.length);
+        // 块级 BM25：PDF 文档按 child 块打分；纯文本文档（无分块）把整篇当一条逻辑块。
+        const allChunkRows =
+          typeof store.listAllKnowledgeChunks === 'function'
+            ? await store.listAllKnowledgeChunks(ctx.tenant_id).catch(() => [] as KnowledgeChunkRecord[])
+            : [];
+        const allChunks = allChunkRows.filter((c) => c.level === 'child');
+        const chunksByDoc = new Map<string, KnowledgeChunkRecord[]>();
+        for (const chunk of allChunks) {
+          const list = chunksByDoc.get(chunk.docId) ?? [];
+          list.push(chunk);
+          chunksByDoc.set(chunk.docId, list);
+        }
+        interface Candidate {
+          doc: (typeof visible)[number];
+          chunkId: string;
+          parentId: string | null;
+          chunkIndex: number;
+          sectionPath: string | null;
+          pageNo: number | null;
+          pageEnd: number | null;
+          chunkType: string;
+          content: string;
+          contextSummary?: string | null;
+        }
+        const candidates: Candidate[] = [];
+        for (const doc of visible) {
+          const chunks = chunksByDoc.get(doc.id);
+          if (chunks && chunks.length) {
+            for (const chunk of chunks) {
+              candidates.push({
+                doc,
+                chunkId: chunk.id,
+                parentId: chunk.parentId ?? null,
+                chunkIndex: chunk.chunkIndex,
+                sectionPath: chunk.sectionPath ?? null,
+                pageNo: chunk.pageNo ?? null,
+                pageEnd: chunk.pageEnd ?? null,
+                chunkType: chunk.chunkType,
+                content: chunk.content,
+                contextSummary: chunk.contextSummary ?? null,
+              });
+            }
+          } else {
+            candidates.push({
+              doc,
+              chunkId: doc.id,
+              parentId: null,
+              chunkIndex: 0,
+              sectionPath: null,
+              pageNo: null,
+              pageEnd: null,
+              chunkType: 'text',
+              content: doc.content,
+              contextSummary: null,
+            });
+          }
+        }
+        const candidateTokens = candidates.map((c) =>
+          tokenize(`${c.doc.title}\n${chunkSearchText(c.doc.title, c.sectionPath, c.pageNo, c.content, c.contextSummary)}`),
+        );
+        const avgLen = candidateTokens.reduce((a, t) => a + t.length, 0) / Math.max(1, candidateTokens.length);
         const df = new Map<string, number>();
-        for (const terms of docTokens) {
+        for (const terms of candidateTokens) {
           for (const t of new Set(terms)) df.set(t, (df.get(t) ?? 0) + 1);
         }
-        const N = visible.length;
+        const N = candidates.length;
         const idf = new Map<string, number>();
         for (const [t, d] of df) idf.set(t, Math.log(1 + (N - d + 0.5) / (d + 0.5)));
 
-        const scored = visible
-          .map((d, i) => ({
-            doc: d,
-            score: bm25(queryTerms, docTokens[i], docTokens[i].length, avgLen, idf),
+        const allParents = allChunkRows.filter((c) => c.level === 'parent');
+        const parentMap = new Map(allParents.map((p) => [p.id, p.content]));
+
+        const scored = candidates
+          .map((candidate, i) => ({
+            candidate,
+            score: bm25(queryTerms, candidateTokens[i], candidateTokens[i].length, avgLen, idf),
           }))
           .filter((x) => x.score > 0)
-          .sort((a, b) => b.score - a.score)
-          .slice(0, topK);
+          .sort((a, b) => b.score - a.score);
 
-        const hits = scored.map((x) => ({
-          docId: x.doc.id,
-          title: x.doc.title,
-          deptId: x.doc.deptId,
-          sensitivity: x.doc.sensitivity,
+        const rawHits: KnowledgeHit[] = scored.map((x) => ({
+          docId: x.candidate.doc.id,
+          title: x.candidate.doc.title,
+          deptId: x.candidate.doc.deptId,
+          sensitivity: x.candidate.doc.sensitivity,
           score: Number(x.score.toFixed(4)),
-          snippet: x.doc.content.slice(0, 400),
+          snippet: x.candidate.content.slice(0, 400),
+          chunkId: x.candidate.chunkId,
+          parentId: x.candidate.parentId,
+          chunkIndex: x.candidate.chunkIndex,
+          sectionPath: x.candidate.sectionPath,
+          pageNo: x.candidate.pageNo,
+          pageEnd: x.candidate.pageEnd,
+          chunkType: x.candidate.chunkType,
         }));
+        const reranked = await rerankHits(rawHits, query, deps.rerank);
+        const hits = aggregateChunkHits(reranked, parentMap, topK);
+        const visual = await visualPageHits(store, ctx, query, deps, searchDepts, restricted, topK);
+        const fused = fuseVisualHits(hits, visual, topK);
 
-        return textResult(renderHits(hits), { count: hits.length, hits, engine: 'local-bm25' });
+        return textResult(renderHits(fused), { count: fused.length, hits: fused, engine: 'local-bm25' });
       },
     },
     {
@@ -343,7 +648,13 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           ),
         );
         return textResult(
-          docs.map((d) => `${d.id} | ${d.title} | 部门 ${d.deptId} | 密级 ${d.sensitivity}`).join('\n') || '暂无文档',
+          docs
+            .map(
+              (d) =>
+                `${d.id} | ${d.title} | 部门 ${d.deptId} | 密级 ${d.sensitivity}` +
+                (d.sourceType === 'pdf' ? ` | PDF ${d.pageCount ?? '?'} 页` : ''),
+            )
+            .join('\n') || '暂无文档',
           { count: docs.length },
         );
       },
@@ -457,6 +768,170 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
       },
     },
     {
+      name: 'knowledge.upsert_pdf_document',
+      title: '写入 PDF 文档',
+      description: '审批回放专用：把暂存在 staging 的 PDF 解析结果写入知识库并建立分块索引。',
+      inputSchema: {
+        stagingId: z.string().describe('审批前暂存解析结果的 staging ID'),
+        id: z.string().describe('文档 ID'),
+        title: z.string().describe('标题'),
+        deptId: z.string().describe('归属部门'),
+        sensitivity: z.enum(['public', 'internal', 'confidential']).describe('密级'),
+        sourceName: z.string().optional(),
+        sourceSize: z.number().optional(),
+        sourceSha256: z.string().optional(),
+        sourceObjectKey: z.string().optional(),
+        pageCount: z.number().optional(),
+        chunkCount: z.number().optional(),
+        charCount: z.number().optional(),
+        parseVersion: z.string().optional(),
+        parseQuality: z.enum(['ok', 'low']).optional(),
+      },
+      meta: { requiresConfirmation: true, sensitivity: 'internal', dataScope: 'write', requiresConfirmedIdentity: true },
+      async handler(args) {
+        const ctx = ctxFrom(args);
+        const sessionId = String((args.__ctx as { session_id?: string } | undefined)?.session_id ?? '');
+        if (sessionId !== 'console') {
+          return errorResult('knowledge.upsert_pdf_document 仅供控制台 PDF 上传的审批回放使用，不可由 Agent 直接调用。');
+        }
+        const id = String(args.id ?? '');
+        const stagingId = String(args.stagingId ?? '');
+        const targetDept = String(args.deptId ?? ctx.dept_id);
+        const targetSensitivity = (args.sensitivity as SensitivityLevel) ?? 'internal';
+        if ((ctx.missing_attributes?.length ?? 0) > 0) {
+          return errorResult(
+            `身份属性未确认（缺失或无效：${ctx.missing_attributes!.join('、')}），禁止写入知识库。请联系管理员补齐或修正属性后重试。`,
+          );
+        }
+        if (!ctx.tenant_id) return errorResult('当前身份没有租户归属，禁止写入知识库。');
+        if (!targetDept) return errorResult('缺少归属部门（deptId），拒绝写入。');
+        if (!ctxIsAdmin(ctx)) {
+          const depts = ctxDepartments(ctx);
+          if (depts.size === 0) return errorResult('当前身份没有有效部门，禁止写入知识库。');
+          if (!depts.has(targetDept)) return errorResult(`无权写入部门 ${targetDept} 的知识库文档，已拒绝。`);
+          if (CLEARANCE[targetSensitivity] > CLEARANCE[ctx.sensitivity]) {
+            return errorResult('文档密级高于当前用户密级，已拒绝写入。');
+          }
+        }
+        const staging = await store.getKnowledgeStaging(ctx.tenant_id, stagingId);
+        if (!staging || staging.docId !== id) {
+          return errorResult('暂存解析结果不存在或已过期（需重新上传并提交审批）。');
+        }
+        if (staging.expiresAt <= new Date().toISOString()) {
+          await store.deleteKnowledgeStaging(ctx.tenant_id, stagingId).catch(() => false);
+          return errorResult('暂存解析结果已过期（需重新上传并提交审批）。');
+        }
+        let payload: {
+          markdown?: string;
+          pageCount?: number;
+          parseQuality?: 'ok' | 'low';
+          parseVersion?: string;
+          chunks?: KnowledgeChunkRecord[];
+        };
+        try {
+          payload = JSON.parse(staging.payload);
+        } catch {
+          return errorResult('暂存解析结果损坏，无法写入。');
+        }
+        const chunks = (payload.chunks ?? []).map((chunk) => ({
+          ...chunk,
+          tenantId: ctx.tenant_id,
+          docId: id,
+        }));
+        if (!Array.isArray(chunks) || chunks.length === 0) {
+          return errorResult('暂存解析结果没有可用的分块。');
+        }
+        const childChunks = chunks.filter((c) => c.level === 'child');
+        const now = new Date().toISOString();
+        const doc = {
+          id,
+          tenantId: ctx.tenant_id,
+          deptId: targetDept,
+          title: String(args.title ?? ''),
+          content: String(payload.markdown ?? ''),
+          sensitivity: targetSensitivity,
+          ownerId: ctx.user_id,
+          updatedAt: now,
+          sourceType: 'pdf' as const,
+          sourceName: args.sourceName ? String(args.sourceName) : staging.objectKey.split('/').pop(),
+          sourceMime: 'application/pdf',
+          sourceSize: typeof args.sourceSize === 'number' ? args.sourceSize : undefined,
+          sourceSha256: args.sourceSha256 ? String(args.sourceSha256) : staging.sha256,
+          sourceObjectKey: staging.objectKey,
+          pageCount: typeof args.pageCount === 'number' ? args.pageCount : payload.pageCount,
+          parseQuality: (args.parseQuality as 'ok' | 'low' | undefined) ?? payload.parseQuality ?? 'ok',
+          parseVersion: args.parseVersion ? String(args.parseVersion) : payload.parseVersion,
+          chunkCount: childChunks.length,
+        };
+        const written = await store.upsertKnowledgeDocWithChunks(doc, chunks);
+        if (!written) return errorResult(`文档 ${id} 属于其他租户，拒绝覆盖。`);
+
+        // 同步块级索引到 Infinity（不可用时忽略，本地 BM25 仍生效）
+        if (deps.infinity?.isAvailable) {
+          const rows = [];
+          for (const chunk of childChunks) {
+            let embedding: number[] | undefined;
+            if (deps.tei) {
+              try {
+                const searchText = deps.tei.withPassagePrefix(
+                  chunkSearchText(doc.title, chunk.sectionPath, chunk.pageNo, chunk.content, chunk.contextSummary),
+                );
+                embedding = (await deps.tei.embed([searchText]))[0];
+              } catch {
+                embedding = undefined;
+              }
+            }
+            rows.push({
+              docId: doc.id,
+              tenantId: doc.tenantId,
+              deptId: doc.deptId,
+              sensitivity: doc.sensitivity,
+              title: doc.title,
+              content: chunk.content,
+              updatedAt: doc.updatedAt,
+              chunkId: chunk.id,
+              parentId: chunk.parentId ?? null,
+              chunkIndex: chunk.chunkIndex,
+              sectionPath: chunk.sectionPath ?? null,
+              pageNo: chunk.pageNo ?? null,
+              pageEnd: chunk.pageEnd ?? null,
+              chunkType: chunk.chunkType,
+              embedding,
+            });
+          }
+          const replace =
+            typeof (deps.infinity as unknown as { replaceDocument?: unknown }).replaceDocument === 'function'
+              ? deps.infinity.replaceDocument(
+                  {
+                    docId: doc.id,
+                    tenantId: doc.tenantId,
+                    deptId: doc.deptId,
+                    sensitivity: doc.sensitivity,
+                    title: doc.title,
+                    updatedAt: doc.updatedAt,
+                  },
+                  rows as never,
+                )
+              : deps.infinity.upsert({
+                  docId: doc.id,
+                  tenantId: doc.tenantId,
+                  deptId: doc.deptId,
+                  sensitivity: doc.sensitivity,
+                  title: doc.title,
+                  content: doc.content,
+                  updatedAt: doc.updatedAt,
+                  embedding: rows[0]?.embedding,
+                });
+          await replace;
+        }
+        await store.deleteKnowledgeStaging(ctx.tenant_id, stagingId).catch(() => false);
+        return textResult(`PDF 文档 ${id} 已写入知识库（${childChunks.length} 个检索块）。`, {
+          id,
+          chunkCount: childChunks.length,
+        });
+      },
+    },
+    {
       name: 'knowledge.delete_document',
       title: '删除文档',
       description: '从知识库删除文档（破坏性操作，需人工确认）。',
@@ -496,15 +971,25 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
   ];
 }
 
-/** 命中结果统一渲染 —— 带来源标注，便于 Agent 溯源 */
+/** 命中结果统一渲染 —— 带来源标注（含页码引用），便于 Agent 溯源 */
 export function renderHits(
-  hits: { docId: string; title: string; sensitivity: string; score: number; snippet: string }[],
+  hits: {
+    docId: string;
+    title: string;
+    sensitivity: string;
+    score: number;
+    snippet: string;
+    pageNo?: number | null;
+    sectionPath?: string | null;
+    context?: string;
+  }[],
 ): string {
   if (!hits.length) return '未检索到权限范围内的文档。';
   return hits
-    .map(
-      (h, i) =>
-        `[${i + 1}] 《${h.title}》（来源 ${h.docId}，密级 ${h.sensitivity}，得分 ${h.score}）\n${h.snippet}`,
-    )
+    .map((h, i) => {
+      const page = h.pageNo ? `，第 ${h.pageNo} 页 [${h.title}, p.${h.pageNo}]` : '';
+      const section = h.sectionPath ? `，章节「${h.sectionPath}」` : '';
+      return `[${i + 1}] 《${h.title}》${page}（来源 ${h.docId}${section}，密级 ${h.sensitivity}，得分 ${h.score}）\n${h.context ?? h.snippet}`;
+    })
     .join('\n\n');
 }

@@ -276,6 +276,7 @@
 | `scripts/verify-console-stream.mjs` | 流式对话浏览器验收（20 处断言） | 同上 | 3/4（R-01） | ❌ |
 | `scripts/verify-console-workflows.mjs` | 工作流页浏览器验收（153 处断言） | 不覆盖工作流的**真实执行**（只覆盖 UI 与接口）；其中「运行记录内容可滚动」断言依赖库里运行条数（≥9 条才成立，见 `docs/ui-consistency-fixes.md` 第二十节） | 153/153 通过 | ❌ |
 | `scripts/verify-console-knowledge.mjs` | 知识库页浏览器验收（28 处断言） | 不覆盖文档**写入**的部门/密级判定 | 26/26 通过 | ❌ |
+| `scripts/verify-console-knowledge-pdf.mjs` | 知识库 PDF 上传 / 审批 / 页面徽标 / 详情按页预览 / 检索页码的浏览器验收 | 仅覆盖 P0 文本层解析；扫描件与增强解析（Docling/MinerU）不在内 | 见交付记录 | ❌ |
 | `scripts/verify-console-login.mjs` | 登录流程浏览器验收（23 处断言） | 不覆盖 IdP 侧的真实异常流 | 21/21 通过 | ❌ |
 | `scripts/verify-console-management-pages.mjs` | 管理页布局与权限浏览器验收（30 处断言） | 只验布局与可达性，不验数据正确性 | 全通过 | ❌ |
 | `scripts/verify-console-model-selector.mjs` | 模型选择器浏览器验收（13 处断言） | 不覆盖模型**调用**成功率 | 全通过 | ❌ |

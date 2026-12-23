@@ -44,6 +44,15 @@ import {
   type SkillTriggerRecord,
 } from './skill-trigger.js';
 import {
+  KNOWLEDGE_PDF_SQLITE_DDL,
+  knowledgeChunkFromRow,
+  knowledgePageImageFromRow,
+  knowledgeStagingFromRow,
+  type KnowledgeChunkRecord,
+  type KnowledgeDocStaging,
+  type KnowledgePageImageRecord,
+} from './knowledge-pdf.js';
+import {
   SQLITE_WORKFLOW_SCHEMA,
   assertWorkflowDepth,
   assertWorkflowLockVersion,
@@ -161,6 +170,49 @@ export interface KnowledgeDoc {
   sensitivity: 'confidential' | 'internal' | 'public';
   ownerId: string;
   updatedAt: string;
+  /** 来源：text = 控制台/AI 写入的纯文本；pdf = 上传 PDF 解析入库（见 knowledge-pdf-design.md） */
+  sourceType?: 'text' | 'pdf';
+  sourceName?: string;
+  sourceMime?: string;
+  sourceSize?: number;
+  sourceSha256?: string;
+  sourceObjectKey?: string;
+  pageCount?: number;
+  parseQuality?: 'ok' | 'low';
+  parseVersion?: string;
+  chunkCount?: number;
+  docVersion?: string;
+  effectiveDate?: string;
+}
+
+/** 知识文档行 → 领域对象（两端共用；新列缺省时回落 text 语义）。 */
+export function knowledgeDocFromRow(row: Record<string, unknown>, updatedAt?: string): KnowledgeDoc {
+  const str = (value: unknown): string | undefined =>
+    value === null || value === undefined ? undefined : String(value);
+  const num = (value: unknown): number | undefined =>
+    value === null || value === undefined ? undefined : Number(value);
+  return {
+    id: String(row.id ?? ''),
+    tenantId: String(row.tenant_id ?? ''),
+    deptId: String(row.dept_id ?? ''),
+    title: String(row.title ?? ''),
+    content: String(row.content ?? ''),
+    sensitivity: String(row.sensitivity ?? 'internal') as KnowledgeDoc['sensitivity'],
+    ownerId: String(row.owner_id ?? ''),
+    updatedAt: updatedAt ?? String(row.updated_at ?? ''),
+    sourceType: (String(row.source_type ?? 'text') === 'pdf' ? 'pdf' : 'text'),
+    sourceName: str(row.source_name),
+    sourceMime: str(row.source_mime),
+    sourceSize: num(row.source_size),
+    sourceSha256: str(row.source_sha256),
+    sourceObjectKey: str(row.source_object_key),
+    pageCount: num(row.page_count),
+    parseQuality: str(row.parse_quality) === 'low' ? 'low' : (str(row.parse_quality) === 'ok' ? 'ok' : undefined),
+    parseVersion: str(row.parse_version),
+    chunkCount: num(row.chunk_count),
+    docVersion: str(row.doc_version),
+    effectiveDate: str(row.effective_date),
+  };
 }
 
 /**
@@ -481,6 +533,17 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
    * 这里只取去重后的部门 ID。
    */
   listKnowledgeDeptIds(tenantId: string): Promise<string[]>;
+  /** 事务性写文档 + 重建分块（PDF 入库用；先删旧 chunks 再写新） */
+  upsertKnowledgeDocWithChunks(d: KnowledgeDoc, chunks: KnowledgeChunkRecord[]): Promise<boolean>;
+  listKnowledgeChunks(tenantId: string, docId: string, level?: 'parent' | 'child'): Promise<KnowledgeChunkRecord[]>;
+  getKnowledgeChunksByIds(tenantId: string, ids: string[]): Promise<KnowledgeChunkRecord[]>;
+  listAllKnowledgeChunks(tenantId: string): Promise<KnowledgeChunkRecord[]>;
+  createKnowledgeStaging(s: KnowledgeDocStaging): Promise<void>;
+  getKnowledgeStaging(tenantId: string, id: string): Promise<KnowledgeDocStaging | undefined>;
+  deleteKnowledgeStaging(tenantId: string, id: string): Promise<boolean>;
+  deleteExpiredKnowledgeStaging(nowIso: string): Promise<number>;
+  replaceKnowledgePageImages(tenantId: string, docId: string, rows: KnowledgePageImageRecord[]): Promise<void>;
+  listKnowledgePageImages(tenantId: string, docId?: string): Promise<KnowledgePageImageRecord[]>;
 
   // 资料空间
   listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage>;
@@ -672,7 +735,11 @@ CREATE TABLE IF NOT EXISTS usage (
 );
 CREATE TABLE IF NOT EXISTS knowledge_docs (
   id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, dept_id TEXT NOT NULL, title TEXT NOT NULL,
-  content TEXT NOT NULL, sensitivity TEXT NOT NULL, owner_id TEXT NOT NULL, updated_at TEXT NOT NULL
+  content TEXT NOT NULL, sensitivity TEXT NOT NULL, owner_id TEXT NOT NULL, updated_at TEXT NOT NULL,
+  source_type TEXT NOT NULL DEFAULT 'text', source_name TEXT, source_mime TEXT,
+  source_size INTEGER, source_sha256 TEXT, source_object_key TEXT, page_count INTEGER,
+  parse_quality TEXT, parse_version TEXT, chunk_count INTEGER NOT NULL DEFAULT 0,
+  doc_version TEXT, effective_date TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_audit_tenant_ts ON audit_events(tenant_id, ts);
 CREATE INDEX IF NOT EXISTS idx_audit_trace ON audit_events(trace_id);
@@ -717,6 +784,7 @@ ${SQLITE_WORKFLOW_SCHEMA}
 ${SQLITE_WORKFLOW_BUDGET_SCHEMA}
 ${SKILL_SQLITE_DDL}
 ${SKILL_TRIGGER_SQLITE_DDL}
+${KNOWLEDGE_PDF_SQLITE_DDL}
 `;
 
 export class SqliteMetadataStore implements MetadataStore {
@@ -771,6 +839,19 @@ export class SqliteMetadataStore implements MetadataStore {
     this.addColumnIfMissing('workflow_budget_reservations', 'settled', 'INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0,1))');
     // 会话常驻技能：每轮自动带正文的那几张（用户钉住的）。
     this.addColumnIfMissing('sessions', 'skill_ids', "TEXT NOT NULL DEFAULT '[]'");
+    // 知识库 PDF 支持（见 docs/knowledge-pdf-design.md）：来源/解析元信息列（老库补列）。
+    this.addColumnIfMissing('knowledge_docs', 'source_type', "TEXT NOT NULL DEFAULT 'text'");
+    this.addColumnIfMissing('knowledge_docs', 'source_name', 'TEXT');
+    this.addColumnIfMissing('knowledge_docs', 'source_mime', 'TEXT');
+    this.addColumnIfMissing('knowledge_docs', 'source_size', 'INTEGER');
+    this.addColumnIfMissing('knowledge_docs', 'source_sha256', 'TEXT');
+    this.addColumnIfMissing('knowledge_docs', 'source_object_key', 'TEXT');
+    this.addColumnIfMissing('knowledge_docs', 'page_count', 'INTEGER');
+    this.addColumnIfMissing('knowledge_docs', 'parse_quality', 'TEXT');
+    this.addColumnIfMissing('knowledge_docs', 'parse_version', 'TEXT');
+    this.addColumnIfMissing('knowledge_docs', 'chunk_count', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumnIfMissing('knowledge_docs', 'doc_version', 'TEXT');
+    this.addColumnIfMissing('knowledge_docs', 'effective_date', 'TEXT');
   }
 
   /**
@@ -2484,7 +2565,13 @@ export class SqliteMetadataStore implements MetadataStore {
   }
 
   async deleteKnowledgeDoc(id: string, tenantId: string): Promise<boolean> {
-    return this.db.prepare('DELETE FROM knowledge_docs WHERE id=? AND tenant_id=?').run(id, tenantId).changes === 1;
+    const changes = this.db.prepare('DELETE FROM knowledge_docs WHERE id=? AND tenant_id=?').run(id, tenantId).changes;
+    // 级联清理分块：否则已删文档的块会留在 chunks 表里被 BM25 兜底命中（空壳结果）。
+    if (changes === 1) {
+      this.db.prepare('DELETE FROM knowledge_chunks WHERE tenant_id=? AND doc_id=?').run(tenantId, id);
+      this.db.prepare('DELETE FROM knowledge_page_images WHERE tenant_id=? AND doc_id=?').run(tenantId, id);
+    }
+    return changes === 1;
   }
 
   async listKnowledgeDocs(tenantId: string, scope?: KnowledgeDocScope): Promise<KnowledgeDoc[]> {
@@ -2509,16 +2596,7 @@ export class SqliteMetadataStore implements MetadataStore {
     const rows = this.db
       .prepare(`SELECT * FROM knowledge_docs WHERE ${where.join(' AND ')} ORDER BY updated_at DESC`)
       .all(...params) as any[];
-    return rows.map((r) => ({
-      id: r.id,
-      tenantId: r.tenant_id,
-      deptId: r.dept_id,
-      title: r.title,
-      content: r.content,
-      sensitivity: r.sensitivity,
-      ownerId: r.owner_id,
-      updatedAt: r.updated_at,
-    }));
+    return rows.map((r) => knowledgeDocFromRow(r));
   }
 
   async getKnowledgeDoc(tenantId: string, id: string): Promise<KnowledgeDoc | undefined> {
@@ -2526,16 +2604,7 @@ export class SqliteMetadataStore implements MetadataStore {
       .prepare('SELECT * FROM knowledge_docs WHERE tenant_id=? AND id=?')
       .get(tenantId, id) as any;
     if (!r) return undefined;
-    return {
-      id: r.id,
-      tenantId: r.tenant_id,
-      deptId: r.dept_id,
-      title: r.title,
-      content: r.content,
-      sensitivity: r.sensitivity,
-      ownerId: r.owner_id,
-      updatedAt: r.updated_at,
-    };
+    return knowledgeDocFromRow(r);
   }
 
   async listKnowledgeDeptIds(tenantId: string): Promise<string[]> {
@@ -2543,6 +2612,117 @@ export class SqliteMetadataStore implements MetadataStore {
       .prepare('SELECT DISTINCT dept_id FROM knowledge_docs WHERE tenant_id=?')
       .all(tenantId) as any[];
     return rows.map((r) => String(r.dept_id ?? '')).filter((d) => d.length > 0);
+  }
+
+  async upsertKnowledgeDocWithChunks(d: KnowledgeDoc, chunks: KnowledgeChunkRecord[]): Promise<boolean> {
+    const run = this.db.transaction(() => {
+      const result = this.db
+        .prepare(
+          `INSERT INTO knowledge_docs (id,tenant_id,dept_id,title,content,sensitivity,owner_id,updated_at,
+             source_type,source_name,source_mime,source_size,source_sha256,source_object_key,page_count,
+             parse_quality,parse_version,chunk_count,doc_version,effective_date)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+           ON CONFLICT(id) DO UPDATE SET dept_id=excluded.dept_id, title=excluded.title,
+             content=excluded.content, sensitivity=excluded.sensitivity, owner_id=excluded.owner_id,
+             updated_at=excluded.updated_at, source_type=excluded.source_type, source_name=excluded.source_name,
+             source_mime=excluded.source_mime, source_size=excluded.source_size,
+             source_sha256=excluded.source_sha256, source_object_key=excluded.source_object_key,
+             page_count=excluded.page_count, parse_quality=excluded.parse_quality,
+             parse_version=excluded.parse_version, chunk_count=excluded.chunk_count,
+             doc_version=excluded.doc_version, effective_date=excluded.effective_date
+           WHERE knowledge_docs.tenant_id=excluded.tenant_id`,
+        )
+        .run(
+          d.id, d.tenantId, d.deptId, d.title, d.content, d.sensitivity, d.ownerId, d.updatedAt,
+          d.sourceType ?? 'text', d.sourceName ?? null, d.sourceMime ?? null, d.sourceSize ?? null,
+          d.sourceSha256 ?? null, d.sourceObjectKey ?? null, d.pageCount ?? null,
+          d.parseQuality ?? null, d.parseVersion ?? null, d.chunkCount ?? 0,
+          d.docVersion ?? null, d.effectiveDate ?? null,
+        );
+      if (result.changes !== 1) return false;
+      this.db.prepare('DELETE FROM knowledge_chunks WHERE tenant_id=? AND doc_id=?').run(d.tenantId, d.id);
+      const insert = this.db.prepare(
+        `INSERT INTO knowledge_chunks (id,tenant_id,doc_id,level,parent_id,chunk_index,chunk_type,
+           section_path,page_no,page_end,bbox,context_summary,content,content_hash,token_count,created_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      );
+      for (const c of chunks) {
+        insert.run(
+          c.id, c.tenantId, c.docId, c.level, c.parentId ?? null, c.chunkIndex, c.chunkType,
+          c.sectionPath ?? null, c.pageNo ?? null, c.pageEnd ?? null, c.bbox ?? null,
+          c.contextSummary ?? null, c.content, c.contentHash, c.tokenCount, c.createdAt,
+        );
+      }
+      return true;
+    });
+    return run();
+  }
+
+  async listKnowledgeChunks(tenantId: string, docId: string, level?: 'parent' | 'child'): Promise<KnowledgeChunkRecord[]> {
+    const rows = level
+      ? this.db.prepare('SELECT * FROM knowledge_chunks WHERE tenant_id=? AND doc_id=? AND level=? ORDER BY chunk_index').all(tenantId, docId, level) as Record<string, unknown>[]
+      : this.db.prepare('SELECT * FROM knowledge_chunks WHERE tenant_id=? AND doc_id=? ORDER BY chunk_index').all(tenantId, docId) as Record<string, unknown>[];
+    return rows.map(knowledgeChunkFromRow);
+  }
+
+  async getKnowledgeChunksByIds(tenantId: string, ids: string[]): Promise<KnowledgeChunkRecord[]> {
+    const clean = ids.filter((id) => id.length > 0);
+    if (clean.length === 0) return [];
+    const ph = clean.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(`SELECT * FROM knowledge_chunks WHERE tenant_id=? AND id IN (${ph})`)
+      .all(tenantId, ...clean) as Record<string, unknown>[];
+    return rows.map(knowledgeChunkFromRow);
+  }
+
+  async listAllKnowledgeChunks(tenantId: string): Promise<KnowledgeChunkRecord[]> {
+    const rows = this.db
+      .prepare('SELECT * FROM knowledge_chunks WHERE tenant_id=? ORDER BY doc_id, chunk_index')
+      .all(tenantId) as Record<string, unknown>[];
+    return rows.map(knowledgeChunkFromRow);
+  }
+
+  async createKnowledgeStaging(s: KnowledgeDocStaging): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO knowledge_doc_staging (id,tenant_id,doc_id,payload,payload_chars,sha256,object_key,created_by,approval_id,created_at,expires_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(s.id, s.tenantId, s.docId, s.payload, s.payloadChars, s.sha256, s.objectKey, s.createdBy, s.approvalId ?? null, s.createdAt, s.expiresAt);
+  }
+
+  async getKnowledgeStaging(tenantId: string, id: string): Promise<KnowledgeDocStaging | undefined> {
+    const r = this.db.prepare('SELECT * FROM knowledge_doc_staging WHERE tenant_id=? AND id=?').get(tenantId, id) as Record<string, unknown> | undefined;
+    return r ? knowledgeStagingFromRow(r) : undefined;
+  }
+
+  async deleteKnowledgeStaging(tenantId: string, id: string): Promise<boolean> {
+    return this.db.prepare('DELETE FROM knowledge_doc_staging WHERE tenant_id=? AND id=?').run(tenantId, id).changes === 1;
+  }
+
+  async deleteExpiredKnowledgeStaging(nowIso: string): Promise<number> {
+    return this.db.prepare('DELETE FROM knowledge_doc_staging WHERE expires_at <= ?').run(nowIso).changes;
+  }
+
+  async replaceKnowledgePageImages(tenantId: string, docId: string, rows: KnowledgePageImageRecord[]): Promise<void> {
+    const run = this.db.transaction(() => {
+      this.db.prepare('DELETE FROM knowledge_page_images WHERE tenant_id=? AND doc_id=?').run(tenantId, docId);
+      const insert = this.db.prepare(
+        `INSERT INTO knowledge_page_images (id,tenant_id,doc_id,page_no,object_key,embedding,embedding_dim,created_at)
+         VALUES (?,?,?,?,?,?,?,?)`,
+      );
+      for (const r of rows) {
+        insert.run(r.id, r.tenantId, r.docId, r.pageNo, r.objectKey, r.embedding ?? null, r.embeddingDim, r.createdAt);
+      }
+    });
+    run();
+  }
+
+  async listKnowledgePageImages(tenantId: string, docId?: string): Promise<KnowledgePageImageRecord[]> {
+    const rows = docId
+      ? (this.db.prepare('SELECT * FROM knowledge_page_images WHERE tenant_id=? AND doc_id=? ORDER BY page_no').all(tenantId, docId) as Record<string, unknown>[])
+      : (this.db.prepare('SELECT * FROM knowledge_page_images WHERE tenant_id=? ORDER BY doc_id, page_no').all(tenantId) as Record<string, unknown>[]);
+    return rows.map(knowledgePageImageFromRow);
   }
 
   async listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage> {

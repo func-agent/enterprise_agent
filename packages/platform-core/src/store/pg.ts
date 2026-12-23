@@ -25,6 +25,7 @@ import {
   packApprovalArgs,
   toEvidenceRecord,
   unpackApprovalArgs,
+  knowledgeDocFromRow,
   type AuditListFilter,
   type ApprovalAssignmentUpdateResult,
   type AuthEpochRecord,
@@ -113,6 +114,15 @@ import {
   type SkillScope,
   type SkillStatus,
 } from './skill.js';
+import {
+  KNOWLEDGE_PDF_POSTGRES_DDL,
+  knowledgeChunkFromRow,
+  knowledgePageImageFromRow,
+  knowledgeStagingFromRow,
+  type KnowledgeChunkRecord,
+  type KnowledgeDocStaging,
+  type KnowledgePageImageRecord,
+} from './knowledge-pdf.js';
 import {
   SKILL_TRIGGER_POSTGRES_DDL,
   parseTriggerKeywords,
@@ -209,7 +219,11 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE TABLE IF NOT EXISTS knowledge_docs (
   id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, dept_id TEXT NOT NULL, title TEXT NOT NULL,
   content TEXT NOT NULL, sensitivity TEXT NOT NULL, owner_id TEXT NOT NULL,
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  source_type TEXT NOT NULL DEFAULT 'text', source_name TEXT, source_mime TEXT,
+  source_size INTEGER, source_sha256 TEXT, source_object_key TEXT, page_count INTEGER,
+  parse_quality TEXT, parse_version TEXT, chunk_count INTEGER NOT NULL DEFAULT 0,
+  doc_version TEXT, effective_date TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_audit_tenant_ts ON audit_events(tenant_id, ts DESC);
 CREATE INDEX IF NOT EXISTS idx_audit_trace ON audit_events(trace_id);
@@ -253,6 +267,7 @@ ${PG_WORKFLOW_SCHEMA}
 ${PG_WORKFLOW_BUDGET_SCHEMA}
 ${SKILL_POSTGRES_DDL}
 ${SKILL_TRIGGER_POSTGRES_DDL}
+${KNOWLEDGE_PDF_POSTGRES_DDL}
 `;
 
 export class PgMetadataStore implements MetadataStore {
@@ -369,6 +384,19 @@ export class PgMetadataStore implements MetadataStore {
         // 额度预留行的结算标记：结算后**保留行**并标记（重复结算、结算后同 attempt 再预留都幂等）。
         // 存量库靠这条补列（CREATE TABLE IF NOT EXISTS 不会给已有表加列）。
         await addColumn('workflow_budget_reservations', 'settled', 'INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0,1))');
+        // 知识库 PDF 支持（见 docs/knowledge-pdf-design.md）：来源/解析元信息列（老库补列）。
+        await addColumn('knowledge_docs', 'source_type', "TEXT NOT NULL DEFAULT 'text'");
+        await addColumn('knowledge_docs', 'source_name', 'TEXT');
+        await addColumn('knowledge_docs', 'source_mime', 'TEXT');
+        await addColumn('knowledge_docs', 'source_size', 'INTEGER');
+        await addColumn('knowledge_docs', 'source_sha256', 'TEXT');
+        await addColumn('knowledge_docs', 'source_object_key', 'TEXT');
+        await addColumn('knowledge_docs', 'page_count', 'INTEGER');
+        await addColumn('knowledge_docs', 'parse_quality', 'TEXT');
+        await addColumn('knowledge_docs', 'parse_version', 'TEXT');
+        await addColumn('knowledge_docs', 'chunk_count', 'INTEGER NOT NULL DEFAULT 0');
+        await addColumn('knowledge_docs', 'doc_version', 'TEXT');
+        await addColumn('knowledge_docs', 'effective_date', 'TEXT');
         stage = 'library_trash_schema';
         await this.library.init(query);
         stage = 'COMMIT';
@@ -2277,6 +2305,10 @@ export class PgMetadataStore implements MetadataStore {
 
   async deleteKnowledgeDoc(id: string, tenantId: string): Promise<boolean> {
     const result = await this.pool.query('DELETE FROM knowledge_docs WHERE id=$1 AND tenant_id=$2', [id, tenantId]);
+    if (result.rowCount === 1) {
+      await this.pool.query('DELETE FROM knowledge_chunks WHERE tenant_id=$1 AND doc_id=$2', [tenantId, id]);
+      await this.pool.query('DELETE FROM knowledge_page_images WHERE tenant_id=$1 AND doc_id=$2', [tenantId, id]);
+    }
     return result.rowCount === 1;
   }
 
@@ -2302,16 +2334,7 @@ export class PgMetadataStore implements MetadataStore {
       `SELECT * FROM knowledge_docs WHERE ${where.join(' AND ')} ORDER BY updated_at DESC`,
       params,
     );
-    return r.rows.map((row) => ({
-      id: row.id,
-      tenantId: row.tenant_id,
-      deptId: row.dept_id,
-      title: row.title,
-      content: row.content,
-      sensitivity: row.sensitivity,
-      ownerId: row.owner_id,
-      updatedAt: new Date(row.updated_at).toISOString(),
-    }));
+    return r.rows.map((row) => knowledgeDocFromRow(row, new Date(row.updated_at).toISOString()));
   }
 
   async getKnowledgeDoc(tenantId: string, id: string): Promise<KnowledgeDoc | undefined> {
@@ -2321,16 +2344,7 @@ export class PgMetadataStore implements MetadataStore {
     );
     const row = r.rows[0];
     if (!row) return undefined;
-    return {
-      id: row.id,
-      tenantId: row.tenant_id,
-      deptId: row.dept_id,
-      title: row.title,
-      content: row.content,
-      sensitivity: row.sensitivity,
-      ownerId: row.owner_id,
-      updatedAt: new Date(row.updated_at).toISOString(),
-    };
+    return knowledgeDocFromRow(row, new Date(row.updated_at).toISOString());
   }
 
   async listKnowledgeDeptIds(tenantId: string): Promise<string[]> {
@@ -2339,6 +2353,132 @@ export class PgMetadataStore implements MetadataStore {
       [tenantId],
     );
     return r.rows.map((row) => String(row.dept_id ?? '')).filter((d) => d.length > 0);
+  }
+
+  async upsertKnowledgeDocWithChunks(d: KnowledgeDoc, chunks: KnowledgeChunkRecord[]): Promise<boolean> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const result = await client.query(
+        `INSERT INTO knowledge_docs (id,tenant_id,dept_id,title,content,sensitivity,owner_id,updated_at,
+           source_type,source_name,source_mime,source_size,source_sha256,source_object_key,page_count,
+           parse_quality,parse_version,chunk_count,doc_version,effective_date)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
+         ON CONFLICT (id) DO UPDATE SET dept_id=excluded.dept_id, title=excluded.title,
+           content=excluded.content, sensitivity=excluded.sensitivity, owner_id=excluded.owner_id,
+           updated_at=excluded.updated_at, source_type=excluded.source_type, source_name=excluded.source_name,
+           source_mime=excluded.source_mime, source_size=excluded.source_size,
+           source_sha256=excluded.source_sha256, source_object_key=excluded.source_object_key,
+           page_count=excluded.page_count, parse_quality=excluded.parse_quality,
+           parse_version=excluded.parse_version, chunk_count=excluded.chunk_count,
+           doc_version=excluded.doc_version, effective_date=excluded.effective_date
+         WHERE knowledge_docs.tenant_id=excluded.tenant_id`,
+        [
+          d.id, d.tenantId, d.deptId, d.title, d.content, d.sensitivity, d.ownerId, d.updatedAt,
+          d.sourceType ?? 'text', d.sourceName ?? null, d.sourceMime ?? null, d.sourceSize ?? null,
+          d.sourceSha256 ?? null, d.sourceObjectKey ?? null, d.pageCount ?? null,
+          d.parseQuality ?? null, d.parseVersion ?? null, d.chunkCount ?? 0,
+          d.docVersion ?? null, d.effectiveDate ?? null,
+        ],
+      );
+      if (result.rowCount !== 1) {
+        await client.query('ROLLBACK');
+        return false;
+      }
+      await client.query('DELETE FROM knowledge_chunks WHERE tenant_id=$1 AND doc_id=$2', [d.tenantId, d.id]);
+      for (const c of chunks) {
+        await client.query(
+          `INSERT INTO knowledge_chunks (id,tenant_id,doc_id,level,parent_id,chunk_index,chunk_type,
+             section_path,page_no,page_end,bbox,context_summary,content,content_hash,token_count,created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)`,
+          [
+            c.id, c.tenantId, c.docId, c.level, c.parentId ?? null, c.chunkIndex, c.chunkType,
+            c.sectionPath ?? null, c.pageNo ?? null, c.pageEnd ?? null, c.bbox ?? null,
+            c.contextSummary ?? null, c.content, c.contentHash, c.tokenCount, c.createdAt,
+          ],
+        );
+      }
+      await client.query('COMMIT');
+      return true;
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listKnowledgeChunks(tenantId: string, docId: string, level?: 'parent' | 'child'): Promise<KnowledgeChunkRecord[]> {
+    const r = level
+      ? await this.pool.query('SELECT * FROM knowledge_chunks WHERE tenant_id=$1 AND doc_id=$2 AND level=$3 ORDER BY chunk_index', [tenantId, docId, level])
+      : await this.pool.query('SELECT * FROM knowledge_chunks WHERE tenant_id=$1 AND doc_id=$2 ORDER BY chunk_index', [tenantId, docId]);
+    return r.rows.map((row) => knowledgeChunkFromRow(row));
+  }
+
+  async getKnowledgeChunksByIds(tenantId: string, ids: string[]): Promise<KnowledgeChunkRecord[]> {
+    const clean = ids.filter((id) => id.length > 0);
+    if (clean.length === 0) return [];
+    const r = await this.pool.query(
+      'SELECT * FROM knowledge_chunks WHERE tenant_id=$1 AND id = ANY($2::text[])',
+      [tenantId, clean],
+    );
+    return r.rows.map((row) => knowledgeChunkFromRow(row));
+  }
+
+  async listAllKnowledgeChunks(tenantId: string): Promise<KnowledgeChunkRecord[]> {
+    const r = await this.pool.query('SELECT * FROM knowledge_chunks WHERE tenant_id=$1 ORDER BY doc_id, chunk_index', [tenantId]);
+    return r.rows.map((row) => knowledgeChunkFromRow(row));
+  }
+
+  async createKnowledgeStaging(s: KnowledgeDocStaging): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO knowledge_doc_staging (id,tenant_id,doc_id,payload,payload_chars,sha256,object_key,created_by,approval_id,created_at,expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [s.id, s.tenantId, s.docId, s.payload, s.payloadChars, s.sha256, s.objectKey, s.createdBy, s.approvalId ?? null, s.createdAt, s.expiresAt],
+    );
+  }
+
+  async getKnowledgeStaging(tenantId: string, id: string): Promise<KnowledgeDocStaging | undefined> {
+    const r = await this.pool.query('SELECT * FROM knowledge_doc_staging WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
+    return r.rows[0] ? knowledgeStagingFromRow(r.rows[0]) : undefined;
+  }
+
+  async deleteKnowledgeStaging(tenantId: string, id: string): Promise<boolean> {
+    const r = await this.pool.query('DELETE FROM knowledge_doc_staging WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
+    return r.rowCount === 1;
+  }
+
+  async deleteExpiredKnowledgeStaging(nowIso: string): Promise<number> {
+    const r = await this.pool.query('DELETE FROM knowledge_doc_staging WHERE expires_at <= $1', [nowIso]);
+    return r.rowCount ?? 0;
+  }
+
+  async replaceKnowledgePageImages(tenantId: string, docId: string, rows: KnowledgePageImageRecord[]): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM knowledge_page_images WHERE tenant_id=$1 AND doc_id=$2', [tenantId, docId]);
+      for (const r of rows) {
+        await client.query(
+          `INSERT INTO knowledge_page_images (id,tenant_id,doc_id,page_no,object_key,embedding,embedding_dim,created_at)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          [r.id, r.tenantId, r.docId, r.pageNo, r.objectKey, r.embedding ?? null, r.embeddingDim, r.createdAt],
+        );
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async listKnowledgePageImages(tenantId: string, docId?: string): Promise<KnowledgePageImageRecord[]> {
+    const r = docId
+      ? await this.pool.query('SELECT * FROM knowledge_page_images WHERE tenant_id=$1 AND doc_id=$2 ORDER BY page_no', [tenantId, docId])
+      : await this.pool.query('SELECT * FROM knowledge_page_images WHERE tenant_id=$1 ORDER BY doc_id, page_no', [tenantId]);
+    return r.rows.map((row) => knowledgePageImageFromRow(row));
   }
 
   async listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage> {
