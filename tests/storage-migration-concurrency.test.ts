@@ -86,7 +86,8 @@ describe('场景 9（多副本并发启动）', () => {
     } finally {
       await admin.end();
     }
-  });
+    // 真实 PG 建库在并行全量下可能超过默认 20s hook 超时。
+  }, 60_000);
 
   afterAll(async () => {
     if (!available) return;
@@ -101,7 +102,7 @@ describe('场景 9（多副本并发启动）', () => {
     } finally {
       await admin.end();
     }
-  });
+  }, 60_000);
 
   const skip = available ? it : it.skip;
 

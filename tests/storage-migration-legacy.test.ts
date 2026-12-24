@@ -294,7 +294,8 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
     } finally {
       await admin.end();
     }
-  });
+    // 真实 PG 建库 + 并发跑全量时会抢连接：hook 显式放宽（默认 20s 偶发不够）。
+  }, 60_000);
 
   afterAll(async () => {
     if (!postgresAvailable) return;
@@ -309,7 +310,7 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
     } finally {
       await admin.end();
     }
-  });
+  }, 60_000);
 
   /**
    * 每条用例之间**重置**这个库。
@@ -326,7 +327,7 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
     } finally {
       await pool.end();
     }
-  });
+  }, 60_000);
 
   const skip = postgresAvailable ? it : it.skip;
 
@@ -353,7 +354,7 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
     } finally {
       await pool.end();
     }
-  }, 180_000);
+  }, 300_000);
 
   skip('这样的库**能**被接管：只登记不执行脚本，数据不丢', async () => {
     const url = withDatabase(POSTGRES_URL!, LEGACY_DB);
@@ -396,7 +397,7 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
     } finally {
       await pool.end();
     }
-  }, 180_000);
+  }, 300_000);
 
   skip('接管之后再跑一次是**幂等**的（不报错、不重复登记）', async () => {
     const url = withDatabase(POSTGRES_URL!, LEGACY_DB);
@@ -421,7 +422,7 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
     } finally {
       await pool.end();
     }
-  }, 180_000);
+  }, 300_000);
 
   skip('**老库**（少一列）经 init() 补列修复后，仍**能**被接管', async () => {
     const url = withDatabase(POSTGRES_URL!, LEGACY_DB);
@@ -468,7 +469,7 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
     } finally {
       await pool.end();
     }
-  }, 180_000);
+  }, 300_000);
 
   skip('**反向对照**：缺列的老库**必须**被拒 —— 出报告，不自动改', async () => {
     const url = withDatabase(POSTGRES_URL!, LEGACY_DB);
@@ -499,5 +500,5 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
     } finally {
       await pool.end();
     }
-  }, 180_000);
+  }, 300_000);
 });
