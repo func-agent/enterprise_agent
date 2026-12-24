@@ -16,6 +16,9 @@
 
 对应策略层还有一条独立防线：`deny-confidential-egress` 策略在 CEL 层面对 `principal.sensitivity == 'confidential'` 的
 模型调用一律拒绝。路由层同时覆盖身份与文本涉密，避免只改身份声明就绕过出网限制。
+拒绝时网关返回稳定错误码（`confidential_egress_denied` / `identity_restricted` / `policy_denied`），
+agent-core 只按码映射**公开安全**的提示文案（如「机密数据不能发送至商业模型，请改用本地推理服务」），
+不把内部策略名与响应体细节回给终端用户。
 
 ## 8.2 PII 脱敏（双保险）
 

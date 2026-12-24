@@ -492,6 +492,12 @@ itsdangerous 签名令牌（回调 `?auth=` 参数带的那个，见 `api/apps/_
 |---|---|---|---|---|---|
 | `eap-admin` | platform-admin | t-default | dept-platform | confidential | ❌ 被 `deny-confidential-egress` 拦下，只能走本地推理 |
 | `eap-ops` | platform-admin | t-default | dept-general | internal | ✅（网关先脱敏） |
+
+> **控制台对话用哪个账号**：`eap-admin` 是机密身份，它的「工作任务」可以正常新建，
+> 但发送消息会被 `deny-confidential-egress` 拒绝（界面显示「机密内容已停止发送 ——
+> 机密数据不能发送至商业模型，请改用本地推理服务」）。这是**数据不出域策略**，不是角色权限或功能故障；
+> 需要走平台对话演示时请用 `eap-ops` / `eap-demo`，`eap-admin` 留给审批、用户管理与知识库驳回等管理操作。
+> 若确需机密身份对话，得配一个目标全为本地推理（egress=local）的虚拟模型，现有商业模型不会被放行。
 | `eap-manager` | manager | t-default | dept-finance | internal | ✅ |
 | `eap-demo` | employee | t-default | dept-finance | internal | ✅ |
 
