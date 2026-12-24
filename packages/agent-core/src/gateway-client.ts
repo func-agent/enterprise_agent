@@ -59,6 +59,18 @@ export class GatewayRequestError extends Error {
 export function publicErrorText(err: GatewayRequestError): string {
   if (err.code === 'invalid_tool_arguments') return '模型返回的工具参数无法解析';
   if (err.code === 'missing_token' || err.code === 'invalid_token') return '登录状态已失效，请重新登录';
+  // 涉密 / 受限身份的拒绝不是「没权限」，而是**数据不能出网**。
+  // 网关带回了稳定错误码（ProviderError.code → error.code）；旧网关没带码时
+  // 用响应体里的策略名/原因兜底，避免又折成一句「无权操作」。
+  if (
+    err.code === 'confidential_egress_denied'
+    || (err.status === 403 && /deny-confidential-egress|无本地推理目标/.test(err.responseBody))
+  ) {
+    return '机密数据不能发送至商业模型，请改用本地推理服务';
+  }
+  if (err.code === 'identity_restricted' || (err.status === 403 && /身份属性未确认/.test(err.responseBody))) {
+    return '身份属性未确认，请联系管理员补齐身份属性后重试';
+  }
   if (err.status === 401 || err.status === 403) return '当前身份无权执行该操作';
   if (err.status === 429) return '模型服务繁忙，请稍后再试';
   return '模型服务调用失败，请稍后重试';

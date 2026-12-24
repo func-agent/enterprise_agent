@@ -158,6 +158,22 @@ export interface EmbedResult {
   traceId: string;
 }
 
+
+/**
+ * 策略拒绝 → 可公开的错误码。
+ *
+ * 为什么要有这个码：`ProviderError.message` 里写的是内部原因（策略名、配置口径），
+ * 会原样进 HTTP 响应的 `error.message`；而 agent-core 出于净化要求会把 401/403
+ * 一律折成「当前身份无权执行该操作」→ 终端用户看不出真实原因（例如涉密身份
+ * 不能走商业模型）。带上稳定的公开码后，上层可以只按码映射**公开安全**的文案，
+ * 不把内部 `message` 透给用户。
+ */
+function policyDenialCode(matched: readonly string[]): string {
+  if (matched.includes('deny-confidential-egress')) return 'confidential_egress_denied';
+  if (matched.includes('deny-unconfirmed-identity-egress')) return 'identity_restricted';
+  return 'policy_denied';
+}
+
 export class LlmRouter {
   constructor(
     private readonly providers: ProviderRegistry,
@@ -291,7 +307,7 @@ export class LlmRouter {
         appId: req.appId,
         detail: { matchedPolicies: decision.matched },
       });
-      throw new ProviderError(decision.reason, 403, false, 'gateway');
+      throw new ProviderError(decision.reason, 403, false, 'gateway', policyDenialCode(decision.matched));
     }
 
     // —— 3) 预算预检
@@ -437,7 +453,7 @@ export class LlmRouter {
         sessionId: req.sessionId,
         appId: req.appId,
       });
-      throw new ProviderError(reason, 403, false, 'gateway');
+      throw new ProviderError(reason, 403, false, 'gateway', localOnly ? (restricted ? 'identity_restricted' : 'confidential_egress_denied') : undefined);
     }
     let lastError: ProviderError | undefined;
     /**
@@ -773,7 +789,7 @@ export class LlmRouter {
         appId: req.appId,
         detail: { matchedPolicies: decision.matched, operation: 'embed' },
       });
-      throw new ProviderError(decision.reason, 403, false, 'gateway');
+      throw new ProviderError(decision.reason, 403, false, 'gateway', policyDenialCode(decision.matched));
     }
 
     // —— 3) 预算预检（本地推理不计费，但仍受熔断/QPS 保护）
