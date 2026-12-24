@@ -26,6 +26,7 @@ import { SqliteMetadataStore, config, type Identity, type VirtualModel } from '@
 import { LlmRouter } from '../packages/gateway/src/llm/router.js';
 import { GuardrailService } from '../packages/gateway/src/guardrails/index.js';
 import { ProviderError } from '../packages/gateway/src/llm/providers.js';
+import { PolicyEngine } from '../packages/gateway/src/policy/engine.js';
 import { mutableConfig } from './helpers/mutable-config.js';
 
 /**
@@ -100,7 +101,11 @@ describe('涉密内容不出网：开关**关掉**也不能绕过（§3 第 8 �
   });
 
   /** 造一个只记「哪个 provider 被调用了」的路由。 */
-  async function routerWith(vm: VirtualModel, calls: string[]) {
+  async function routerWith(
+    vm: VirtualModel,
+    calls: string[],
+    policy: unknown = { evaluate: () => ({ allowed: true, matched: [] }) },
+  ) {
     await store.upsertVirtualModel(vm);
     const adapter = (name: string) => ({
       name,
@@ -120,7 +125,7 @@ describe('涉密内容不出网：开关**关掉**也不能绕过（§3 第 8 �
         }),
       } as never,
       { check: async () => ({ allowed: true, action: 'none' }), record: async () => undefined } as never,
-      { evaluate: () => ({ allowed: true, matched: [] }) } as never,
+      policy as never,
       // —— 用**真的**护栏服务：`classifyText`（文本级密级判定）就住在那里 ——
       //    用假的会把这个测试变成「测我自己的假实现」。
       new GuardrailService() as never,
@@ -248,8 +253,22 @@ describe('涉密内容不出网：开关**关掉**也不能绕过（§3 第 8 �
         { model: 'vm-egress', messages: [{ role: 'user', content: PLAIN_TEXT }] },
         { ...identity, sensitivity: 'confidential' },
       ),
-    ).rejects.toThrow(ProviderError);
+    ).rejects.toMatchObject({ status: 403, code: 'confidential_egress_denied' });
 
     expect(calls.filter((c) => c.startsWith('minimax'))).toEqual([]);
+  });
+
+  it('真实策略拒绝（deny-confidential-egress）带稳定错误码 confidential_egress_denied', async () => {
+    cfg.guardrails.blockConfidentialEgress = false;
+    const calls: string[] = [];
+    const router = await routerWith(MODEL_EXTERNAL_ONLY, calls, new PolicyEngine());
+
+    await expect(
+      router.chat(
+        { model: 'vm-egress', messages: [{ role: 'user', content: PLAIN_TEXT }] },
+        { ...identity, sensitivity: 'confidential' },
+      ),
+    ).rejects.toMatchObject({ status: 403, code: 'confidential_egress_denied' });
+    expect(calls).toEqual([]);
   });
 });

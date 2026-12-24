@@ -22,6 +22,7 @@ import {
 import type { AgentRunEvent } from '../packages/agent-core/src/runtime.js';
 import { SessionLifecycle } from '../packages/agent-core/src/session-lifecycle.js';
 import { sessionRoutes } from '../packages/agent-core/src/session-routes.js';
+import { GatewayRequestError, publicErrorText } from '../packages/agent-core/src/gateway-client.js';
 
 // —— 事件映射
 
@@ -567,5 +568,96 @@ describe('POST /ag-ui 端点', () => {
     expect(deleted.status).toBe(204);
     expect(await store.getSession('th-running')).toBeUndefined();
     expect(await store.listMessages('th-running')).toEqual([]);
+  });
+});
+
+// —— 网关错误 → 终端用户文案（涉密出网 / 受限身份不能被折成「无权操作」）———
+
+describe('网关拒绝的公开文案（publicErrorText）', () => {
+  it('涉密出网被拒（confidential_egress_denied）→ 明确的涉密提示，而不是通用无权文案', () => {
+    const err = new GatewayRequestError(
+      '网关调用失败 HTTP 403',
+      403,
+      JSON.stringify({ error: { code: 'confidential_egress_denied', message: '命中 deny 策略：deny-confidential-egress' } }),
+      'confidential_egress_denied',
+    );
+    expect(publicErrorText(err)).toBe('机密数据不能发送至商业模型，请改用本地推理服务');
+  });
+
+  it('旧网关未带错误码时按响应体里的策略名兜底（同样不落回通用文案）', () => {
+    const err = new GatewayRequestError(
+      '网关调用失败 HTTP 403',
+      403,
+      JSON.stringify({ error: { code: 'internal_error', message: '命中 deny 策略：deny-confidential-egress —— 涉密数据禁止出网' } }),
+      'internal_error',
+    );
+    expect(publicErrorText(err)).toBe('机密数据不能发送至商业模型，请改用本地推理服务');
+  });
+
+  it('受限身份（identity_restricted）→ 提示去补齐身份属性', () => {
+    const err = new GatewayRequestError(
+      '网关调用失败 HTTP 403',
+      403,
+      JSON.stringify({ error: { code: 'identity_restricted', message: '身份属性未确认' } }),
+      'identity_restricted',
+    );
+    expect(publicErrorText(err)).toBe('身份属性未确认，请联系管理员补齐身份属性后重试');
+  });
+
+  it('其它 403 仍回落通用文案（不能把所有 403 都说成涉密）', () => {
+    const err = new GatewayRequestError('网关调用失败 HTTP 403', 403, '{}', 'gateway_error');
+    expect(publicErrorText(err)).toBe('当前身份无权执行该操作');
+  });
+});
+
+describe('AG-UI：涉密出网拒绝以公开文案收流', () => {
+  it('RUN_ERROR 的 message 是公开文案，且不回传内部策略细节', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      const auth = req.headers.authorization;
+      if (auth?.startsWith('Bearer ')) {
+        req.identity = {
+          tenantId: 't-1', userId: 'u-1', role: 'employee', deptId: 'dept-general',
+          sensitivity: 'confidential', scopes: [], claims: {},
+        } as never;
+        req.rawToken = auth.slice(7).trim();
+      }
+      next();
+    });
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const runtime = {
+      loadTools: async () => [],
+      loadSkillCatalog: async () => ({ data: [], prompt: '' }),
+      runStream: async () => {
+        throw new GatewayRequestError(
+          '网关调用失败 HTTP 403',
+          403,
+          '{"error":{"code":"confidential_egress_denied","message":"命中 deny 策略：deny-confidential-egress"}}',
+          'confidential_egress_denied',
+        );
+      },
+    };
+    app.post('/ag-ui', createAguiHandler({ runtime: runtime as never, store, lifecycle: new SessionLifecycle() }));
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((r) => server.once('listening', () => r()));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const res = await fetch(`http://127.0.0.1:${port}/ag-ui`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer t' },
+        body: JSON.stringify({ threadId: 'th-conf', messages: [{ role: 'user', content: '你好' }] }),
+      });
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).toContain('"type":"RUN_ERROR"');
+      expect(text).toContain('机密数据不能发送至商业模型');
+      expect(text).not.toContain('deny-confidential-egress');
+      expect(text).not.toContain('当前身份无权执行该操作');
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      await store.close();
+    }
   });
 });
