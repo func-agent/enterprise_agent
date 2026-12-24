@@ -53,6 +53,12 @@ export class ProviderError extends Error {
     public readonly status: number,
     public readonly retryable: boolean,
     public readonly provider: string,
+    /**
+     * 可公开给上层的错误码（可选）。`routes/chat.ts` 会原样写进响应的 `error.code`，
+     * 调用方（agent-core）据此给终端用户映射准确文案 —— 而不是把内部 `message`
+     * 直接回给用户，也不是把全部 403 一律折成「无权操作」。
+     */
+    public readonly code?: string,
   ) {
     super(message);
     this.name = 'ProviderError';

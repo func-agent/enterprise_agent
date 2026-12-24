@@ -248,10 +248,18 @@ const ComposerAction: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode 
 };
 
 function runErrorCopy(raw: string): { title: string; message: string } {
-  if (raw.includes('deny-confidential-egress')) {
+  // agent-core 会把网关错误映射成公开文案（`publicErrorText`）——
+  // 既认新的公开文案，也保留旧的原始策略名匹配（兼容旧后端直接回传的响应体）。
+  if (raw.includes('deny-confidential-egress') || raw.includes('机密数据不能发送至商业模型')) {
     return {
       title: '机密内容已停止发送',
       message: '机密数据不能发送至商业模型，请改用本地推理服务。普通演示请使用内部密级账号与模拟数据。',
+    };
+  }
+  if (raw.includes('身份属性未确认') || raw.includes('deny-unconfirmed-identity-egress')) {
+    return {
+      title: '身份属性未确认',
+      message: '当前账号缺少必要的身份属性（部门或密级），请联系管理员补齐后重试。',
     };
   }
   if (/HTTP 503|所有 Failover|未配置|未连接/.test(raw)) {
