@@ -370,6 +370,8 @@ export function KnowledgePage({
   const detailRequest = useRef(0);
 
   const [query, setQuery] = useState('');
+  const [effectiveAfter, setEffectiveAfter] = useState('');
+  const [effectiveBefore, setEffectiveBefore] = useState('');
   const [searching, setSearching] = useState(false);
   const [searchResult, setSearchResult] = useState<KnowledgeSearchResult | null>(null);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -455,17 +457,27 @@ export function KnowledgePage({
   const runSearch = useCallback(async (): Promise<void> => {
     const q = query.trim();
     if (!q) return;
+    const after = effectiveAfter.trim();
+    const before = effectiveBefore.trim();
+    if (after && before && after > before) {
+      setSearchError('生效日期起不能晚于生效日期止');
+      setSearchResult(null);
+      return;
+    }
     setSearching(true);
     setSearchError(null);
     try {
-      setSearchResult(await searchKnowledge(q, 5));
+      setSearchResult(await searchKnowledge(q, 5, {
+        effectiveAfter: after || undefined,
+        effectiveBefore: before || undefined,
+      }));
     } catch (err) {
       setSearchError(errorMessage(err));
       setSearchResult(null);
     } finally {
       setSearching(false);
     }
-  }, [query]);
+  }, [query, effectiveAfter, effectiveBefore]);
 
   const submitCreate = useCallback(async (): Promise<void> => {
     if (!title.trim() || !content.trim()) {
@@ -645,6 +657,40 @@ export function KnowledgePage({
             {searching ? '检索中…' : '检索'}
           </button>
         </div>
+        <div className="mt-2 flex flex-wrap items-end gap-3">
+          <label className="text-muted-foreground flex flex-col gap-1 text-xs" htmlFor="knowledge-search-effective-after">
+            生效日期起（可选）
+            <Input
+              id="knowledge-search-effective-after"
+              type="date"
+              className="h-8 w-40"
+              value={effectiveAfter}
+              onChange={(e) => setEffectiveAfter(e.target.value)}
+            />
+          </label>
+          <label className="text-muted-foreground flex flex-col gap-1 text-xs" htmlFor="knowledge-search-effective-before">
+            生效日期止（可选）
+            <Input
+              id="knowledge-search-effective-before"
+              type="date"
+              className="h-8 w-40"
+              value={effectiveBefore}
+              onChange={(e) => setEffectiveBefore(e.target.value)}
+            />
+          </label>
+          {effectiveAfter || effectiveBefore ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm min-h-6"
+              onClick={() => {
+                setEffectiveAfter('');
+                setEffectiveBefore('');
+              }}
+            >
+              清空日期
+            </button>
+          ) : null}
+        </div>
 
         {searchError ? <div className="mt-3"><ErrorNotice message={searchError} /></div> : null}
 
@@ -652,7 +698,12 @@ export function KnowledgePage({
           <div className="border-border mt-4 border-t pt-4" aria-live="polite">
             <div className="mb-3 flex items-center justify-between gap-3">
               <h2 className="text-sm font-medium">检索结果</h2>
-              <span className="text-muted-foreground text-xs">命中 {searchResult.count} 条</span>
+              <span className="text-muted-foreground text-xs">
+                命中 {searchResult.count} 条
+                {effectiveAfter || effectiveBefore
+                  ? `（按 ${effectiveAfter || '不限'} ~ ${effectiveBefore || '不限'} 检索时的生效日期过滤）`
+                  : ''}
+              </span>
             </div>
             {searchResult.hits.length === 0 ? (
               <EmptyState text="未检索到权限范围内的文档" hint="换一个说法试试，或确认文档归属部门与密级。" />
@@ -683,6 +734,8 @@ export function KnowledgePage({
                             </button>
                             <div className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">
                               {hit.pageNo ? `第 ${hit.pageNo} 页${hit.sectionPath ? ` · ${hit.sectionPath}` : ''} · ` : ''}
+                              {hit.docVersion ? `版本 ${hit.docVersion} · ` : ''}
+                              {hit.effectiveDate ? `生效 ${hit.effectiveDate} · ` : ''}
                               {hit.snippet}
                             </div>
                           </td>

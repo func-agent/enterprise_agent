@@ -23,6 +23,7 @@ import {
   type SkillTriggerRecord,
 } from '../packages/platform-core/src/index.js';
 import { skillRoutes } from '../packages/gateway/src/routes/skills.js';
+import { appRoutes } from '../packages/gateway/src/routes/apps.js';
 import { PolicyEngine } from '../packages/gateway/src/policy/engine.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -219,6 +220,7 @@ describe('技能网关接口：应用级绑定与命中统计', () => {
       next();
     });
     app.use(skillRoutes(ctx as never));
+    app.use(appRoutes(ctx as never));
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => server.once('listening', resolve));
     baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -246,6 +248,16 @@ describe('技能网关接口：应用级绑定与命中统计', () => {
     await call(`/v1/skills/${data.id}/publish`, 'platform', { method: 'POST' });
     return data;
   };
+
+  it('GET /v1/apps：只返回本租户启用中的应用（应用上下文选择器的数据源）', async () => {
+    await store.upsertApplication({ id: 'app-finance', tenantId: 't-1', name: '财务应用', qpsLimit: 20, perRequestTokenLimit: 32000, monthlyBudgetUsd: 50, enabled: true });
+    await store.upsertApplication({ id: 'app-disabled', tenantId: 't-1', name: '停用应用', qpsLimit: 20, perRequestTokenLimit: 32000, monthlyBudgetUsd: 50, enabled: false });
+    await store.upsertApplication({ id: 'app-other', tenantId: 't-2', name: '别的租户', qpsLimit: 20, perRequestTokenLimit: 32000, monthlyBudgetUsd: 50, enabled: true });
+    const res = await call('/v1/apps', 'employee');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { data: Array<{ id: string; name: string }> };
+    expect(body.data).toEqual([{ id: 'app-finance', name: '财务应用' }]);
+  });
 
   it('绑定了应用的技能：目录/正文只对命中的应用可见', async () => {
     const bound = await createPublished('报销助手', ['app-finance']);
