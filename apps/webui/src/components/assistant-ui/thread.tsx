@@ -50,7 +50,7 @@ import {
 import type { FC, ReactNode } from "react";
 import type { AgUiInterrupt } from "@assistant-ui/react-ag-ui";
 
-export const Thread: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode }> = ({ modelSelector, skillSelector }) => {
+export const Thread: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode; appSelector?: ReactNode }> = ({ modelSelector, skillSelector, appSelector }) => {
   return (
     <ThreadPrimitive.Root
       className="aui-root aui-thread-root bg-background @container flex h-full flex-col"
@@ -81,7 +81,7 @@ export const Thread: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode }
 
           <ThreadPrimitive.ViewportFooter className="aui-thread-viewport-footer bg-background sticky bottom-0 mt-auto flex flex-col gap-4 overflow-visible rounded-t-(--composer-radius) pb-4 md:pb-6">
             <ThreadScrollToBottom />
-            <Composer modelSelector={modelSelector} skillSelector={skillSelector} />
+            <Composer modelSelector={modelSelector} skillSelector={skillSelector} appSelector={appSelector} />
           </ThreadPrimitive.ViewportFooter>
         </div>
       </ThreadPrimitive.Viewport>
@@ -180,7 +180,7 @@ const ThreadWelcome: FC = () => {
   );
 };
 
-const Composer: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode }> = ({ modelSelector, skillSelector }) => {
+const Composer: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode; appSelector?: ReactNode }> = ({ modelSelector, skillSelector, appSelector }) => {
   return (
     <ComposerPrimitive.Root className="aui-composer-root relative flex w-full flex-col">
       {/* 附件能力尚未接入（无 AttachmentAdapter，后端也只接受字符串 content）——
@@ -198,17 +198,18 @@ const Composer: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode }> = (
             autoFocus
             aria-label="消息输入框"
           />
-        <ComposerAction modelSelector={modelSelector} skillSelector={skillSelector} />
+        <ComposerAction modelSelector={modelSelector} skillSelector={skillSelector} appSelector={appSelector} />
       </div>
       <p className="text-muted-foreground px-1 text-center text-xs">AI 生成内容仅供参考，请核对重要信息</p>
     </ComposerPrimitive.Root>
   );
 };
 
-const ComposerAction: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode }> = ({ modelSelector, skillSelector }) => {
+const ComposerAction: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode; appSelector?: ReactNode }> = ({ modelSelector, skillSelector, appSelector }) => {
   return (
     <div className="aui-composer-action-wrapper relative flex items-center justify-between gap-2">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {appSelector}
         {modelSelector}
         {skillSelector}
       </div>

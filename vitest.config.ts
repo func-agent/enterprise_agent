@@ -27,7 +27,11 @@ export default defineConfig({
     setupFiles: ['tests/setup.ts'],
     environment: 'node',
     testTimeout: 20_000,
-    hookTimeout: 20_000,
+    // 真实 PG / Redis 套件的 beforeAll 要做「建独立库 + 全量 init() 迁移」，
+    // 并行跑全量时会抢连接：20s 默认值偶发不够（2026-12-24 实测 auth-epoch /
+    // knowledge-pdf-store-pg / storage-migration-concurrency 的 hook 超时）；
+    // 用例本身的 20s testTimeout 保持不变（防止个别慢用例被掩盖）。
+    hookTimeout: 60_000,
     pool: 'forks',
   },
 });

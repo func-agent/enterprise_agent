@@ -527,8 +527,24 @@ export async function deleteSkillTrigger(id: string, signal?: AbortSignal): Prom
   await request(GATEWAY_URL, `/v1/admin/skill-triggers/${encodeURIComponent(id)}`, { method: 'DELETE', signal });
 }
 
-export async function listSkillCatalog(signal?: AbortSignal): Promise<{ data: SkillSummary[]; prompt: string }> {
-  return request<{ data: SkillSummary[]; prompt: string }>(GATEWAY_URL, '/v1/skills/catalog', { signal });
+export async function listSkillCatalog(
+  appId?: string,
+  signal?: AbortSignal,
+): Promise<{ data: SkillSummary[]; prompt: string }> {
+  // appId 透传给网关：应用级绑定的技能只在该应用下出现（不传 = 只看全局技能）
+  const query = appId?.trim() ? `?appId=${encodeURIComponent(appId.trim())}` : '';
+  return request<{ data: SkillSummary[]; prompt: string }>(GATEWAY_URL, `/v1/skills/catalog${query}`, { signal });
+}
+
+/** 当前租户启用中的应用（只读；控制台应用上下文选择用） */
+export interface AppOption {
+  id: string;
+  name: string;
+}
+
+export async function listApps(signal?: AbortSignal): Promise<AppOption[]> {
+  const payload = await request<{ data: AppOption[] }>(GATEWAY_URL, '/v1/apps', { signal });
+  return payload.data;
 }
 
 export async function listModels(signal?: AbortSignal): Promise<VirtualModel[]> {
@@ -1011,12 +1027,15 @@ export async function uploadKnowledgePdf(
 export async function searchKnowledge(
   query: string,
   topK = 5,
-  signal?: AbortSignal,
+  options: { effectiveAfter?: string; effectiveBefore?: string; signal?: AbortSignal } = {},
 ): Promise<KnowledgeSearchResult> {
+  const body: Record<string, unknown> = { query, topK };
+  if (options.effectiveAfter?.trim()) body.effectiveAfter = options.effectiveAfter.trim();
+  if (options.effectiveBefore?.trim()) body.effectiveBefore = options.effectiveBefore.trim();
   const payload = await request<{ data: KnowledgeSearchResult }>(GATEWAY_URL, '/v1/knowledge/search', {
     method: 'POST',
-    body: { query, topK },
-    signal,
+    body,
+    signal: options.signal,
   });
   return payload.data;
 }

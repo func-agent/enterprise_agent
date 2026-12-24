@@ -68,6 +68,19 @@ try {
   assert.equal(await selector.inputValue(), '');
   console.log('通过：管理员看到系统缺省模型和对话模型，TEI 嵌入模型已排除');
 
+  // 应用上下文选择器：列出本租户启用的应用，选中的 appId 随 AG-UI forwardedProps 下发
+  const appSelector = admin.getByRole('combobox', { name: '选择应用' });
+  await appSelector.waitFor({ state: 'visible' });
+  await admin.waitForFunction(() => document.querySelector('select[aria-label="选择应用"] option[value="app-finance"]'));
+  const appOptions = await appSelector.locator('option').allTextContents();
+  assert(appOptions.some((text) => text.includes('不指定应用')), '应提供「不指定应用」选项');
+  assert(appOptions.includes('财务应用') && appOptions.includes('人事应用'), `应用选项不全：${appOptions.join(',')}`);
+  assert.equal(await appSelector.inputValue(), '');
+  console.log('通过：对话页有应用上下文选择器，列出本租户启用应用');
+
+  await appSelector.selectOption('app-finance');
+  assert.equal(await appSelector.inputValue(), 'app-finance');
+
   const storedSessionIds = await admin.evaluate(async () => {
     const response = await fetch('/api/sessions', {
       headers: { Authorization: `Bearer ${localStorage.getItem('eap.token')}` },
@@ -115,7 +128,8 @@ try {
     return select && !select.disabled;
   });
   assert.equal(requests[0].forwardedProps.model, 'fast-model');
-  console.log('通过：请求携带 fast-model，生成期间选择器禁用');
+  assert.equal(requests[0].forwardedProps.appId, 'app-finance');
+  console.log('通过：请求携带 fast-model 与 appId，生成期间选择器禁用');
 
   await selector.selectOption('');
   await input.fill('验证默认模型');
@@ -124,7 +138,10 @@ try {
     .filter((element) => element.textContent?.includes('模型选择验证')).length >= 2);
   assert.equal(requests.length, 2);
   assert.equal('model' in requests[1].forwardedProps, false);
-  console.log('通过：恢复默认后请求不再携带 model');
+  assert.equal(requests[1].forwardedProps.appId, 'app-finance');
+  console.log('通过：恢复默认后请求不再携带 model（appId 保持）');
+  await appSelector.selectOption('');
+  assert.equal(await appSelector.inputValue(), '');
 
   const userContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   contexts.push(userContext);

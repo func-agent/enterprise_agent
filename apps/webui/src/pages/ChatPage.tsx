@@ -11,6 +11,7 @@ import {
   decideApproval,
   errorMessage,
   listApprovals,
+  listApps,
   listMessages,
   listModelConfigs,
   listModels,
@@ -18,9 +19,11 @@ import {
   getSessionSkillIds,
   setSessionSkillIds,
 } from '../api';
+import type { AppOption } from '../api';
 import type { Approval, Identity, SkillSummary, TaskContextRequest, VirtualModel } from '../types';
 import { canDecideApproval, canViewAdminPages } from '../permissions';
 import { useToast } from '../components/Toast';
+import { ChatAppSelector } from '../components/ChatAppSelector';
 import { ChatModelSelector } from '../components/ChatModelSelector';
 import { SkillPicker } from '../components/SkillPicker';
 import { PageHead } from '../components/ui';
@@ -145,6 +148,16 @@ export function ChatPage({
   // 技能：目录（登录即可读）+ 用户本轮显式选中的技能 id。
   const [skillCatalog, setSkillCatalog] = useState<SkillSummary[]>([]);
   const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
+  // 当前应用上下文（空 = 不指定）：决定技能目录/触发规则里哪些应用级绑定技能可见。
+  const [appId, setAppId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('eap-chat-app-id') ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [appOptions, setAppOptions] = useState<AppOption[]>([]);
+  const [appsLoading, setAppsLoading] = useState(false);
   // 本会话**常驻**的技能 —— 服务端记在会话上，每轮自动带正文。
   const [pinnedSkillIds, setPinnedSkillIds] = useState<string[]>([]);
   const selectedModel = modelSelections.get(activeId) ?? '';
@@ -165,10 +178,41 @@ export function ChatPage({
     return () => window.clearInterval(timer);
   }, [loadApprovals]);
 
-  // 技能目录（登录即可读）—— 拉不到就不显示选择器，不影响对话。
+  // 应用列表（只读）—— 拉不到就只剩「不指定应用」，不影响对话。
   useEffect(() => {
     let cancelled = false;
-    void listSkillCatalog()
+    setAppsLoading(true);
+    void listApps()
+      .then((apps) => {
+        if (!cancelled) setAppOptions(apps);
+      })
+      .catch(() => {
+        /* 应用列表拉不到不阻塞 —— 只是没有应用上下文可选。 */
+      })
+      .finally(() => {
+        if (!cancelled) setAppsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const selectApp = useCallback((nextAppId: string): void => {
+    setAppId(nextAppId);
+    // 换应用后，之前显式 @ 的技能可能对新应用不可见：清空选择，避免发出必然 404 的请求。
+    setSelectedSkillIds([]);
+    try {
+      if (nextAppId) window.localStorage.setItem('eap-chat-app-id', nextAppId);
+      else window.localStorage.removeItem('eap-chat-app-id');
+    } catch {
+      /* 存不了就只在内存里生效。 */
+    }
+  }, []);
+
+  // 技能目录（登录即可读）—— 跟着应用上下文刷新；拉不到就不显示选择器，不影响对话。
+  useEffect(() => {
+    let cancelled = false;
+    void listSkillCatalog(appId || undefined)
       .then((catalog) => {
         if (!cancelled) setSkillCatalog(catalog.data);
       })
@@ -178,7 +222,7 @@ export function ChatPage({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [appId]);
 
   // 会话常驻技能：跟着会话走（会话切换即重载）。
   useEffect(() => {
@@ -289,7 +333,15 @@ export function ChatPage({
   );
 
   return (
-    <AgentRuntimeProvider sessionId={activeId} model={selectedModel || undefined} skills={selectedSkillIds} onSessionChange={onSessionChange} loadHistory={loadHistory}>
+    <AgentRuntimeProvider
+      sessionId={activeId}
+      appId={appId || undefined}
+      agents={appOptions}
+      model={selectedModel || undefined}
+      skills={selectedSkillIds}
+      onSessionChange={onSessionChange}
+      loadHistory={loadHistory}
+    >
       {taskContextRequest && onConsumeTaskContext ? <TaskContextBridge request={taskContextRequest} onConsumed={onConsumeTaskContext} /> : null}
       <SessionActivity onSettled={onSessionSettled} />
       <div className="flex h-full min-h-0 w-full">
@@ -326,6 +378,14 @@ export function ChatPage({
           ) : null}
           <div className="min-h-0 flex-1">
             <Thread
+              appSelector={(
+                <ChatAppSelector
+                  apps={appOptions}
+                  value={appId}
+                  loading={appsLoading}
+                  onChange={selectApp}
+                />
+              )}
               modelSelector={canSelectModel ? (
                 <ChatModelSelector
                   models={modelOptions}

@@ -86,11 +86,18 @@ async function main() {
 
   // 默认应用（应用级预算与限流的载体）
   const apps = await ctx.store.listApplications(defaultTenantId);
-  if (!apps.some((a) => a.id === 'app-default')) {
+  // 演示应用：app-default 之外再播两个业务应用，让「应用级技能绑定」在控制台可切换验证。
+  const demoApps = [
+    { id: 'app-default', name: '默认应用' },
+    { id: 'app-finance', name: '财务应用' },
+    { id: 'app-hr', name: '人事应用' },
+  ];
+  for (const app of demoApps) {
+    if (apps.some((a) => a.id === app.id)) continue;
     await ctx.store.upsertApplication({
-      id: 'app-default',
+      id: app.id,
       tenantId: defaultTenantId,
-      name: '默认应用',
+      name: app.name,
       qpsLimit: 20,
       perRequestTokenLimit: 32000,
       monthlyBudgetUsd: 50,

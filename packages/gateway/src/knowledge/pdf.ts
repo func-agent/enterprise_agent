@@ -109,6 +109,41 @@ export function headingLevel(line: string): number | undefined {
 }
 
 /**
+ * 常见「CJK 部首补充」字形 → 统一汉字。
+ *
+ * Chromium / Skia 生成的 PDF 有时在 ToUnicode 里把汉字映射到部首区码点
+ * （如 `⻚` U+2EDA 而不是 `页` U+9875）：文本层看着像中文，复制/检索却对不上。
+ * 康熙部首区（U+2F00–U+2FDF）与兼容汉字区（U+F900–U+FAFF）走标准 NFKC；
+ * 部首补充区没有兼容分解，只能按常用字逐个映射。
+ */
+const CJK_RADICAL_SUPPLEMENT: Record<string, string> = {
+  '⻅': '见', '⻉': '贝', '⻋': '车', '⻓': '长', '⻔': '门', '⻘': '青',
+  '⻙': '韦', '⻚': '页', '⻛': '风', '⻜': '飞', '⻢': '马', '⻣': '骨',
+  '⻤': '鬼', '⻥': '鱼', '⻦': '鸟', '⻧': '卤', '⻨': '麦', '⻩': '黄',
+  '⻪': '黾', '⻬': '齐', '⻭': '齿', '⻯': '龙', '⻰': '龙', '⻱': '龟',
+  '⻳': '龟', '⻝': '食',
+};
+
+/**
+ * 归一化 PDF 文本层里的部首 / 兼容码点（对正常汉字是恒等变换）。
+ */
+export function normalizeExtractedText(text: string): string {
+  if (!/[\u2E80-\u2FDF\uF900-\uFAFF]/.test(text)) return text;
+  let out = '';
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code >= 0x2e80 && code <= 0x2eff) {
+      out += CJK_RADICAL_SUPPLEMENT[ch] ?? ch;
+    } else if ((code >= 0x2f00 && code <= 0x2fdf) || (code >= 0xf900 && code <= 0xfaff)) {
+      out += ch.normalize('NFKC');
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/**
  * 按文字项坐标重排一页文本。
  *
  * 为什么不用 `extractText()` 的直出：pdf.js 会把同一行里按坐标排开的单元格直接拼成
@@ -137,7 +172,8 @@ function reconstructPageText(
     let cursorEnd: number | undefined;
     let cursorSize = 10;
     for (const cell of cells) {
-      const raw = String(cell.str ?? '');
+      // 先把部首 / 兼容码点归一回统一汉字：否则「第 3 ⻚ / 共 3 ⻚」既删不掉也搜不到
+      const raw = normalizeExtractedText(String(cell.str ?? ''));
       const reference = Math.max(cursorSize, cell.fontSize, 6);
       // pdf.js 用「纯空白项 + 超宽 width」来表达大间距（表格列之间就是这样）：
       // 宽度超过一个字宽 ⇒ 当列分隔符（两个空格），否则当普通词间空格。

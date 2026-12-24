@@ -25,6 +25,7 @@ import { Select } from '../components/ui/select';
 import { useToast } from '../components/Toast';
 import { WorkflowCanvas } from '../components/workflow/WorkflowCanvas';
 import { VersionHistoryPanel } from '../components/workflow/VersionHistoryPanel';
+import { WorkflowTriggersDialog } from '../components/workflow/WorkflowTriggersDialog';
 import { NodeConfigForm } from '../components/workflow/NodeConfigForm';
 import {
   allowsBranch,
@@ -186,6 +187,7 @@ export function WorkflowEditorPage({
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
   const [validation, setValidation] = useState<DefinitionValidation | null>(null);
+  const [triggersOpen, setTriggersOpen] = useState(false);
 
   const isAdmin = canViewAdminPages(identity);
   const restricted = isIdentityRestricted(identity);
@@ -952,6 +954,17 @@ export function WorkflowEditorPage({
               {busy === 'publish' ? '发布中…' : '直接发布'}
             </button>
           ) : null}
+          {!restricted && (isOwner || isAdmin) ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              title="管理定时（cron）与 Webhook 触发器"
+              onClick={() => setTriggersOpen(true)}
+            >
+              <Rocket className="size-3.5" aria-hidden="true" />
+              触发器
+            </button>
+          ) : null}
           {canDebug ? (
             <RunInputButton
               mode="debug"
@@ -977,6 +990,16 @@ export function WorkflowEditorPage({
           />
         </div>
       </header>
+
+      {workflowId ? (
+        <WorkflowTriggersDialog
+          open={triggersOpen}
+          workflowId={workflowId}
+          workflowName={name || summary?.name || workflowId}
+          onOpenChange={setTriggersOpen}
+          onUnauthorized={onUnauthorized}
+        />
+      ) : null}
 
       {error ? (
         <div className="px-3 pt-2">

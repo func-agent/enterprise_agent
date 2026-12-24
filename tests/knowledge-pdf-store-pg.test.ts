@@ -31,7 +31,8 @@ suite('知识库 PDF 存储契约（PostgreSQL）', () => {
     }
     store = new PgMetadataStore(withDatabase(url, DB));
     await store.init();
-  });
+    // 建独立库 + 全量 init() 迁移在并行全量下可能超过默认 20s hook 超时。
+  }, 120_000);
 
   afterAll(async () => {
     await store?.close();
@@ -44,7 +45,7 @@ suite('知识库 PDF 存储契约（PostgreSQL）', () => {
     } finally {
       await admin.end();
     }
-  });
+  }, 60_000);
 
   it('写 docs + 父子分块、页图、staging，删除文档级联清理', async () => {
     const docId = 'pg-pdf-doc-1';

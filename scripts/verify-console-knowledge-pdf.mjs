@@ -138,6 +138,8 @@ async function main() {
     await page.waitForSelector('h2:has-text("上传 PDF")', { timeout: 10000 });
     await page.setInputFiles('input[aria-label="选择 PDF 文件"]', pdfPath);
     await page.fill('#knowledge-pdf-title', title);
+    await page.fill('#knowledge-pdf-version', 'v2.1');
+    await page.fill('#knowledge-pdf-effective', '2026-06-01');
     await page.getByRole('button', { name: '上传并提交审批', exact: true }).click();
     await page.waitForSelector('h2:has-text("上传 PDF")', { state: 'detached', timeout: 30000 }).catch(() => {});
     const pending = await waitPending(adminToken, (a) => a.tool === 'knowledge.upsert_pdf_document' && a.args?.title === title);
@@ -148,6 +150,9 @@ async function main() {
       Boolean(pending?.args?.stagingId) && !JSON.stringify(pending?.args ?? {}).includes('Annual leave days'));
     check('解析出 2 页且分块 > 0', pending?.args?.pageCount === 2 && pending?.args?.chunkCount > 0,
       `页 ${pending?.args?.pageCount} / 块 ${pending?.args?.chunkCount}`);
+    check('上传表单的文档版本 / 生效日期进入审批载荷',
+      pending?.args?.docVersion === 'v2.1' && pending?.args?.effectiveDate === '2026-06-01',
+      `版本 ${pending?.args?.docVersion} / 生效 ${pending?.args?.effectiveDate}`);
 
     // 上传后列表里还看不到（审批未通过）
     await page.getByRole('button', { name: '刷新', exact: true }).click();
@@ -173,15 +178,35 @@ async function main() {
     check('详情按页/章节折叠预览', detailText.includes('第 1 页'));
     check('详情有「查看原 PDF」按钮', (await page.getByRole('button', { name: /查看原 PDF/ }).count()) > 0);
     check('详情有原页图片入口（第 1 页）', detailText.includes('原页图片') && detailText.includes('第 1 页'));
+    check('详情展示文档版本与生效日期',
+      detailText.includes('文档版本') && detailText.includes('v2.1')
+      && detailText.includes('生效日期') && detailText.includes('2026-06-01'));
+    // 内嵌原页图：加载出第 1 页缩略图，翻页后变成第 2 页，再翻回
+    await page.locator('img[alt="第 1 页原图"]').waitFor({ timeout: 15000 });
+    await page.getByRole('button', { name: '下一页原图' }).click();
+    await page.locator('img[alt="第 2 页原图"]').waitFor({ timeout: 15000 });
+    check('内嵌原页图可翻页（第 1 页 → 第 2 页）', true);
+    await page.getByRole('button', { name: '上一页原图' }).click();
+    await page.locator('img[alt="第 1 页原图"]').waitFor({ timeout: 15000 });
 
-    // 4) 检索验证命中带页码
+    // 4) 检索验证：命中带页码 / 版本 / 生效日期；生效日期区间过滤生效
+    const resultsLocator = page.locator('div[aria-live="polite"]').filter({ has: page.locator('h2:has-text("检索结果")') });
     await page.fill('input[aria-label="检索问题"]', 'Annual leave days approval');
+    // 先设一个晚于文档生效日期的下界 ⇒ 这篇 2026-06-01 生效的文档必须被过滤掉
+    await page.fill('#knowledge-search-effective-after', '2027-01-01');
     await page.getByRole('button', { name: '检索', exact: true }).click();
     await page.waitForSelector('h2:has-text("检索结果")', { timeout: 20000 });
     await page.waitForTimeout(1200);
-    const resultText = await page.locator('div[aria-live="polite"]').filter({ has: page.locator('h2:has-text("检索结果")') }).innerText();
-    check('检索命中该 PDF 且带页码', resultText.includes(title) || resultText.includes('第 1 页'),
-      resultText.replace(/\s+/g, ' ').slice(0, 140));
+    const filteredText = await resultsLocator.innerText();
+    check('检索按生效日期区间过滤（下界晚于生效日期 ⇒ 不命中）', !filteredText.includes(title),
+      filteredText.replace(/\s+/g, ' ').slice(0, 140));
+    await page.getByRole('button', { name: '清空日期', exact: true }).click();
+    await page.getByRole('button', { name: '检索', exact: true }).click();
+    await page.waitForTimeout(1200);
+    const resultText = await resultsLocator.innerText();
+    check('检索命中该 PDF 且带页码/版本/生效日期',
+      resultText.includes(title) && resultText.includes('版本 v2.1') && resultText.includes('生效 2026-06-01'),
+      resultText.replace(/\s+/g, ' ').slice(0, 160));
 
     // 5) 删除（审批制）
     page.on('dialog', (d) => void d.accept());

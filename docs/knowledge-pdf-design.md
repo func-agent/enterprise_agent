@@ -541,3 +541,16 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
 - **审计与延迟**：解析成功记 `knowledge.pdf.parse_completed`（parser / parserVersion / pageCount /
   chunkCount / charCount / quality / warnings / bytes / latencyMs），解析失败记
   `knowledge.pdf.parse_failed`（code / httpStatus / bytes / sourceName / parser / latencyMs），并同步打日志。
+
+### 12.4 中文 PDF 文本层归一化与合成夹具（2026-12-24）
+
+- **问题**：Chromium / Skia 生成的 PDF 在 ToUnicode 里会把部分汉字映射到部首区码点（实测 `页` → `⻚` U+2EDA、
+  `目` 在部分字体下 → `⽬` U+2F6C）。文本层肉眼像中文，但页脚 `第 3 ⻚ / 共 3 ⻚` 既删不掉，中文检索也搜不到。
+- **改法**：`parsePdf` 的 `reconstructPageText` 对每个文字项先做 `normalizeExtractedText()`：
+  康熙部首区（U+2F00–U+2FDF）与兼容汉字区（U+F900–U+FAFF）走标准 NFKC；CJK 部首补充区（U+2E80–U+2EFF）
+  没有兼容分解，按常用字映射表归一（`⻚→页`、`⻔→门`、`⻋→车` 等）。对正常汉字是恒等变换。
+- **夹具**：`scripts/make-chinese-pdf-fixture.mjs` 用本机 Chromium（`Droid Sans Fallback` 字体）把 HTML 合成
+  `tests/fixtures/knowledge/chinese-policy.pdf`（3 页：目录 + 页眉水印 `内部资料` + 页脚 `第 N 页 / 共 3 页`
+  + 章节标题 + HTML 表格），产物入库、生成器不在 CI 跑。
+- **判据**（`tests/knowledge-pdf-cn.test.ts`）：清洗计数精确为 `watermark:3 / pageNumbers:3 / toc:4`；
+  Markdown 文本无部首码点残留；表格逐行精确等于 Markdown 表格；中文查询命中正确页码（住宿费第 2 页、附则第 3 页）。

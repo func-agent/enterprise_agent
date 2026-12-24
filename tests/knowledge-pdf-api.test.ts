@@ -375,4 +375,64 @@ describe('PDF 上传接口', () => {
     expect(body.data.source.docVersion).toBe('v3');
     expect(body.data.source.effectiveDate).toBe('2026-03-01');
   });
+
+  it('后台 Contextual：失败重试一次后成功，并写入 knowledge.pdf.contextual_completed 审计', async () => {
+    const previous = config.knowledge.contextualChunks;
+    (config.knowledge as { contextualChunks: boolean }).contextualChunks = true;
+    try {
+      const parentId = uuid();
+      const childId = uuid();
+      await store.upsertKnowledgeDocWithChunks(
+        {
+          id: 'pdf-bg-retry', tenantId: 't-1', deptId: 'dept-general', title: '重试验证文档', content: '正文',
+          sensitivity: 'internal', ownerId: 'u-admin', updatedAt: '2026-12-24T00:00:00.000Z',
+          sourceType: 'pdf', sourceName: 'r.pdf', sourceMime: 'application/pdf', sourceSize: 1024,
+          sourceSha256: 'sha', sourceObjectKey: 'knowledge/t-1/pdf-bg-retry/x.pdf', pageCount: 1,
+          parseQuality: 'ok', parseVersion: 'local-text@test', chunkCount: 1,
+        },
+        [
+          { id: parentId, tenantId: 't-1', docId: 'pdf-bg-retry', level: 'parent', chunkIndex: 0, chunkType: 'parent', sectionPath: '章', pageNo: 1, pageEnd: 1, content: '父块', contentHash: 'hp', tokenCount: 2, createdAt: '2026-12-24T00:00:00.000Z' },
+          { id: childId, tenantId: 't-1', docId: 'pdf-bg-retry', level: 'child', parentId, chunkIndex: 1, chunkType: 'text', sectionPath: '章', pageNo: 1, pageEnd: 1, content: '子块正文内容', contentHash: 'hc', tokenCount: 6, createdAt: '2026-12-24T00:00:00.000Z' },
+        ],
+      );
+      let chatCalls = 0;
+      const localCtx = {
+        ...(ctx() as unknown as Record<string, unknown>),
+        router: {
+          chat: async () => {
+            chatCalls += 1;
+            if (chatCalls === 1) throw new Error('upstream 429 rate limited');
+            return { content: '背景：重试后生成的上下文说明' };
+          },
+        },
+      };
+      const approval = {
+        id: 'a-bg-retry', tenantId: 't-1', userId: 'u-admin', sessionId: 'console', traceId: 'tr-bg-retry',
+        tool: KB_UPSERT_PDF_TOOL, args: { id: 'pdf-bg-retry', title: '重试验证文档' },
+        reason: '上传 PDF', status: 'pending' as const, createdAt: '2026-12-24T00:00:00.000Z',
+        identityScope: { role: 'platform-admin', deptId: 'dept-general', sensitivity: 'internal' as const },
+      };
+      const outcome = await executeApprovedKnowledgeWrite(localCtx as never, approval as never, 'u-approver');
+      expect(outcome.ok).toBe(true);
+      let summary: string | undefined;
+      for (let i = 0; i < 200; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        summary = (await store.listKnowledgeChunks('t-1', 'pdf-bg-retry', 'child'))[0]?.contextSummary;
+        if (summary) break;
+      }
+      expect(summary).toBe('背景：重试后生成的上下文说明');
+      expect(chatCalls).toBe(2);
+      for (let i = 0; i < 100; i += 1) {
+        if (audits.some((event) => event.reason === 'knowledge.pdf.contextual_completed')) break;
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      const completed = audits.find((event) => event.reason === 'knowledge.pdf.contextual_completed');
+      expect(completed).toBeDefined();
+      expect(completed?.detail?.docId).toBe('pdf-bg-retry');
+      expect(completed?.detail?.updated).toBe(1);
+      expect(typeof completed?.detail?.latencyMs).toBe('number');
+    } finally {
+      (config.knowledge as { contextualChunks: boolean }).contextualChunks = previous;
+    }
+  });
 });

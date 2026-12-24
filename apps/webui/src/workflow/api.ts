@@ -623,3 +623,69 @@ export async function getRunMetrics(workflowId?: string): Promise<WorkflowRunMet
   const payload = await request<{ data: WorkflowRunMetrics }>(AGENT_URL, `/api/workflow-runs/metrics${suffix}`);
   return payload.data;
 }
+
+/** 工作流触发器（定时 / Webhook）。 */
+export type WorkflowTriggerKind = 'schedule' | 'webhook';
+
+export interface WorkflowTrigger {
+  id: string;
+  workflowId: string;
+  kind: WorkflowTriggerKind;
+  enabled: boolean;
+  config: Record<string, unknown>;
+  temporalScheduleId?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  /** 仅创建或轮换密钥时返回一次：Webhook 私钥（base64 PKCS#8），服务端只存公钥 */
+  secret?: string;
+  /** 仅创建时返回：Webhook 回调路径（`/api/workflow-hooks/<id>`） */
+  webhookPath?: string;
+}
+
+export async function listWorkflowTriggers(
+  workflowId?: string,
+  signal?: AbortSignal,
+): Promise<WorkflowTrigger[]> {
+  const suffix = workflowId ? `?workflowId=${encodeURIComponent(workflowId)}` : '';
+  const payload = await request<{ data: WorkflowTrigger[] }>(
+    AGENT_URL,
+    `/api/workflow-triggers${suffix}`,
+    { signal },
+  );
+  return payload.data ?? [];
+}
+
+export async function createWorkflowTrigger(input: {
+  workflowId: string;
+  kind: WorkflowTriggerKind;
+  config: Record<string, unknown>;
+  enabled?: boolean;
+}): Promise<WorkflowTrigger> {
+  return unwrap<WorkflowTrigger>(
+    await request(AGENT_URL, '/api/workflow-triggers', { method: 'POST', body: input }),
+  );
+}
+
+export async function setWorkflowTriggerEnabled(
+  id: string,
+  enabled: boolean,
+): Promise<WorkflowTrigger> {
+  return unwrap<WorkflowTrigger>(
+    await request(AGENT_URL, `/api/workflow-triggers/${encodeURIComponent(id)}/${enabled ? 'enable' : 'disable'}`, {
+      method: 'POST',
+    }),
+  );
+}
+
+export async function rotateWorkflowTriggerSecret(id: string): Promise<WorkflowTrigger> {
+  return unwrap<WorkflowTrigger>(
+    await request(AGENT_URL, `/api/workflow-triggers/${encodeURIComponent(id)}/rotate-secret`, {
+      method: 'POST',
+    }),
+  );
+}
+
+export async function deleteWorkflowTrigger(id: string): Promise<void> {
+  await request(AGENT_URL, `/api/workflow-triggers/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}

@@ -153,55 +153,98 @@ function schedulePdfContextual(
       content: chunk.content,
       contextSummary: chunk.contextSummary,
     }));
-    let generated = 0;
-    if (external) {
-      generated = await generateChunkContexts(targets, title, {
-        url: config.knowledge.contextualUrl,
-        model: config.knowledge.contextualModel,
-        apiKey: config.knowledge.contextualApiKey,
-        timeoutMs: config.knowledge.contextualTimeoutMs,
-        maxChunks: config.knowledge.contextualMaxChunks,
-      }).catch((err) => {
-        log.warn('Contextual Retrieval（外部端点）后台生成失败，跳过上下文说明', { error: String(err) });
-        return 0;
-      });
-    } else {
+    /** 最近一次模型调用失败原因（生成器内部会吞掉单块异常，这里留痕供审计）。 */
+    let lastChatError: string | undefined;
+    /** 执行一轮生成；返回成功生成上下文的块数。 */
+    const runPass = async (): Promise<number> => {
+      if (external) {
+        return generateChunkContexts(targets, title, {
+          url: config.knowledge.contextualUrl,
+          model: config.knowledge.contextualModel,
+          apiKey: config.knowledge.contextualApiKey,
+          timeoutMs: config.knowledge.contextualTimeoutMs,
+          maxChunks: config.knowledge.contextualMaxChunks,
+        });
+      }
       const model = config.knowledge.contextualModel || 'fast-model';
-      generated = await generateChunkContextsWithChat(
+      return generateChunkContextsWithChat(
         targets,
         title,
         async (messages) => {
-          const result = await ctx.router!.chat(
-            {
-              model,
-              messages,
-              temperature: 0,
-              maxTokens: 1024,
-              sessionId: 'console',
-              traceId: `knowledge-ctx-${uuid()}`,
-            },
-            identity,
-          );
-          return result.content;
+          try {
+            const result = await ctx.router!.chat(
+              {
+                model,
+                messages,
+                temperature: 0,
+                maxTokens: 1024,
+                sessionId: 'console',
+                traceId: `knowledge-ctx-${uuid()}`,
+              },
+              identity,
+            );
+            return result.content;
+          } catch (err) {
+            lastChatError = String(err).slice(0, 200);
+            throw err;
+          }
         },
         config.knowledge.contextualMaxChunks,
-      ).catch((err) => {
-        log.warn('Contextual Retrieval（平台模型）后台生成失败，跳过上下文说明', {
-          model,
-          error: String(err).slice(0, 200),
-        });
-        return 0;
-      });
+      );
+    };
+
+    // 还有子块缺上下文时才值得跑；生成器会吞单块异常只返回成功数，
+    // 所以「0 个成功」也当作一次失败、隔 1.5s 重试一次（后台任务，不阻塞请求）。
+    const pendingBefore = targets.filter((chunk) => !(chunk.contextSummary ?? '').trim()).length;
+    let generated = 0;
+    let lastError: string | undefined;
+    if (pendingBefore > 0) {
+      for (let attempt = 1; attempt <= 2; attempt += 1) {
+        try {
+          generated = await runPass();
+        } catch (err) {
+          lastChatError = String(err).slice(0, 200);
+          generated = 0;
+        }
+        if (generated > 0) {
+          lastError = undefined;
+          break;
+        }
+        lastError = lastChatError ?? '模型未返回可用的上下文说明';
+        log.warn('Contextual Retrieval 后台生成失败', { docId, attempt, error: lastError });
+        if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1_500));
+      }
     }
     const updates = targets
       .map((chunk, index) => ({ id: chunks[index]!.id, contextSummary: (chunk.contextSummary ?? '').trim() }))
       .filter((item) => item.contextSummary.length > 0);
+    const auditTraceId = `knowledge-ctx-${uuid()}`;
     if (updates.length === 0) {
-      log.info('Contextual Retrieval 后台结束（未生成上下文）', {
+      // pendingBefore === 0：所有子块本来就有上下文（幂等重放）；否则就是失败（已重试一次）。
+      const ok = lastError === undefined;
+      log.info(ok ? 'Contextual Retrieval 后台结束（未生成上下文）' : 'Contextual Retrieval 后台失败，跳过上下文说明', {
         docId,
         chunks: chunks.length,
+        ...(lastError ? { error: lastError } : {}),
         latencyMs: Date.now() - startedAt,
       });
+      await ctx.audit
+        .record({
+          kind: 'admin',
+          identity,
+          traceId: auditTraceId,
+          status: ok ? 'blocked' : 'error',
+          reason: ok ? 'knowledge.pdf.contextual_completed' : 'knowledge.pdf.contextual_failed',
+          detail: {
+            docId,
+            chunks: chunks.length,
+            withContext: generated,
+            updated: 0,
+            ...(lastError ? { error: lastError } : {}),
+            latencyMs: Date.now() - startedAt,
+          },
+        })
+        .catch(() => undefined);
       return;
     }
     const updated = await ctx.store.updateKnowledgeChunkContexts(tenantId, updates);
@@ -212,18 +255,37 @@ function schedulePdfContextual(
         serverId: 'knowledge',
         toolName: KB_REINDEX_PDF_TOOL,
         args: { id: docId },
-        traceId: `knowledge-ctx-${uuid()}`,
+        traceId: auditTraceId,
         sessionId: 'console',
       })
       .catch((err) => ({ ok: false, content: String(err) }));
+    const reindexOk = Boolean((reindexed as { ok?: boolean }).ok);
     log.info('Contextual Retrieval 后台完成', {
       docId,
       chunks: chunks.length,
       withContext: generated,
       updated,
-      reindexOk: Boolean((reindexed as { ok?: boolean }).ok),
+      reindexOk,
       latencyMs: Date.now() - startedAt,
     });
+    await ctx.audit
+      .record({
+        kind: 'admin',
+        identity,
+        traceId: auditTraceId,
+        status: reindexOk ? 'ok' : 'blocked',
+        reason: 'knowledge.pdf.contextual_completed',
+        detail: {
+          docId,
+          chunks: chunks.length,
+          withContext: generated,
+          updated,
+          reindexOk,
+          ...(lastError ? { error: lastError } : {}),
+          latencyMs: Date.now() - startedAt,
+        },
+      })
+      .catch(() => undefined);
   })().catch((err) => {
     log.warn('Contextual Retrieval 后台生成失败（不影响已入库文档）', { docId, error: String(err) });
   });
