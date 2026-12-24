@@ -14,7 +14,7 @@ import { formatDateTime } from '../format';
 import { identityDepartmentIds } from '../workflow/departments';
 import { Badge, CursorPagination, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel, Segmented } from '../components/ui';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
-import { Input } from '../components/ui/input';
+import { Input, Textarea } from '../components/ui/input';
 import { Select } from '../components/ui/select';
 import {
   createWorkflow,
@@ -25,6 +25,7 @@ import {
   listReviewQueue,
   listRuns,
   listWorkflows,
+  startPublishedRun,
 } from '../workflow/api';
 import { navigateWorkflow, useWorkflowRoute } from '../workflow/router';
 import type {
@@ -121,6 +122,11 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
   const [error, setError] = useState<string | null>(null);
   const [mineOnly, setMineOnly] = useState(false);
   const [activeTab, setActiveTab] = useState<'workflows' | 'runs'>('workflows');
+  // 列表页快捷发起运行：选中的工作流 + JSON 输入文本 + 错误 / 进行中状态
+  const [launchTarget, setLaunchTarget] = useState<WorkflowSummary | null>(null);
+  const [launchInput, setLaunchInput] = useState('{}');
+  const [launchError, setLaunchError] = useState<string | null>(null);
+  const [launching, setLaunching] = useState(false);
   const [runAvailability, setRunAvailability] = useState<'active' | 'unavailable' | 'all'>('active');
   const [runStatus, setRunStatus] = useState('');
   const [runFilters, setRunFilters] = useState({ initiatorId: '', errorCode: '', from: '', to: '' });
@@ -306,6 +312,38 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
       setQueueLoadingMore(false);
     }
   }, [queueCursor, queueLoadingMore, onUnauthorized]);
+
+  /** 从列表页直接发起已发布版本的正式运行（JSON 输入可留空）。 */
+  const launchRun = useCallback(async (): Promise<void> => {
+    const target = launchTarget;
+    if (!target) return;
+    let parsed: unknown;
+    try {
+      parsed = launchInput.trim() ? JSON.parse(launchInput) : {};
+    } catch {
+      setLaunchError('输入必须是合法 JSON 对象，例如 {"topic":"周报"}，或留空 {}');
+      return;
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      setLaunchError('输入必须是 JSON 对象（不能是数组或基本类型）');
+      return;
+    }
+    setLaunching(true);
+    setLaunchError(null);
+    try {
+      const run = await startPublishedRun(target.id, { input: parsed as Record<string, unknown> });
+      setLaunchTarget(null);
+      navigateWorkflow({ kind: 'run', workflowId: target.id, runId: run.id });
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        onUnauthorized();
+        return;
+      }
+      setLaunchError(errorMessage(err));
+    } finally {
+      setLaunching(false);
+    }
+  }, [launchTarget, launchInput, onUnauthorized]);
 
   const remove = useCallback(
     async (workflow: WorkflowSummary): Promise<void> => {
@@ -562,6 +600,23 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
+                    {workflow.latestPublishedVersion ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        disabled={restricted}
+                        title={restricted
+                          ? '身份属性未确认，暂不能发起运行'
+                          : `发起已发布版本 v${workflow.latestPublishedVersion} 的运行`}
+                        onClick={() => {
+                          setLaunchInput('{}');
+                          setLaunchError(null);
+                          setLaunchTarget(workflow);
+                        }}
+                      >
+                        发起运行
+                      </button>
+                    ) : null}
                     <button
                       type="button"
                       className="btn btn-ghost btn-sm"
@@ -729,6 +784,38 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
         </Panel>
         )}
       </div>
+
+      <Dialog open={launchTarget !== null} onOpenChange={(open) => { if (!open && !launching) setLaunchTarget(null); }}>
+        <DialogContent className="max-w-lg">
+          <DialogHeader>
+            <DialogTitle>发起运行 · {launchTarget?.name ?? ''}</DialogTitle>
+            <DialogDescription>
+              将使用已发布版本 v{launchTarget?.latestPublishedVersion ?? '?'} 启动一次正式运行。
+              输入参数是 JSON 对象，可留空 {'{}'}；运行开始后跳到运行详情页查看进度。
+            </DialogDescription>
+          </DialogHeader>
+          {launchError ? <ErrorNotice message={launchError} /> : null}
+          <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="workflow-launch-input">
+            运行输入（JSON）
+            <Textarea
+              id="workflow-launch-input"
+              rows={6}
+              className="font-mono text-xs"
+              aria-label="运行输入（JSON）"
+              value={launchInput}
+              onChange={(event) => setLaunchInput(event.target.value)}
+            />
+          </label>
+          <DialogFooter>
+            <button type="button" className="btn btn-ghost" disabled={launching} onClick={() => setLaunchTarget(null)}>
+              取消
+            </button>
+            <button type="button" className="btn btn-primary" disabled={launching} onClick={() => void launchRun()}>
+              {launching ? '发起中…' : '发起运行'}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <CreateWorkflowDialog
         open={creating && !restricted}
