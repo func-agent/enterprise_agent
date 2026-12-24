@@ -406,6 +406,20 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 > 编辑触发规则不会重置命中统计（`hit_count` / `last_hit_at` 只在命中上报时变化）。
 > 目录与触发规则按应用过滤时先取全量再过滤，避免分页截断导致「同一个应用偶发看不见某技能」。
 
+### 1.11 应用接口（控制台「工作任务」应用上下文）
+
+应用（Applications）是预算 / 限流与技能应用级绑定（`skill.appIds`）的载体。**目前只读**（新增与配额调整仍由运维在存储层维护）：
+
+| 方法 | 路径 | 说明 | 权限 |
+|---|---|---|---|
+| GET | `/v1/apps` | 当前租户**启用中**的应用列表 `{ data: [{ id, name }] }` | 任意登录用户 |
+
+控制台「工作任务」输入栏的应用选择器用它填充；用户选中的应用作为 `appId`：
+- 技能目录 `/v1/skills/catalog?appId=...` 与触发规则 `/v1/skills/triggers?appId=...` 只返回该应用可见的技能（含全局技能与绑定到该应用的技能）；
+- AG-UI 运行请求通过 `forwardedProps.appId` 下发，agent-core 据此取技能正文、目录与触发规则，并记入新会话的 `app_id`。
+
+演示环境播种 3 个应用：`app-default`（默认应用）、`app-finance`（财务应用）、`app-hr`（人事应用）。
+
 ---
 
 ## 二、Agent Core（默认 8090）
@@ -537,6 +551,14 @@ GET    /api/workflow-runs/:id/events
 POST   /api/workflow-runs/:id/cancel
 POST   /api/workflow-runs/:id/recover
 
+GET    /api/workflow-triggers?workflowId=
+POST   /api/workflow-triggers
+POST   /api/workflow-triggers/:id/enable
+POST   /api/workflow-triggers/:id/disable
+POST   /api/workflow-triggers/:id/rotate-secret
+DELETE /api/workflow-triggers/:id
+POST   /api/workflow-hooks/:id
+
 GET    /api/workflow-templates
 GET    /api/workflow-templates/:id
 POST   /api/workflow-templates
@@ -563,7 +585,18 @@ Authorization: Bearer <JWT>
 
 启动与检查点恢复返回 `202` 和运行记录，节点由 Temporal Worker 推进。审批决定通过 Signal 立即唤醒，
 Timer 与审批查询负责兜底续跑，不再需要调用方手动恢复。调试请求可携带 `nodeId`，表示只执行
-该节点及其必要祖先，不触发后续节点。
+该节点及其必要祖先，不触发后续节点。控制台工作流列表对已发布工作流提供「发起运行」入口（POST `/:id/runs`，
+输入为 JSON 对象）；编辑器顶部「触发器」按钮管理 `schedule`（cron + timezone）与 `webhook` 触发器。
+
+**工作流触发器**（仅工作流属主或管理员可管理，可见范围同工作流）：
+
+- `POST /api/workflow-triggers` body `{ workflowId, kind: 'schedule' | 'webhook', config, enabled }`：
+  `schedule` 的 `config` 需要 `cron`（至少 5 段）与可选 `timezone`（默认 `UTC`）；`webhook` 的响应**只此一次**
+  返回 `secret`（Ed25519 私钥，base64 PKCS#8）与 `webhookPath`（`/api/workflow-hooks/<id>`），服务端只存公钥。
+- `POST /api/workflow-triggers/:id/enable` / `disable`：启停（手动启停会清掉「随工作流停用」标记）。
+- `POST /api/workflow-triggers/:id/rotate-secret`：仅 Webhook；换新密钥对并返回一次性新私钥，旧私钥立刻失效。
+- `DELETE /api/workflow-triggers/:id`：删除触发器（同时移除调度）。
+- `POST /api/workflow-hooks/:id`：Webhook 回调入口，调用方用私钥对请求签名，服务端用存下的公钥验签。
 
 启动和检查点恢复在**受理前**会重新解析资源白名单：令牌失效、租户停用或网关不可达都直接报错
 （`503 resource_scope_unavailable` / `403 tenant_disabled`），不会先回 `202` 再把运行丢在排队里。
