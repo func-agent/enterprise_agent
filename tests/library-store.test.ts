@@ -6,7 +6,9 @@ import {
   SqliteMetadataStore,
   type LibraryAccessScope,
   type LibraryItem,
+  type LibraryItemVersion,
   type LibraryQuotas,
+  type LibrarySpaceMember,
   type MetadataStore,
 } from '@eap/platform-core';
 
@@ -203,6 +205,78 @@ describe('资料空间存储（SQLite）', () => {
     expect(await store.restoreLibraryItem('restore-child', 't-1', QUOTAS)).toBe(true);
   });
 
+  it('回收站过期扫描按 deleted_at 升序且只取过期条目，分批上限生效', async () => {
+    await seedAccess(store);
+    await store.createLibraryItem(item('exp-old', { name: 'old.md' }), QUOTAS);
+    await store.createLibraryItem(item('exp-mid', { name: 'mid.md' }), QUOTAS);
+    await store.createLibraryItem(item('exp-fresh', { name: 'fresh.md' }), QUOTAS);
+    for (const id of ['exp-old', 'exp-mid', 'exp-fresh']) {
+      expect(await store.deleteLibraryItem(id, 't-1')).toBe(true);
+    }
+    const raw = store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } };
+    raw.db.prepare('UPDATE library_items SET deleted_at=? WHERE id=?').run('2026-01-01T00:00:00.000Z', 'exp-old');
+    raw.db.prepare('UPDATE library_items SET deleted_at=? WHERE id=?').run('2026-02-01T00:00:00.000Z', 'exp-mid');
+    raw.db.prepare('UPDATE library_items SET deleted_at=? WHERE id=?').run('2026-04-01T00:00:00.000Z', 'exp-fresh');
+    const cutoff = '2026-03-01T00:00:00.000Z';
+    expect((await store.listExpiredLibraryTrash(cutoff)).map((row) => row.id)).toEqual(['exp-old', 'exp-mid']);
+    expect((await store.listExpiredLibraryTrash(cutoff, 1)).map((row) => row.id)).toEqual(['exp-old']);
+    expect(await store.purgeLibraryItem('exp-old', 't-1')).toMatchObject({ id: 'exp-old' });
+    expect((await store.listExpiredLibraryTrash(cutoff)).map((row) => row.id)).toEqual(['exp-mid']);
+  });
+
+
+  it('团队空间 ACL 角色聚合与撤销；版本表保留策略/清理与配额', async () => {
+    await seedAccess(store);
+    const now = '2026-12-25T00:00:00.000Z';
+    const member = (patch: Partial<LibrarySpaceMember>): LibrarySpaceMember => ({
+      tenantId: 't-1', spaceId: 'team-x', subjectType: 'user', subjectId: 'u-x', role: 'viewer',
+      createdBy: 'admin', createdAt: now, updatedAt: now, ...patch,
+    });
+    await store.upsertLibrarySpaceMember(member({}));
+    await store.upsertLibrarySpaceMember(member({ subjectType: 'department', subjectId: 'dept-east', role: 'editor' }));
+    expect(await store.getLibrarySpaceRoles('t-1', 'u-x', ['dept-east'])).toEqual({ 'team-x': 'editor' });
+    expect(await store.getLibrarySpaceRoles('t-1', 'u-x', ['dept-general'])).toEqual({ 'team-x': 'viewer' });
+    expect((await store.listLibrarySpaceMembers('t-1', 'team-x')).map((row) => `${row.subjectType}:${row.subjectId}:${row.role}`)).toEqual([
+      'department:dept-east:editor', 'user:u-x:viewer',
+    ]);
+    await store.upsertLibrarySpaceMember(member({ role: 'owner', updatedAt: '2026-12-25T01:00:00.000Z' }));
+    expect(await store.getLibrarySpaceRoles('t-1', 'u-x', ['dept-east'])).toEqual({ 'team-x': 'owner' });
+    expect(await store.deleteLibrarySpaceMember('t-1', 'team-x', 'user', 'u-x')).toBe(true);
+    expect(await store.deleteLibrarySpaceMember('t-1', 'team-x', 'user', 'u-x')).toBe(false);
+    expect(await store.getLibrarySpaceRoles('t-1', 'u-x', ['dept-east'])).toEqual({ 'team-x': 'editor' });
+
+    const base = item('version-item', { objectKey: 'k1', sizeBytes: 10 });
+    await store.createLibraryItem(base, QUOTAS);
+    const previous1: LibraryItemVersion = {
+      tenantId: 't-1', itemId: 'version-item', version: 1, objectKey: 'k1', sizeBytes: 10,
+      sha256: 'h1', mimeType: 'text/markdown', createdBy: 'u-1', createdAt: base.updatedAt,
+    };
+    const r1 = await store.replaceLibraryItemContent(
+      { ...base, objectKey: 'k2', sizeBytes: 12, updatedBy: 'u-2', updatedAt: '2026-12-25T01:00:00.000Z' },
+      previous1, QUOTAS, 2,
+    );
+    expect(r1.item).toMatchObject({ version: 2, objectKey: 'k2', sizeBytes: 12 });
+    expect(r1.prunedObjectKeys).toEqual([]);
+    expect((await store.listLibraryItemVersions('t-1', 'version-item')).map((row) => row.version)).toEqual([1]);
+    expect(await store.getLibraryItemVersion('t-1', 'version-item', 1)).toMatchObject({ objectKey: 'k1', sha256: 'h1' });
+    const previous2: LibraryItemVersion = {
+      tenantId: 't-1', itemId: 'version-item', version: 2, objectKey: 'k2', sizeBytes: 12,
+      mimeType: 'text/markdown', createdBy: 'u-2', createdAt: '2026-12-25T01:00:00.000Z',
+    };
+    const r2 = await store.replaceLibraryItemContent(
+      { ...r1.item, objectKey: 'k3', sizeBytes: 8, updatedBy: 'u-3', updatedAt: '2026-12-25T02:00:00.000Z' },
+      previous2, QUOTAS, 2,
+    );
+    expect(r2.item).toMatchObject({ version: 3, objectKey: 'k3', sizeBytes: 8 });
+    expect(r2.prunedObjectKeys).toEqual(['k1']);
+    expect((await store.listLibraryItemVersions('t-1', 'version-item')).map((row) => row.version)).toEqual([2]);
+    // 版本占用计入用量（个人空间可见基础 10 + 当前 8 + 历史 12）
+    expect((await store.getLibraryUsage({ ...scope(), space: 'personal' }, 1000)).usedBytes).toBe(10 + 8 + 12);
+    await store.deleteLibraryItem('version-item', 't-1');
+    expect(await store.purgeLibraryItem('version-item', 't-1')).toBeTruthy();
+    expect(await store.listLibraryItemVersions('t-1', 'version-item')).toEqual([]);
+  });
+
   it('个人与团队用量分开统计，并可按空间细分', async () => {
     await store.createLibraryItem(item('personal', { sizeBytes: 20 }), QUOTAS);
     await store.createLibraryItem(item('team', { space: 'team', spaceId: 'dept-general', sizeBytes: 30 }), QUOTAS);
@@ -290,4 +364,72 @@ describe('资料空间存储（PostgreSQL 契约）', () => {
     expect(await store!.purgeLibraryItem('personal-own', 't-1')).toBeTruthy();
     expect(await store!.getLibraryItem('personal-own', 't-1')).toBeUndefined();
   }, 60_000);
+
+  pgIt('回收站过期扫描按 deleted_at 升序且只取过期条目，分批上限生效', async () => {
+    await seedAccess(store!);
+    await store!.createLibraryItem(item('exp-old', { name: 'old.md' }), PG_QUOTAS);
+    await store!.createLibraryItem(item('exp-mid', { name: 'mid.md' }), PG_QUOTAS);
+    await store!.createLibraryItem(item('exp-fresh', { name: 'fresh.md' }), PG_QUOTAS);
+    for (const id of ['exp-old', 'exp-mid', 'exp-fresh']) {
+      expect(await store!.deleteLibraryItem(id, 't-1')).toBe(true);
+    }
+    await pool!.query('UPDATE library_items SET deleted_at=$1 WHERE id=$2', ['2026-01-01T00:00:00.000Z', 'exp-old']);
+    await pool!.query('UPDATE library_items SET deleted_at=$1 WHERE id=$2', ['2026-02-01T00:00:00.000Z', 'exp-mid']);
+    await pool!.query('UPDATE library_items SET deleted_at=$1 WHERE id=$2', ['2026-04-01T00:00:00.000Z', 'exp-fresh']);
+    const cutoff = '2026-03-01T00:00:00.000Z';
+    expect((await store!.listExpiredLibraryTrash(cutoff)).map((row) => row.id)).toEqual(['exp-old', 'exp-mid']);
+    expect((await store!.listExpiredLibraryTrash(cutoff, 1)).map((row) => row.id)).toEqual(['exp-old']);
+    expect(await store!.purgeLibraryItem('exp-old', 't-1')).toMatchObject({ id: 'exp-old' });
+    expect((await store!.listExpiredLibraryTrash(cutoff)).map((row) => row.id)).toEqual(['exp-mid']);
+  }, 60_000);
+
+  pgIt('团队空间 ACL 角色聚合与撤销；版本表保留策略/清理与配额', async () => {
+    await seedAccess(store!);
+    const now = '2026-12-25T00:00:00.000Z';
+    const member = (patch: Partial<LibrarySpaceMember>): LibrarySpaceMember => ({
+      tenantId: 't-1', spaceId: 'team-x', subjectType: 'user', subjectId: 'u-x', role: 'viewer',
+      createdBy: 'admin', createdAt: now, updatedAt: now, ...patch,
+    });
+    await store!.upsertLibrarySpaceMember(member({}));
+    await store!.upsertLibrarySpaceMember(member({ subjectType: 'department', subjectId: 'dept-east', role: 'editor' }));
+    expect(await store!.getLibrarySpaceRoles('t-1', 'u-x', ['dept-east'])).toEqual({ 'team-x': 'editor' });
+    expect(await store!.getLibrarySpaceRoles('t-1', 'u-x', ['dept-general'])).toEqual({ 'team-x': 'viewer' });
+    expect(await store!.getLibrarySpaceRoles('t-1', 'u-x', [])).toEqual({ 'team-x': 'viewer' });
+    expect((await store!.listLibrarySpaceMembers('t-1', 'team-x')).map((row) => `${row.subjectType}:${row.subjectId}:${row.role}`)).toEqual([
+      'department:dept-east:editor', 'user:u-x:viewer',
+    ]);
+    await store!.upsertLibrarySpaceMember(member({ role: 'owner' }));
+    expect(await store!.getLibrarySpaceRoles('t-1', 'u-x', ['dept-east'])).toEqual({ 'team-x': 'owner' });
+    expect(await store!.deleteLibrarySpaceMember('t-1', 'team-x', 'user', 'u-x')).toBe(true);
+    expect(await store!.deleteLibrarySpaceMember('t-1', 'team-x', 'user', 'u-x')).toBe(false);
+    expect(await store!.getLibrarySpaceRoles('t-1', 'u-x', ['dept-east'])).toEqual({ 'team-x': 'editor' });
+
+    const base = item('version-item', { objectKey: 'k1', sizeBytes: 10 });
+    await store!.createLibraryItem(base, PG_QUOTAS);
+    const previous1: LibraryItemVersion = {
+      tenantId: 't-1', itemId: 'version-item', version: 1, objectKey: 'k1', sizeBytes: 10,
+      sha256: 'h1', mimeType: 'text/markdown', createdBy: 'u-1', createdAt: base.updatedAt,
+    };
+    const r1 = await store!.replaceLibraryItemContent(
+      { ...base, objectKey: 'k2', sizeBytes: 12, updatedBy: 'u-2', updatedAt: '2026-12-25T01:00:00.000Z' },
+      previous1, PG_QUOTAS, 2,
+    );
+    expect(r1.item).toMatchObject({ version: 2, objectKey: 'k2', sizeBytes: 12 });
+    expect(r1.prunedObjectKeys).toEqual([]);
+    const previous2: LibraryItemVersion = {
+      tenantId: 't-1', itemId: 'version-item', version: 2, objectKey: 'k2', sizeBytes: 12,
+      mimeType: 'text/markdown', createdBy: 'u-2', createdAt: '2026-12-25T01:00:00.000Z',
+    };
+    const r2 = await store!.replaceLibraryItemContent(
+      { ...r1.item, objectKey: 'k3', sizeBytes: 8, updatedBy: 'u-3', updatedAt: '2026-12-25T02:00:00.000Z' },
+      previous2, PG_QUOTAS, 2,
+    );
+    expect(r2.item).toMatchObject({ version: 3, objectKey: 'k3', sizeBytes: 8 });
+    expect(r2.prunedObjectKeys).toEqual(['k1']);
+    expect((await store!.listLibraryItemVersions('t-1', 'version-item')).map((row) => row.version)).toEqual([2]);
+    await store!.deleteLibraryItem('version-item', 't-1');
+    expect(await store!.purgeLibraryItem('version-item', 't-1')).toBeTruthy();
+    expect(await store!.listLibraryItemVersions('t-1', 'version-item')).toEqual([]);
+  }, 60_000);
 });
+

@@ -154,6 +154,53 @@ function registerContract(backend: Backend): void {
       await store.close();
     });
 
+    it('应用引用统计覆盖技能/触发器/工作流运行/会话；无引用可删除，重复删返回 false', async () => {
+      const tenantId = `tenant-${randomUUID()}`;
+      const appId = `app-${randomUUID().slice(0, 8)}`;
+      await store.upsertApplication({
+        id: appId, tenantId, name: '引用检查应用', qpsLimit: 10, perRequestTokenLimit: 8000,
+        monthlyBudgetUsd: 10, enabled: true,
+      });
+      expect(await store.countApplicationReferences(tenantId, appId))
+        .toEqual({ skills: 0, triggers: 0, workflowRuns: 0, sessions: 0 });
+
+      // 技能：同一 skillId 两个版本只计一次
+      const skillId = `sk-${randomUUID()}`;
+      for (const version of [1, 2]) {
+        await store.createSkill({
+          id: `row-${randomUUID()}`, skillId, tenantId: 't-platform', scope: 'platform',
+          name: '绑定应用的技能', description: '引用检查', version, status: version === 1 ? 'draft' : 'published',
+          bodyMd: '# 正文', allowedTools: [], appIds: [appId], sensitivity: 'internal',
+          createdBy: 'u-admin', createdAt: T0, updatedAt: T0,
+        });
+      }
+      // 触发器：config.appId 命中
+      const seeded = await seed(store, tenantId);
+      await store.upsertWorkflowTrigger({
+        id: `trigger-${randomUUID()}`, tenantId, workflowId: seeded.workflow.id,
+        kind: 'schedule', enabled: true, config: { appId, cron: '0 0 * * *' },
+        createdBy: 'owner-1', createdAt: T0, updatedAt: T0,
+      });
+      // 工作流运行：appId 命中
+      const runId = `run-${randomUUID()}`;
+      expect(await store.insertWorkflowRun({ ...run(runId, seeded.workflow), appId })).toBe(true);
+      // 会话：appId 命中
+      await store.createSession({
+        id: `session-${randomUUID()}`, tenantId, userId: 'owner-1', title: '应用会话',
+        createdAt: T0, updatedAt: T0, appId,
+      });
+
+      expect(await store.countApplicationReferences(tenantId, appId))
+        .toEqual({ skills: 1, triggers: 1, workflowRuns: 1, sessions: 1 });
+      // 别的租户看不到该应用的引用
+      expect(await store.countApplicationReferences(`other-${randomUUID()}`, appId))
+        .toEqual({ skills: 1, triggers: 0, workflowRuns: 0, sessions: 0 });
+
+      expect(await store.deleteApplication(tenantId, appId)).toBe(true);
+      expect(await store.deleteApplication(tenantId, appId)).toBe(false);
+      expect((await store.listApplications(tenantId)).some((app) => app.id === appId)).toBe(false);
+    }, 60_000);
+
     it('并发会签在事务内重读票数，冲突与重复投票不留票', async () => {
       const tenantId = `tenant-${randomUUID()}`;
       const id = `approval-${randomUUID()}`;

@@ -159,6 +159,18 @@ export interface Application {
   enabled: boolean;
 }
 
+/** 应用删除前的引用统计（任一 > 0 即拒绝硬删除，提示改为停用/归档）。 */
+export interface ApplicationReferenceCounts {
+  /** 绑定了该应用的技能数（按 skill_id 去重，含平台级技能）。 */
+  skills: number;
+  /** config.appId 指向该应用的工作流触发器数。 */
+  triggers: number;
+  /** app_id 指向该应用的工作流运行数（含历史运行）。 */
+  workflowRuns: number;
+  /** 会话记录中 app_id 指向该应用的会话数。 */
+  sessions: number;
+}
+
 export type ProviderProtocol = 'openai' | 'anthropic';
 export type ProviderAuthMode = 'auto' | 'bearer' | 'x-api-key';
 
@@ -546,6 +558,40 @@ export interface LibraryItem {
   updatedAt: string;
   /** 软删除时间 —— 还原时置空，彻底删除时移除整条记录。 */
   deletedAt?: string;
+  /** 当前版本号（从 1 起；仅文件在内容更新时递增，历史版本在 library_item_versions）。 */
+  version?: number;
+}
+
+/** 团队空间成员级 ACL。 */
+export const LIBRARY_SPACE_ROLES = ['viewer', 'editor', 'owner'] as const;
+export type LibrarySpaceRole = (typeof LIBRARY_SPACE_ROLES)[number];
+export type LibrarySpaceRoleMap = Record<string, LibrarySpaceRole>;
+
+export const LIBRARY_MEMBER_SUBJECT_TYPES = ['user', 'department'] as const;
+export type LibraryMemberSubjectType = (typeof LIBRARY_MEMBER_SUBJECT_TYPES)[number];
+
+export interface LibrarySpaceMember {
+  tenantId: string;
+  spaceId: string;
+  subjectType: LibraryMemberSubjectType;
+  subjectId: string;
+  role: LibrarySpaceRole;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 文件历史版本（当前版本仍在 library_items 上；这里只存历史指针）。 */
+export interface LibraryItemVersion {
+  tenantId: string;
+  itemId: string;
+  version: number;
+  objectKey: string;
+  sizeBytes: number;
+  sha256?: string;
+  mimeType?: string;
+  createdBy: string;
+  createdAt: string;
 }
 
 export interface LibraryUsage {

@@ -498,6 +498,12 @@ export const config = {
     minioAccessKey: env('MINIO_ACCESS_KEY', ''),
     minioSecretKey: env('MINIO_SECRET_KEY', ''),
     minioBucket: env('MINIO_BUCKET', 'eap-audit'),
+    /**
+     * 孤儿对象自动 GC **观察模式**：开启后按 `orphanGcIntervalMs` 周期扫描「DB 无引用、对象还在」
+     * 的对象并记录日志（数量 + 前 10 个 key 样例），**绝不删除**。用于自动删除上线前观察误报率。
+     */
+    orphanGcObserve: bool('STORAGE_ORPHAN_GC_OBSERVE', false),
+    orphanGcIntervalMs: Math.max(60_000, num('STORAGE_ORPHAN_GC_INTERVAL_MS', 6 * 60 * 60 * 1000)),
     /** 版本化（见 3.1 存储组件说明） */
     versioning: bool('OBJECT_STORE_VERSIONING', true),
   },
@@ -575,6 +581,17 @@ export const config = {
      */
     tenantQuotaBytes: positiveInt('LIBRARY_TENANT_QUOTA_BYTES', 2 * 1024 * 1024 * 1024),
     taskContextChars: positiveInt('LIBRARY_TASK_CONTEXT_CHARS', 20_000),
+    /** 文件版本历史保留的总版本数（含当前版；默认 3 = 当前版 + 最近 2 个历史版）。 */
+    versionRetention: Math.min(20, Math.max(1, Math.floor(num('LIBRARY_VERSION_RETENTION', 3)))),
+    /**
+     * 回收站保留期（天）：> 0 时，`deleted_at` 早于该天数的回收站资料会被后台维护任务分批彻底清理
+     * （先删元数据，再删对象；对象删除失败留给孤儿巡检兜底）。
+     * **0 = 关闭**（默认，避免升级后静默删除用户数据）。
+     */
+    trashRetentionDays: (() => {
+      const value = Number(env('LIBRARY_TRASH_RETENTION_DAYS', '0'));
+      return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+    })(),
   },
 
   agent: {

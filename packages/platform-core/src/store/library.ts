@@ -4,7 +4,12 @@ import { LIBRARY_TRASH_INDEX_SQL } from './migrations/0003_library_trash/sqlite.
 import { sensitivitiesUpTo } from '../knowledge.js';
 import type {
   LibraryItem,
+  LibraryItemVersion,
+  LibraryMemberSubjectType,
   LibrarySpace,
+  LibrarySpaceMember,
+  LibrarySpaceRole,
+  LibrarySpaceRoleMap,
   LibrarySpaceUsage,
   LibraryUsage,
   SensitivityLevel,
@@ -20,6 +25,8 @@ export interface LibraryAccessScope {
   admin: boolean;
   restricted: boolean;
   space?: LibrarySpace;
+  /** 显式成员 ACL 授予可见的团队 spaceId（角色判定另走能力函数；受限身份不享用）。 */
+  memberSpaceIds?: string[];
 }
 
 /**
@@ -67,6 +74,27 @@ export interface LibraryStore {
   purgeLibraryItem(id: string, tenantId: string): Promise<LibraryItem | undefined>;
   /** 回收站列表 —— 调用者可见范围内的已删除资料，分页同样在存储层完成。 */
   listLibraryTrash(scope: LibraryAccessScope, options?: Pick<LibraryListOptions, 'limit' | 'offset' | 'q'>): Promise<LibraryListPage>;
+  /**
+   * 超过保留期的回收站条目（跨租户维护任务用）。
+   * 按 `deleted_at` 升序：子项先于父目录被删除，避免父目录因「非空」被跳过。
+   */
+  listExpiredLibraryTrash(cutoffIso: string, limit?: number): Promise<LibraryItem[]>;
+
+  // —— 团队空间成员级 ACL ——
+  getLibrarySpaceRoles(tenantId: string, userId: string, deptIds: string[]): Promise<LibrarySpaceRoleMap>;
+  listLibrarySpaceMembers(tenantId: string, spaceId: string): Promise<LibrarySpaceMember[]>;
+  upsertLibrarySpaceMember(member: LibrarySpaceMember): Promise<void>;
+  deleteLibrarySpaceMember(tenantId: string, spaceId: string, subjectType: LibraryMemberSubjectType, subjectId: string): Promise<boolean>;
+
+  // —— 文件版本历史 ——
+  listLibraryItemVersions(tenantId: string, itemId: string): Promise<LibraryItemVersion[]>;
+  getLibraryItemVersion(tenantId: string, itemId: string, version: number): Promise<LibraryItemVersion | undefined>;
+  replaceLibraryItemContent(
+    item: LibraryItem,
+    previous: LibraryItemVersion,
+    quotas: LibraryQuotas,
+    retention: number,
+  ): Promise<{ item: LibraryItem; prunedObjectKeys: string[] }>;
 }
 
 export class LibraryStoreError extends Error {
@@ -104,7 +132,8 @@ export function libraryAccessWhere(
     } else if (scope.admin) {
       spaces.push(`space='team'`);
     } else {
-      const deptIds = [...new Set([...scope.deptIds, 'all'])];
+      // 部门共享（兼容现有）+ 显式成员 ACL（user/department 命中即可见）
+      const deptIds = [...new Set([...scope.deptIds, 'all', ...(scope.memberSpaceIds ?? [])])];
       spaces.push(`(space='team' AND space_id IN (${deptIds.map(add).join(',')}))`);
     }
   }
@@ -143,8 +172,42 @@ export function mapLibraryItemRow(row: Record<string, unknown>): LibraryItem {
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     deletedAt: row.deleted_at === null || row.deleted_at === undefined ? undefined : String(row.deleted_at),
+    version: Number(row.version ?? 1),
   };
 }
+
+export function mapLibrarySpaceMemberRow(row: Record<string, unknown>): LibrarySpaceMember {
+  return {
+    tenantId: String(row.tenant_id),
+    spaceId: String(row.space_id),
+    subjectType: String(row.subject_type) as LibraryMemberSubjectType,
+    subjectId: String(row.subject_id),
+    role: String(row.role) as LibrarySpaceRole,
+    createdBy: String(row.created_by),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export function mapLibraryItemVersionRow(row: Record<string, unknown>): LibraryItemVersion {
+  return {
+    tenantId: String(row.tenant_id),
+    itemId: String(row.item_id),
+    version: Number(row.version),
+    objectKey: String(row.object_key),
+    sizeBytes: Number(row.size_bytes ?? 0),
+    sha256: row.sha256 === null || row.sha256 === undefined ? undefined : String(row.sha256),
+    mimeType: row.mime_type === null || row.mime_type === undefined ? undefined : String(row.mime_type),
+    createdBy: String(row.created_by),
+    createdAt: String(row.created_at),
+  };
+}
+
+export const LIBRARY_ROLE_RANK: Record<LibrarySpaceRole, number> = {
+  viewer: 1,
+  editor: 2,
+  owner: 3,
+};
 
 export const SQLITE_LIBRARY_SCHEMA = LIBRARY_MIGRATION_SQL;
 
@@ -178,9 +241,23 @@ export class SqliteLibraryStore implements LibraryStore {
     if (!columns.some((column) => column.name === 'deleted_at')) {
       this.db.exec('ALTER TABLE library_items ADD COLUMN deleted_at TEXT');
     }
+    if (!columns.some((column) => column.name === 'version')) {
+      this.db.exec('ALTER TABLE library_items ADD COLUMN version INTEGER NOT NULL DEFAULT 1');
+    }
     const index = this.db.prepare("SELECT sql FROM sqlite_master WHERE type='index' AND name='idx_library_sibling_name_active'").get() as { sql?: string } | undefined;
     this.db.exec('DROP INDEX IF EXISTS idx_library_sibling_name');
     if (!index) this.db.exec(LIBRARY_TRASH_INDEX_SQL);
+  }
+
+  /** 历史版本占用（只统计未删除且可见的 item 下的版本）。 */
+  private versionBytes(whereSql: string, params: unknown[]): number {
+    const row = this.db.prepare(
+      `SELECT COALESCE(SUM(v.size_bytes), 0) AS used
+       FROM library_item_versions v
+       JOIN library_items i ON i.id = v.item_id AND i.tenant_id = v.tenant_id
+       WHERE ${whereSql}`,
+    ).get(...params) as { used: number };
+    return Number(row.used ?? 0);
   }
 
   async listLibraryItems(scope: LibraryAccessScope, options: LibraryListOptions = {}): Promise<LibraryListPage> {
@@ -223,7 +300,11 @@ export class SqliteLibraryStore implements LibraryStore {
       `SELECT COALESCE(SUM(size_bytes), 0) AS used FROM library_items
        WHERE tenant_id=? AND deleted_at IS NULL AND (${access.sql})${spaceFilter}`,
     ).get(...params) as { used: number };
-    return { usedBytes: Number(row.used), quotaBytes };
+    const versions = this.versionBytes(
+      `i.tenant_id=? AND i.deleted_at IS NULL AND (${access.sql})${spaceId ? ' AND i.space_id=?' : ''}`,
+      params,
+    );
+    return { usedBytes: Number(row.used) + versions, quotaBytes };
   }
 
   async listLibrarySpaceUsage(scope: LibraryAccessScope & { space: LibrarySpace }, quotaBytes: number): Promise<LibrarySpaceUsage[]> {
@@ -231,14 +312,24 @@ export class SqliteLibraryStore implements LibraryStore {
       `SELECT space_id, COALESCE(SUM(size_bytes), 0) AS used FROM library_items
        WHERE tenant_id=? AND space=? AND deleted_at IS NULL GROUP BY space_id`,
     ).all(scope.tenantId, scope.space) as { space_id: string; used: number }[];
-    return rows
-      .filter((row) => {
-        if (scope.restricted) return row.space_id === 'all';
-        if (scope.space === 'personal') return row.space_id === scope.userId;
-        if (scope.admin) return true;
-        return row.space_id === 'all' || scope.deptIds.includes(row.space_id);
-      })
-      .map((row) => ({ spaceId: row.space_id, usedBytes: Number(row.used), quotaBytes }));
+    const versionRows = this.db.prepare(
+      `SELECT i.space_id AS space_id, COALESCE(SUM(v.size_bytes), 0) AS used
+       FROM library_item_versions v
+       JOIN library_items i ON i.id = v.item_id AND i.tenant_id = v.tenant_id
+       WHERE i.tenant_id=? AND i.space=? AND i.deleted_at IS NULL GROUP BY i.space_id`,
+    ).all(scope.tenantId, scope.space) as { space_id: string; used: number }[];
+    const merged = new Map<string, number>();
+    for (const row of rows) merged.set(row.space_id, Number(row.used ?? 0));
+    for (const row of versionRows) merged.set(row.space_id, (merged.get(row.space_id) ?? 0) + Number(row.used ?? 0));
+    const allowed = (spaceId: string): boolean => {
+      if (scope.restricted) return spaceId === 'all';
+      if (scope.space === 'personal') return spaceId === scope.userId;
+      if (scope.admin) return true;
+      return spaceId === 'all' || scope.deptIds.includes(spaceId) || (scope.memberSpaceIds ?? []).includes(spaceId);
+    };
+    return [...merged.entries()]
+      .filter(([spaceId]) => allowed(spaceId))
+      .map(([spaceId, used]) => ({ spaceId, usedBytes: used, quotaBytes }));
   }
 
   async createLibraryItem(item: LibraryItem, quotas: LibraryQuotas): Promise<void> {
@@ -246,11 +337,16 @@ export class SqliteLibraryStore implements LibraryStore {
       const space = this.db.prepare(
         'SELECT COALESCE(SUM(size_bytes), 0) AS used FROM library_items WHERE tenant_id=? AND space=? AND space_id=? AND deleted_at IS NULL',
       ).get(item.tenantId, item.space, item.spaceId) as { used: number };
-      if (Number(space.used) + item.sizeBytes > quotas.spaceBytes) throw new LibraryStoreError('quota_exceeded');
+      const spaceVersions = this.versionBytes(
+        'i.tenant_id=? AND i.space=? AND i.space_id=? AND i.deleted_at IS NULL',
+        [item.tenantId, item.space, item.spaceId],
+      );
+      if (Number(space.used) + spaceVersions + item.sizeBytes > quotas.spaceBytes) throw new LibraryStoreError('quota_exceeded');
       const tenant = this.db.prepare(
         'SELECT COALESCE(SUM(size_bytes), 0) AS used FROM library_items WHERE tenant_id=? AND deleted_at IS NULL',
       ).get(item.tenantId) as { used: number };
-      if (Number(tenant.used) + item.sizeBytes > quotas.tenantBytes) throw new LibraryStoreError('tenant_quota_exceeded');
+      const tenantVersions = this.versionBytes('i.tenant_id=? AND i.deleted_at IS NULL', [item.tenantId]);
+      if (Number(tenant.used) + tenantVersions + item.sizeBytes > quotas.tenantBytes) throw new LibraryStoreError('tenant_quota_exceeded');
       this.db.prepare(
         `INSERT INTO library_items (
           id, tenant_id, space, space_id, parent_id, kind, name, mime_type, size_bytes,
@@ -274,13 +370,18 @@ export class SqliteLibraryStore implements LibraryStore {
       const space = this.db.prepare(
         'SELECT COALESCE(SUM(size_bytes), 0) AS used FROM library_items WHERE tenant_id=? AND space=? AND space_id=? AND deleted_at IS NULL',
       ).get(item.tenantId, current.space, current.space_id) as { used: number };
-      if (Number(space.used) - Number(current.size_bytes) + item.sizeBytes > quotas.spaceBytes) {
+      const spaceVersions = this.versionBytes(
+        'i.tenant_id=? AND i.space=? AND i.space_id=? AND i.deleted_at IS NULL',
+        [item.tenantId, current.space, current.space_id],
+      );
+      if (Number(space.used) + spaceVersions - Number(current.size_bytes) + item.sizeBytes > quotas.spaceBytes) {
         throw new LibraryStoreError('quota_exceeded');
       }
       const tenant = this.db.prepare(
         'SELECT COALESCE(SUM(size_bytes), 0) AS used FROM library_items WHERE tenant_id=? AND deleted_at IS NULL',
       ).get(item.tenantId) as { used: number };
-      if (Number(tenant.used) - Number(current.size_bytes) + item.sizeBytes > quotas.tenantBytes) {
+      const tenantVersions = this.versionBytes('i.tenant_id=? AND i.deleted_at IS NULL', [item.tenantId]);
+      if (Number(tenant.used) + tenantVersions - Number(current.size_bytes) + item.sizeBytes > quotas.tenantBytes) {
         throw new LibraryStoreError('tenant_quota_exceeded');
       }
       this.db.prepare(
@@ -322,14 +423,26 @@ export class SqliteLibraryStore implements LibraryStore {
           throw new LibraryStoreError('parent_deleted');
         }
       }
+      const ownVersions = Number((this.db.prepare(
+        'SELECT COALESCE(SUM(size_bytes), 0) AS used FROM library_item_versions WHERE tenant_id=? AND item_id=?',
+      ).get(tenantId, id) as { used: number }).used ?? 0);
       const space = this.db.prepare(
         'SELECT COALESCE(SUM(size_bytes), 0) AS used FROM library_items WHERE tenant_id=? AND space=? AND space_id=? AND deleted_at IS NULL',
       ).get(tenantId, current.space, current.spaceId) as { used: number };
-      if (Number(space.used) + current.sizeBytes > quotas.spaceBytes) throw new LibraryStoreError('quota_exceeded');
+      const spaceVersions = this.versionBytes(
+        'i.tenant_id=? AND i.space=? AND i.space_id=? AND i.deleted_at IS NULL',
+        [tenantId, current.space, current.spaceId],
+      );
+      if (Number(space.used) + spaceVersions + current.sizeBytes + ownVersions > quotas.spaceBytes) {
+        throw new LibraryStoreError('quota_exceeded');
+      }
       const tenant = this.db.prepare(
         'SELECT COALESCE(SUM(size_bytes), 0) AS used FROM library_items WHERE tenant_id=? AND deleted_at IS NULL',
       ).get(tenantId) as { used: number };
-      if (Number(tenant.used) + current.sizeBytes > quotas.tenantBytes) throw new LibraryStoreError('tenant_quota_exceeded');
+      const tenantVersions = this.versionBytes('i.tenant_id=? AND i.deleted_at IS NULL', [tenantId]);
+      if (Number(tenant.used) + tenantVersions + current.sizeBytes + ownVersions > quotas.tenantBytes) {
+        throw new LibraryStoreError('tenant_quota_exceeded');
+      }
       // 目录允许有子项；同级重名仍由部分唯一索引拦截。
       return this.db.prepare(
         'UPDATE library_items SET deleted_at=NULL, updated_at=? WHERE id=? AND tenant_id=? AND deleted_at IS NOT NULL',
@@ -347,6 +460,7 @@ export class SqliteLibraryStore implements LibraryStore {
         ).get(tenantId, id);
         if (child) throw new LibraryStoreError('folder_not_empty');
       }
+      this.db.prepare('DELETE FROM library_item_versions WHERE tenant_id=? AND item_id=?').run(tenantId, id);
       this.db.prepare('DELETE FROM library_items WHERE id=? AND tenant_id=?').run(id, tenantId);
       return current;
     })();
@@ -367,6 +481,146 @@ export class SqliteLibraryStore implements LibraryStore {
       `SELECT * FROM library_items WHERE ${where} ORDER BY deleted_at DESC, id DESC LIMIT ? OFFSET ?`,
     ).all(...params, limit, offset) as Record<string, unknown>[];
     return { items: rows.map(mapLibraryItemRow), total };
+  }
+
+  async listExpiredLibraryTrash(cutoffIso: string, limit = 200): Promise<LibraryItem[]> {
+    const capped = Math.max(1, Math.min(Math.trunc(limit), 500));
+    const rows = this.db.prepare(
+      `SELECT * FROM library_items
+       WHERE deleted_at IS NOT NULL AND deleted_at < ?
+       ORDER BY deleted_at ASC, id ASC LIMIT ?`,
+    ).all(cutoffIso, capped) as Record<string, unknown>[];
+    return rows.map(mapLibraryItemRow);
+  }
+
+
+  // ===== 团队空间成员级 ACL =====
+
+  async getLibrarySpaceRoles(tenantId: string, userId: string, deptIds: string[]): Promise<LibrarySpaceRoleMap> {
+    const uniqueDepts = [...new Set(deptIds)];
+    const params: unknown[] = [tenantId, userId, ...uniqueDepts];
+    const deptClause = uniqueDepts.length
+      ? ` OR (subject_type='department' AND subject_id IN (${uniqueDepts.map(() => '?').join(',')}))`
+      : '';
+    const rows = this.db.prepare(
+      `SELECT space_id, role FROM library_space_members
+       WHERE tenant_id=? AND ((subject_type='user' AND subject_id=?)${deptClause})`,
+    ).all(...params) as Array<{ space_id: string; role: LibrarySpaceRole }>;
+    const roles: LibrarySpaceRoleMap = {};
+    for (const row of rows) {
+      const current = roles[row.space_id];
+      if (!current || LIBRARY_ROLE_RANK[row.role] > LIBRARY_ROLE_RANK[current]) roles[row.space_id] = row.role;
+    }
+    return roles;
+  }
+
+  async listLibrarySpaceMembers(tenantId: string, spaceId: string): Promise<LibrarySpaceMember[]> {
+    const rows = this.db.prepare(
+      'SELECT * FROM library_space_members WHERE tenant_id=? AND space_id=? ORDER BY subject_type ASC, subject_id ASC',
+    ).all(tenantId, spaceId) as Record<string, unknown>[];
+    return rows.map(mapLibrarySpaceMemberRow);
+  }
+
+  async upsertLibrarySpaceMember(member: LibrarySpaceMember): Promise<void> {
+    this.db.prepare(
+      `INSERT INTO library_space_members
+        (tenant_id, space_id, subject_type, subject_id, role, created_by, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?)
+       ON CONFLICT(tenant_id, space_id, subject_type, subject_id)
+       DO UPDATE SET role=excluded.role, updated_at=excluded.updated_at`,
+    ).run(
+      member.tenantId, member.spaceId, member.subjectType, member.subjectId, member.role,
+      member.createdBy, member.createdAt, member.updatedAt,
+    );
+  }
+
+  async deleteLibrarySpaceMember(
+    tenantId: string,
+    spaceId: string,
+    subjectType: LibraryMemberSubjectType,
+    subjectId: string,
+  ): Promise<boolean> {
+    return this.db.prepare(
+      'DELETE FROM library_space_members WHERE tenant_id=? AND space_id=? AND subject_type=? AND subject_id=?',
+    ).run(tenantId, spaceId, subjectType, subjectId).changes === 1;
+  }
+
+  // ===== 文件版本历史 =====
+
+  async listLibraryItemVersions(tenantId: string, itemId: string): Promise<LibraryItemVersion[]> {
+    const rows = this.db.prepare(
+      'SELECT * FROM library_item_versions WHERE tenant_id=? AND item_id=? ORDER BY version DESC',
+    ).all(tenantId, itemId) as Record<string, unknown>[];
+    return rows.map(mapLibraryItemVersionRow);
+  }
+
+  async getLibraryItemVersion(tenantId: string, itemId: string, version: number): Promise<LibraryItemVersion | undefined> {
+    const row = this.db.prepare(
+      'SELECT * FROM library_item_versions WHERE tenant_id=? AND item_id=? AND version=?',
+    ).get(tenantId, itemId, version) as Record<string, unknown> | undefined;
+    return row ? mapLibraryItemVersionRow(row) : undefined;
+  }
+
+  async replaceLibraryItemContent(
+    item: LibraryItem,
+    previous: LibraryItemVersion,
+    quotas: LibraryQuotas,
+    retention: number,
+  ): Promise<{ item: LibraryItem; prunedObjectKeys: string[] }> {
+    return this.db.transaction(() => {
+      const current = this.getLibraryItemSync(item.id, item.tenantId);
+      if (!current || current.deletedAt || current.kind !== 'file') throw new LibraryStoreError('not_found');
+      // 空间归属以库里为准（空间不可迁移）。
+      const itemsUsed = Number((this.db.prepare(
+        'SELECT COALESCE(SUM(size_bytes), 0) AS used FROM library_items WHERE tenant_id=? AND space=? AND space_id=? AND deleted_at IS NULL',
+      ).get(item.tenantId, current.space, current.spaceId) as { used: number }).used ?? 0);
+      const versionsUsed = this.versionBytes(
+        'i.tenant_id=? AND i.space=? AND i.space_id=? AND i.deleted_at IS NULL',
+        [item.tenantId, current.space, current.spaceId],
+      );
+      // 旧当前版变为历史版本：净增量 = 新版本大小（旧版大小仍计入版本占用）
+      if (itemsUsed + versionsUsed + item.sizeBytes > quotas.spaceBytes) throw new LibraryStoreError('quota_exceeded');
+      const tenantItemsUsed = Number((this.db.prepare(
+        'SELECT COALESCE(SUM(size_bytes), 0) AS used FROM library_items WHERE tenant_id=? AND deleted_at IS NULL',
+      ).get(item.tenantId) as { used: number }).used ?? 0);
+      const tenantVersionsUsed = this.versionBytes('i.tenant_id=? AND i.deleted_at IS NULL', [item.tenantId]);
+      if (tenantItemsUsed + tenantVersionsUsed + item.sizeBytes > quotas.tenantBytes) {
+        throw new LibraryStoreError('tenant_quota_exceeded');
+      }
+      this.db.prepare(
+        `INSERT INTO library_item_versions
+          (tenant_id, item_id, version, object_key, size_bytes, sha256, mime_type, created_by, created_at)
+         VALUES (?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(tenant_id, item_id, version) DO UPDATE SET
+           object_key=excluded.object_key, size_bytes=excluded.size_bytes, sha256=excluded.sha256,
+           mime_type=excluded.mime_type, created_by=excluded.created_by, created_at=excluded.created_at`,
+      ).run(
+        previous.tenantId, previous.itemId, previous.version, previous.objectKey, previous.sizeBytes,
+        previous.sha256 ?? null, previous.mimeType ?? null, previous.createdBy, previous.createdAt,
+      );
+      const nextVersion = Number(current.version ?? 1) + 1;
+      this.db.prepare(
+        `UPDATE library_items SET
+          mime_type=?, size_bytes=?, object_key=?, version=?, updated_by=?, updated_at=?
+         WHERE id=? AND tenant_id=?`,
+      ).run(
+        item.mimeType ?? null, item.sizeBytes, item.objectKey ?? null, nextVersion,
+        item.updatedBy, item.updatedAt, item.id, item.tenantId,
+      );
+      const keepHistorical = Math.max(0, Math.floor(retention) - 1);
+      const versions = this.db.prepare(
+        'SELECT version, object_key FROM library_item_versions WHERE tenant_id=? AND item_id=? ORDER BY version DESC',
+      ).all(item.tenantId, item.id) as Array<{ version: number; object_key: string }>;
+      const pruned = versions.slice(keepHistorical);
+      const prunedObjectKeys: string[] = [];
+      for (const row of pruned) {
+        this.db.prepare(
+          'DELETE FROM library_item_versions WHERE tenant_id=? AND item_id=? AND version=?',
+        ).run(item.tenantId, item.id, row.version);
+        if (row.object_key) prunedObjectKeys.push(row.object_key);
+      }
+      return { item: this.getLibraryItemSync(item.id, item.tenantId) as LibraryItem, prunedObjectKeys };
+    })();
   }
 
   private getLibraryItemSync(id: string, tenantId: string): LibraryItem | undefined {
