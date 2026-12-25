@@ -552,6 +552,11 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   deleteExpiredKnowledgeStaging(nowIso: string): Promise<number>;
   replaceKnowledgePageImages(tenantId: string, docId: string, rows: KnowledgePageImageRecord[]): Promise<void>;
   listKnowledgePageImages(tenantId: string, docId?: string): Promise<KnowledgePageImageRecord[]>;
+  /**
+   * 所有被数据库引用的对象存储 key（资料、知识文档原件、暂存 PDF、原页图）。
+   * 供孤儿对象巡检使用；`audit/` 前缀归档由审计保留期自行管理，不在其中。
+   */
+  listReferencedObjectKeys(): Promise<string[]>;
 
   // 资料空间
   listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage>;
@@ -2738,6 +2743,18 @@ export class SqliteMetadataStore implements MetadataStore {
          VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(s.id, s.tenantId, s.docId, s.payload, s.payloadChars, s.sha256, s.objectKey, s.createdBy, s.approvalId ?? null, s.createdAt, s.expiresAt);
+  }
+
+  async listReferencedObjectKeys(): Promise<string[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT object_key AS k FROM library_items WHERE object_key IS NOT NULL AND object_key <> ''
+         UNION SELECT source_object_key FROM knowledge_docs WHERE source_object_key IS NOT NULL AND source_object_key <> ''
+         UNION SELECT object_key FROM knowledge_doc_staging WHERE object_key IS NOT NULL AND object_key <> ''
+         UNION SELECT object_key FROM knowledge_page_images WHERE object_key IS NOT NULL AND object_key <> ''`,
+      )
+      .all() as Array<{ k: string }>;
+    return rows.map((row) => String(row.k));
   }
 
   async getKnowledgeStaging(tenantId: string, id: string): Promise<KnowledgeDocStaging | undefined> {

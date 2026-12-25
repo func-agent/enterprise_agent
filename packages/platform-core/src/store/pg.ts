@@ -2485,6 +2485,16 @@ export class PgMetadataStore implements MetadataStore {
     );
   }
 
+  async listReferencedObjectKeys(): Promise<string[]> {
+    const result = await this.pool.query(
+      `SELECT object_key AS k FROM library_items WHERE object_key IS NOT NULL AND object_key <> ''
+       UNION SELECT source_object_key FROM knowledge_docs WHERE source_object_key IS NOT NULL AND source_object_key <> ''
+       UNION SELECT object_key FROM knowledge_doc_staging WHERE object_key IS NOT NULL AND object_key <> ''
+       UNION SELECT object_key FROM knowledge_page_images WHERE object_key IS NOT NULL AND object_key <> ''`,
+    );
+    return result.rows.map((row: { k: string }) => String(row.k));
+  }
+
   async getKnowledgeStaging(tenantId: string, id: string): Promise<KnowledgeDocStaging | undefined> {
     const r = await this.pool.query('SELECT * FROM knowledge_doc_staging WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
     return r.rows[0] ? knowledgeStagingFromRow(r.rows[0]) : undefined;
