@@ -86,30 +86,56 @@ try {
   assert(workflowId, '需要至少一个工作流（演示数据应已播种）');
   await admin.evaluate((id) => { window.location.hash = `#/workflows/${encodeURIComponent(id)}`; }, workflowId);
   await admin.getByRole('button', { name: '触发器', exact: true }).waitFor({ timeout: 20000 });
+  // 编辑器顶部的应用上下文选择器（节点技能下拉与运行请求共用 appId）
+  const appSelector = admin.getByRole('combobox', { name: '工作流应用上下文' });
+  await appSelector.waitFor({ state: 'visible' });
+  await admin.waitForFunction(() => document.querySelector('select[aria-label="工作流应用上下文"] option[value="app-finance"]'));
+  await appSelector.selectOption('app-finance');
+  assert.equal(await appSelector.inputValue(), 'app-finance');
+  await appSelector.selectOption('');
+  console.log('通过：工作流编辑器有应用上下文选择器，可选财务应用');
   await admin.getByRole('button', { name: '触发器', exact: true }).click();
   const dialog = admin.getByRole('dialog');
   await dialog.waitFor();
   await dialog.getByText(/触发器 ·/).waitFor({ timeout: 5000 });
+  // 等打开时的列表加载完成（vite preview 反代偶有百毫秒级延迟；过早提交会与初始 load 竞争）
+  await admin.waitForTimeout(1200);
 
-  // ② 定时触发器：创建 → 停用 → 启用
-  await dialog.getByLabel('cron 表达式').fill('0 9 * * 1-5');
+  // 记录基线触发器：本轮只清理自己创建的，绝不误删用户已有触发器
+  const listTriggersViaApi = () => admin.evaluate(async (id) => {
+    const res = await fetch(`/api/workflow-triggers?workflowId=${encodeURIComponent(id)}`, {
+      headers: { Authorization: `Bearer ${localStorage.getItem('eap.token')}` },
+    });
+    const payload = await res.json();
+    return (payload.data ?? []).map((item) => ({ id: item.id, kind: item.kind }));
+  }, workflowId);
+  const baseline = await listTriggersViaApi();
+  const baselineIds = new Set(baseline.map((item) => item.id));
+
+  // ② 定时触发器：创建（唯一 cron）→ 下次触发时间 → 停用 → 启用
+  const cron = `${Math.floor(Math.random() * 60)} ${Math.floor(Math.random() * 24)} * * *`;
+  await dialog.getByLabel('cron 表达式').fill(cron);
   await dialog.getByRole('button', { name: '添加触发器', exact: true }).click();
-  const scheduleRow = dialog.locator('li', { hasText: '定时' }).first();
-  await scheduleRow.waitFor({ timeout: 10000 });
+  const scheduleRow = dialog.locator('li', { hasText: cron }).first();
+  await scheduleRow.waitFor({ timeout: 15000 });
   assert((await scheduleRow.innerText()).includes('已启用'), '新定时触发器应为已启用');
+  // 定时触发器展示下次触发时间（来自 Temporal schedule describe；最多等几秒）
+  await scheduleRow.getByText(/下次触发：/).waitFor({ timeout: 8000 }).catch(() => undefined);
+  assert((await scheduleRow.innerText()).includes('下次触发：'), '定时触发器应展示下次触发时间');
+  assert.equal(await scheduleRow.getByRole('button', { name: '立即触发', exact: true }).count(), 1, '应有「立即触发」按钮');
   await scheduleRow.getByRole('button', { name: '停用', exact: true }).click();
-  await admin.waitForFunction(() => {
+  await admin.waitForFunction((needle) => {
     const rows = [...document.querySelectorAll('[role="dialog"] li')];
-    const row = rows.find((item) => item.textContent?.includes('定时'));
+    const row = rows.find((item) => item.textContent?.includes(needle));
     return row?.textContent?.includes('已停用');
-  });
+  }, cron);
   await scheduleRow.getByRole('button', { name: '启用', exact: true }).click();
-  await admin.waitForFunction(() => {
+  await admin.waitForFunction((needle) => {
     const rows = [...document.querySelectorAll('[role="dialog"] li')];
-    const row = rows.find((item) => item.textContent?.includes('定时'));
+    const row = rows.find((item) => item.textContent?.includes(needle));
     return row?.textContent?.includes('已启用');
-  });
-  console.log('通过：定时触发器可创建、停用并重新启用');
+  }, cron);
+  console.log('通过：定时触发器可创建（含下次触发时间与立即触发按钮）、停用并重新启用');
 
   // ③ Webhook 触发器：一次性私钥提示
   await dialog.getByLabel('触发器类型').selectOption('webhook');
@@ -119,18 +145,31 @@ try {
   await dialog.getByText(/回调路径：\/api\/workflow-hooks\//).waitFor({ timeout: 5000 });
   console.log('通过：Webhook 触发器创建后显示一次性私钥与回调路径');
 
-  // ④ 删除全部临时触发器
-  for (let i = 0; i < 5; i += 1) {
-    const deleteBtn = dialog.locator('button[aria-label^="删除触发器"]').first();
-    if ((await deleteBtn.count()) === 0) break;
+  // ④ 只删除本轮新建的两个触发器（经 UI 二次确认），基线触发器必须保持不动
+  const created = (await listTriggersViaApi()).filter((item) => !baselineIds.has(item.id));
+  assert(created.length >= 2, `应至少新建 2 个触发器，实际 ${created.length}`);
+  for (const item of created) {
+    const deleteBtn = dialog.locator(`button[aria-label="删除触发器：${item.id}"]`);
+    await deleteBtn.waitFor({ timeout: 5000 });
     await deleteBtn.click();
     await dialog.getByRole('button', { name: '确认删除', exact: true }).click();
-    await admin.waitForTimeout(400);
+    // 确认后 DELETE 是异步的：等到 API 里该触发器真的消失，再继续下一个（不能只看按钮消失——
+    // 点「删除」进入二次确认时删按钮就已经被替换掉了）
+    await admin.waitForFunction(async (id) => {
+      const res = await fetch(`/api/workflow-triggers?workflowId=${encodeURIComponent(window.location.hash.split('/')[2] ?? '')}`, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('eap.token')}` },
+      });
+      const payload = await res.json();
+      return !(payload.data ?? []).some((trigger) => trigger.id === id);
+    }, item.id, { timeout: 8000 });
   }
-  assert.equal(await dialog.locator('button[aria-label^="删除触发器"]').count(), 0, '临时触发器应全部删除');
+  const after = await listTriggersViaApi();
+  const remainingIds = new Set(after.map((item) => item.id));
+  assert(!after.some((item) => !baselineIds.has(item.id)), '本轮新建的触发器应全部删除');
+  for (const id of baselineIds) assert(remainingIds.has(id), `基线触发器 ${id} 不应被误删`);
   await dialog.getByRole('button', { name: '关闭', exact: true }).click();
   await dialog.waitFor({ state: 'detached' });
-  console.log('通过：临时触发器全部删除并关闭对话框');
+  console.log('通过：仅临时触发器被删除并二次确认，基线触发器不受影响');
 
   assert.equal(errors.length, 0, `控制台不应有异常：${errors.join(' | ')}`);
   console.log('工作流触发器与发起入口验收通过。');

@@ -67,7 +67,11 @@ export class TemporalWorkflowService extends WorkflowService {
     await this.client.schedule.getHandle(scheduleId).delete().catch(() => undefined);
   }
 
-  async startTrigger(record: WorkflowTriggerRecord, input: Record<string, unknown>, eventId: string): Promise<void> {
+  async startTrigger(
+    record: WorkflowTriggerRecord,
+    input: Record<string, unknown> | undefined,
+    eventId: string,
+  ): Promise<void> {
     if (!this.client) throw new Error('Temporal 尚未初始化');
     // workflow ID **每次尝试都不同**：
     // 去重的职责在**幂等回执**（claimWebhookReceipt），不在 workflow ID。
@@ -77,8 +81,44 @@ export class TemporalWorkflowService extends WorkflowService {
     await this.client.workflow.start('eapTriggeredRun', {
       workflowId: `eap-trigger-${record.id}-${eventId.replace(/[^A-Za-z0-9_-]/g, '')}-${randomUUID().slice(0, 8)}`,
       taskQueue: config.temporal.taskQueue,
-      args: [{ tenantId: record.tenantId, triggerId: record.id, eventId, input }],
+      // 不传 input（undefined）时不写这个字段 ⇒ worker 侧回落到 trigger.config.input。
+      args: [{ tenantId: record.tenantId, triggerId: record.id, eventId, ...(input === undefined ? {} : { input }) }],
     });
+  }
+
+  /**
+   * 定时触发器的可观测信息（下次触发 / 最近一次触发）—— 只对 schedule 有效。
+   * Temporal 不可达或 schedule 不存在时返回空对象（列表接口不因它失败）。
+   */
+  async triggerScheduleInfo(record: WorkflowTriggerRecord): Promise<{ nextRunAt?: string; lastTriggeredAt?: string }> {
+    if (!this.client || record.kind !== 'schedule') return {};
+    try {
+      const scheduleId = record.temporalScheduleId ?? `eap-trigger-${record.id}`;
+      const description = await this.client.schedule.getHandle(scheduleId).describe();
+      const next = description.info?.nextActionTimes?.[0];
+      const recent = description.info?.recentActions ?? [];
+      const lastAction = recent.length ? recent[recent.length - 1] : undefined;
+      const last = lastAction?.takenAt ?? lastAction?.scheduledAt;
+      return {
+        ...(next ? { nextRunAt: next.toISOString() } : {}),
+        ...(last ? { lastTriggeredAt: last.toISOString() } : {}),
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  /**
+   * 手动「立即触发一次」：走与 webhook / 定时完全相同的 `eapTriggeredRun` 路径
+   * （由 worker 以触发器创建者身份快照启动已发布工作流），不绕过身份与权限校验。
+   */
+  async fireTriggerNow(
+    record: WorkflowTriggerRecord,
+    input: Record<string, unknown> | undefined,
+  ): Promise<string> {
+    const eventId = `manual-${randomUUID()}`;
+    await this.startTrigger(record, input, eventId);
+    return eventId;
   }
 
   protected override drive(run: WorkflowRunRecord): void {

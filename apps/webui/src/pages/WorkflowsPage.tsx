@@ -6,7 +6,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Inbox, LayoutTemplate, Plus, RefreshCw, Trash2, Upload, Workflow as WorkflowIcon } from 'lucide-react';
-import { ApiError, errorMessage } from '../api';
+import { ApiError, errorMessage, listApps, type AppOption } from '../api';
 import type { Identity } from '../types';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { useUserNames } from '../useUserNames';
@@ -15,6 +15,7 @@ import { identityDepartmentIds } from '../workflow/departments';
 import { Badge, CursorPagination, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel, Segmented } from '../components/ui';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Input, Textarea } from '../components/ui/input';
+import { AppSelector } from '../components/AppSelector';
 import { Select } from '../components/ui/select';
 import {
   createWorkflow,
@@ -125,6 +126,9 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
   // 列表页快捷发起运行：选中的工作流 + JSON 输入文本 + 错误 / 进行中状态
   const [launchTarget, setLaunchTarget] = useState<WorkflowSummary | null>(null);
   const [launchInput, setLaunchInput] = useState('{}');
+  const [launchAppId, setLaunchAppId] = useState('');
+  const [launchApps, setLaunchApps] = useState<AppOption[]>([]);
+  const [launchAppsLoading, setLaunchAppsLoading] = useState(false);
   const [launchError, setLaunchError] = useState<string | null>(null);
   const [launching, setLaunching] = useState(false);
   const [runAvailability, setRunAvailability] = useState<'active' | 'unavailable' | 'all'>('active');
@@ -271,6 +275,25 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
     onUnauthorized,
   ]);
 
+
+  useEffect(() => {
+    let cancelled = false;
+    setLaunchAppsLoading(true);
+    void listApps()
+      .then((items) => {
+        if (!cancelled) setLaunchApps(items);
+      })
+      .catch(() => {
+        /* 应用列表拉不到不阻塞发起运行 —— 不传 appId 即只看全局技能。 */
+      })
+      .finally(() => {
+        if (!cancelled) setLaunchAppsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     void load(controller.signal);
@@ -331,7 +354,10 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
     setLaunching(true);
     setLaunchError(null);
     try {
-      const run = await startPublishedRun(target.id, { input: parsed as Record<string, unknown> });
+      const run = await startPublishedRun(target.id, {
+        input: parsed as Record<string, unknown>,
+        ...(launchAppId ? { appId: launchAppId } : {}),
+      });
       setLaunchTarget(null);
       navigateWorkflow({ kind: 'run', workflowId: target.id, runId: run.id });
     } catch (err) {
@@ -343,7 +369,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
     } finally {
       setLaunching(false);
     }
-  }, [launchTarget, launchInput, onUnauthorized]);
+  }, [launchTarget, launchInput, launchAppId, onUnauthorized]);
 
   const remove = useCallback(
     async (workflow: WorkflowSummary): Promise<void> => {
@@ -610,6 +636,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
                           : `发起已发布版本 v${workflow.latestPublishedVersion} 的运行`}
                         onClick={() => {
                           setLaunchInput('{}');
+                          setLaunchAppId('');
                           setLaunchError(null);
                           setLaunchTarget(workflow);
                         }}
@@ -795,6 +822,17 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
             </DialogDescription>
           </DialogHeader>
           {launchError ? <ErrorNotice message={launchError} /> : null}
+          <div className="field mb-0">
+            <span className="field-label">应用上下文（可选）</span>
+            <AppSelector
+              apps={launchApps}
+              value={launchAppId}
+              loading={launchAppsLoading}
+              onChange={setLaunchAppId}
+              ariaLabel="运行应用上下文"
+              title="应用上下文：节点技能按该应用过滤，并随本次运行下发 appId"
+            />
+          </div>
           <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="workflow-launch-input">
             运行输入（JSON）
             <Textarea

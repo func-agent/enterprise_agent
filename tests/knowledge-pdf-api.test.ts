@@ -36,10 +36,21 @@ describe('PDF 上传接口', () => {
   const objects = new Map<string, Buffer>();
   const mcpCalls: Array<{ toolName: string; args: Record<string, unknown> }> = [];
   const audits: Array<{ reason?: string; status?: string; detail?: Record<string, unknown> }> = [];
+  const cacheCounters = new Map<string, number>();
 
   const ctx = () =>
     ({
       store,
+      cache: {
+        incr: async (key: string) => {
+          const next = (cacheCounters.get(key) ?? 0) + 1;
+          cacheCounters.set(key, next);
+          return next;
+        },
+        del: async (key: string) => {
+          cacheCounters.delete(key);
+        },
+      },
       objects: {
         put: async (key: string, body: Buffer) => { objects.set(key, body); },
         delete: async (key: string) => { objects.delete(key); return true; },
@@ -62,6 +73,7 @@ describe('PDF 上传接口', () => {
     objects.clear();
     mcpCalls.length = 0;
     audits.length = 0;
+    cacheCounters.clear();
     store = new SqliteMetadataStore(':memory:');
     await store.init();
     const app = express();
@@ -431,6 +443,77 @@ describe('PDF 上传接口', () => {
       expect(completed?.detail?.docId).toBe('pdf-bg-retry');
       expect(completed?.detail?.updated).toBe(1);
       expect(typeof completed?.detail?.latencyMs).toBe('number');
+    } finally {
+      (config.knowledge as { contextualChunks: boolean }).contextualChunks = previous;
+    }
+  });
+
+  it('Contextual 跨副本去重：拿不到锁的后台任务跳过；详情返回 contextual 进度；列表摘要带版本/生效日期', async () => {
+    const previous = config.knowledge.contextualChunks;
+    (config.knowledge as { contextualChunks: boolean }).contextualChunks = true;
+    try {
+      const parentId = uuid();
+      const childId = uuid();
+      await store.upsertKnowledgeDocWithChunks(
+        {
+          id: 'pdf-lock', tenantId: 't-1', deptId: 'dept-general', title: '并发去重文档', content: '正文',
+          sensitivity: 'internal', ownerId: 'u-admin', updatedAt: '2026-12-25T00:00:00.000Z',
+          sourceType: 'pdf', sourceName: 'l.pdf', sourceMime: 'application/pdf', sourceSize: 1024,
+          sourceSha256: 'sha', sourceObjectKey: 'knowledge/t-1/pdf-lock/x.pdf', pageCount: 1,
+          parseQuality: 'ok', parseVersion: 'local-text@test', chunkCount: 1,
+          docVersion: 'v7', effectiveDate: '2026-07-01',
+        },
+        [
+          { id: parentId, tenantId: 't-1', docId: 'pdf-lock', level: 'parent', chunkIndex: 0, chunkType: 'parent', sectionPath: '章', pageNo: 1, pageEnd: 1, content: '父块', contentHash: 'hp', tokenCount: 2, createdAt: '2026-12-25T00:00:00.000Z' },
+          { id: childId, tenantId: 't-1', docId: 'pdf-lock', level: 'child', parentId, chunkIndex: 1, chunkType: 'text', sectionPath: '章', pageNo: 1, pageEnd: 1, content: '子块正文内容', contentHash: 'hc', tokenCount: 6, createdAt: '2026-12-25T00:00:00.000Z' },
+        ],
+      );
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => { release = resolve; });
+      let chatCalls = 0;
+      const localCtx = {
+        ...(ctx() as unknown as Record<string, unknown>),
+        router: {
+          chat: async () => {
+            chatCalls += 1;
+            await gate;
+            return { content: '背景：并发锁测试的上下文说明' };
+          },
+        },
+      };
+      const approval = {
+        id: 'a-lock-1', tenantId: 't-1', userId: 'u-admin', sessionId: 'console', traceId: 'tr-lock-1',
+        tool: KB_UPSERT_PDF_TOOL, args: { id: 'pdf-lock', title: '并发去重文档' },
+        reason: '上传 PDF', status: 'pending' as const, createdAt: '2026-12-25T00:00:00.000Z',
+        identityScope: { role: 'platform-admin', deptId: 'dept-general', sensitivity: 'internal' as const },
+      };
+      const approval2 = { ...approval, id: 'a-lock-2', traceId: 'tr-lock-2' };
+      await executeApprovedKnowledgeWrite(localCtx as never, approval as never, 'u-approver');
+      // 第二个后台任务在锁被占用期间启动 → 应直接跳过（不调用模型）
+      await executeApprovedKnowledgeWrite(localCtx as never, approval2 as never, 'u-approver');
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(chatCalls).toBe(1);
+      release();
+      for (let i = 0; i < 100; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        if ((await store.listKnowledgeChunks('t-1', 'pdf-lock', 'child'))[0]?.contextSummary) break;
+      }
+      expect((await store.listKnowledgeChunks('t-1', 'pdf-lock', 'child'))[0]?.contextSummary).toBe('背景：并发锁测试的上下文说明');
+
+      // 详情：contextual 进度 { total: 1, withContext: 1 }，且含版本/生效日期
+      const detailRes = await fetch(`${baseUrl}/v1/knowledge/docs/pdf-lock`, { headers: { 'x-test-user': 'admin' } });
+      expect(detailRes.status).toBe(200);
+      const detail = (await detailRes.json()) as { data: Record<string, unknown> };
+      expect(detail.data.contextual).toEqual({ total: 1, withContext: 1 });
+      expect(detail.data.docVersion).toBe('v7');
+      // 列表摘要也带 docVersion / effectiveDate（控制台列表徽标的数据源）
+      const listRes = await fetch(`${baseUrl}/v1/knowledge/docs`, { headers: { 'x-test-user': 'admin' } });
+      const list = (await listRes.json()) as { data: Array<Record<string, unknown>> };
+      const item = list.data.find((doc) => doc.id === 'pdf-lock');
+      expect(item?.docVersion).toBe('v7');
+      expect(item?.effectiveDate).toBe('2026-07-01');
+      // 锁已释放
+      expect(cacheCounters.size).toBe(0);
     } finally {
       (config.knowledge as { contextualChunks: boolean }).contextualChunks = previous;
     }

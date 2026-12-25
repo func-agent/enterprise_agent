@@ -96,7 +96,7 @@
 
 ---
 
-## 三、行为质量门禁（94 行 + §二 的 14 个 − 11 个重复 = 98 个测试文件逐个登记）
+## 三、行为质量门禁（按领域分节；每节标题里的「N 个」与表内行数、以及磁盘测试集合一致性由 `tests/guards-registration.test.ts` 机检）
 
 > 全部由 `npm test`（`vitest run`）执行，因此**全部在 CI 内**。
 > 共同盲区：`vitest.config.ts` 的 `include: ['tests/**/*.test.ts']` —— **`apps/webui` 与 `packages/` 内部
@@ -160,7 +160,7 @@
 > 如果不跑反向验证，这个恒绿的判据会被当成「已经守住了」。
 
 
-### 知识库与数据（20 个）
+### 知识库与数据（24 个）
 
 | 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
 |---|---|---|---|
@@ -201,7 +201,7 @@
 | `tests/mcp-redirect-policy.test.ts` | **外部 MCP 的重定向策略（门控契约 §3 第 11 条 · 第十七批）**：外部 MCP 的目标白名单**只查初始 URL** —— 若它回一个 **307** 把客户端引到**白名单之外**的主机，平台就会带着**真实身份的断言**连过去。判据三条：① 白名单里的主机回 307 → **未授权主机一个请求都收不到**（且白名单那台**确实**收到了 —— 排除「压根没连上」的假绿）；② **反向对照**：同源 307 **照常跟随**（证明不是「一律不跟」）；③ **形态判据**：源码里**显式**写了 `redirectPolicy: 'same-origin'` | ① 端到端用的是本仓起的**裸 `http.Server`**（**不是** MCP SDK 的参考服务）—— 但**客户端仍是本仓实现**（**共模错误**：两边一起错则测不出来）；② **不覆盖真实网络**下的 DNS / TLS / 跨机重定向；③ **不覆盖 SSE（GET）通道**的重定向（只覆盖了 POST 通道）；④ 「同源」的判定用的是 SDK 的 `isWithinOrigin`（protocol + host + port）—— **该口径由 SDK 定义**，本仓只保证**不跨源** | ✅ —— **正反成对**。**反向验证已实测 6 组**（5 组注入实测变红 + 1 组对照组仍绿）：`redirectPolicy` 改成 `'follow'` → 1 条红（未授权主机**真的收到了请求**）；整行删掉 `redirectPolicy` → **行为判据仍绿**（SDK 默认值本来就是同源）+ **形态判据变红** → **两条判据互补，缺一不可**；把 307 改成 302 → **仍绿** → 暴露了一个**因错得绿**的陷阱（302 会把 POST 改成 GET，SDK 本来就不跟 → 那种情况下测的是「302 不跟」，不是「跨源不跟」）|
 | `tests/business-dept-scope.test.ts` | **business MCP 的部门可见性、写范围与受限身份边界**：**19 用例**。读侧：跨部门读不到别人的待办 / 合同 · 自己提的单据可见 · 多部门用户可见并集 · admin 全见 · **无部门归属的记录非 admin 不可见**（fail-closed）· 调用者自己也没有有效部门 → 什么都看不到；写侧：指定**别的部门**写 → 拒绝 · 指定自己范围内的另一个部门 → 放行 · **受限身份** → 拒绝 · **无有效部门** → 拒绝 · **审批别的部门的待办** → 拒绝 · 审批本部门的待办 → 放行 · 角色不够 → 拒绝；属性缺失时业务读取返回空集，受限管理员审批同样拒绝 | ① 打的是 `createBusinessTools()` 的**工具处理器**，**不经**网关的 `__ctx` 注入与审批单链路 —— 「网关注入的身份会不会被伪造」是**另一条**契约（§3 第 10 条）；② mock 数据是**内置的**（生产由 ERP/OA 的 REST API 封装），**不覆盖**真实 ERP/OA 的部门字段口径；③ **不覆盖** `business.query_todo` 之外的只读工具（当前 business 只有这三个读工具）；④ **不覆盖**租户维度（`tenant_id` 不参与过滤 —— 现有 mock 里也没有租户字段） | ✅ —— **正反成对**。**红-绿闭环已实测**：把实现回退（`git stash`）→ **10 条红**；恢复 → **16 条全绿**。**反向验证已实测 7 组**（6 组注入实测变红 + 1 组对照组全绿）：读侧退回「没有部门归属就放行」→ 1 条红；待办行去掉 `dept` → 1 条红；合同 `dept` 改回中文名 → 1 条红；写侧去掉部门校验 → **2 条红**；审批待办去掉部门范围校验 → 1 条红。 ⚠ **两处判据缺陷被反向验证暴露并加固**：① 「没有部门归属的记录不可见」原先是**空断言** —— mock 数据每行都有 `dept`，那条分支**从没被执行过** → 补了一条**真的没有 `dept`** 的 mock 记录（`SYS-2024-001`）；② 反向验证脚本本身**把「加载失败/语法错误」误判成「仍绿」**（注入打坏文件时 vitest 报的是「0 个用例失败」）→ 判定逻辑改成「断言失败 / 文件加载失败 / 空跑」**三者都算红** |
 | `tests/mcp-internal-tool-catalog.test.ts` | **内部流程工具（`internalOnly`）不下发目录**：`knowledge.upsert_pdf_document` 不出现在 `/v1/mcp/tools`，普通工具（`knowledge.search`）保留；但仍留在 `registry.catalog` 供审批回放调用 | 只测路由层过滤，不测审批回放实际调用（由 `knowledge-pdf-api.test.ts` 覆盖） | ✅ —— 正反两例同时断言（普通保留、内部隐藏） |
-### 工作流（18 个；`workflow-package.test.ts` 见 §二）
+### 工作流（20 个；`workflow-package.test.ts` 见 §二）
 
 | 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
 |---|---|---|---|
@@ -224,8 +224,9 @@
 | `tests/workflow-v2-features.test.ts` | **V2 工作流功能契约**：会签按人数收口且重复投票无效、非指定用户不可见；并行 / 错误边 / 循环 / Mock 契约，正式运行拒绝 Mock；转换节点映射 / 模板 / 合并 / 字段提取；版本差异列出新增、删除与配置变化节点 | 走接口与纯函数级断言，不覆盖真实 Temporal 调度与长时运行 | ✅ —— 正反成对（会签票数、Mock 仅调试、版本差异有增删两侧） |
 | `tests/workflow-v2-review-fixes.test.ts` | **V2 评审修复回归**：循环体 `$ref` 不被父级解析剥掉、`onError` 三态与 error 出边一致、Webhook 非对称签名（服务端只存公钥，篡改正文验签失败）、会签具名指派不能被 `requiredApprovals` 绕过、条件 / 分支审批失败后不放互斥分支、子流程错误码保留、Worker 领域错误码写入 `ApplicationFailure`、单节点不预留自身额度 | 不覆盖真实 Temporal Worker 进程与真实网络 Webhook 投递 | ✅ —— 每条都是「改回去就红」的回归判据，正反成对（如公钥签不出名堂、onError 合法与非法组合） |
 | `tests/workflow-v2-deep-review-fixes.test.ts` | **V2 深度评审回归**：条件节点不能声明必填 outputSchema、转换 operation / 参数拼错发布期拒绝、HTTP url / method 非法发布期拒绝、必填引用深度基准边界、拓扑序按定义顺序、并发端口重建保留持有者令牌、运行链翻页查「结果不明的写」、恢复继承剩余期限、审批游标翻页、嵌套深度应用层校验 | 多为定义校验与纯函数 / 桩存储断言，不覆盖真实执行器的长链运行 | ✅ —— 正反成对（发布期拒绝与边界放行、翻页内与翻页外源运行） |
+| `tests/workflow-app-context.test.ts` | **工作流运行的应用上下文（`workflow_runs.app_id`，迁移 0011）**：5 用例。迁移 0011 两端 SQL 与 `init()` 补列一致且自包含；SQLite 运行记录 `appId` 往返；`WorkflowRuntime.start` 接受/落库合法 `appId` 并拒绝空白或超长；`WorkflowTokenExchanger.forRun` 把运行上的 `appId` 带进执行上下文；触发器列表合并 `nextRunAt`/`lastTriggeredAt`、`POST /api/workflow-triggers/:id/trigger` 走 `fireTriggerNow` 且停用返回 409 | ① 不覆盖真实 Temporal 调度器下次触发时间（用桩 service）；② `appId` 到节点头技能过滤只在既有 appId 可见性单测与运行上下文单测两侧各自覆盖，未做完整端到端 Node 执行；③ 未测 PG 端 `workflow_runs.app_id` 读写往返 | ✅ —— 正反成对：合法/非法 appId、带/不带 appId、触发器启用可触发/停用 409、属主可见/非属主不可见 |
 
-### 平台、基础设施与端到端接口（41 个；`start-all.test.ts` / `gateway-async-routes.test.ts` 见 §二）
+### 平台、基础设施与端到端接口（45 个；`start-all.test.ts` / `gateway-async-routes.test.ts` 见 §二）
 
 | 文件 | 覆盖什么 | 已知盲区 | 判据自检 |
 |---|---|---|---|
@@ -273,6 +274,7 @@
 | `tests/platform-audit-round2-fixes.test.ts` | **平台整体排查回归（第二轮）**：策略落对象存储与跨副本同步、nginx / ingress 上传体积与 16MB 资料上线上限对齐、mcp-hub 身份断言透传与租户归因、`knowledge.search` topK 归一、SQL 沙箱用户级限流、会话互斥跨副本 Redis 租约、mcp-hub 回调网关错误脱敏 | 用本地 HTTP 桩与临时目录，不覆盖真实 Redis 集群与真实对象存储 | ✅ —— 正反成对（同步成功 / 写失败不静默、超限与未超限） |
 | `tests/platform-audit-round3-fixes.test.ts` | **平台整体排查回归（第三轮）**：Helm 内置 realm 与 compose realm 身份契约一致、备份 / 恢复脚本包含策略文档并在恢复后校验、审计 / Trace / 用量 / 会话消息保留期清理、工具白名单为空口径（多租户最小权限）、ChatBI 播种显式开关、nginx 安全响应头、生产 values 渲染口径 | 依赖 helm CLI 的用例在缺工具时按 skip 处理；不覆盖真实部署环境 | ✅ —— 正反成对（契约字段一致与缺失、清理保留与到期） |
 | `tests/guards-registration.test.ts` | **本文件：`docs/guards.md` 登记与磁盘测试文件集合一致**：磁盘上每个 `tests/*.test.ts` 都必须在 `docs/guards.md` 里出现至少一次，缺登记直接红（G-16 的机器守卫） | 只核对「登记过」（文件名出现），不核对覆盖描述是否准确、不核对各小节标题里写的手工计数 | ✅ —— 集合差集判据；反向验证：删掉任一文件的登记该用例即红 |
+| `tests/storage-orphans.test.ts` | **对象存储孤儿巡检/清理接口**：1 用例（含多断言）。引用集合覆盖 knowledge_docs / staging / page_images（`listReferencedObjectKeys`）；孤儿清单排除被引用对象与 `audit/` 托管前缀并支持 `prefix` 过滤；清理默认 dry-run 不删、`confirm:true` 才删且删除前重新计算引用（被引用 key 进 `skipped`）、清理写 `storage.orphans.purged` 审计；非平台管理员 403 | ① 用内存 Map 假对象存储，不测真实 MinIO/FsObjectStore 的 list 语义；② 未覆盖 `library_items.object_key` 引用（store 查询已包含该表，测试未单独造资料条目）；③ 二进制/分页上限（单次最多 200）未单独断言 | ✅ —— 正反成对：孤儿被列/被引用对象不算孤儿；dry-run 不删与 confirm 才删；平台管理员 200 / 普通用户 403 |
 
 
 ---
@@ -283,7 +285,7 @@
 |---|---|---|---|
 | `tests/skill-playbook.test.ts` | **技能契约**：SKILL.md 解析/渲染往返（frontmatter + 正文）、目录段与**官方 AgentScope `getSkillsPrompt()` 同构**（含「Skill names are NOT callable functions」与 `<location>` 用 技能ID@版本）、存储端版本语义（发布后旧版本自动归档 · 同一技能同时只有一个 published）、**可见性**（平台级跨租户 / 租户级只本租户；**普通用户只读得到已发布技能、草稿不可见**）、**PostgreSQL 端同构**（多条件过滤：可见性 + 状态 + 关键词 + skillId，占位符按入参顺序递增）、网关门控（写操作仅平台管理员 · 非管理员 403 · 发布前目录不可见 · 未发布技能取不到正文 · 工具白名单只接受真实存在的工具 · 读取留审计）、运行时系统提示拼装 | ① **不覆盖真实模型** —— 目录段进系统提示的效果只做了纯函数断言，未做「模型看到目录后会不会乱用」的端到端；② **不覆盖自动加载** —— 本期「只做显示」，`AGENT_SKILL_AUTO_INVOKE` 开关留作后续灰度；③ PG 端只覆盖存储层，**网关接口的 PG 路径靠本地栈实测**（PG 端的接口级用例未纳入 CI） | ✅ —— **正反成对**：反向验证已实测：① 目录段去掉官方那句说明 → 目录断言红；② 存储的发布语义改成「不归档旧版本」→ 可见性断言红；③ 网关写操作放开到租户管理员 → 403 断言红；④ 正文接口放开未发布版本 → 404 断言红 |
 | `tests/skill-app-binding.test.ts` | **技能应用级绑定 + 触发规则命中统计（迁移 0010）**：12 用例。`parseAppIds` / `skillVisibleForApp` 口径（空 = 全局、非空需命中、无 appId 不可见）；`matchSkillTriggers` 回传规则 id 去重；SQLite 存取 `appIds`、`recordSkillTriggerHits` 自增与 `lastHitAt`（不改 `updatedAt`）；迁移 0010 与 `init()` 补列逐字一致 + 自包含；网关接口层：目录/正文按 `appId` 过滤、`appIds` 更新、触发规则按应用过滤、命中上报只记本租户且编辑规则不重置统计 | ① 只测 SQLite 端存储行为（PG 端靠 `init()` 同构补列 + `tests/skill-playbook.test.ts` 的 PG 用例），未加独立 PG 库用例；② 浏览器端技能页状态列 / 应用绑定 / 命中列由 `verify-console-skills.mjs` 覆盖（不在 CI）；PG 端接口级用例未纳入 CI | ✅ —— 正反成对：可见性既断言「命中应用可见」也断言「错应用 / 无应用不可见」；命中上报既断言「本租户规则计数 +1」也断言「陌生 id 不计」；迁移判据同时校验两端 DDL 与源码补列 |
-| `tests/skill-trigger.test.ts` | **技能触发规则与会话常驻技能**：`matchSkillTriggers` 纯函数（关键词 / 模式 / enabled）、迁移 0008 DDL 与 `init()` 建表逐字一致且自包含、`sessions.skill_ids` 常驻技能存取 | 不覆盖运行时命中后的 system 注入（由 `tests/skills.test.ts` / 浏览器 `verify-console-auto-skills.mjs` 覆盖） | ✅ —— 正反成对（命中与不命中、DDL 两端一致 + 自包含） |
+| `tests/skill-trigger.test.ts` | **技能触发规则与会话常驻技能**：`matchSkillTriggers` 纯函数（关键词 / 模式 / enabled）、迁移 0008 DDL 与 `init()` 建表逐字一致且自包含、`sessions.skill_ids` 常驻技能存取 | 不覆盖运行时命中后的 system 注入（由 `tests/skill-read-tool.test.ts` / 浏览器 `verify-console-auto-skills.mjs` 覆盖） | ✅ —— 正反成对（命中与不命中、DDL 两端一致 + 自包含） |
 | `tests/skill-read-tool.test.ts` | **`skill.read` 工具契约**：默认不注册（`AGENT_SKILL_AUTO_INVOKE=false` 时不在工具目录），注册后可见性口径与网关运行面一致（已发布 + 平台级或本租户） | 只测工具处理器层，不覆盖模型真实调用工具 | ✅ —— 正反成对（可见 / 草稿或跨租户不可见、未开启不注册） |
 | `tests/skills-corpus.test.ts` | **技能库语料规范校验（`skills/`）**：name 与目录一致、description 非空且 ≤ 200 字、正文含四段规范、`allowed-tools` 里的工具名都是平台真实存在的工具 | 纯离线静态校验，不验证技能正文质量 | ✅ —— 扫描 + 真实工具名对照（拼错工具名会红） |
 | `tests/skill-migration-parity.test.ts` | **迁移 0007（技能表）与 `init()` 建表逐字一致**（SQLite / PostgreSQL）且迁移文件自包含 | 只做文本一致性；真实迁移执行由 `tests/storage-migration*.test.ts` 覆盖 | ✅ —— 一致性 + 自包含两条判据，改动任一侧或加外部 import 都会红 |
@@ -301,12 +303,13 @@
 | `scripts/verify-console-stream.mjs` | 流式对话浏览器验收（20 处断言） | 同上 | 3/4（R-01） | ❌ |
 | `scripts/verify-console-workflows.mjs` | 工作流页浏览器验收（153 处断言） | 不覆盖工作流的**真实执行**（只覆盖 UI 与接口）；其中「运行记录内容可滚动」断言依赖库里运行条数（≥9 条才成立，见 `docs/ui-consistency-fixes.md` 第二十节） | 153/153 通过 | ❌ |
 | `scripts/verify-console-knowledge.mjs` | 知识库页浏览器验收（28 处断言） | 不覆盖文档**写入**的部门/密级判定 | 26/26 通过 | ❌ |
-| `scripts/verify-console-knowledge-pdf.mjs` | 知识库 PDF 上传 / 审批 / 页面徽标 / 详情按页预览 / 检索页码的浏览器验收（**19 项**）：含上传表单文档版本 / 生效日期进入审批载荷、详情展示两者、内嵌原页图翻页（第 1 页 → 第 2 页 → 第 1 页）、检索生效日期区间过滤（下界晚于生效日期 ⇒ 不命中）与命中带版本/生效日期 | 仅覆盖本地文本层解析；扫描件与增强解析（Docling/MinerU）不在内；未覆盖中文 PDF 真实字体的浏览器展示 | 19/19（2026-12-24 复跑） | ❌ |
+| `scripts/verify-console-knowledge-pdf.mjs` | 知识库 PDF 上传 / 审批 / 页面徽标 / 详情按页预览 / 检索页码的浏览器验收（**19 项**）：含上传表单文档版本 / 生效日期进入审批载荷、列表徽标（PDF 页数 / 版本 / 生效日期）、详情展示两者、内嵌原页图翻页（第 1 页 → 第 2 页 → 第 1 页）、检索生效日期区间过滤（下界晚于生效日期 ⇒ 不命中）与命中带版本/生效日期 | 仅覆盖本地文本层解析；扫描件与增强解析（Docling/MinerU）不在内；未覆盖中文 PDF 真实字体的浏览器展示与 Contextual 进度文案（后台异步非确定） | 19/19（2026-12-25 复跑） | ❌ |
 | `scripts/verify-console-login.mjs` | 登录流程浏览器验收（23 处断言） | 不覆盖 IdP 侧的真实异常流 | 21/21 通过 | ❌ |
 | `scripts/verify-console-management-pages.mjs` | 管理页布局与权限浏览器验收（30 处断言） | 只验布局与可达性，不验数据正确性 | 全通过 | ❌ |
 | `scripts/verify-console-model-selector.mjs` | 模型选择器与**应用上下文**浏览器验收：模型下拉（缺省/fast-model/reasoning-model、排除 TEI 嵌入）、按会话保留、生成期间禁用、恢复默认不携带 model；**应用选择器**列出本租户启用应用（财务应用 / 人事应用），选中的 `appId` 随 AG-UI `forwardedProps.appId` 下发 | 不覆盖模型**调用**成功率；AG-UI 为拦截响应；不覆盖应用级绑定技能在目录里的实际过滤（由 `tests/skill-app-binding.test.ts` 覆盖） | 全通过（2026-12-24 复跑） | ❌ |
 | `scripts/verify-console-skills.mjs` | 技能页浏览器验收（6 项）：新建技能带应用绑定 `app-finance` → 列表显示「草稿」状态与「应用：app-finance」，草稿只摆「发布」不摆「下线」；触发规则区有「命中」列且未命中规则显示「未命中」并可删除；发布后显示「已发布」且只摆「下线」；删除清理；无控制台异常 | 不覆盖权限（普通用户看不到新建/触发规则区，由后端 403 与 `tests/skill-playbook.test.ts` 覆盖）；不覆盖命中计数 >0 的展示（由单测覆盖计数逻辑、浏览器只验未命中态） | 6/6（2026-12-24 复跑） | ❌ |
-| `scripts/verify-console-workflow-triggers.mjs` | 工作流**触发器管理**与列表页**发起运行**入口验收：列表「发起运行」入口打开对话框且非法 JSON 被前端拦住（不发请求）；编辑器「触发器」对话框创建定时（cron）触发器 → 停用 → 启用；创建 Webhook 显示一次性私钥与回调路径；删除全部临时触发器；无控制台异常 | 创建后不等待 Temporal 调度真实触发（只验证管理面 UI 与接口）；不覆盖非属主 / 非管理员的触发器权限（由后端 `canManageWorkflow` 与工作流单测覆盖） | 全通过（2026-12-24 首跑） | ❌ |
+| `scripts/verify-console-workflow-triggers.mjs` | 工作流**触发器管理**、**应用上下文**与列表页**发起运行**入口验收：列表「发起运行」入口打开对话框且非法 JSON 被前端拦住（不发请求）；编辑器顶部应用上下文选择器（可选财务应用）；「触发器」对话框创建定时（cron，唯一 cron 表达式）→ 显示下次触发时间与「立即触发」按钮 → 停用 → 启用；创建 Webhook 显示一次性私钥与回调路径；经 UI 二次确认只删除本轮新建的触发器并校验基线触发器不被误删；无控制台异常 | 不点击「立即触发」执行真运行（由接口单测覆盖 `/trigger` 路由）；不覆盖非属主 / 非管理员的触发器权限（由后端 `canManageWorkflow` 与工作流单测覆盖）；不等待真实 cron 到点触发 | 全通过（2026-12-25 复跑） | ❌ |
+| `scripts/verify-console-app-admin.mjs` | **应用与配额管理**浏览器验收：平台管理员在「预算看板」看到「应用与配额」→ 新建应用（显式 ID / QPS / Token / 预算）→ 列表显示启用 → 编辑改名并停用 → 状态变停用 → 停用应用不出现在 `/v1/apps`（应用上下文选择器数据源）；无控制台异常 | 不删除测试应用（接口无删除设计，测试留下一行停用应用，ID 以 `app-e2e-` 开头）；不验证 admin（非平台管理员）只读视图（由 `tests/skill-app-binding.test.ts` 覆盖）；不覆盖预算触达后的拦截 | 通过（2026-12-25 首跑） | ❌ |
 | `scripts/verify-console-user-admin.mjs` | 用户管理页浏览器验收（11 处断言） | 不覆盖真实 Keycloak 侧的权限收敛 | 全通过 | ❌ |
 | `scripts/verify-console-composer-shortcuts.mjs` | 输入框快捷键与提示位置浏览器验收（10 处断言） | 只覆盖 Chromium | 全通过 | ❌ |
 | `scripts/verify-console-touch-targets.mjs` | **R3 真实渲染尺寸检查**（20 项断言 = 10 个侧栏页签 × 触控目标/字号两项）：读 `getComputedStyle` 的真实字号与 `getBoundingClientRect` 的真实触控目标尺寸 | **不覆盖弹窗、抽屉、下拉菜单里的元素**（要交互才出现）；**不覆盖窄屏断点**；侧栏导轨按 WCAG 2.5.8「等效控件」**条件式**豁免（当页找不到达标的 `sidebar-trigger` 就照常判失败）；行内 `a` 按行内例外放过 | **20/20 通过**（2026-12-08 实测，10 个页签全绿） | ✅ —— 反向验证 4 组全部实测变红（见下） |
@@ -314,10 +317,11 @@
 | `scripts/verify-console-layout-baseline.mjs` | **控制台布局几何基线**（12 个页面 × 4 档宽度 = 48 条）：把每页的标题文字左基线、**每行说明**的左基线、首个内容块左缘、侧边栏右缘、滚动容器内容宽度、横向溢出量与 `scrollbar-gutter` 计算值记下来，与 `tests/fixtures/console-layout-baseline.json` 比对（容差 1px） | 比的是**几何**不是像素 —— 页面内容是活的（文档列表、用户数、时间戳每次都变），按像素比必然天天红；**不覆盖窄屏下没有页头的页面**（聊天页窄屏走另一套布局）；不覆盖非默认主题 | 全通过 | ✅ —— **反向验证实测**：给页头说明行加 `ps-9`（左移 36px）⇒ 立刻报「第 N 行说明与标题文字左缘不一致（308 / 272）」变红；改回后全绿 |
 | `scripts/verify-console-skill-model.mjs` | **真实模型验证「技能只做显示」**（6 处断言）：目录接口返回 `<skills-system>`、目录里**没有正文**、真实对话里模型**知道技能存在**（回答里点名它）、模型**取不到正文** | 必须用 **internal 密级**账号（confidential 身份会被 `deny-confidential-egress` 策略拦住 —— 那是策略故意 fail-closed，不算失败）；不覆盖 `AGENT_SKILL_AUTO_INVOKE` 打开后的自动加载 | 全通过 | ✅ —— 反向验证：把 `skills-system` 段从请求里去掉后，「模型知道技能存在」一条必红 |
 | `scripts/verify-console-auto-skills.mjs` | **自动调用入口真实链路验收**（8 处断言）：管理面能建触发规则、普通用户建规则被拒（403）、运行面能读到规则、关键词命中 ⇒ 那一轮 system 里有 `<skills-recommended>`、会话钉住技能 ⇒ 下一轮 system 里有 `<skills-active>` 且**带的是正文** | 证据取自**网关 trace 的 system 消息**（网关把上游请求的 messages 落进 trace），不做「模型回答里提到技能名」那种会假阳的断言；不覆盖**应用级**（appId）绑定与规则命中率统计的**浏览器端**（两者由 `tests/skill-app-binding.test.ts` 从接口层覆盖） | 全通过 | ✅ |
-| `scripts/eval-knowledge-pdf.mjs` | **知识库 PDF 检索评测**（黄金集，非 CI）：读 `tests/fixtures/knowledge/golden.*.json` → 逐条走 `/v1/knowledge/search` → 打 Hit@K / Recall@K / 页码命中率；换 embedding / reranker 模型时用同一份黄金集对比 | 需要全栈 + Keycloak 账号（默认 `eap-demo`，口令走 `scripts/demo-credentials.mjs`）；**不设通过阈值**（只输出指标，不做门禁）；黄金集样本量小（本地 10 条），不代表真实分布；必须用 internal 身份（confidential 出网被策略拦住） | 本地黄金集 10/10（2026-12-22） | — （评测脚本，无阈值判据） |
+| `scripts/eval-knowledge-pdf.mjs` | **知识库 PDF 检索评测**（黄金集，非 CI）：读 `tests/fixtures/knowledge/golden.*.json` → 逐条走 `/v1/knowledge/search` → 打 Hit@K / Recall@K / 页码命中率；**`--offline` 模式**（默认读 `golden.offline.json`）直接解析本地夹具并在内存 SQLite 建块级 BM25 索引评测，不需要在线栈/Keycloak（依赖 `build:backend` 产物）；换 embedding / reranker 模型时用同一份黄金集对比 | 在线模式需要全栈 + Keycloak 账号（默认 `eap-demo`）；**不设通过阈值**（只输出指标，不做门禁）；黄金集样本量小（在线 10 条 / 离线 2 条），不代表真实分布；必须用 internal 身份（confidential 出网被策略拦住） | 在线本地黄金集 10/10（2026-12-22）；离线夹具 2/2（页码 2/2，引擎 local-bm25，2026-12-25） | — （评测脚本，无阈值判据） |
 | `scripts/bench-knowledge-page-images.mjs` | **原页图片渲染基准**（非 CI）：合成 N 页 PDF → `renderPdfPageImages` → 打总耗时 / 单页耗时 / PNG 平均体积；可 `--pages` / `--scale` / `--repeat` / `--json` | 依赖 `npm run build:backend` 产物（读 `packages/gateway/dist`）；**不设耗时阈值**（机器与负载差异会让阈值变假红）；只测纯文本合成页，不测含大图/矢量图的页面 | 本机 30 页满渲染 2873ms（95.8 ms/页，均 134.9 KB/页，2026-12-23） | ✅ —— 硬断言「页数符合 + PNG 魔数合法」，渲染坏直接退出码 1 |
 | `scripts/capture-console-pages.mjs` | 页面截图采集 | **不是断言型门禁**，只产出截图供人工看 | 未在 CI | — （截图无判据） |
-| `scripts/make-chinese-pdf-fixture.mjs` | **中文制度 PDF 合成夹具生成器**（Chromium HTML→PDF，产物 `tests/fixtures/knowledge/chinese-policy.pdf` 入库，供 `tests/knowledge-pdf-cn.test.ts` 使用） | 依赖本机 Chromium 与中文字体，**不在 CI 重跑**（产物入库）；只生成一份固定样本，不覆盖扫描件与复杂排版 | 已生成 205 KB / 3 页夹具（2026-12-24） | — （生成器，无断言；判据在 `tests/knowledge-pdf-cn.test.ts`） |
+| `scripts/make-chinese-pdf-fixture.mjs` | **中文制度 PDF 合成夹具生成器**（Chromium HTML→PDF，产物 `tests/fixtures/knowledge/chinese-policy.pdf` 入库，供 `tests/knowledge-pdf-cn.test.ts` 与离线评测使用） | 依赖本机 Chromium 与中文字体，**不在 CI 重跑**（产物入库）；只生成一份固定样本，不覆盖扫描件与复杂排版 | 已生成 205 KB / 3 页夹具（2026-12-24） | — （生成器，无断言；判据在 `tests/knowledge-pdf-cn.test.ts`） |
+| `scripts/ops-workflow-cleanup.mjs` | **工作流运行环境巡检脚本**（非 CI，默认 dry-run）：列出 Temporal 中记录已删/停用/类型不符的孤儿 schedule，统计 DB 非终态运行与 Redis `eap:wf:concurrent:*` 键；`--apply` 删失效 schedule，且仅当 DB 无任何非终态运行时清空并发键 | 需要 Temporal + PostgreSQL + Redis 可达（读 `.env`）；Redis 清理是「全空才清」的保守口径，不清单个过期 lease；不是自动化守护进程 | dry-run 已验证（本机 schedules 0 / 并发键 0，2026-12-25） | — （运维脚本，无断言；安全口径写在脚本注释与 docs/operations.md） |
 
 ---
 
@@ -340,7 +344,7 @@
 | G-12 | **R3 脚本不在 CI，且它自己也不在 CI** | 它需要 Keycloak + 全栈运行。**门禁存在这件事本身**由 `tests/ui-tokens.test.ts` 的元守卫看守（脚本被删或阈值被放宽会变红），但「脚本被改了但没人跑」仍然挡不住 | 挂 nightly runner；本地发布前清单 | C 批 |
 | G-13 | **判据可能只在「够快的机器」上成立** —— 机器速度差异与「文件是否存在」一样，会让本地绿、CI 红 | 本仓库 **2026-12-08 踩过一次（R-10）**：`tests/start-all.test.ts` 用「等固定 100ms」同步「子进程变僵尸」，实测该转换要 **84–215ms**，慢机器上必然把「还活着」误判成「不是僵尸」 → CI run `48063633965` 的 `npm test` 红，**后面 3 个 step 全部 skipped** | ① 状态同步一律**轮询到条件成立**，不写固定等待；② `tests/timing-guards.test.ts` 守住「观察进程状态的测试不得用固定等待同步」；③ **CI 里没有「让机器变慢」的步骤** —— 慢机器只由测试内部模拟，真实 runner 的速度差异**仍未被门禁覆盖**（本条仍未闭合） | B 批 |
 | G-14 | **证据链只覆盖 `knowledge.search` 一条链，且没有真实模型端到端** —— 评测集的「误报 0 · 漏报 0」只在这 **17 条构造样本**上成立；写工具、无工具支撑的 `public_web` 类内容**都不在证据链内**；证据记录**没有清理机制**（只增不减） | 其它来源的编造照样能通过；真实模型产出的引用分布完全没测；长期运行的存储增长未量化 | ① 按 B5 的副作用与审批分类扩展到其它工具；② 接真实模型跑一轮回归样本，把真实误报率写进**默认开关**的决策依据；③ 补保留期清理任务 | C 批 |
-| G-16（已闭合） | ~~`docs/guards.md` §三 的测试登记表已落后于磁盘~~ —— 2026-12-24 已补登 20 个历史用例并新增 `tests/guards-registration.test.ts` 机检集合差集（磁盘 132 个、登记 132 个） | 曾漏登记 20 个 PDF / 收尾用例，盲区与判据自检状态没有记录 | 已补登 + 机器核对；仍剩「各小节标题手工计数」不参与机检（描述准确性靠人工复核） | R-03 / B1 |
+| G-16（已闭合） | ~~`docs/guards.md` §三 的测试登记表已落后于磁盘~~ —— 2026-12-24 已补登 20 个历史用例并新增 `tests/guards-registration.test.ts` 机检集合差集（磁盘 134 个、登记 134 个） | 曾漏登记 20 个 PDF / 收尾用例，盲区与判据自检状态没有记录 | 已补登 + 机器核对；仍剩「各小节标题手工计数」不参与机检（描述准确性靠人工复核） | R-03 / B1 |
 | G-15 | **门控契约矩阵的「格子属于哪一列」机器判不了** —— 守卫能查列数、状态词、引用是否存在，**查不出「这格写的是不是这一列该管的事」**。**2026-12-08 实测踩过**：C2 矩阵的「工作流节点执行」与「工具调用写」两行**列错位**（「证据真实性」列里装的是中断恢复的内容），而行列数是对的 → `tests/gating-contract.test.ts` 一直全绿 | 一张**权威表格**的某一列写着另一列的内容，读表的人会照着错的内容做判断，而且没有任何门禁会红 | ① 本轮已修正两行（随 C1 一起）；② 长期靠**人工复核 + 改动时的逐格比对**；③ 若要机检，需要给每类门控定义**可判定的标记**（例如「证据真实性」列必须出现 `evidence` 字样），否则只能靠人 | C 批 |
 
 ---
@@ -349,9 +353,13 @@
 
 | 判据自检 | 数量 | 清单 |
 |---|---|---|
-| ✅ | **131 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
+| ✅ | **133 个测试文件** + 1 个 CI 配置项（concurrency） | 见 §一 / §三各行 |
 | ❌ | **1 个测试文件** + CI 的 3 项 | `tests/workflow-package.test.ts`；CI 的「当前 HEAD 的 typecheck 步骤未实测」「跨 ref 隔离未实测」「缺 PG/Redis 变量无告警」 |
-| — （无判据） | 3 个脚本 | `scripts/capture-console-pages.mjs`（截图采集，无断言）、`scripts/eval-knowledge-pdf.mjs`（评测指标，无阈值）、`scripts/make-chinese-pdf-fixture.mjs`（夹具生成器，无断言） |
+| — （无判据） | 4 个脚本 | `scripts/capture-console-pages.mjs`（截图采集，无断言）、`scripts/eval-knowledge-pdf.mjs`（评测指标，无阈值）、`scripts/make-chinese-pdf-fixture.mjs`（夹具生成器，无断言）、`scripts/ops-workflow-cleanup.mjs`（运维巡检，dry-run 无断言） |
+
+> **2026-12-25 更新**：登记集合与磁盘一致（**134 个测试文件**；本轮新增 `workflow-app-context.test.ts`、`storage-orphans.test.ts`），
+> 并由 `tests/guards-registration.test.ts` 机检三项：① 磁盘 ⊆ 登记、② 登记 ⊆ 磁盘（文档里引用的测试文件必须真实存在）、
+> ③ §三 各小节标题「N 个」= 表内 `tests/` 行数；另机检 docs/*.md + README 中引用的 `scripts/*` 文件真实存在。
 
 > **登记已补齐（2026-12-24）**：磁盘上共 **132** 个 `tests/*.test.ts`（含本轮的 `guards-registration.test.ts` 与 `knowledge-pdf-cn.test.ts`），
 > 本文件登记 **132** 个（补登 G-16 的 20 个历史用例 + 新增 2 个）。由 `tests/guards-registration.test.ts`

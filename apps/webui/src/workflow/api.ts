@@ -203,6 +203,8 @@ export async function publish(id: string, version?: number): Promise<WorkflowVer
 
 export interface RunStartOptions {
   input?: Record<string, unknown>;
+  /** 应用上下文（用于节点技能的应用级绑定过滤；缺省 = 只看全局技能）。 */
+  appId?: string;
   /** 调试运行可指定只执行到某个节点。 */
   nodeId?: string;
   mockOutputs?: Record<string, Record<string, unknown>>;
@@ -215,6 +217,7 @@ export async function startDebugRun(id: string, options: RunStartOptions = {}): 
       method: 'POST',
       body: {
         input: options.input ?? {},
+        ...(options.appId ? { appId: options.appId } : {}),
         ...(options.nodeId ? { nodeId: options.nodeId } : {}),
         ...(options.mockOutputs ? { mockOutputs: options.mockOutputs } : {}),
         ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
@@ -232,6 +235,7 @@ export async function startPublishedRun(
       method: 'POST',
       body: {
         input: options.input ?? {},
+        ...(options.appId ? { appId: options.appId } : {}),
         ...(options.version === undefined ? {} : { version: options.version }),
         ...(options.idempotencyKey ? { idempotencyKey: options.idempotencyKey } : {}),
       },
@@ -634,6 +638,9 @@ export interface WorkflowTrigger {
   enabled: boolean;
   config: Record<string, unknown>;
   temporalScheduleId?: string;
+  /** 定时触发器：下次触发 / 最近一次触发时间（来自 Temporal schedule） */
+  nextRunAt?: string;
+  lastTriggeredAt?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -684,6 +691,18 @@ export async function rotateWorkflowTriggerSecret(id: string): Promise<WorkflowT
       method: 'POST',
     }),
   );
+}
+
+export async function fireWorkflowTrigger(
+  id: string,
+  input?: Record<string, unknown>,
+): Promise<{ fired: boolean; triggerId: string; eventId: string }> {
+  const payload = await request<{ data: { fired: boolean; triggerId: string; eventId: string } }>(
+    AGENT_URL,
+    `/api/workflow-triggers/${encodeURIComponent(id)}/trigger`,
+    { method: 'POST', body: input === undefined ? {} : { input } },
+  );
+  return payload.data;
 }
 
 export async function deleteWorkflowTrigger(id: string): Promise<void> {

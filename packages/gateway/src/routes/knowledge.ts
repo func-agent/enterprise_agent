@@ -66,6 +66,8 @@ export interface KnowledgeSummary {
   sourceType?: 'text' | 'pdf';
   pageCount?: number | null;
   parseQuality?: 'ok' | 'low' | null;
+  docVersion?: string | null;
+  effectiveDate?: string | null;
 }
 
 /** 判断文档对某身份是否可见（密级优先，其次部门） */
@@ -110,6 +112,8 @@ function toSummary(doc: KnowledgeDoc): KnowledgeSummary {
     sourceType: doc.sourceType ?? 'text',
     pageCount: doc.pageCount ?? null,
     parseQuality: doc.parseQuality ?? null,
+    docVersion: doc.docVersion ?? null,
+    effectiveDate: doc.effectiveDate ?? null,
   };
 }
 
@@ -143,7 +147,22 @@ function schedulePdfContextual(
   if (!external && !ctx.router) return;
   const tenantId = approval.tenantId;
   if (!docId) return;
+  // 跨副本去重：同一文档同一时间只允许一个后台 Contextual 任务。
+  // 用 cache.incr 的原子计数当锁（TTL 10 分钟，崩溃自动释放）；拿不到锁直接跳过。
+  const lockKey = `knowledge:contextual:lock:${tenantId}:${docId}`;
   void (async () => {
+    let acquired = false;
+    try {
+      acquired = (await ctx.cache.incr(lockKey, 600)) === 1;
+    } catch {
+      // 缓存不可用（降级内存/故障）时不做跨副本互斥 —— 宁可重复生成也不丢上下文。
+      acquired = true;
+    }
+    if (!acquired) {
+      log.info('Contextual Retrieval 已有另一个任务在进行，跳过本次', { docId });
+      return;
+    }
+    try {
     const startedAt = Date.now();
     const chunks = await ctx.store.listKnowledgeChunks(tenantId, docId, 'child');
     if (chunks.length === 0) return;
@@ -286,6 +305,9 @@ function schedulePdfContextual(
         },
       })
       .catch(() => undefined);
+    } finally {
+      if (ctx.cache) await ctx.cache.del(lockKey).catch(() => undefined);
+    }
   })().catch((err) => {
     log.warn('Contextual Retrieval 后台生成失败（不影响已入库文档）', { docId, error: String(err) });
   });
@@ -575,6 +597,14 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     const pageImages = await ctx.store
       .listKnowledgePageImages(identity.tenantId, id)
       .catch(() => []);
+    // Contextual 上下文生成进度（以子块为口径）：控制台详情展示「已生成/总子块」。
+    const childChunks = await ctx.store
+      .listKnowledgeChunks(identity.tenantId, id, 'child')
+      .catch(() => []);
+    const contextual = {
+      total: childChunks.length,
+      withContext: childChunks.filter((chunk) => Boolean((chunk.contextSummary ?? '').trim())).length,
+    };
     const wantChunks = String((req.query as Record<string, unknown>).chunks ?? '') === '1';
     const chunks = wantChunks
       ? (await ctx.store.listKnowledgeChunks(identity.tenantId, id, 'parent')).map((c) => ({
@@ -592,6 +622,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       data: {
         ...doc,
         source,
+        contextual,
         pageImages: pageImages.map((p) => ({ pageNo: p.pageNo, hasEmbedding: p.embeddingDim > 0 })),
         ...(chunks ? { chunks } : {}),
       },

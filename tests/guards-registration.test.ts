@@ -8,7 +8,7 @@
  * 自检（正反成对）：用一份**故意少登记一个文件**的合成文档调用同一个解析函数，
  * 必须返回那个缺失文件名 —— 否则正则写错了这条门禁会静默放行。
  */
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -30,6 +30,44 @@ function unregisteredTests(guardsText: string, diskFiles: readonly string[]): st
   return diskFiles.filter((file) => !registered.has(file)).sort();
 }
 
+/** 登记表里提到、但磁盘上不存在的测试文件（文档死链） */
+function staleRegisteredTests(guardsText: string, diskFiles: readonly string[]): string[] {
+  const disk = new Set(diskFiles);
+  return [...registeredTests(guardsText)].filter((file) => !disk.has(file)).sort();
+}
+
+interface GuardsSectionCount {
+  name: string;
+  declared: number | undefined;
+  rows: number;
+}
+
+/**
+ * 解析 §三 每个小节标题里的「N 个」与表内 `tests/` 行数。
+ * 标题形态既有 `### 知识库与数据（24 个）` 也有 `### 技能（Skills，6 个）` / `### 平台…（45 个；…）`。
+ */
+function sectionRowCounts(guardsText: string): GuardsSectionCount[] {
+  const lines = guardsText.split('\n');
+  const start = lines.findIndex((line) => line.startsWith('## 三、'));
+  const end = lines.findIndex((line, index) => index > start && line.startsWith('## 四、'));
+  if (start < 0 || end < 0) return [];
+  const out: GuardsSectionCount[] = [];
+  let current: GuardsSectionCount | null = null;
+  for (const line of lines.slice(start + 1, end)) {
+    const heading = /^### (.+)$/.exec(line);
+    if (heading) {
+      const title = heading[1]!;
+      const declaredMatch = /（[^）]*?(\d+)\s*个/.exec(title);
+      const name = title.replace(/（.*$/, '').trim();
+      current = { name, declared: declaredMatch ? Number(declaredMatch[1]) : undefined, rows: 0 };
+      out.push(current);
+      continue;
+    }
+    if (current && /^\| `tests\/[^`]+\.test\.ts`/.test(line)) current.rows += 1;
+  }
+  return out;
+}
+
 describe('guards.md 测试登记与实际测试文件一致', () => {
   const guardsText = readFileSync(resolve(ROOT, 'docs/guards.md'), 'utf8');
   const diskFiles = readdirSync(resolve(ROOT, 'tests'))
@@ -42,6 +80,36 @@ describe('guards.md 测试登记与实际测试文件一致', () => {
     expect(missing, `未在 docs/guards.md 登记的测试文件：${missing.join(', ')}`).toEqual([]);
   });
 
+  it('反向：guards.md 提到的测试文件都必须真实存在（不许文档死链）', () => {
+    const stale = staleRegisteredTests(guardsText, diskFiles);
+    expect(stale, `guards.md 引用了不存在的测试文件：${stale.join(', ')}`).toEqual([]);
+  });
+
+  it('§三 每个小节标题里的「N 个」与表内 tests/ 行数一致', () => {
+    const sections = sectionRowCounts(guardsText);
+    expect(sections.length).toBeGreaterThanOrEqual(8);
+    for (const section of sections) {
+      expect(section.declared, `小节「${section.name}」标题缺少数目`).toBeDefined();
+      expect(section.declared, `小节「${section.name}」标题写 ${section.declared} 个、表内实际 ${section.rows} 行`)
+        .toBe(section.rows);
+    }
+  });
+
+  it('docs/*.md 与 README 引用的 scripts/* 文件真实存在', () => {
+    const docs = readdirSync(resolve(ROOT, 'docs'))
+      .filter((name) => name.endsWith('.md'))
+      .map((name) => resolve(ROOT, 'docs', name));
+    docs.push(resolve(ROOT, 'README.md'));
+    const missing: string[] = [];
+    for (const file of docs) {
+      const content = readFileSync(file, 'utf8');
+      for (const match of content.matchAll(/scripts\/[A-Za-z0-9_.-]+\.(?:mjs|ts|sh)/g)) {
+        if (!existsSync(resolve(ROOT, match[0]))) missing.push(`${match[0]}（${file.slice(ROOT.length + 1)}）`);
+      }
+    }
+    expect(missing, `文档引用了不存在的脚本：${missing.join(', ')}`).toEqual([]);
+  });
+
   it('本文件自身也被登记（防止「新加的守卫自己没登记」）', () => {
     expect(registeredTests(guardsText).has('guards-registration.test.ts')).toBe(true);
   });
@@ -51,5 +119,24 @@ describe('guards.md 测试登记与实际测试文件一致', () => {
     expect(unregisteredTests(synthetic, ['alpha.test.ts', 'beta.test.ts'])).toEqual(['beta.test.ts']);
     // 正则写坏（比如只认行首）也会被这条挡住：文件名出现在正文/表格任意位置都应算登记
     expect(unregisteredTests('见 `tests/gamma.test.ts` 一节', ['gamma.test.ts'])).toEqual([]);
+  });
+
+  it('反向自检：小节标题计数写错会被同一个解析函数抓出来', () => {
+    const doc = [
+      '## 三、行为质量门禁',
+      '### 甲（2 个）',
+      '| `tests/a.test.ts` | x | y | ✅ |',
+      '| `tests/b.test.ts` | x | y | ✅ |',
+      '### 乙（Skills，1 个）',
+      '| `tests/c.test.ts` | x | y | ✅ |',
+      '## 四、不在 CI',
+    ].join('\n');
+    const parsed = sectionRowCounts(doc);
+    expect(parsed).toEqual([
+      { name: '甲', declared: 2, rows: 2 },
+      { name: '乙', declared: 1, rows: 1 },
+    ]);
+    const broken = doc.replace('### 甲（2 个）', '### 甲（3 个）');
+    expect(sectionRowCounts(broken).find((item) => item.name === '甲')?.rows).not.toBe(3);
   });
 });

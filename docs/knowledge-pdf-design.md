@@ -554,3 +554,20 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
   + 章节标题 + HTML 表格），产物入库、生成器不在 CI 跑。
 - **判据**（`tests/knowledge-pdf-cn.test.ts`）：清洗计数精确为 `watermark:3 / pageNumbers:3 / toc:4`；
   Markdown 文本无部首码点残留；表格逐行精确等于 Markdown 表格；中文查询命中正确页码（住宿费第 2 页、附则第 3 页）。
+
+### 12.5 书签大纲、双栏重排、Contextual 分布式锁与进度（2026-12-25）
+
+- **书签大纲**：`parsePdf` 通过 `pdf.getOutline()` + `getDestination`/`getPageIndex` 解析 `/Outlines`（字符串命名目标与
+  显式数组目标都支持），归一化标题后记录到 `ParsedDocument.outline`（`{ title, level, page }`），并在对应页首补一条
+  `heading` 元素（若正文已有同名行则不重复补）。好处：真实 PDF 里大量标题并不是「第 X 章 / Chapter N」这种文本形态，
+  没有大纲就只能落成普通段落，`sectionPath` 丢层级。
+- **双栏重排**：`detectTwoColumns` 保守启发式（左右两栏各 ≥ 4 行、平均行长 ≥ 12 字符、几乎无文字项横跨中线、
+  两栏间隙充足）判定后按「左栏全部行 → 右栏全部行」重排；被处理的页不再报 `multi_column_suspect`。表格行
+  （单元格短）不会误判成双栏。
+- **Contextual 多副本互斥**：`schedulePdfContextual` 用 `ctx.cache.incr('knowledge:contextual:lock:<tenant>:<doc>')`
+  当分布式锁（TTL 600s，拿锁返回 1；进程崩溃靠 TTL 自动释放；缓存故障时降级不互斥以免丢上下文），拿不到锁直接跳过。
+  后台任务失败/0 成功会等 1.5s 重试一次，成功/失败写 `knowledge.pdf.contextual_completed` / `contextual_failed` 审计。
+- **进度可见**：`GET /v1/knowledge/docs/:id` 返回 `contextual: { total, withContext }`（子块口径），控制台详情展示
+  「Contextual 上下文 m / n 个子块已生成」；列表摘要补 `docVersion` / `effectiveDate` 徽标；检索命中可展开父块 `context`。
+- **离线评测**：`scripts/eval-knowledge-pdf.mjs --offline`（默认黄金集 `tests/fixtures/knowledge/golden.offline.json`）
+  直接解析本地夹具 + 内存 SQLite 建块级 BM25 索引评测，不依赖在线栈；当前夹具 2 用例 Hit@K 2/2、页码命中 2/2。

@@ -356,9 +356,17 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 > `effectiveAfter <= effectiveBefore`（否则 400）。
 >
 > PDF 解析产物：标题进章节路径；表格行按列（坐标间距或制表符）转成 **Markdown 表格**；页眉/页脚
-> （跨页重复行）、页码（`- 3 -` / `第 3 页` / `Page 3 of 9`）、水印（严格词表且跨页重复）与目录行
-> （点线引导 + 页码）在解析阶段清洗；解析成功/失败都记审计（`knowledge.pdf.parse_completed` /
-> `knowledge.pdf.parse_failed`）并带 `latencyMs`。
+> （跨页重复行）、页码（`- 3 -` / `第 3 页` / `Page 3 of 9` / `第 3 页 / 共 9 页`）、水印（严格词表且跨页重复）与目录行
+> （点线引导 + 页码）在解析阶段清洗；**PDF 书签/大纲**（`/Outlines`）best-effort 提取为章节标题（`outline` 字段；
+> 与正文已有标题同名时不重复补）；**双栏排版**按「左栏读完再读右栏」重排（≥4 行/栏且平均行长 ≥12 字符的保守启发式，
+> 处理过的页不再报 `multi_column_suspect`）；Chromium 生成的 PDF 常把汉字映射到部首码点（如 `⻚` → `页`），解析时先
+> 归一为统一汉字（康熙部首/兼容汉字走 NFKC + 常用部首补充映射）；解析成功/失败都记审计
+> （`knowledge.pdf.parse_completed` / `knowledge.pdf.parse_failed`）并带 `latencyMs`。
+>
+> 列表项摘要与详情都带 `docVersion` / `effectiveDate`（控制台列表徽标数据源）。详情额外返回
+> `contextual: { total, withContext }`（子块上下文生成进度）；后台 Contextual 任务用缓存原子计数当分布式锁
+> （10 分钟 TTL，拿不到锁的副本直接跳过），失败自动重试一次，并写 `knowledge.pdf.contextual_completed` /
+> `knowledge.pdf.contextual_failed` 审计（含 `docId` / `chunks` / `withContext` / `updated` / `reindexOk` / `error` / `latencyMs`）。
 
 ### 1.9 资料空间接口（控制台「资料空间」页）
 
@@ -406,13 +414,19 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 > 编辑触发规则不会重置命中统计（`hit_count` / `last_hit_at` 只在命中上报时变化）。
 > 目录与触发规则按应用过滤时先取全量再过滤，避免分页截断导致「同一个应用偶发看不见某技能」。
 
-### 1.11 应用接口（控制台「工作任务」应用上下文）
+### 1.11 应用接口（控制台「工作任务」应用上下文与「应用与配额」管理）
 
-应用（Applications）是预算 / 限流与技能应用级绑定（`skill.appIds`）的载体。**目前只读**（新增与配额调整仍由运维在存储层维护）：
+应用（Applications）是预算 / 限流与技能应用级绑定（`skill.appIds`）的载体：
 
 | 方法 | 路径 | 说明 | 权限 |
 |---|---|---|---|
-| GET | `/v1/apps` | 当前租户**启用中**的应用列表 `{ data: [{ id, name }] }` | 任意登录用户 |
+| GET | `/v1/apps` | 当前租户**启用中**的应用列表 `{ data: [{ id, name }] }`（运行面选择器数据源） | 任意登录用户 |
+| GET | `/v1/admin/apps` | 当前租户全部应用（含停用与配额字段） | admin / platform-admin（身份属性已确认） |
+| POST | `/v1/admin/apps` | 新建应用 `{ id?, name, qpsLimit?, perRequestTokenLimit?, monthlyBudgetUsd?, enabled? }`；`id` 可留空自动生成 `app-<8hex>`，显式 ID 需小写字母/数字/下划线/连字符 1–40 位；重名 409、数值越界 400；写审计 `app.created` | 仅 platform-admin + 策略放行 |
+| PUT | `/v1/admin/apps/:id` | 更新应用名称 / 配额 / 启停（body 同 POST，省略字段用默认值）；不存在 404；写审计 `app.updated`（含 before/after） | 仅 platform-admin + 策略放行 |
+
+> 不提供删除：应用 ID 会被技能绑定、预算与审计记录引用，停用（`enabled=false`）即不再出现在 `/v1/apps`
+> 与运行面选择器中。控制台入口在「预算看板 → 应用与配额」面板（新建/编辑对话框仅对平台管理员显示）。
 
 控制台「工作任务」输入栏的应用选择器用它填充；用户选中的应用作为 `appId`：
 - 技能目录 `/v1/skills/catalog?appId=...` 与触发规则 `/v1/skills/triggers?appId=...` 只返回该应用可见的技能（含全局技能与绑定到该应用的技能）；
@@ -588,6 +602,11 @@ Timer 与审批查询负责兜底续跑，不再需要调用方手动恢复。�
 该节点及其必要祖先，不触发后续节点。控制台工作流列表对已发布工作流提供「发起运行」入口（POST `/:id/runs`，
 输入为 JSON 对象）；编辑器顶部「触发器」按钮管理 `schedule`（cron + timezone）与 `webhook` 触发器。
 
+**运行的应用上下文**：`POST /:id/runs` 与 `POST /:id/debug-runs` 接受可选 `appId`（1–64 字符，写入
+`workflow_runs.app_id`，迁移 `0011`）；执行上下文（token-exchange）与循环/子流程子运行继承该 `appId`，节点技能提示
+按 `skillVisibleForApp` 过滤（与对话页/`@技能` 同口径）。控制台编辑器顶部有「工作流应用上下文」选择器，同时用于
+节点技能下拉（`skills/catalog?appId=`）与运行请求；WorkflowsPage「发起运行」对话框也可选应用上下文。
+
 **工作流触发器**（仅工作流属主或管理员可管理，可见范围同工作流）：
 
 - `POST /api/workflow-triggers` body `{ workflowId, kind: 'schedule' | 'webhook', config, enabled }`：
@@ -596,6 +615,12 @@ Timer 与审批查询负责兜底续跑，不再需要调用方手动恢复。�
 - `POST /api/workflow-triggers/:id/enable` / `disable`：启停（手动启停会清掉「随工作流停用」标记）。
 - `POST /api/workflow-triggers/:id/rotate-secret`：仅 Webhook；换新密钥对并返回一次性新私钥，旧私钥立刻失效。
 - `DELETE /api/workflow-triggers/:id`：删除触发器（同时移除调度）。
+- `GET /api/workflow-triggers?workflowId=`：返回列表；定时触发器额外带 `nextRunAt` / `lastTriggeredAt`
+  （来自 Temporal schedule `describe`，不可达时省略）。
+- `POST /api/workflow-triggers/:id/trigger`：手动「立即触发一次」body 可选 `{ input }`（对象；省略时用触发器配置的
+  `config.input`）；走与 webhook/定时完全相同的 `eapTriggeredRun` 路径（以触发器创建者身份快照启动已发布版本），
+  返回 `202 { fired: true, triggerId, eventId }`；停用中的触发器返回 `409 trigger_disabled`；写审计
+  `workflow.trigger.manual_fire`。
 - `POST /api/workflow-hooks/:id`：Webhook 回调入口，调用方用私钥对请求签名，服务端用存下的公钥验签。
 
 启动和检查点恢复在**受理前**会重新解析资源白名单：令牌失效、租户停用或网关不可达都直接报错

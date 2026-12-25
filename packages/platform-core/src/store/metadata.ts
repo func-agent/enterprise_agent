@@ -552,6 +552,11 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   deleteExpiredKnowledgeStaging(nowIso: string): Promise<number>;
   replaceKnowledgePageImages(tenantId: string, docId: string, rows: KnowledgePageImageRecord[]): Promise<void>;
   listKnowledgePageImages(tenantId: string, docId?: string): Promise<KnowledgePageImageRecord[]>;
+  /**
+   * 所有被数据库引用的对象存储 key（资料、知识文档原件、暂存 PDF、原页图）。
+   * 供孤儿对象巡检使用；`audit/` 前缀归档由审计保留期自行管理，不在其中。
+   */
+  listReferencedObjectKeys(): Promise<string[]>;
 
   // 资料空间
   listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage>;
@@ -847,6 +852,8 @@ export class SqliteMetadataStore implements MetadataStore {
     this.addColumnIfMissing('workflows', 'disabled_at', 'TEXT');
     this.addColumnIfMissing('workflow_runs', 'parent_run_id', 'TEXT');
     this.addColumnIfMissing('workflow_runs', 'depth', 'INTEGER NOT NULL DEFAULT 0 CHECK (depth >= 0 AND depth <= 4)');
+    // 运行的应用上下文（迁移 0011 同口径；老库补列）。
+    this.addColumnIfMissing('workflow_runs', 'app_id', 'TEXT');
     // 额度预留行的结算标记：结算后**保留行**并标记（重复结算、结算后同 attempt 再预留都幂等）。
     // 存量库靠这条补列（CREATE TABLE IF NOT EXISTS 不会给已有表加列）。
     this.addColumnIfMissing('workflow_budget_reservations', 'settled', 'INTEGER NOT NULL DEFAULT 0 CHECK (settled IN (0,1))');
@@ -1895,12 +1902,12 @@ export class SqliteMetadataStore implements MetadataStore {
     assertWorkflowLockVersion(record.lockVersion);
     assertWorkflowDepth(record.depth);
     const result = this.db.prepare(
-      `INSERT INTO workflow_runs (id,tenant_id,workflow_id,workflow_version,initiator_id,identity_snapshot,
+      `INSERT INTO workflow_runs (id,tenant_id,workflow_id,workflow_version,initiator_id,app_id,identity_snapshot,
          input_json,mode,status,definition_snapshot,definition_checksum,trace_id,idempotency_key,lock_version,
          error_code,error_message,created_at,started_at,ended_at,updated_at,expires_at,missing_refs,recovered_from,parent_run_id,depth)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT DO NOTHING`,
     ).run(
-      record.id, record.tenantId, record.workflowId, record.workflowVersion, record.initiatorId,
+      record.id, record.tenantId, record.workflowId, record.workflowVersion, record.initiatorId, record.appId ?? null,
       requireJsonField(record.identitySnapshot, '身份快照'), requireJsonField(record.input, '运行输入'), record.mode, record.status,
       record.definitionSnapshot === undefined ? null : requireJsonField(record.definitionSnapshot, '定义快照'),
       record.definitionChecksum, record.traceId, record.idempotencyKey ?? null, record.lockVersion,
@@ -2736,6 +2743,18 @@ export class SqliteMetadataStore implements MetadataStore {
          VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(s.id, s.tenantId, s.docId, s.payload, s.payloadChars, s.sha256, s.objectKey, s.createdBy, s.approvalId ?? null, s.createdAt, s.expiresAt);
+  }
+
+  async listReferencedObjectKeys(): Promise<string[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT object_key AS k FROM library_items WHERE object_key IS NOT NULL AND object_key <> ''
+         UNION SELECT source_object_key FROM knowledge_docs WHERE source_object_key IS NOT NULL AND source_object_key <> ''
+         UNION SELECT object_key FROM knowledge_doc_staging WHERE object_key IS NOT NULL AND object_key <> ''
+         UNION SELECT object_key FROM knowledge_page_images WHERE object_key IS NOT NULL AND object_key <> ''`,
+      )
+      .all() as Array<{ k: string }>;
+    return rows.map((row) => String(row.k));
   }
 
   async getKnowledgeStaging(tenantId: string, id: string): Promise<KnowledgeDocStaging | undefined> {

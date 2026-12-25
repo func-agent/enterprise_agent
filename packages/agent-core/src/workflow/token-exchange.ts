@@ -30,12 +30,19 @@ export class WorkflowTokenExchanger {
   private readonly inflight = new Map<string, Promise<string>>();
 
   async forRun(run: WorkflowRunRecord): Promise<WorkflowExecutionContext> {
-    return this.forIdentity(workflowIdentityFromSnapshot(run.tenantId, run.initiatorId, run.identitySnapshot));
+    return this.forIdentity(
+      workflowIdentityFromSnapshot(run.tenantId, run.initiatorId, run.identitySnapshot),
+      run.appId,
+    );
   }
 
-  async forIdentity(identity: Identity): Promise<WorkflowExecutionContext> {
+  async forIdentity(identity: Identity, appId?: string): Promise<WorkflowExecutionContext> {
     const accessToken = await this.exchange(identity);
-    return { identity: this.identityFromToken(accessToken, identity), accessToken };
+    return {
+      identity: this.identityFromToken(accessToken, identity),
+      accessToken,
+      ...(appId ? { appId } : {}),
+    };
   }
 
   /**

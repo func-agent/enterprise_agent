@@ -168,7 +168,9 @@ async function main() {
     await page.getByRole('button', { name: '刷新', exact: true }).click();
     await page.waitForSelector(`button:has-text("${title}")`, { timeout: 15000 });
     const rowText = await page.locator('tr', { hasText: title }).first().innerText();
-    check('列表出现「PDF · 2 页」徽标', rowText.includes('PDF · 2 页'), rowText.replace(/\s+/g, ' ').slice(0, 80));
+    check('列表出现「PDF · 2 页 / 版本 / 生效日期」徽标',
+      rowText.includes('PDF · 2 页') && rowText.includes('版本 v2.1') && rowText.includes('生效 2026-06-01'),
+      rowText.replace(/\s+/g, ' ').slice(0, 100));
     await page.locator(`button:has-text("${title}")`).first().click();
     await page.waitForSelector('[aria-label="文档详情"]', { timeout: 10000 });
     await page.waitForTimeout(800);

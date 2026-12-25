@@ -2290,3 +2290,24 @@ Docling 代理（在有 AVX2/GPU 的主机部署 Docling Serve 后，在网关�
 node scripts/knowledge-docling-proxy.mjs   # 默认 127.0.0.1:5002/parse → DOCLING_URL=http://127.0.0.1:5001
 # .env：KNOWLEDGE_PDF_DOCLING_URL=http://127.0.0.1:5002  KNOWLEDGE_PDF_PARSER=docling
 ```
+
+### 工作流运行环境巡检 / 清理（`scripts/ops-workflow-cleanup.mjs`）
+
+本地/单机验收环境反复出现两类残留：Temporal 里触发器记录已删/已停用但 schedule 仍在按 cron 触发；以及在途运行被终止/进程崩溃后
+Redis `eap:wf:concurrent:*` 过期并发租约把新运行挡成 `429 too_many_running_runs`。巡检脚本默认 **dry-run**：
+
+```bash
+node scripts/ops-workflow-cleanup.mjs            # 只检查并打印孤儿 schedule / 过期并发键
+node scripts/ops-workflow-cleanup.mjs --apply    # 删除失效 schedule；仅当 DB 无任何非终态运行时清空并发键
+```
+
+安全口径：只要 DB 里还有 `queued` / `running` / `waiting_approval` 运行，脚本不会清空 Redis 并发键（只报告）。
+
+> 注意：本地用 `vite preview` 代理控制台时，若后端反复重启，建议重启 `vite preview`（旧进程的 keep-alive 连接会偶发挂住
+> 经代理的请求）；仓库自带的 `scripts/start-all.sh stop/start` 已用 pid 进程组 + 入口路径双重清理，不依赖临时脚本。
+
+### 知识库 PDF 离线评测
+
+`node scripts/eval-knowledge-pdf.mjs --offline` 不需要在线栈/Keycloak（需先 `npm run build:backend`）：读取
+`tests/fixtures/knowledge/golden.offline.json`，直接解析本地夹具（当前为 3 页中文制度 PDF）并在内存 SQLite 建块级 BM25
+索引，输出 Hit@K / Recall@K / 页码命中；换 embedding / reranker 前可先测离线基线。

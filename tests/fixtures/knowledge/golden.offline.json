@@ -1,0 +1,23 @@
+{
+  "description": "离线黄金集：直接解析本地 PDF 夹具并建内存 SQLite BM25 索引评测（node scripts/eval-knowledge-pdf.mjs --offline），不需要在线栈",
+  "documents": [
+    {
+      "id": "cn-policy",
+      "title": "差旅与报销管理制度",
+      "docTitle": "差旅与报销管理制度",
+      "fixture": "tests/fixtures/knowledge/chinese-policy.pdf",
+      "docVersion": "v2.1",
+      "effectiveDate": "2026-06-01"
+    }
+  ],
+  "cases": [
+    {
+      "query": "住宿费 一线城市 每晚 上限 标准",
+      "expect": [{ "docTitle": "差旅与报销管理制度", "page": 2 }]
+    },
+    {
+      "query": "附则 财务部 负责解释 报销申请",
+      "expect": [{ "docTitle": "差旅与报销管理制度", "page": 3 }]
+    }
+  ]
+}

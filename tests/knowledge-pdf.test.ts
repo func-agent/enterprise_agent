@@ -12,7 +12,7 @@ import {
 import { SqliteMetadataStore, uuid, type KnowledgeChunkRecord } from '@eap/platform-core';
 import { createKnowledgeTools } from '../packages/mcp-hub/src/servers/knowledge.js';
 import { readFileSync } from 'node:fs';
-import { makePdf, makePositionedPdf } from './helpers/make-pdf.js';
+import { makeOutlinedPdf, makePdf, makePositionedPdf } from './helpers/make-pdf.js';
 
 const LIMITS = { maxBytes: 1024 * 1024, maxPages: 10, maxChars: 50_000, maxChunks: 100 };
 
@@ -512,6 +512,106 @@ describe('文档版本 / 生效日期与检索过滤', () => {
     expect((await hitsOf({ effectiveAfter: '2026-01-01', effectiveBefore: '2026-12-31' })).map((h) => h.docId)).toEqual(['pdf-new']);
     // 反向区间没人 (§ 由上层拦，这里只是返回空)
     expect(await hitsOf({ effectiveAfter: '2030-01-01' })).toEqual([]);
+    await store.close();
+  });
+});
+
+describe('PDF 书签大纲与双栏重排', () => {
+  it('书签大纲生成章节标题并进入 sectionPath；与正文已有标题同名时不重复补', async () => {
+    const pdf = makeOutlinedPdf(
+      [
+        ['Page one body text without a matching heading pattern in it.'],
+        ['Chapter 2', 'Body text inside chapter two for outline verification.'],
+      ],
+      [
+        { title: 'Chapter One Overview', page: 1 },
+        { title: 'Chapter 2', page: 2 },
+      ],
+    );
+    const doc = await parsePdf(pdf, LIMITS);
+    expect(doc.outline).toEqual([
+      { title: 'Chapter One Overview', level: 1, page: 1 },
+      { title: 'Chapter 2', level: 1, page: 2 },
+    ]);
+    expect(doc.markdown).toContain('# Chapter One Overview');
+    // 第 2 页正文已有同名行（已识别为 heading）→ 不再补一条重复 heading
+    const headingsPage2 = doc.elements.filter((e) => e.type === 'heading' && e.page === 2);
+    expect(headingsPage2.filter((h) => h.text === 'Chapter 2')).toHaveLength(1);
+    const drafts = chunkParsedDocument(doc, { docTitle: '带书签的文档', chunkTargetTokens: 200 });
+    expect(drafts.some((d) => (d.sectionPath ?? '').includes('Chapter 2'))).toBe(true);
+  });
+
+  it('双栏排版按栏重排（左栏读完再读右栏），并避免 multi_column_suspect 误报', async () => {
+    const leftLines = [
+      'Left column first line with enough characters.',
+      'Left column second line continues the story.',
+      'Left column third line finishes chapter one.',
+      'Left column fourth line is the last one here.',
+    ];
+    const rightLines = [
+      'Right column first line begins chapter two.',
+      'Right column second line follows along smoothly.',
+      'Right column third line mentions key details.',
+      'Right column fourth line closes this page.',
+    ];
+    // 左右两栏同一 y 行交错摆放：按行读会左-右-左-右；按栏重排应左×4 再右×4
+    const cells: Array<{ x: number; y: number; text: string }> = [];
+    for (let i = 0; i < 4; i += 1) {
+      cells.push({ x: 50, y: 700 - i * 20, text: leftLines[i]! });
+      cells.push({ x: 340, y: 700 - i * 20, text: rightLines[i]! });
+    }
+    const doc = await parsePdf(makePositionedPdf([cells]), LIMITS);
+    expect(doc.warnings).not.toContain('multi_column_suspect');
+    const text = doc.markdown;
+    expect(text.indexOf(leftLines[3]!)).toBeLessThan(text.indexOf(rightLines[0]!));
+    for (let i = 0; i < 3; i += 1) {
+      expect(text.indexOf(leftLines[i]!)).toBeLessThan(text.indexOf(leftLines[i + 1]!));
+      expect(text.indexOf(rightLines[i]!)).toBeLessThan(text.indexOf(rightLines[i + 1]!));
+    }
+  });
+});
+
+describe('Infinity 路径的生效日期过滤与命中元信息', () => {
+  it('Infinity 可用时同样按生效日期区间过滤，并在命中里带 docVersion / effectiveDate', async () => {
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const seedDoc = async (id: string, title: string, docVersion: string, effectiveDate: string) => {
+      await store.upsertKnowledgeDocWithChunks(
+        {
+          id, tenantId: 't-1', deptId: 'dept-general', title, content: '正文',
+          sensitivity: 'internal', ownerId: 'u-admin', updatedAt: '2026-12-24T00:00:00.000Z',
+          sourceType: 'pdf', docVersion, effectiveDate,
+        },
+        [],
+      );
+    };
+    await seedDoc('doc-old', '旧版制度', 'v1', '2024-01-01');
+    await seedDoc('doc-new', '新版制度', 'v2', '2026-01-01');
+    const infHit = (docId: string, title: string, score: number) => ({
+      docId, title, deptId: 'dept-general', sensitivity: 'internal', score,
+      snippet: `${title} 片段`, chunkId: `${docId}-c1`, parentId: null, chunkIndex: 1,
+      sectionPath: '制度', pageNo: 1, pageEnd: 1, chunkType: 'text',
+    });
+    const infinity = {
+      isAvailable: true,
+      capabilities: { vector: false, fullText: true },
+      search: async () => [infHit('doc-old', '旧版制度', 0.9), infHit('doc-new', '新版制度', 0.8)],
+    };
+    const search = createKnowledgeTools(store, { infinity: infinity as never }).find((t) => t.name === 'knowledge.search')!;
+    const run = async (args: Record<string, unknown>) => {
+      const out = await search.handler({ __ctx: ADMIN_CTX, query: '制度', topK: 5, ...args });
+      expect(out.isError).not.toBe(true);
+      const structured = out.structuredContent as { engine?: string; hits: Array<Record<string, unknown>> };
+      expect(structured.engine).toBe('infinity');
+      return structured.hits;
+    };
+    const all = await run({});
+    expect(all.map((hit) => hit.docId).sort()).toEqual(['doc-new', 'doc-old']);
+    const newest = all.find((hit) => hit.docId === 'doc-new');
+    expect(newest?.docVersion).toBe('v2');
+    expect(newest?.effectiveDate).toBe('2026-01-01');
+    expect((await run({ effectiveAfter: '2025-01-01' })).map((hit) => hit.docId)).toEqual(['doc-new']);
+    expect((await run({ effectiveBefore: '2025-01-01' })).map((hit) => hit.docId)).toEqual(['doc-old']);
     await store.close();
   });
 });

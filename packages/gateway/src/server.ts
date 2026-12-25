@@ -7,6 +7,7 @@ import { mcpRoutes } from './routes/mcp.js';
 import { adminRoutes } from './routes/admin.js';
 import { skillRoutes } from './routes/skills.js';
 import { appRoutes } from './routes/apps.js';
+import { storageRoutes } from './routes/storage.js';
 import { authRoutes } from './routes/auth.js';
 import { knowledgeRoutes } from './routes/knowledge.js';
 import { libraryRoutes } from './routes/library.js';
@@ -97,6 +98,7 @@ export function createServer(ctx: AppContext) {
   app.use(adminRoutes(ctx));
   app.use(skillRoutes(ctx));
   app.use(appRoutes(ctx));
+  app.use(storageRoutes(ctx));
   app.use(knowledgeRoutes(ctx));
   app.use(libraryRoutes(ctx));
 

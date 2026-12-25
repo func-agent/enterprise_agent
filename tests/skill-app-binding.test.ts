@@ -210,6 +210,7 @@ describe('技能网关接口：应用级绑定与命中统计', () => {
     };
     const identities: Record<string, Identity> = {
       platform: identity('platform-admin'),
+      admin: identity('admin'),
       employee: identity('employee'),
     };
     const app = express();
@@ -248,6 +249,56 @@ describe('技能网关接口：应用级绑定与命中统计', () => {
     await call(`/v1/skills/${data.id}/publish`, 'platform', { method: 'POST' });
     return data;
   };
+
+  it('管理面应用 CRUD：读允许 admin，写仅平台管理员；校验/冲突/更新与审计', async () => {
+    // 非管理员不能读管理面
+    expect((await call('/v1/admin/apps', 'employee')).status).toBe(403);
+    // admin 可读不可写
+    const listAsAdmin = await call('/v1/admin/apps', 'admin');
+    expect(listAsAdmin.status).toBe(200);
+    expect((await listAsAdmin.json()).data).toEqual([]);
+    expect((await call('/v1/admin/apps', 'admin', {
+      method: 'POST', body: JSON.stringify({ name: '越权应用' }),
+    })).status).toBe(403);
+
+    // 平台管理员创建（留空 ID 自动生成）
+    const created = await call('/v1/admin/apps', 'platform', {
+      method: 'POST',
+      body: JSON.stringify({ name: '法务应用', qpsLimit: 10, perRequestTokenLimit: 16000, monthlyBudgetUsd: 20 }),
+    });
+    expect(created.status).toBe(201);
+    const app = ((await created.json()) as { data: { id: string; name: string; enabled: boolean; qpsLimit: number } }).data;
+    expect(app.id).toMatch(/^app-[0-9a-f]{8}$/);
+    expect(app).toMatchObject({ name: '法务应用', enabled: true, qpsLimit: 10 });
+
+    // 显式 ID：重复 409，非法 ID / 越界数值 400
+    expect((await call('/v1/admin/apps', 'platform', {
+      method: 'POST', body: JSON.stringify({ id: 'app-legal', name: '法务应用' }),
+    })).status).toBe(201);
+    expect((await call('/v1/admin/apps', 'platform', {
+      method: 'POST', body: JSON.stringify({ id: 'app-legal', name: '重复' }),
+    })).status).toBe(409);
+    expect((await call('/v1/admin/apps', 'platform', {
+      method: 'POST', body: JSON.stringify({ id: 'Bad ID!', name: '非法' }),
+    })).status).toBe(400);
+    expect((await call('/v1/admin/apps', 'platform', {
+      method: 'POST', body: JSON.stringify({ name: '越界', qpsLimit: -1 }),
+    })).status).toBe(400);
+
+    // 更新：改名 + 停用 + 配额；停用后 /v1/apps 不再返回
+    const updated = await call('/v1/admin/apps/app-legal', 'platform', {
+      method: 'PUT',
+      body: JSON.stringify({ name: '法务应用（停用）', qpsLimit: 5, perRequestTokenLimit: 8000, monthlyBudgetUsd: 10, enabled: false }),
+    });
+    expect(updated.status).toBe(200);
+    expect(((await updated.json()) as { data: { name: string; enabled: boolean; qpsLimit: number } }).data)
+      .toMatchObject({ name: '法务应用（停用）', enabled: false, qpsLimit: 5 });
+    const visible = (await (await call('/v1/apps', 'employee')).json()) as { data: Array<{ id: string }> };
+    expect(visible.data.map((item) => item.id)).not.toContain('app-legal');
+    expect((await call('/v1/admin/apps/app-missing', 'platform', {
+      method: 'PUT', body: JSON.stringify({ name: 'x' }),
+    })).status).toBe(404);
+  });
 
   it('GET /v1/apps：只返回本租户启用中的应用（应用上下文选择器的数据源）', async () => {
     await store.upsertApplication({ id: 'app-finance', tenantId: 't-1', name: '财务应用', qpsLimit: 20, perRequestTokenLimit: 32000, monthlyBudgetUsd: 50, enabled: true });

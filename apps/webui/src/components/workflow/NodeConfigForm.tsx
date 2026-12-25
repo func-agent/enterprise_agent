@@ -623,6 +623,8 @@ function JsonDefinitionEditor({
 export interface NodeConfigFormProps {
   node: WorkflowNode;
   definition: WorkflowDefinition;
+  /** 当前应用上下文（可选）：技能下拉按它过滤（应用级绑定技能只在该应用下出现）。 */
+  appId?: string;
   tools: Array<{ serverId: string; name: string; description: string; requiresConfirmation: boolean; readOnly: boolean }>;
   models: string[];
   onChange: (node: WorkflowNode) => void;
@@ -632,6 +634,7 @@ export interface NodeConfigFormProps {
 export function NodeConfigForm({
   node,
   definition,
+  appId,
   tools,
   models,
   onChange,
@@ -658,7 +661,7 @@ export function NodeConfigForm({
   const [skillOptions, setSkillOptions] = useState<SkillSummary[]>([]);
   useEffect(() => {
     let cancelled = false;
-    void listSkillCatalog()
+    void listSkillCatalog(appId || undefined)
       .then((catalog) => {
         if (!cancelled) setSkillOptions(catalog.data);
       })
@@ -668,7 +671,7 @@ export function NodeConfigForm({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [appId]);
   const selectedSkills = Array.isArray(config.skills)
     ? config.skills.filter((item): item is string => typeof item === 'string')
     : [];

@@ -112,6 +112,8 @@ export interface WorkflowRunRecord {
   workflowId: string;
   workflowVersion: number;
   initiatorId: string;
+  /** 本次运行的应用上下文（技能应用级绑定过滤用；未指定为空）。 */
+  appId?: string;
   identitySnapshot: Record<string, unknown>;
   input: unknown;
   mode: WorkflowRunMode;
@@ -1379,6 +1381,7 @@ export function mapWorkflowRunRow(row: any): WorkflowRunRecord {
     workflowId: row.workflow_id,
     workflowVersion: Number(row.workflow_version),
     initiatorId: row.initiator_id,
+    appId: row.app_id ?? undefined,
     identitySnapshot: parseJson(row.identity_snapshot) as Record<string, unknown>,
     input: parseJson(row.input_json),
     mode: row.mode,

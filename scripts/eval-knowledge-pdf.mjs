@@ -5,6 +5,9 @@
  *   - 用法：
  *       node scripts/eval-knowledge-pdf.mjs [--golden tests/fixtures/knowledge/golden.sample.json]
  *         [--user eap-demo] [--top-k 5] [--gateway http://127.0.0.1:8080] [--keycloak http://127.0.0.1:8082]
+ *       node scripts/eval-knowledge-pdf.mjs --offline [--golden tests/fixtures/knowledge/golden.offline.json]
+ *   - `--offline` 模式：不需要在线栈/Keycloak —— 直接解析本地 PDF 夹具、在内存 SQLite 建本地 BM25 索引
+ *     跑同一份指标（依赖 `npm run build:backend` 产物）；换 embedding / reranker 前可先测离线基线。
  *   - 黄金集 JSON 结构：{ "cases": [{ "query": "...", "expect": [{ "docTitle": "...", "page": 2 }] }] }
  *     每条 case 只要有任一 expect 项被命中（标题相等，且给了 page 时页码相等）即算命中。
  *  - 换 embedding/reranker 模型时用同一份黄金集对比 recall@k 与页码命中率，再决定是否切换。
@@ -19,7 +22,11 @@ function arg(name, fallback) {
   const idx = process.argv.indexOf(`--${name}`);
   return idx >= 0 && process.argv[idx + 1] ? process.argv[idx + 1] : fallback;
 }
-const GOLDEN = resolve(ROOT, arg('golden', 'tests/fixtures/knowledge/golden.sample.json'));
+const OFFLINE = process.argv.includes('--offline');
+const GOLDEN = resolve(ROOT, arg(
+  'golden',
+  OFFLINE ? 'tests/fixtures/knowledge/golden.offline.json' : 'tests/fixtures/knowledge/golden.sample.json',
+));
 const USER = arg('user', 'eap-demo');
 const TOP_K = Number(arg('top-k', '5'));
 const GATEWAY_URL = arg('gateway', process.env.EAP_GATEWAY_URL ?? 'http://127.0.0.1:8080');
@@ -42,23 +49,106 @@ async function token() {
   return (await res.json()).access_token;
 }
 
+/** 离线模式：解析夹具 → 内存 SQLite 块级索引 → 本地 BM25 检索（与在线接口同构的 hit 字段） */
+async function offlineSearch(golden) {
+  const { pathToFileURL } = await import('node:url');
+  const load = (rel) => import(pathToFileURL(resolve(ROOT, rel)).href);
+  const { SqliteMetadataStore } = await load('packages/platform-core/dist/index.js');
+  const { parsePdf } = await load('packages/gateway/dist/knowledge/pdf.js');
+  const { chunkParsedDocument, materializeChunks } = await load('packages/gateway/dist/knowledge/chunk.js');
+  const { createKnowledgeTools } = await load('packages/mcp-hub/dist/servers/knowledge.js');
+  const limits = { maxBytes: 20 * 1024 * 1024, maxPages: 500, maxChars: 2_000_000, maxChunks: 5000 };
+  const store = new SqliteMetadataStore(':memory:');
+  await store.init();
+  const documents = Array.isArray(golden.documents) ? golden.documents : [];
+  if (!documents.length) throw new Error('离线黄金集缺少 documents');
+  for (const doc of documents) {
+    if (doc.fixture && doc.expectedTitle) {
+      // 离线夹具可自带期望标题（来自测试的契约），未给定时用 fixture 文件名
+    }
+    const buf = await readFile(resolve(ROOT, String(doc.fixture)));
+    const parsed = await parsePdf(buf, limits);
+    const drafts = chunkParsedDocument(parsed, { docTitle: doc.docTitle ?? parsed.elements[0]?.text ?? '文档' });
+    const withIds = materializeChunks(drafts, () => `${doc.id}-${Math.random().toString(36).slice(2, 10)}`);
+    const chunks = withIds.map((chunk) => ({
+      id: chunk.id,
+      tenantId: 't-eval',
+      docId: doc.id,
+      level: chunk.level,
+      parentId: chunk.parentId,
+      chunkIndex: chunk.chunkIndex,
+      chunkType: chunk.chunkType,
+      sectionPath: chunk.sectionPath,
+      pageNo: chunk.pageNo,
+      pageEnd: chunk.pageEnd,
+      content: chunk.content,
+      contentHash: chunk.contentHash,
+      tokenCount: chunk.tokenCount,
+      createdAt: '2026-01-01T00:00:00.000Z',
+    }));
+    await store.upsertKnowledgeDocWithChunks(
+      {
+        id: doc.id,
+        tenantId: 't-eval',
+        deptId: 'dept-general',
+        title: doc.docTitle ?? doc.id,
+        content: parsed.markdown,
+        sensitivity: 'internal',
+        ownerId: 'u-eval',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+        sourceType: 'pdf',
+        pageCount: parsed.pageCount,
+        chunkCount: chunks.filter((c) => c.level === 'child').length,
+        ...(doc.effectiveDate ? { effectiveDate: doc.effectiveDate } : {}),
+        ...(doc.docVersion ? { docVersion: doc.docVersion } : {}),
+      },
+      chunks,
+    );
+  }
+  const search = createKnowledgeTools(store).find((tool) => tool.name === 'knowledge.search');
+  const evalCtx = {
+    tenant_id: 't-eval', user_id: 'u-eval', role: 'platform-admin',
+    dept_id: 'dept-general', sensitivity: 'internal',
+  };
+  return {
+    async query(query, topK) {
+      const out = await search.handler({ __ctx: evalCtx, query, topK });
+      const structured = out.structuredContent ?? {};
+      return { hits: Array.isArray(structured.hits) ? structured.hits : [], engine: structured.engine ?? 'local-bm25' };
+    },
+    async close() {
+      await store.close();
+    },
+  };
+}
+
 async function main() {
   const golden = JSON.parse(await readFile(GOLDEN, 'utf8'));
   const cases = Array.isArray(golden.cases) ? golden.cases : [];
   if (!cases.length) throw new Error('黄金集为空');
-  const accessToken = await token();
+  const offline = OFFLINE ? await offlineSearch(golden) : null;
+  const accessToken = offline ? '' : await token();
   let hit = 0;
   let pageOk = 0;
   let pageTotal = 0;
   let recallSum = 0;
   for (const item of cases) {
-    const res = await fetch(`${GATEWAY_URL}/v1/knowledge/search`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: item.query, topK: TOP_K }),
-    });
-    const payload = await res.json().catch(() => ({}));
-    const hits = Array.isArray(payload?.data?.hits) ? payload.data.hits : [];
+    let hits;
+    let engine;
+    if (offline) {
+      const result = await offline.query(item.query, TOP_K);
+      hits = result.hits;
+      engine = result.engine;
+    } else {
+      const res = await fetch(`${GATEWAY_URL}/v1/knowledge/search`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query: item.query, topK: TOP_K }),
+      });
+      const payload = await res.json().catch(() => ({}));
+      hits = Array.isArray(payload?.data?.hits) ? payload.data.hits : [];
+      engine = payload?.data?.engine ?? '?';
+    }
     const expects = Array.isArray(item.expect) ? item.expect : [];
     let caseHit = false;
     let matched = 0;
@@ -79,8 +169,9 @@ async function main() {
     }
     if (caseHit) hit += 1;
     if (expects.length) recallSum += matched / expects.length;
-    console.log(`${caseHit ? '✅' : '❌'} ${item.query}（命中 ${hits.length} 条，引擎 ${payload?.data?.engine ?? '?'}）`);
+    console.log(`${caseHit ? '✅' : '❌'} ${item.query}（命中 ${hits.length} 条，引擎 ${engine}）`);
   }
+  if (offline) await offline.close();
   const recall = hit / cases.length;
   const recallSoft = recallSum / cases.length;
   console.log(`\n用例数 ${cases.length} | topK=${TOP_K} | Hit@K=${hit}/${cases.length}（${(recall * 100).toFixed(1)}%）`);

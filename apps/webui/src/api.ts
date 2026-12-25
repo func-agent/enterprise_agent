@@ -665,6 +665,54 @@ export async function fetchBudget(signal?: AbortSignal): Promise<BudgetSummary> 
   return request<BudgetSummary>(GATEWAY_URL, '/v1/admin/budget', { signal });
 }
 
+/** 应用（预算 / 限流 / 技能应用级绑定的载体）的管理面视图（含停用） */
+export interface ManagedApp {
+  id: string;
+  tenantId: string;
+  name: string;
+  qpsLimit: number;
+  perRequestTokenLimit: number;
+  monthlyBudgetUsd: number;
+  enabled: boolean;
+}
+
+export async function fetchManagedApps(signal?: AbortSignal): Promise<ManagedApp[]> {
+  const payload = await request<{ data: ManagedApp[] }>(GATEWAY_URL, '/v1/admin/apps', { signal });
+  return payload.data;
+}
+
+export async function createManagedApp(input: {
+  id?: string;
+  name: string;
+  qpsLimit: number;
+  perRequestTokenLimit: number;
+  monthlyBudgetUsd: number;
+  enabled: boolean;
+}): Promise<ManagedApp> {
+  const payload = await request<{ data: ManagedApp }>(GATEWAY_URL, '/v1/admin/apps', {
+    method: 'POST',
+    body: input,
+  });
+  return payload.data;
+}
+
+export async function updateManagedApp(
+  id: string,
+  input: {
+    name: string;
+    qpsLimit: number;
+    perRequestTokenLimit: number;
+    monthlyBudgetUsd: number;
+    enabled: boolean;
+  },
+): Promise<ManagedApp> {
+  const payload = await request<{ data: ManagedApp }>(GATEWAY_URL, `/v1/admin/apps/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: input,
+  });
+  return payload.data;
+}
+
 export async function fetchAudit(
   kind: 'llm' | 'tool' | 'admin' | 'all' = 'all',
   limit = 200,

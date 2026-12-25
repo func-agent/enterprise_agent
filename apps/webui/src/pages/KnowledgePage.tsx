@@ -184,6 +184,14 @@ function DocumentDetail({
                 <span>{detail.effectiveDate ?? detail.source?.effectiveDate}</span>
               </div>
             ) : null}
+            {detail.contextual && detail.contextual.total > 0 ? (
+              <div>
+                <span className="detail-label">Contextual 上下文</span>
+                <span>
+                  {detail.contextual.withContext} / {detail.contextual.total} 个子块已生成
+                </span>
+              </div>
+            ) : null}
           </DetailGrid>
 
           {detail.pageImages && detail.pageImages.length > 0 ? (
@@ -738,6 +746,12 @@ export function KnowledgePage({
                               {hit.effectiveDate ? `生效 ${hit.effectiveDate} · ` : ''}
                               {hit.snippet}
                             </div>
+                            {hit.context && hit.context !== hit.snippet ? (
+                              <details className="text-muted-foreground mt-1 text-xs">
+                                <summary className="cursor-pointer">查看父块上下文</summary>
+                                <div className="mt-1 line-clamp-4 whitespace-pre-wrap">{hit.context}</div>
+                              </details>
+                            ) : null}
                           </td>
                           <td className="td-nowrap text-muted-foreground">{hit.deptId}</td>
                           <td>
@@ -838,6 +852,8 @@ export function KnowledgePage({
                                 {doc.sourceType === 'pdf' ? (
                                   <Badge tone="neutral">PDF · {doc.pageCount ?? '?'} 页</Badge>
                                 ) : null}
+                                {doc.docVersion ? <Badge tone="neutral">版本 {doc.docVersion}</Badge> : null}
+                                {doc.effectiveDate ? <Badge tone="neutral">生效 {doc.effectiveDate}</Badge> : null}
                                 <span>{doc.contentLength} 字</span>
                               </div>
                             </td>
