@@ -8,11 +8,14 @@
  *       node scripts/eval-knowledge-pdf.mjs --offline [--golden tests/fixtures/knowledge/golden.offline.json]
  *   - `--offline` 模式：不需要在线栈/Keycloak —— 直接解析本地 PDF 夹具、在内存 SQLite 建本地 BM25 索引
  *     跑同一份指标（依赖 `npm run build:backend` 产物）；换 embedding / reranker 前可先测离线基线。
+ *   - 基线对比：`--baseline <json>` 打印各指标相对基线的变化；`--write-baseline <json>` 把当前指标写成基线文件；
+ *     `--json` 只输出指标 JSON；`--fail-on-regression` 在任一项低于基线时以非 0 退出（默认**不设通过阈值**）。
  *   - 黄金集 JSON 结构：{ "cases": [{ "query": "...", "expect": [{ "docTitle": "...", "page": 2 }] }] }
  *     每条 case 只要有任一 expect 项被命中（标题相等，且给了 page 时页码相等）即算命中。
  *  - 换 embedding/reranker 模型时用同一份黄金集对比 recall@k 与页码命中率，再决定是否切换。
  */
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import { relative } from 'node:path';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { requiredPasswordFor } from './demo-credentials.mjs';
@@ -31,6 +34,10 @@ const USER = arg('user', 'eap-demo');
 const TOP_K = Number(arg('top-k', '5'));
 const GATEWAY_URL = arg('gateway', process.env.EAP_GATEWAY_URL ?? 'http://127.0.0.1:8080');
 const KEYCLOAK_URL = arg('keycloak', process.env.EAP_KEYCLOAK_URL ?? 'http://127.0.0.1:8082');
+const JSON_ONLY = process.argv.includes('--json');
+const BASELINE = arg('baseline', '');
+const WRITE_BASELINE = arg('write-baseline', '');
+const FAIL_ON_REGRESSION = process.argv.includes('--fail-on-regression');
 
 async function token() {
   const body = new URLSearchParams({
@@ -122,6 +129,21 @@ async function offlineSearch(golden) {
   };
 }
 
+function round4(value) {
+  return Math.round(value * 10_000) / 10_000;
+}
+
+function formatPercent(value) {
+  return value === null || value === undefined ? 'n/a' : `${(value * 100).toFixed(1)}%`;
+}
+
+function formatDelta(current, baseline) {
+  if (current === null || current === undefined || baseline === null || baseline === undefined) return 'n/a';
+  const delta = (current - baseline) * 100;
+  const sign = delta > 0 ? '+' : '';
+  return `${sign}${delta.toFixed(1)} pt`;
+}
+
 async function main() {
   const golden = JSON.parse(await readFile(GOLDEN, 'utf8'));
   const cases = Array.isArray(golden.cases) ? golden.cases : [];
@@ -132,6 +154,8 @@ async function main() {
   let pageOk = 0;
   let pageTotal = 0;
   let recallSum = 0;
+  const engines = new Set();
+  const caseLines = [];
   for (const item of cases) {
     let hits;
     let engine;
@@ -149,6 +173,7 @@ async function main() {
       hits = Array.isArray(payload?.data?.hits) ? payload.data.hits : [];
       engine = payload?.data?.engine ?? '?';
     }
+    engines.add(String(engine));
     const expects = Array.isArray(item.expect) ? item.expect : [];
     let caseHit = false;
     let matched = 0;
@@ -169,14 +194,58 @@ async function main() {
     }
     if (caseHit) hit += 1;
     if (expects.length) recallSum += matched / expects.length;
-    console.log(`${caseHit ? '✅' : '❌'} ${item.query}（命中 ${hits.length} 条，引擎 ${engine}）`);
+    caseLines.push(`${caseHit ? '✅' : '❌'} ${item.query}（命中 ${hits.length} 条，引擎 ${engine}）`);
   }
   if (offline) await offline.close();
-  const recall = hit / cases.length;
-  const recallSoft = recallSum / cases.length;
-  console.log(`\n用例数 ${cases.length} | topK=${TOP_K} | Hit@K=${hit}/${cases.length}（${(recall * 100).toFixed(1)}%）`);
-  console.log(`Recall@K（按期望项平均）=${(recallSoft * 100).toFixed(1)}% | 页码命中 ${pageOk}/${pageTotal}`);
-  if (hit < cases.length) process.exit(1);
+  const metrics = {
+    golden: GOLDEN.startsWith(ROOT) ? relative(ROOT, GOLDEN) : GOLDEN,
+    mode: OFFLINE ? 'offline' : 'online',
+    engine: [...engines].sort().join('+') || '?',
+    topK: TOP_K,
+    cases: cases.length,
+    hits: hit,
+    hitAtK: round4(hit / cases.length),
+    recallAtK: round4(recallSum / cases.length),
+    pageHits: pageOk,
+    pageTotal,
+    pageAccuracy: pageTotal > 0 ? round4(pageOk / pageTotal) : null,
+  };
+
+  let baseline = null;
+  if (BASELINE) {
+    baseline = JSON.parse(await readFile(resolve(ROOT, BASELINE), 'utf8'));
+  }
+  const comparison = baseline ? [
+    { label: 'Hit@K', current: metrics.hitAtK, base: baseline.hitAtK },
+    { label: 'Recall@K', current: metrics.recallAtK, base: baseline.recallAtK },
+    { label: '页码命中率', current: metrics.pageAccuracy, base: baseline.pageAccuracy },
+  ] : [];
+  if (WRITE_BASELINE) {
+    const outPath = resolve(ROOT, WRITE_BASELINE);
+    await writeFile(outPath, `${JSON.stringify(metrics, null, 2)}\n`, 'utf8');
+  }
+
+  if (JSON_ONLY) {
+    console.log(JSON.stringify(metrics, null, 2));
+  } else {
+    for (const line of caseLines) console.log(line);
+    console.log(`\n用例数 ${cases.length} | topK=${TOP_K} | Hit@K=${hit}/${cases.length}（${(metrics.hitAtK * 100).toFixed(1)}%）`);
+    console.log(`Recall@K（按期望项平均）=${(metrics.recallAtK * 100).toFixed(1)}% | 页码命中 ${pageOk}/${pageTotal}`);
+    if (baseline) {
+      console.log(`\n基线对比（${BASELINE}，基线用例 ${baseline.cases ?? '?'} / topK=${baseline.topK ?? '?'}）：`);
+      for (const row of comparison) {
+        console.log(`  ${row.label}: ${formatPercent(row.base)} → ${formatPercent(row.current)}（${formatDelta(row.current, row.base)}）`);
+      }
+    }
+    if (WRITE_BASELINE) console.log(`\n已写入基线：${WRITE_BASELINE}`);
+  }
+
+  if (baseline && FAIL_ON_REGRESSION) {
+    const regressed = comparison.some(
+      (row) => row.current !== null && row.base !== null && row.base !== undefined && row.current + 1e-9 < row.base,
+    );
+    if (regressed) process.exit(1);
+  }
 }
 
 main().catch((err) => {

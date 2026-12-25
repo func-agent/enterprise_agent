@@ -214,7 +214,7 @@ POST /v1/mcp/call
 | PATCH | `/v1/admin/users/:id` | 启停账号 `{ "enabled": false }`；禁止停用自己或最后一个启用中的平台管理员（已停用的管理员不受此限） | **仅 platform-admin** |
 | POST | `/v1/admin/users/:id/reset-password` | 返回一次性随机密码并尝试注销现有会话，审计不记录密码 | **仅 platform-admin** |
 | DELETE | `/v1/admin/users/:id` | 删除人员账号；**删除前注销会话、删除后写撤权 epoch 与 `!deleted` 墓碑**（旧令牌失效；对账后续不重复撤权）；撤权存储写入失败时返回 502 `user_delete_revocation_incomplete`（**账号已删但撤权未完成**，不可当作完整成功）；禁止删除自己或最后一个启用中的平台管理员（已停用的管理员不受此限） | **仅 platform-admin** |
-| GET | `/v1/admin/budget` | 预算看板（平台 + 租户） | admin 看本租户；platform-admin 看全部 |
+| GET | `/v1/admin/budget` | 预算看板（平台 + 租户 + **应用级用量 `apps: [{ tenantId, appId, name, enabled, qpsLimit, perRequestTokenLimit, budgetUsd, usedUsd, usedTokens, requests, ratio }]`**） | admin 看本租户；platform-admin 看全部 |
 | GET | `/v1/admin/audit?kind=&status=&user_id=&tool=&model=&trace_id=&tenant_id=&from=&to=&limit=&cursor=` | 审计事件（服务端过滤 + 游标翻页），响应 `{ data, nextCursor }` | admin 看本租户；platform-admin 看全部 |
 | GET | `/v1/admin/audit/export` | 按同一套过滤条件导出 CSV（带 UTF-8 BOM，Excel 直接打开不乱码；上限 20000 行） | 同上 |
 | GET | `/v1/admin/audit/:traceId` | 按 trace 还原完整调用链 | 同上，存储查询时强制租户过滤 |
@@ -306,7 +306,7 @@ POST /v1/mcp/call
 
 | 方法 | 路径 | 说明 | 权限 |
 |---|---|---|---|
-| GET | `/v1/knowledge/docs?dept_id=&sensitivity=&q=&page=&pageSize=` | 分页文档列表（摘要，不含正文，返回 `pagination`） | 任意登录用户（按可见性过滤） |
+| GET | `/v1/knowledge/docs?dept_id=&sensitivity=&q=&effectiveAfter=&effectiveBefore=&sort=&order=&page=&pageSize=` | 分页文档列表（摘要，不含正文，返回 `pagination`）；`effectiveAfter` / `effectiveBefore`（`YYYY-MM-DD`）按生效日期过滤（与检索同口径：有区间时未填生效日期的文档不命中；格式或区间非法 400）；`sort=updatedAt\|effectiveDate\|title`、`order=asc\|desc`（默认 `updatedAt` 降序、`title` 升序；无生效日期的文档排最后）；摘要带 `docVersion` / `effectiveDate` / `contextualStatus` | 任意登录用户（按可见性过滤） |
 | GET | `/v1/knowledge/docs/:id` | 文档详情（含正文、`source` 元信息、`docVersion` / `effectiveDate`）；`?chunks=1` 追加父块列表（含 `contextSummary`）；不可见返回 **404**（不泄露是否存在） | 同上 |
 | GET | `/v1/knowledge/docs/:id/pdf` | 原 PDF 原件（`Content-Disposition: inline`，浏览器内联预览） | 同上 |
 | GET | `/v1/knowledge/docs/:id/pages/:page` | 第 N 页原图（PNG；渲染时前 `KNOWLEDGE_PAGE_IMAGE_MAX_PAGES` 页） | 同上 |
@@ -363,34 +363,51 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 > 归一为统一汉字（康熙部首/兼容汉字走 NFKC + 常用部首补充映射）；解析成功/失败都记审计
 > （`knowledge.pdf.parse_completed` / `knowledge.pdf.parse_failed`）并带 `latencyMs`。
 >
-> 列表项摘要与详情都带 `docVersion` / `effectiveDate`（控制台列表徽标数据源）。详情额外返回
-> `contextual: { total, withContext }`（子块上下文生成进度）；后台 Contextual 任务用缓存原子计数当分布式锁
-> （10 分钟 TTL，拿不到锁的副本直接跳过），失败自动重试一次，并写 `knowledge.pdf.contextual_completed` /
-> `knowledge.pdf.contextual_failed` 审计（含 `docId` / `chunks` / `withContext` / `updated` / `reindexOk` / `error` / `latencyMs`）。
+> 列表项摘要与详情都带 `docVersion` / `effectiveDate`（控制台列表徽标数据源）；摘要另带
+> `contextualStatus`（`none` / `running` / `ok` / `failed` / `blocked`，控制台列表徽标）。详情额外返回
+> `contextual: { total, withContext, status, error, updatedAt }`（子块上下文生成进度与最近一次后台状态）；
+> 后台 Contextual 任务用缓存原子计数当分布式锁（10 分钟 TTL，拿不到锁的副本直接跳过；缓存故障时降级为
+> 不做跨副本互斥），生成失败自动重试一次；索引刷新（`knowledge.reindex_pdf_document`）失败也会重试一次，
+> 仍失败则状态记为 `blocked` 且错误摘要为 `索引刷新失败：<原因>`。并写 `knowledge.pdf.contextual_completed` /
+> `knowledge.pdf.contextual_failed` 审计（含 `docId` / `chunks` / `withContext` / `updated` / `reindexOk` / `error` / `reindexError` / `latencyMs`）。
 
 ### 1.9 资料空间接口（控制台「资料空间」页）
 
 资料空间保存个人与团队工作文件，与用于 RAG 检索的 `knowledge_docs` 分库分表。目录、文件和链接统一存放在 `library_items`，文件正文进入既有对象存储，接口不返回 `objectKey`。个人空间仅本人可见（管理员也不能读取他人个人空间）；团队空间按部门与密级过滤，管理员可跨部门但仍受自身密级限制。受限身份只能读取全员可见的非涉密团队资料，禁止写入。
 
+**团队空间成员级 ACL（迁移 0013 `library_space_members`）**：除部门共享外，还可对指定团队空间显式授予 `user` / `department` 主体 `viewer`（只读）/ `editor`（可写）/ `owner`（可管理，含删除与密级）角色；成员与部门共享取并集，受限身份不享用显式 ACL。授予/撤销即时生效（下次请求即按新角色判定）。
+
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/v1/library/items?space=&parentId=&root=&q=&recent=&limit=&offset=` | 可见资料列表（**服务端分页**，返回 `total`）、个人与团队容量；`root=1` 取根目录，`parentId` 取某目录直属内容；搜索按资料名称过滤 |
 | GET | `/v1/library/folders?space=` | 目录树用：只要文件夹，不分页 |
-| GET | `/v1/library/trash?q=&limit=&offset=` | 回收站：调用者可见范围内的已删除资料，服务端分页并返回 `total` |
+| GET | `/v1/library/trash?q=&limit=&offset=` | 回收站：调用者可见范围内的已删除资料，服务端分页并返回 `total` 与 `retentionDays`（回收站保留期，0 = 未开启；控制台据此展示「剩余 N 天自动清理」） |
+| GET | `/v1/library/spaces` | 当前身份的团队空间显式角色 `{ roles: { spaceId: role }, spaces: [{ spaceId, role }] }`（上传目标选择器据此列出跨部门被授权空间） |
+| GET / POST / DELETE | `/v1/library/spaces/:spaceId/members`（POST body `{ subjectType, subjectId, role }`）与 `/v1/library/spaces/:spaceId/members/:subjectType/:subjectId` | 团队空间成员 ACL 查询 / 授予（新增 201、更新 200）/ 撤销（不存在 404 `library_member_not_found`）；`spaceId` 不能是 `all`；非法主体/角色 400；仅 admin / platform-admin 且身份属性已确认，审计 `library.space_member.upsert` / `delete` |
 | GET | `/v1/library/items/:id` | 资料元数据；不可见统一返回 404 |
 | POST | `/v1/library/items` | 新建文件夹或 HTTPS 链接；同级名称冲突返回 409 |
 | PUT | `/v1/library/items/:id` | 重命名、移动目录、修改密级或链接；禁止目录成环 |
 | DELETE | `/v1/library/items/:id` | **移入回收站**（软删除）：对象保留、可还原；非空目录返回 409 |
 | POST | `/v1/library/items/:id/restore` | 从回收站还原；同级重名返回 409；重新校验两层容量，父目录未还原返回 `library_parent_deleted` |
-| DELETE | `/v1/library/items/:id/purge` | 彻底删除：元数据与对象存储一并清理 |
+| DELETE | `/v1/library/items/:id/purge` | 彻底删除：元数据、**全部历史版本行**与对象存储（当前 + 历史版本对象）一并清理 |
 | POST | `/v1/library/files?...` | `application/octet-stream` 上传文件，查询参数携带名称、空间、父目录、密级和 MIME |
-| PUT | `/v1/library/files/:id/content` | 以新对象替换文件内容，成功后清理旧对象 |
-| GET | `/v1/library/files/:id/content?download=` | 鉴权读取或下载文件；HTML 强制下载，响应带 `nosniff` |
+| PUT | `/v1/library/files/:id/content` | 以新对象替换文件内容；旧当前版进入历史版本表（对象保留，受 `LIBRARY_VERSION_RETENTION` 保留策略裁剪；默认保留总 3 版 = 当前 + 2 历史），响应 `version` 递增；审计 `library.file.update` 含前后版本号与裁剪数 |
+| GET | `/v1/library/items/:id/versions` | 文件版本列表 `{ currentVersion, versions: [{ version, current, sizeBytes, mimeType, createdBy, createdAt, sha256 }] }`（不返回 `objectKey`） |
+| GET | `/v1/library/files/:id/content?download=&version=` | 鉴权读取/下载文件；`version=N` 可下载历史版本（非正整数 400 `invalid_library_version`，已裁剪/不存在 404 `library_version_not_found`）；HTML 强制下载，响应带 `nosniff` |
 | GET | `/v1/library/items/:id/task-context` | 返回可加入工作任务的文本或链接内容；单份最多 `LIBRARY_TASK_CONTEXT_CHARS` 字符 |
 
-资料视图带两个权限标记：`canEdit`（可改名 / 移动 / 替换正文）与 `canManage`（可改密级 / 删除 / 还原）。团队空间同空间成员可协作改名，**改密级与删除只限所有者与平台管理员** —— 降级会让原本不可见的资料变得可见，删除不可逆，两者都不能由同空间普通成员发起（`403 library_sensitivity_forbidden` / `403 library_delete_forbidden`）；不可见资料一律 404，不泄露存在性。
+资料视图带两个权限标记：`canEdit`（可改名 / 移动 / 替换正文）与 `canManage`（可改密级 / 删除 / 还原）。团队空间同空间成员可协作改名，**改密级与删除只限所有者、显式 `owner` 角色与平台管理员** —— 降级会让原本不可见的资料变得可见，删除不可逆，两者都不能由同空间普通成员发起（`403 library_sensitivity_forbidden` / `403 library_delete_forbidden`）；显式 `viewer` 不可写（`403`），`editor` 可写不可删/改密级；不可见资料一律 404，不泄露存在性。
 
-单文件上限为 `LIBRARY_MAX_FILE_BYTES`；每个个人或团队空间容量上限为 `LIBRARY_SPACE_QUOTA_BYTES`，**租户总量上限为 `LIBRARY_TENANT_QUOTA_BYTES`**（否则「每空间一份」会随部门数放大）；容量校验在元数据事务内执行，超限返回 `409 library_quota_exceeded` / `409 library_tenant_quota_exceeded`，还原也重新校验容量。`limit` 必须是正整数，`offset` 必须是非负整数，非法值返回 `400 invalid_pagination`；最近更新在分页前排除文件夹。资料写操作是用户在控制台主动管理文件，记录审计但不新增审批单；Agent 仅通过当前用户鉴权后的只读上下文接口使用资料，首版不提供 Agent 写回工具，因此没有新增写工具审批路径。文本加入任务只填入输入框草稿，不自动发送；涉密内容仍由既有模型出域策略处理。**下载、预览和加入任务的文件读取都记审计**（`library.file.read`），密级变更记录变更前后的值。彻底删除只接受已在回收站中的资料，前端要求二次确认。
+单文件上限为 `LIBRARY_MAX_FILE_BYTES`；每个个人或团队空间容量上限为 `LIBRARY_SPACE_QUOTA_BYTES`，**租户总量上限为 `LIBRARY_TENANT_QUOTA_BYTES`**（否则「每空间一份」会随部门数放大）；**历史版本占用的字节同样计入空间与租户配额**；容量校验在元数据事务内执行，超限返回 `409 library_quota_exceeded` / `409 library_tenant_quota_exceeded`，还原也重新校验容量。回收站保留期由 `LIBRARY_TRASH_RETENTION_DAYS` 控制（默认 0 = 关闭；>0 时网关后台维护任务每日分批彻底清理过期条目，先删元数据与容量计数、再删当前/历史版本对象，对象删除失败只记日志留给孤儿巡检；按租户写审计 `library.trash.purged`，只记数量不记文件名）。`limit` 必须是正整数，`offset` 必须是非负整数，非法值返回 `400 invalid_pagination`；最近更新在分页前排除文件夹。资料写操作是用户在控制台主动管理文件，记录审计但不新增审批单；Agent 仅通过当前用户鉴权后的只读上下文接口使用资料，首版不提供 Agent 写回工具，因此没有新增写工具审批路径。文本加入任务只填入输入框草稿，不自动发送；涉密内容仍由既有模型出域策略处理。**下载、预览和加入任务的文件读取都记审计**（`library.file.read`），密级变更记录变更前后的值。彻底删除只接受已在回收站中的资料，前端要求二次确认。
+
+### 1.9.1 对象存储孤儿巡检接口（控制台「审计与 Trace」页入口）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/v1/admin/storage/orphans?prefix=` | 平台管理员扫描「数据库无引用、对象还在」的孤儿对象（忽略 `audit/` 归档前缀），返回 `{ prefix, objectTotal, referencedObjectCount, orphanCount, orphans, truncated, ignoredPrefixes }`，列表最多 500 条并带 `truncated` |
+| POST | `/v1/admin/storage/orphans/purge` | 默认 **dry-run** 只算不删；body `{ confirm: true, keys?: string[], prefix?: string }` 才删除；删除前重新计算引用，单次最多 200 个，返回 `{ dryRun, matchedCount, deleted, remaining, deletedKeys, skipped }`；写审计 `storage.orphans.purged` |
+
+控制台入口在「审计与 Trace」页底部「对象存储孤儿巡检」面板（仅 platform-admin 可见）：扫描 → 清理预演 → 确认清理；自动 GC 观察模式由 `STORAGE_ORPHAN_GC_OBSERVE=true` 开启（按 `STORAGE_ORPHAN_GC_INTERVAL_MS` 周期扫描并记录日志/样例，绝不删除）。
 
 ### 1.10 技能接口（控制台「技能」页 + 运行面）
 
@@ -424,9 +441,11 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 | GET | `/v1/admin/apps` | 当前租户全部应用（含停用与配额字段） | admin / platform-admin（身份属性已确认） |
 | POST | `/v1/admin/apps` | 新建应用 `{ id?, name, qpsLimit?, perRequestTokenLimit?, monthlyBudgetUsd?, enabled? }`；`id` 可留空自动生成 `app-<8hex>`，显式 ID 需小写字母/数字/下划线/连字符 1–40 位；重名 409、数值越界 400；写审计 `app.created` | 仅 platform-admin + 策略放行 |
 | PUT | `/v1/admin/apps/:id` | 更新应用名称 / 配额 / 启停（body 同 POST，省略字段用默认值）；不存在 404；写审计 `app.updated`（含 before/after） | 仅 platform-admin + 策略放行 |
+| DELETE | `/v1/admin/apps/:id` | **先做引用检查**：被技能（`skills.app_ids`）/ 触发器（`config.appId`）/ 工作流运行（`app_id`）/ 会话（`app_id`）引用时返回 `409 app_in_use` 并带 `references` 统计，提示改为停用（归档）；无引用时物理删除并写 `app.deleted` 审计（被引用时写 `app.delete_blocked`）；不存在 404 | 仅 platform-admin + 策略放行 |
 
-> 不提供删除：应用 ID 会被技能绑定、预算与审计记录引用，停用（`enabled=false`）即不再出现在 `/v1/apps`
-> 与运行面选择器中。控制台入口在「预算看板 → 应用与配额」面板（新建/编辑对话框仅对平台管理员显示）。
+> 应用 ID 会被技能绑定、预算与审计记录引用，所以默认用停用（`enabled=false`，即归档）代替删除；只有**完全未被引用**的应用才允许物理删除。停用后不再出现在 `/v1/apps` 与运行面选择器中。控制台入口在「预算看板 → 应用与配额」面板（新建/编辑/删除对话框仅对平台管理员显示，删除需二次确认）。
+>
+> **配额触达公开文案**：预算/限流拒绝会在网关错误体带 `error.code`，agent-core 的 `publicErrorText` 据此返回可操作文案而不是折成「模型服务繁忙」——`budget_exceeded`（预算熔断：月度预算超限或预估成本超剩余预算）→「预算配额已触达…」；`quota_exceeded`（QPS 限流 / 单请求 Token 超限）→「请求配额已触达…」；`app_unavailable`（应用不存在或停用）→「当前应用不存在或已停用…」；`tenant_unavailable` →「租户不存在或已禁用…」。前端对话错误卡片（`runErrorCopy`）同步识别上述文案。
 
 控制台「工作任务」输入栏的应用选择器用它填充；用户选中的应用作为 `appId`：
 - 技能目录 `/v1/skills/catalog?appId=...` 与触发规则 `/v1/skills/triggers?appId=...` 只返回该应用可见的技能（含全局技能与绑定到该应用的技能）；

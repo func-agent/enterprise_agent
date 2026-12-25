@@ -36,6 +36,16 @@ function staleRegisteredTests(guardsText: string, diskFiles: readonly string[]):
   return [...registeredTests(guardsText)].filter((file) => !disk.has(file)).sort();
 }
 
+/** 任意文档文本里引用、但磁盘上不存在的 `tests/*.test.ts`（跨文档死链机检） */
+function missingTestRefs(docText: string, diskFiles: readonly string[]): string[] {
+  const disk = new Set(diskFiles);
+  const missing = new Set<string>();
+  for (const match of docText.matchAll(/tests\/([\w.-]+\.test\.ts)/g)) {
+    if (!disk.has(match[1]!)) missing.add(match[1]!);
+  }
+  return [...missing].sort();
+}
+
 interface GuardsSectionCount {
   name: string;
   declared: number | undefined;
@@ -108,6 +118,26 @@ describe('guards.md 测试登记与实际测试文件一致', () => {
       }
     }
     expect(missing, `文档引用了不存在的脚本：${missing.join(', ')}`).toEqual([]);
+  });
+
+  it('docs/*.md 与 README 引用的 tests/*.test.ts 都真实存在（跨文档死链机检）', () => {
+    const docs = readdirSync(resolve(ROOT, 'docs'))
+      .filter((name) => name.endsWith('.md'))
+      .map((name) => resolve(ROOT, 'docs', name));
+    docs.push(resolve(ROOT, 'README.md'));
+    const missing: string[] = [];
+    for (const file of docs) {
+      const content = readFileSync(file, 'utf8');
+      for (const name of missingTestRefs(content, diskFiles)) {
+        missing.push(`tests/${name}（${file.slice(ROOT.length + 1)}）`);
+      }
+    }
+    expect(missing, `文档引用了不存在的测试文件：${missing.join(', ')}`).toEqual([]);
+  });
+
+  it('反向自检：跨文档死链会被同一个函数抓出来', () => {
+    expect(missingTestRefs('见 `tests/ghost.test.ts`', ['real.test.ts'])).toEqual(['ghost.test.ts']);
+    expect(missingTestRefs('见 `tests/real.test.ts`', ['real.test.ts'])).toEqual([]);
   });
 
   it('本文件自身也被登记（防止「新加的守卫自己没登记」）', () => {
