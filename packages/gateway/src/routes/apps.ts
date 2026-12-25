@@ -5,10 +5,10 @@
  * 技能应用级绑定（`skill.appIds`）：
  *   - `GET /v1/apps`：登录用户可见的本租户启用应用（控制台应用上下文选择器的数据源）；
  *   - `GET /v1/admin/apps`：管理员（admin / platform-admin）查看全部（含停用）；
- *   - `POST /v1/admin/apps`、`PUT /v1/admin/apps/:id`：仅平台管理员维护，写操作入审计。
- *
- * 不提供删除：应用 id 会被技能绑定、预算与审计记录引用，删掉会让历史数据变成悬空引用；
- * 停用（`enabled=false`）即「不再可选、不再放行新请求」。
+ *   - `POST /v1/admin/apps`、`PUT /v1/admin/apps/:id`：仅平台管理员维护，写操作入审计；
+ *   - `DELETE /v1/admin/apps/:id`：**先做引用检查** —— 被技能/触发器/工作流运行/会话引用时
+ *     拒绝删除（409 `app_in_use` + 引用统计），请改为停用（`enabled=false`，即归档）；
+ *     未被任何记录引用时才允许物理删除，并写 `app.deleted` 审计。
  */
 import { Router, type Request, type Response } from 'express';
 import {
@@ -217,6 +217,38 @@ export function appRoutes(ctx: AppContext) {
     } catch (err) {
       handle(res, err);
     }
+  }));
+
+  router.delete('/v1/admin/apps/:id', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertPlatformAdmin(req, res)) return;
+    const identity = requireIdentity(req);
+    const id = String(req.params.id ?? '').trim();
+    const existing = (await ctx.store.listApplications(identity.tenantId)).find((app) => app.id === id);
+    if (!existing) {
+      res.status(404).json({ error: 'app_not_found', message: `应用 ${id} 不存在` });
+      return;
+    }
+    const references = await ctx.store.countApplicationReferences(identity.tenantId, id);
+    const total = references.skills + references.triggers + references.workflowRuns + references.sessions;
+    if (total > 0) {
+      await audit(identity, 'app.delete_blocked', { appId: id, references });
+      res.status(409).json({
+        error: 'app_in_use',
+        message: `应用 ${id} 仍被引用（技能 ${references.skills} / 触发器 ${references.triggers} / 工作流运行 ${references.workflowRuns} / 会话 ${references.sessions}），不能删除；请改为停用（归档）`,
+        references,
+      });
+      return;
+    }
+    const deleted = await ctx.store.deleteApplication(identity.tenantId, id);
+    await audit(identity, 'app.deleted', {
+      appId: id,
+      name: existing.name,
+      snapshot: {
+        name: existing.name, enabled: existing.enabled, qpsLimit: existing.qpsLimit,
+        perRequestTokenLimit: existing.perRequestTokenLimit, monthlyBudgetUsd: existing.monthlyBudgetUsd,
+      },
+    });
+    res.json({ data: { id, deleted } });
   }));
 
   return router;

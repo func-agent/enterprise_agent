@@ -336,7 +336,13 @@ export class LlmRouter {
         appId: req.appId,
         detail: { scope: budgetDecision.scope, action: budgetDecision.action },
       });
-      throw new ProviderError(budgetDecision.reason ?? '预算超限', 429, false, 'gateway');
+      throw new ProviderError(
+        budgetDecision.reason ?? '预算超限',
+        429,
+        false,
+        'gateway',
+        budgetDecision.code ?? 'budget_exceeded',
+      );
     }
     if (budgetDecision.action === 'alert') {
       log.warn('预算告警', { reason: budgetDecision.reason, tenant: identity.tenantId });
@@ -808,7 +814,13 @@ export class LlmRouter {
         appId: req.appId,
         detail: { scope: budgetDecision.scope, action: budgetDecision.action, operation: 'embed' },
       });
-      throw new ProviderError(budgetDecision.reason ?? '预算超限', 429, false, 'gateway');
+      throw new ProviderError(
+        budgetDecision.reason ?? '预算超限',
+        429,
+        false,
+        'gateway',
+        budgetDecision.code ?? 'budget_exceeded',
+      );
     }
 
     // —— 4) 护栏

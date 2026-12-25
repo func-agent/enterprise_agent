@@ -1,5 +1,5 @@
 {
-  "description": "离线黄金集：直接解析本地 PDF 夹具并建内存 SQLite BM25 索引评测（node scripts/eval-knowledge-pdf.mjs --offline），不需要在线栈",
+  "description": "离线黄金集：直接解析本地中文 PDF 夹具并建内存 SQLite BM25 索引评测（node scripts/eval-knowledge-pdf.mjs --offline），不需要在线栈；覆盖 2 份制度文档（差旅报销 / 年假考勤）共 14 条用例",
   "documents": [
     {
       "id": "cn-policy",
@@ -8,6 +8,14 @@
       "fixture": "tests/fixtures/knowledge/chinese-policy.pdf",
       "docVersion": "v2.1",
       "effectiveDate": "2026-06-01"
+    },
+    {
+      "id": "cn-leave",
+      "title": "员工年假与考勤管理制度",
+      "docTitle": "员工年假与考勤管理制度",
+      "fixture": "tests/fixtures/knowledge/chinese-leave.pdf",
+      "docVersion": "v1.0",
+      "effectiveDate": "2026-07-01"
     }
   ],
   "cases": [
@@ -16,8 +24,56 @@
       "expect": [{ "docTitle": "差旅与报销管理制度", "page": 2 }]
     },
     {
+      "query": "餐饮补助 100 元 自然日 计算",
+      "expect": [{ "docTitle": "差旅与报销管理制度", "page": 2 }]
+    },
+    {
+      "query": "交通费 凭票报销 实名票据",
+      "expect": [{ "docTitle": "差旅与报销管理制度", "page": 2 }]
+    },
+    {
+      "query": "超标 个人承担 部门负责人 书面批准",
+      "expect": [{ "docTitle": "差旅与报销管理制度", "page": 2 }]
+    },
+    {
+      "query": "制度 施行 2026年1月1日 全体员工",
+      "expect": [{ "docTitle": "差旅与报销管理制度", "page": 2 }]
+    },
+    {
+      "query": "出差结束 五个工作日 提交报销申请",
+      "expect": [{ "docTitle": "差旅与报销管理制度", "page": 3 }]
+    },
+    {
       "query": "附则 财务部 负责解释 报销申请",
       "expect": [{ "docTitle": "差旅与报销管理制度", "page": 3 }]
+    },
+    {
+      "query": "入职满一年 五天 带薪年假",
+      "expect": [{ "docTitle": "员工年假与考勤管理制度", "page": 1 }]
+    },
+    {
+      "query": "司龄 每满一年 递增 上限 十五天",
+      "expect": [{ "docTitle": "员工年假与考勤管理制度", "page": 1 }]
+    },
+    {
+      "query": "国家法定节假日 不计入 年假天数",
+      "expect": [{ "docTitle": "员工年假与考勤管理制度", "page": 1 }]
+    },
+    {
+      "query": "年假 提前 五个工作日 考勤系统 提交申请",
+      "expect": [{ "docTitle": "员工年假与考勤管理制度", "page": 2 }]
+    },
+    {
+      "query": "病假 连续三天 二级医院 诊断证明",
+      "expect": [{ "docTitle": "员工年假与考勤管理制度", "page": 2 }]
+    },
+    {
+      "query": "事假 提前 三个工作日 直属主管审批",
+      "expect": [{ "docTitle": "员工年假与考勤管理制度", "page": 2 }]
+    },
+    {
+      "query": "人力资源部 负责解释 旷工 扣发工资",
+      "expect": [{ "docTitle": "员工年假与考勤管理制度", "page": 3 }]
     }
   ]
 }

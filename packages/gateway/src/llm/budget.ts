@@ -15,6 +15,8 @@ export interface BudgetDecision {
   /** 触发的动作 */
   action: 'none' | 'alert' | 'throttle' | 'circuit_break';
   scope?: 'platform' | 'tenant' | 'app';
+  /** 可公开的拒绝码（网关写进 error.code，agent-core 据此给终端用户配额触达文案） */
+  code?: 'budget_exceeded' | 'quota_exceeded' | 'app_unavailable' | 'tenant_unavailable';
   reason?: string;
   usage?: UsageRecord;
 }
@@ -88,6 +90,7 @@ export class BudgetService {
         allowed: false,
         action: 'circuit_break',
         scope: 'tenant',
+        code: 'tenant_unavailable',
         reason: `租户 ${identity.tenantId} 不存在或已禁用`,
       };
     }
@@ -102,6 +105,7 @@ export class BudgetService {
         allowed: action === 'alert',
         action,
         scope: 'tenant',
+        ...(action === 'alert' ? {} : { code: 'budget_exceeded' as const }),
         reason: `租户 ${tenant.id} 月度预算超限（已用 $${tenantUsage.costUsd.toFixed(4)} / 上限 $${tenant.monthlyBudgetUsd}）`,
         usage: tenantUsage,
       };
@@ -128,6 +132,7 @@ export class BudgetService {
           allowed: false,
           action: 'circuit_break',
           scope: 'app',
+          code: 'app_unavailable',
           reason: `应用 ${appId} 不存在或已禁用`,
         };
       }
@@ -137,6 +142,7 @@ export class BudgetService {
           allowed: false,
           action: 'circuit_break',
           scope: 'app',
+          code: 'budget_exceeded',
           reason: `应用 ${appId} 月度预算超限（已用 $${appUsage.costUsd.toFixed(4)} / 上限 $${app.monthlyBudgetUsd}）`,
           usage: appUsage,
         };
@@ -150,6 +156,7 @@ export class BudgetService {
             allowed: false,
             action: 'circuit_break',
             scope: 'app',
+            code: 'budget_exceeded',
             reason: `应用 ${appId} 本次预估成本 $${estimatedCostUsd.toFixed(4)} 超过剩余预算 $${remainingUsd.toFixed(4)}`,
             usage: appUsage,
           };
@@ -158,7 +165,7 @@ export class BudgetService {
       if (app.qpsLimit > 0) {
         const qps = await this.checkQps(appId, app.qpsLimit);
         if (!qps.allowed) {
-          return { allowed: false, action: 'throttle', scope: 'app', reason: qps.reason };
+          return { allowed: false, action: 'throttle', scope: 'app', code: 'quota_exceeded', reason: qps.reason };
         }
       }
       if (app.perRequestTokenLimit > 0 && estimatedTokens > app.perRequestTokenLimit) {
@@ -166,6 +173,7 @@ export class BudgetService {
           allowed: false,
           action: 'throttle',
           scope: 'app',
+          code: 'quota_exceeded',
           reason: `应用 ${appId} 单请求 Token 上限 ${app.perRequestTokenLimit}，本次预估 ${estimatedTokens}`,
         };
       }
@@ -189,7 +197,7 @@ export class BudgetService {
       if (fallbackQps > 0) {
         const qps = await this.checkQps(`__default__:${identity.tenantId}`, fallbackQps);
         if (!qps.allowed) {
-          return { allowed: false, action: 'throttle', scope: 'app', reason: qps.reason };
+          return { allowed: false, action: 'throttle', scope: 'app', code: 'quota_exceeded', reason: qps.reason };
         }
       }
     }
@@ -247,6 +255,26 @@ export class BudgetService {
         ratio: t.monthlyBudgetUsd > 0 ? usage.costUsd / t.monthlyBudgetUsd : 0,
       });
     }
-    return { month, platform, tenants: tenantRows };
+    // 应用级用量（月度预算 / 限流 / 成本水位）—— 随预算看板一并下发
+    const applications = await this.store.listApplications(tenantId);
+    const appRows = [];
+    for (const app of applications) {
+      if (tenantId && app.tenantId !== tenantId) continue;
+      const usage = await this.store.getUsage('app', app.id, month);
+      appRows.push({
+        tenantId: app.tenantId,
+        appId: app.id,
+        name: app.name,
+        enabled: app.enabled,
+        qpsLimit: app.qpsLimit,
+        perRequestTokenLimit: app.perRequestTokenLimit,
+        budgetUsd: app.monthlyBudgetUsd,
+        usedUsd: usage.costUsd,
+        usedTokens: usage.promptTokens + usage.completionTokens,
+        requests: usage.requests,
+        ratio: app.monthlyBudgetUsd > 0 ? usage.costUsd / app.monthlyBudgetUsd : 0,
+      });
+    }
+    return { month, platform, tenants: tenantRows, apps: appRows };
   }
 }

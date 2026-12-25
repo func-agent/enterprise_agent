@@ -71,6 +71,20 @@ export function publicErrorText(err: GatewayRequestError): string {
   if (err.code === 'identity_restricted' || (err.status === 403 && /身份属性未确认/.test(err.responseBody))) {
     return '身份属性未确认，请联系管理员补齐身份属性后重试';
   }
+  // 配额触达（预算熔断 / QPS 限流 / 单请求 Token 上限 / 应用停用）：给可操作的文案，
+  // 而不是折成「模型服务繁忙」或「无权操作」—— 用户知道该等一等还是找管理员。
+  if (err.code === 'budget_exceeded') {
+    return '预算配额已触达，请联系管理员调整预算或等待下月恢复';
+  }
+  if (err.code === 'quota_exceeded') {
+    return '请求配额已触达（QPS 或单请求 Token 超限），请稍后重试或联系管理员';
+  }
+  if (err.code === 'app_unavailable') {
+    return '当前应用不存在或已停用，请切换应用后重试';
+  }
+  if (err.code === 'tenant_unavailable') {
+    return '租户不存在或已禁用，请联系管理员';
+  }
   if (err.status === 401 || err.status === 403) return '当前身份无权执行该操作';
   if (err.status === 429) return '模型服务繁忙，请稍后再试';
   return '模型服务调用失败，请稍后重试';

@@ -220,12 +220,14 @@ export function createWorkflowActivities(deps: ActivityDependencies) {
         const identity = workflowIdentityFromSnapshot(args.tenantId, trigger.createdBy, snapshot as Record<string, unknown>);
         const execution = await tokens.forIdentity(identity);
         const resources = await resolveWorkflowResourceScope(deps.store, deps.gateway, execution.identity, execution.accessToken);
+        const triggerAppId = typeof trigger.config.appId === 'string' ? trigger.config.appId.trim() : '';
         let concurrencyToken: string | undefined;
         const run = await runtime.start({
           tenantId: args.tenantId,
           workflowId: workflow.id,
           workflowVersion: version,
           initiatorId: trigger.createdBy,
+          ...(triggerAppId ? { appId: triggerAppId } : {}),
           identitySnapshot: snapshot as Record<string, unknown>,
           input: (args.input ?? trigger.config.input ?? {}) as Record<string, unknown>,
           mode: 'published',

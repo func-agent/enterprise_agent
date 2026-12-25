@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import {
+  config,
   SqliteMetadataStore,
   type Identity,
   type LibraryItemView,
   type ObjectStore,
 } from '@eap/platform-core';
 import { libraryRoutes } from '../packages/gateway/src/routes/library.js';
+import { purgeExpiredLibraryTrash } from '../packages/gateway/src/library/maintenance.js';
+import { mutableConfig } from './helpers/mutable-config.js';
 
 const EMPLOYEE: Identity = { tenantId: 't-1', userId: 'u-1', role: 'employee', deptId: 'dept-general', scopes: [], sensitivity: 'internal', claims: {} };
 const PEER: Identity = { ...EMPLOYEE, userId: 'u-2' };
@@ -143,8 +146,22 @@ describe('资料空间接口', () => {
     expect(updated.status).toBe(200);
     const newKey = (await store.getLibraryItem(file.id, 't-1'))!.objectKey!;
     expect(newKey).not.toBe(oldKey);
-    expect(objects.data.has(oldKey)).toBe(false);
+    // 版本历史：旧对象保留为 v1，当前版指向新对象 v2
+    expect(objects.data.has(oldKey)).toBe(true);
     expect((await objects.get(newKey)).toString()).toBe('# 更新后的正文');
+    expect((await store.getLibraryItem(file.id, 't-1'))?.version).toBe(2);
+    const versionsRes = await call(`/v1/library/items/${file.id}/versions`);
+    expect(versionsRes.status).toBe(200);
+    const versionsBody = (await versionsRes.json()) as { data: { currentVersion: number; versions: Array<Record<string, unknown>> } };
+    expect(versionsBody.data.currentVersion).toBe(2);
+    expect(versionsBody.data.versions.map((v) => v.version)).toEqual([2, 1]);
+    expect(JSON.stringify(versionsBody)).not.toContain('objectKey');
+    // 旧版本可下载
+    const oldDownload = await call(`/v1/library/files/${file.id}/content?version=1`);
+    expect(oldDownload.status).toBe(200);
+    expect(await oldDownload.text()).toContain('本周工作');
+    expect((await call(`/v1/library/files/${file.id}/content?version=99`)).status).toBe(404);
+    expect((await call(`/v1/library/files/${file.id}/content?version=abc`)).status).toBe(400);
     expect(audits.map((event) => event.reason)).toContain('library.file.create');
     // 读取也要留痕
     expect(audits.map((event) => event.reason)).toContain('library.file.read');
@@ -373,5 +390,198 @@ describe('资料空间接口', () => {
     const spaces = usage.usage.team.spaces as { spaceId: string; usedBytes: number }[];
     expect(spaces.find((space) => space.spaceId === 'all')?.usedBytes).toBe(100);
     expect(spaces.find((space) => space.spaceId === 'dept-general')?.usedBytes).toBe(200);
+  });
+
+  it('回收站保留期：列表返回 retentionDays 与 deletedAt；开启后过期清理先子后父、删对象、写审计（不记文件名）', async () => {
+    const cfg = mutableConfig(config);
+    const previous = cfg.library.trashRetentionDays;
+    try {
+      const folder = await createFolder('过期目录');
+      const file = await createFile('过期文件.md', 'old body', { parentId: folder.id });
+      const fresh = await createFile('保留文件.md', 'fresh body');
+      const expire = async (name: string, content: string) => createFile(name, content);
+
+      // 展示：保留期配置 + 回收站条目带 deletedAt
+      await call(`/v1/library/items/${fresh.id}`, 'employee', { method: 'DELETE' });
+      cfg.library.trashRetentionDays = 7;
+      const trashRes = await call('/v1/library/trash');
+      const trashBody = (await trashRes.json()) as { data: LibraryItemView[]; retentionDays: number; total: number };
+      expect(trashBody.retentionDays).toBe(7);
+      expect(trashBody.data.find((row) => row.id === fresh.id)?.deletedAt).toBeTruthy();
+
+      // 关闭保留期（0）时清理任务直接返回，不动任何数据
+      cfg.library.trashRetentionDays = 0;
+      const disabled = await purgeExpiredLibraryTrash(
+        { store, objects, audit: { record: async () => undefined } } as never,
+        { now: new Date('2026-12-25T12:00:00.000Z') },
+      );
+      expect(disabled).toMatchObject({ purged: 0, retentionDays: 0 });
+      expect(await store.getLibraryItem(file.id, 't-1')).toBeTruthy();
+
+      // 删除文件 → 删除目录，并把两个条目的删除时间回填为 3 天前/前 4 天
+      expect((await call(`/v1/library/items/${file.id}`, 'employee', { method: 'DELETE' })).status).toBe(200);
+      expect((await call(`/v1/library/items/${folder.id}`, 'employee', { method: 'DELETE' })).status).toBe(200);
+      const raw = store as unknown as { db: { prepare(sql: string): { run(...args: unknown[]): unknown } } };
+      raw.db.prepare('UPDATE library_items SET deleted_at=? WHERE id=?').run('2026-12-20T00:00:00.000Z', file.id);
+      raw.db.prepare('UPDATE library_items SET deleted_at=? WHERE id=?').run('2026-12-21T00:00:00.000Z', folder.id);
+
+      cfg.library.trashRetentionDays = 3;
+      const out = await purgeExpiredLibraryTrash(
+        { store, objects, audit: { record: async (event: unknown) => { audits.push(event as { reason: string; detail?: Record<string, unknown> }); } } } as never,
+        { now: new Date('2026-12-25T12:00:00.000Z') },
+      );
+      // 过期的是 file(20号) 与 folder(21号)，cutoff=22号12:00；fresh 是刚删的不过期
+      expect(out).toMatchObject({ purged: 2, objectsDeleted: 1, retentionDays: 3 });
+      expect(await store.getLibraryItem(file.id, 't-1')).toBeUndefined();
+      expect(await store.getLibraryItem(folder.id, 't-1')).toBeUndefined();
+      // 过期文件对象已删；未过期的保留文件对象仍在（data.size = 1）
+      expect(objects.data.size).toBe(1);
+      expect(await store.getLibraryItem(fresh.id, 't-1')).toMatchObject({ id: fresh.id });
+      const audit = audits.find((event) => event.reason === 'library.trash.purged');
+      expect(audit?.detail).toMatchObject({ purged: 2, retentionDays: 3 });
+      expect(JSON.stringify(audit)).not.toContain('过期文件');
+      // 未过期条目仍在回收站
+      const remaining = (await (await call('/v1/library/trash')).json()) as { data: LibraryItemView[] };
+      expect(remaining.data.map((row) => row.id)).toContain(fresh.id);
+      void expire;
+    } finally {
+      cfg.library.trashRetentionDays = previous;
+    }
+  });
+
+  it('团队空间成员级 ACL：viewer 只读、editor 可写、owner 可管理；部门主体与撤权即时生效', async () => {
+    const shared = await createFile('部门共享.md', 'shared body', { space: 'team', spaceId: 'dept-general' });
+    const eastFile = await createFile('东区资料.md', 'east body', { space: 'team', spaceId: 'dept-east', user: 'east' });
+
+    // 初始：跨部门看不到
+    expect((await call(`/v1/library/items/${shared.id}`, 'east')).status).toBe(404);
+    expect((await call(`/v1/library/items/${eastFile.id}`, 'employee')).status).toBe(404);
+
+    // 非管理员不能管理成员 ACL
+    expect((await call('/v1/library/spaces/dept-general/members', 'employee')).status).toBe(403);
+    expect((await call('/v1/library/spaces/dept-general/members', 'admin')).status).toBe(200);
+    // 参数校验
+    expect((await call('/v1/library/spaces/dept-general/members', 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'role', subjectId: 'u-3', role: 'viewer' }),
+    })).status).toBe(400);
+    expect((await call('/v1/library/spaces/dept-general/members', 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'user', subjectId: 'u-3', role: 'god' }),
+    })).status).toBe(400);
+    expect((await call('/v1/library/spaces/all/members', 'admin')).status).toBe(400);
+
+    // 授予跨部门用户 viewer
+    const granted = await call('/v1/library/spaces/dept-general/members', 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'user', subjectId: 'u-3', role: 'viewer' }),
+    });
+    expect(granted.status).toBe(201);
+    const list = await call('/v1/library/items?space=team', 'east');
+    expect(list.status).toBe(200);
+    const listBody = (await list.json()) as { data: LibraryItemView[] };
+    const viewed = listBody.data.find((row) => row.id === shared.id);
+    expect(viewed).toMatchObject({ id: shared.id, canEdit: false, canManage: false });
+    expect((await call(`/v1/library/items/${shared.id}`, 'east')).status).toBe(200);
+    expect((await call(`/v1/library/files/${shared.id}/content`, 'east')).status).toBe(200);
+    // viewer 不能改名 / 上传到该空间 / 删除
+    expect((await call(`/v1/library/items/${shared.id}`, 'east', {
+      method: 'PUT', body: JSON.stringify({ name: 'rename-by-viewer' }),
+    })).status).toBe(403);
+    expect((await call('/v1/library/files?name=v.md&space=team&spaceId=dept-general', 'east', {
+      method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: 'v',
+    })).status).toBe(403);
+    expect((await call(`/v1/library/items/${shared.id}`, 'east', { method: 'DELETE' })).status).toBe(403);
+
+    // 升级为 editor：可改名、可上传，但仍不可删除（非 owner/管理员）
+    const updatedMember = await call('/v1/library/spaces/dept-general/members', 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'user', subjectId: 'u-3', role: 'editor' }),
+    });
+    expect(updatedMember.status).toBe(200);
+    const renamed = await call(`/v1/library/items/${shared.id}`, 'east', {
+      method: 'PUT', body: JSON.stringify({ name: '部门共享-已改名.md' }),
+    });
+    expect(renamed.status).toBe(200);
+    const uploaded = await call('/v1/library/files?name=east-add.md&space=team&spaceId=dept-general', 'east', {
+      method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: 'added',
+    });
+    expect(uploaded.status).toBe(201);
+    expect((await call(`/v1/library/items/${shared.id}`, 'east', { method: 'DELETE' })).status).toBe(403);
+
+    // 升级为 owner：可管理（删除）该空间资料
+    await call('/v1/library/spaces/dept-general/members', 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'user', subjectId: 'u-3', role: 'owner' }),
+    });
+    expect((await call(`/v1/library/items/${shared.id}`, 'east')).status).toBe(200);
+    expect((await call(`/v1/library/items/${shared.id}`, 'east', { method: 'DELETE' })).status).toBe(200);
+
+    // 部门主体：把 dept-east 的团队空间以 viewer 授予 dept-general ⇒ employee 可见东区资料
+    await call('/v1/library/spaces/dept-east/members', 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'department', subjectId: 'dept-general', role: 'viewer' }),
+    });
+    expect((await call(`/v1/library/items/${eastFile.id}`, 'employee')).status).toBe(200);
+    const members = await (await call('/v1/library/spaces/dept-east/members', 'admin')).json() as { data: Array<{ subjectType: string; subjectId: string; role: string }> };
+    expect(members.data).toEqual([expect.objectContaining({ subjectType: 'department', subjectId: 'dept-general', role: 'viewer' })]);
+    // 撤销后立即失去可见性
+    expect((await call('/v1/library/spaces/dept-east/members/department/dept-general', 'admin', { method: 'DELETE' })).status).toBe(200);
+    expect((await call(`/v1/library/items/${eastFile.id}`, 'employee')).status).toBe(404);
+    expect((await call('/v1/library/spaces/dept-east/members/department/dept-general', 'admin', { method: 'DELETE' })).status).toBe(404);
+    expect(audits.some((event) => event.reason === 'library.space_member.upsert')).toBe(true);
+    expect(audits.some((event) => event.reason === 'library.space_member.delete')).toBe(true);
+  });
+
+  it('文件版本历史：保留最近 3 版并清理旧对象、可下载历史版本、彻底删除联动清理全部版本对象、版本占用计入配额', async () => {
+    const created = await createFile('版本文件.txt', 'v1-content');
+    const keys: string[] = [(await store.getLibraryItem(created.id, 't-1'))!.objectKey!];
+    for (const body of ['v2-content', 'v3-content', 'v4-content']) {
+      const res = await call(`/v1/library/files/${created.id}/content`, 'employee', {
+        method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body,
+      });
+      expect(res.status).toBe(200);
+      keys.push((await store.getLibraryItem(created.id, 't-1'))!.objectKey!);
+    }
+    // 保留最近 3 版（含当前）：v4 当前 + 历史 v3/v2；v1 被裁掉且对象已删
+    const versionsRes = await call(`/v1/library/items/${created.id}/versions`);
+    const versionsBody = (await versionsRes.json()) as { data: { currentVersion: number; versions: Array<{ version: number; current: boolean; sizeBytes: number }> } };
+    expect(versionsBody.data.currentVersion).toBe(4);
+    expect(versionsBody.data.versions.map((v) => v.version)).toEqual([4, 3, 2]);
+    expect(versionsBody.data.versions.find((v) => v.version === 4)?.current).toBe(true);
+    expect(objects.data.has(keys[0]!)).toBe(false);
+    expect(objects.data.has(keys[1]!)).toBe(true);
+    expect(objects.data.has(keys[2]!)).toBe(true);
+    expect(objects.data.has(keys[3]!)).toBe(true);
+    expect(await (await call(`/v1/library/files/${created.id}/content?version=2`)).text()).toBe('v2-content');
+    expect(await (await call(`/v1/library/files/${created.id}/content?version=3`)).text()).toBe('v3-content');
+    expect((await call(`/v1/library/files/${created.id}/content?version=1`)).status).toBe(404);
+
+    // 彻底删除联动清理当前对象 + 全部历史版本对象与版本行
+    expect((await call(`/v1/library/items/${created.id}`, 'employee', { method: 'DELETE' })).status).toBe(200);
+    expect((await call(`/v1/library/items/${created.id}/purge`, 'employee', { method: 'DELETE' })).status).toBe(200);
+    expect(objects.data.has(keys[1]!)).toBe(false);
+    expect(objects.data.has(keys[2]!)).toBe(false);
+    expect(objects.data.has(keys[3]!)).toBe(false);
+    expect(await store.listLibraryItemVersions('t-1', created.id)).toEqual([]);
+
+    // 版本占用计入配额：空间 12 字节；文件 5 字节；更新一次后占 10；再更新（净增 5）超限 409
+    const cfg = mutableConfig(config);
+    const prevSpace = cfg.library.spaceQuotaBytes;
+    const prevTenant = cfg.library.tenantQuotaBytes;
+    try {
+      cfg.library.spaceQuotaBytes = 12;
+      cfg.library.tenantQuotaBytes = 1000;
+      const quotaFile = await createFile('配额版本.txt', '12345');
+      expect((await call(`/v1/library/files/${quotaFile.id}/content`, 'employee', {
+        method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: 'abcde',
+      })).status).toBe(200);
+      const afterFirst = await (await call('/v1/library/items?space=personal')).json() as {
+        usage: { personal: { usedBytes: number } };
+      };
+      expect(afterFirst.usage.personal.usedBytes).toBe(10);
+      const blocked = await call(`/v1/library/files/${quotaFile.id}/content`, 'employee', {
+        method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: 'zzzzz',
+      });
+      expect(blocked.status).toBe(409);
+      expect(((await blocked.json()) as { error: string }).error).toBe('library_quota_exceeded');
+    } finally {
+      cfg.library.spaceQuotaBytes = prevSpace;
+      cfg.library.tenantQuotaBytes = prevTenant;
+    }
   });
 });

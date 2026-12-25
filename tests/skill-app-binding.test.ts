@@ -300,6 +300,49 @@ describe('技能网关接口：应用级绑定与命中统计', () => {
     })).status).toBe(404);
   });
 
+  it('删除应用：先做引用检查，被引用 409 并返回引用统计；无引用可删且写审计', async () => {
+    // 权限 / 不存在
+    await store.upsertApplication({ id: 'app-del-ok', tenantId: 't-1', name: '可删应用', qpsLimit: 10, perRequestTokenLimit: 8000, monthlyBudgetUsd: 10, enabled: true });
+    await store.upsertApplication({ id: 'app-del-skill', tenantId: 't-1', name: '被技能引用的应用', qpsLimit: 10, perRequestTokenLimit: 8000, monthlyBudgetUsd: 10, enabled: true });
+    await store.upsertApplication({ id: 'app-del-trigger', tenantId: 't-1', name: '被触发器引用的应用', qpsLimit: 10, perRequestTokenLimit: 8000, monthlyBudgetUsd: 10, enabled: true });
+    expect((await call('/v1/admin/apps/app-del-ok', 'employee', { method: 'DELETE' })).status).toBe(403);
+    expect((await call('/v1/admin/apps/app-del-ok', 'admin', { method: 'DELETE' })).status).toBe(403);
+    expect((await call('/v1/admin/apps/app-missing', 'platform', { method: 'DELETE' })).status).toBe(404);
+
+    // 被技能引用 ⇒ 409 + references.skills = 1，应用仍存在
+    await createPublished('删除检查技能', ['app-del-skill']);
+    const blockedBySkill = await call('/v1/admin/apps/app-del-skill', 'platform', { method: 'DELETE' });
+    expect(blockedBySkill.status).toBe(409);
+    const skillBody = (await blockedBySkill.json()) as { error: string; message: string; references: Record<string, number> };
+    expect(skillBody.error).toBe('app_in_use');
+    expect(skillBody.message).toContain('停用');
+    expect(skillBody.references).toMatchObject({ skills: 1, triggers: 0, workflowRuns: 0, sessions: 0 });
+    expect((await store.listApplications('t-1')).some((app) => app.id === 'app-del-skill')).toBe(true);
+
+    // 被触发器 config.appId 引用 ⇒ 409 + references.triggers = 1
+    await store.upsertWorkflow({
+      id: 'wf-del-check', tenantId: 't-1', ownerId: 'u-admin', name: '删除检查工作流', description: '',
+      visibility: 'private', currentDraftVersion: 1,
+      createdAt: '2026-12-25T00:00:00.000Z', updatedAt: '2026-12-25T00:00:00.000Z',
+    });
+    expect(await store.upsertWorkflowTrigger({
+      id: 'trigger-del-check', tenantId: 't-1', workflowId: 'wf-del-check', kind: 'schedule', enabled: true,
+      config: { appId: 'app-del-trigger', cron: '0 0 * * *' },
+      createdBy: 'u-admin', createdAt: '2026-12-25T00:00:00.000Z', updatedAt: '2026-12-25T00:00:00.000Z',
+    })).toBe(true);
+    const blockedByTrigger = await call('/v1/admin/apps/app-del-trigger', 'platform', { method: 'DELETE' });
+    expect(blockedByTrigger.status).toBe(409);
+    expect(((await blockedByTrigger.json()) as { references: Record<string, number> }).references)
+      .toMatchObject({ triggers: 1, workflowRuns: 0, sessions: 0 });
+
+    // 无引用 ⇒ 200 删除成功；列表里不再出现；再删 404
+    const removed = await call('/v1/admin/apps/app-del-ok', 'platform', { method: 'DELETE' });
+    expect(removed.status).toBe(200);
+    expect(((await removed.json()) as { data: { id: string; deleted: boolean } }).data).toEqual({ id: 'app-del-ok', deleted: true });
+    expect((await store.listApplications('t-1')).some((app) => app.id === 'app-del-ok')).toBe(false);
+    expect((await call('/v1/admin/apps/app-del-ok', 'platform', { method: 'DELETE' })).status).toBe(404);
+  });
+
   it('GET /v1/apps：只返回本租户启用中的应用（应用上下文选择器的数据源）', async () => {
     await store.upsertApplication({ id: 'app-finance', tenantId: 't-1', name: '财务应用', qpsLimit: 20, perRequestTokenLimit: 32000, monthlyBudgetUsd: 50, enabled: true });
     await store.upsertApplication({ id: 'app-disabled', tenantId: 't-1', name: '停用应用', qpsLimit: 20, perRequestTokenLimit: 32000, monthlyBudgetUsd: 50, enabled: false });

@@ -10,8 +10,8 @@
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import { describe, expect, it } from 'vitest';
-import { SqliteMetadataStore, type Identity } from '@eap/platform-core';
-import { storageRoutes } from '../packages/gateway/src/routes/storage.js';
+import { MinioObjectStore, SqliteMetadataStore, type Identity } from '@eap/platform-core';
+import { observeOrphansOnce, storageRoutes } from '../packages/gateway/src/routes/storage.js';
 
 const PLATFORM: Identity = {
   tenantId: 't-1', userId: 'u-platform', role: 'platform-admin', deptId: 'dept-general',
@@ -127,5 +127,58 @@ describe('对象存储孤儿巡检与清理', () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await store.close();
     }
+  });
+
+  it('自动 GC 观察模式：只统计并返回前 10 个样例，不删除任何对象；关闭时直接跳过', async () => {
+    const store = { listReferencedObjectKeys: async () => ['ref/a'] } as never;
+    const objects = {
+      list: async () => ['ref/a', 'audit/2026/12/event.json', ...Array.from({ length: 12 }, (_, i) => `library/t-1/orphan-${String(i).padStart(2, '0')}.bin`)],
+      delete: async () => { throw new Error('观察模式绝不能删除对象'); },
+    } as never;
+    const disabled = await observeOrphansOnce({ store, objects }, { enabled: false });
+    expect(disabled).toEqual({ enabled: false, objectTotal: 0, referenced: 0, orphanCount: 0, sample: [] });
+    const observed = await observeOrphansOnce({ store, objects }, { enabled: true });
+    expect(observed.enabled).toBe(true);
+    expect(observed.objectTotal).toBe(14);
+    expect(observed.referenced).toBe(1);
+    expect(observed.orphanCount).toBe(12);
+    expect(observed.sample).toHaveLength(10);
+    expect(observed.sample[0]).toBe('library/t-1/orphan-00.bin');
+    expect(observed.sample).not.toContain('audit/2026/12/event.json');
+  });
+
+  it('真实 MinIO 对象存储：put/get/list/delete 与孤儿前缀隔离（不可达时跳过）', async () => {
+    const endpoint = process.env.MINIO_ENDPOINT || '127.0.0.1';
+    const port = Number(process.env.MINIO_PORT || 9000);
+    const healthy = await fetch(`http://${endpoint}:${port}/minio/health/live`).then((r) => r.ok).catch(() => false);
+    if (!healthy) {
+      console.warn('[tests] MinIO 未运行，跳过真实对象存储契约');
+      return;
+    }
+    const store = new MinioObjectStore(
+      {
+        endPoint: endpoint,
+        port,
+        accessKey: process.env.MINIO_ACCESS_KEY || 'eapadmin',
+        secretKey: process.env.MINIO_SECRET_KEY || 'eap-local-password',
+        bucket: process.env.MINIO_BUCKET || 'eap-audit',
+      },
+      90,
+    );
+    await store.init();
+    const prefix = `ops-check/${Date.now()}`;
+    const key = `${prefix}/hello.txt`;
+    try {
+      const put = await store.put(key, 'hello-minio');
+      expect(put.etag).toBeTruthy();
+      expect(await store.exists(key)).toBe(true);
+      expect((await store.get(key)).toString('utf8')).toBe('hello-minio');
+      expect(await store.list(prefix)).toContain(key);
+      expect(await store.list(`${prefix}/missing`)).toEqual([]);
+    } finally {
+      await store.delete(key);
+    }
+    expect(await store.exists(key)).toBe(false);
+    expect(await store.list(prefix)).not.toContain(key);
   });
 });

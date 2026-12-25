@@ -173,6 +173,59 @@ describe('预算三级体系', () => {
     expect(decision.scope).toBe('app');
   });
 
+  it('预算决策带可公开拒绝码：预算熔断 budget_exceeded / 限流 quota_exceeded / 应用不可用 app_unavailable', async () => {
+    await store.upsertTenant({
+      id: 't-test', name: '测试租户', models: [], tools: [], knowledgeBases: [],
+      monthlyBudgetUsd: 0.01, monthlyTokenBudget: 0, enabled: true,
+    });
+    await budget.record(identity, undefined, 'MiniMax-M3.1-Flash', 0, 0, 0.05);
+    expect(await budget.check(identity)).toMatchObject({ allowed: false, code: 'budget_exceeded', scope: 'tenant' });
+
+    await store.upsertTenant({
+      id: 't-test', name: '测试租户', models: [], tools: [], knowledgeBases: [],
+      monthlyBudgetUsd: 1000, monthlyTokenBudget: 0, enabled: true,
+    });
+    const missing = await budget.check(identity, 'missing-app');
+    expect(missing).toMatchObject({ allowed: false, code: 'app_unavailable', scope: 'app' });
+    await store.upsertApplication({
+      id: 'app-codes', tenantId: 't-test', name: '限额应用',
+      qpsLimit: 0, perRequestTokenLimit: 100, monthlyBudgetUsd: 10, enabled: true,
+    });
+    const tooManyTokens = await budget.check(identity, 'app-codes', 500);
+    expect(tooManyTokens).toMatchObject({ allowed: false, code: 'quota_exceeded', action: 'throttle' });
+    await store.upsertApplication({
+      id: 'app-codes', tenantId: 't-test', name: '限额应用',
+      qpsLimit: 0, perRequestTokenLimit: 0, monthlyBudgetUsd: 0.01, enabled: true,
+    });
+    await store.addUsage({ scope: 'app', scopeId: 'app-codes', month: monthKey(), promptTokens: 0, completionTokens: 0, costUsd: 0.02, requests: 1 });
+    const overBudget = await budget.check(identity, 'app-codes', 10);
+    expect(overBudget).toMatchObject({ allowed: false, code: 'budget_exceeded', action: 'circuit_break' });
+  });
+
+  it('预算看板汇总应用级用量（成本/Token/请求数/使用率）', async () => {
+    await store.upsertApplication({
+      id: 'app-usage', tenantId: 't-test', name: '用量应用',
+      qpsLimit: 20, perRequestTokenLimit: 32000, monthlyBudgetUsd: 10, enabled: true,
+    });
+    await store.upsertApplication({
+      id: 'app-idle', tenantId: 't-test', name: '未用应用',
+      qpsLimit: 20, perRequestTokenLimit: 32000, monthlyBudgetUsd: 0, enabled: true,
+    });
+    await budget.record(identity, 'app-usage', 'MiniMax-M3.1-Flash', 1000, 500, 2.5);
+    const summary = await budget.summary();
+    const row = summary.apps.find((app) => app.appId === 'app-usage');
+    expect(row).toMatchObject({
+      tenantId: 't-test', appId: 'app-usage', name: '用量应用', enabled: true,
+      budgetUsd: 10, usedUsd: 2.5, usedTokens: 1500, requests: 1,
+    });
+    expect(row?.ratio).toBeCloseTo(0.25);
+    expect(summary.apps.find((app) => app.appId === 'app-idle')).toMatchObject({
+      usedUsd: 0, usedTokens: 0, requests: 0, ratio: 0,
+    });
+    // 按租户过滤时只返回该租户应用
+    expect((await budget.summary('other-tenant')).apps).toEqual([]);
+  });
+
   it('预算看板汇总租户用量', async () => {
     await store.upsertTenant({
       id: 't-test',

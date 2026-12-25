@@ -608,6 +608,22 @@ describe('网关拒绝的公开文案（publicErrorText）', () => {
     const err = new GatewayRequestError('网关调用失败 HTTP 403', 403, '{}', 'gateway_error');
     expect(publicErrorText(err)).toBe('当前身份无权执行该操作');
   });
+
+  it('配额触达（预算熔断 / QPS 或单请求 Token 限流 / 应用停用）给出可操作文案，不折成「模型服务繁忙」', () => {
+    const make = (code: string) => new GatewayRequestError(
+      '网关调用失败 HTTP 429',
+      429,
+      JSON.stringify({ error: { code, message: 'internal detail' } }),
+      code,
+    );
+    expect(publicErrorText(make('budget_exceeded'))).toContain('预算配额已触达');
+    expect(publicErrorText(make('quota_exceeded'))).toContain('请求配额已触达');
+    expect(publicErrorText(make('app_unavailable'))).toContain('应用不存在或已停用');
+    expect(publicErrorText(make('tenant_unavailable'))).toContain('租户不存在或已禁用');
+    // 未带新错误码的 429 仍保持旧的通用文案
+    const generic = new GatewayRequestError('网关调用失败 HTTP 429', 429, '{}', 'gateway_error');
+    expect(publicErrorText(generic)).toBe('模型服务繁忙，请稍后再试');
+  });
 });
 
 describe('AG-UI：涉密出网拒绝以公开文案收流', () => {

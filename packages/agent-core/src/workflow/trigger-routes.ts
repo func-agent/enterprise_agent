@@ -94,7 +94,12 @@ export function workflowTriggerRoutes(options: TriggerRouteOptions): Router {
       try {
         await workflowForTrigger(store, identity, record.workflowId);
         const info = await service.triggerScheduleInfo(record);
-        allowed.push({ ...triggerSummary(record), ...info });
+        const lastRun = await store.latestTriggeredRun(identity.tenantId, record.id).catch(() => undefined);
+        allowed.push({
+          ...triggerSummary(record),
+          ...info,
+          ...(lastRun ? { lastRunId: lastRun.id, lastRunStatus: lastRun.status, lastRunAt: lastRun.createdAt } : {}),
+        });
       } catch {
         // 无权限的工作流及其触发器一并隐藏。
       }
@@ -119,6 +124,15 @@ export function workflowTriggerRoutes(options: TriggerRouteOptions): Router {
         throw new WorkflowHttpError(400, 'invalid_request', 'cron 表达式不完整');
       }
       text(config.timezone ?? 'UTC', 'config.timezone');
+    }
+    // 可选的应用上下文：触发器拉起的运行按该 appId 过滤节点技能（与手动运行同口径）。
+    if (config.appId !== undefined) {
+      const appId = text(config.appId, 'config.appId');
+      if (appId.length > 64) throw new WorkflowHttpError(400, 'invalid_request', 'config.appId 不能超过 64 字符');
+      const apps = await store.listApplications(identity.tenantId);
+      if (!apps.some((app) => app.id === appId)) {
+        throw new WorkflowHttpError(400, 'invalid_request', `config.appId 指向不存在的应用：${appId}`);
+      }
     }
     const now = new Date().toISOString();
     // 非对称密钥对：**私钥只发给客户端一次**，服务端只存公钥 ——
@@ -191,10 +205,25 @@ export function workflowTriggerRoutes(options: TriggerRouteOptions): Router {
       : {};
     const input = body.input === undefined ? undefined : requireObject(body.input, 'input ');
     const eventId = await service.fireTriggerNow(record, input);
+    // 手动触发经 Temporal 异步拉起运行：短暂轮询 ~3s（拿到立刻返回）拿到 run 便于前端直接跳转；
+    // 若 worker 较慢尚未落库，前端会继续轮询列表里的 lastRunId（避免把 HTTP 请求拖到十几秒）。
+    let run: { id: string; status: string } | undefined;
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const found = await store
+        .getWorkflowRunByIdempotencyKey(identity.tenantId, record.workflowId, record.createdBy, `trigger:${record.id}:${eventId}`)
+        .catch(() => undefined);
+      if (found) {
+        run = { id: found.id, status: found.status };
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
     await recordWorkflowAudit(store, identity, 'workflow.trigger.manual_fire', {
-      triggerId: record.id, workflowId: record.workflowId, eventId,
+      triggerId: record.id, workflowId: record.workflowId, eventId, ...(run ? { runId: run.id } : {}),
     });
-    res.status(202).json({ data: { fired: true, triggerId: record.id, eventId } });
+    res.status(202).json({
+      data: { fired: true, triggerId: record.id, eventId, ...(run ? { runId: run.id, runStatus: run.status } : {}) },
+    });
   }));
 
   router.post('/:id/rotate-secret', asyncHandler(async (req: Request, res: Response) => {

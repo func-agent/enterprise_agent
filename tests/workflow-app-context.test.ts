@@ -100,6 +100,18 @@ describe('workflow_runs.app_id 存取与运行上下文', () => {
     expect(await store.insertWorkflowRun(withoutApp)).toBe(true);
     expect((await store.getWorkflowRun('t-1', withApp.id))?.appId).toBe('app-finance');
     expect((await store.getWorkflowRun('t-1', withoutApp.id))?.appId).toBeUndefined();
+    // latestTriggeredRun 只认 trigger:<id>: 前缀，且取最新
+    expect(await store.insertWorkflowRun({
+      ...runRecord(`run-trg-old-${uuid()}`, wfId), traceId: 't-old', idempotencyKey: 'trigger:trg-x:evt-1',
+      createdAt: '2026-12-24T00:00:00.000Z', updatedAt: '2026-12-24T00:00:00.000Z',
+    })).toBe(true);
+    expect(await store.insertWorkflowRun({
+      ...runRecord(`run-trg-new-${uuid()}`, wfId), traceId: 't-new', idempotencyKey: 'trigger:trg-x:evt-2',
+      createdAt: '2026-12-25T00:00:00.000Z', updatedAt: '2026-12-25T00:00:00.000Z',
+    })).toBe(true);
+    const latest = await store.latestTriggeredRun('t-1', 'trg-x');
+    expect(latest?.createdAt).toContain('2026-12-25');
+    expect(await store.latestTriggeredRun('t-1', 'trg-none')).toBeUndefined();
     await store.close();
   });
 
@@ -145,6 +157,95 @@ describe('workflow_runs.app_id 存取与运行上下文', () => {
 });
 
 
+describe('工作流节点技能按运行 appId 过滤', () => {
+  it('llm 节点的 <skills-active> 只包含当前应用可见的已发布技能，并把 appId 传给网关', async () => {
+    const { HitlManager, createWorkflowNodeHandlers } = await import('../packages/agent-core/src/index.js');
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const wfId = `wf-${uuid()}`;
+    await store.upsertWorkflow(workflowRecord(wfId));
+    const skill = (over: Partial<import('@eap/platform-core').SkillRecord> = {}) => ({
+      id: `row-${uuid()}`, skillId: `sk-${uuid()}`, tenantId: '__platform__', scope: 'platform' as const,
+      name: '技能', description: '说明', version: 1, status: 'published' as const,
+      bodyMd: '# 正文', allowedTools: [], sensitivity: 'internal' as const,
+      createdBy: 'u-admin', createdAt: NOW, updatedAt: NOW,
+      ...over,
+    });
+    const globalSkill = skill({ name: '全局技能', bodyMd: 'GLOBAL_BODY' });
+    const financeSkill = skill({ name: '财务技能', bodyMd: 'FINANCE_BODY', appIds: ['app-finance'] });
+    const hrSkill = skill({ name: '人事技能', bodyMd: 'HR_BODY', appIds: ['app-hr'] });
+    const draftSkill = skill({ name: '财务草稿', bodyMd: 'DRAFT_BODY', appIds: ['app-finance'], status: 'draft' });
+    const tenantFinance = skill({
+      name: '本租户财务技能', bodyMd: 'TENANT_FINANCE_BODY', tenantId: 't-1', scope: 'tenant', appIds: ['app-finance'],
+    });
+    for (const record of [globalSkill, financeSkill, hrSkill, draftSkill, tenantFinance]) {
+      await store.createSkill(record);
+    }
+    const chats: Array<Record<string, unknown>> = [];
+    const gateway = {
+      chat: async (_token: string, params: Record<string, unknown>) => {
+        chats.push(params);
+        return { content: 'ok', promptTokens: 1, completionTokens: 1, traceId: 'trace-1' };
+      },
+      listTools: async () => [],
+      callTool: async () => ({ ok: true, content: '', structured: {}, traceId: 't' }),
+    };
+    const handlers = createWorkflowNodeHandlers(gateway as never, new HitlManager(store), store);
+    const baseRun = runRecord(`run-${uuid()}`, wfId, 'app-finance');
+    const identity = {
+      tenantId: 't-1', userId: 'u-owner', role: 'employee', deptId: 'dept-general',
+      scopes: [], sensitivity: 'internal' as const, claims: {},
+    };
+    const makeContext = (appId?: string) => ({
+      run: baseRun,
+      node: { id: 'ask', type: 'llm', implVersion: 1, config: {} },
+      config: {
+        model: 'fast-model',
+        systemPrompt: '基础系统提示',
+        skills: [globalSkill.id, financeSkill.id, hrSkill.id, draftSkill.id, tenantFinance.id],
+      },
+      input: {},
+      context: {},
+      attempt: 1,
+      resuming: false,
+      signal: new AbortController().signal,
+      remainingCalls: { llm: 5, tool: 5 },
+      executionContext: {
+        identity,
+        accessToken: 'tok',
+        ...(appId ? { appId } : {}),
+      },
+    });
+
+    // 财务应用上下文：全局 + 财务（平台级/租户级）可见；人事与草稿不可见
+    const financeOutcome = await handlers['llm:1']!(makeContext('app-finance') as never);
+    expect(financeOutcome.kind).toBe('success');
+    const financeSystem = String(
+      (chats[0]!.messages as Array<{ role: string; content: string }>)[0]!.content,
+    );
+    expect(financeSystem).toContain('基础系统提示');
+    expect(financeSystem).toContain('<skills-active>');
+    expect(financeSystem).toContain('GLOBAL_BODY');
+    expect(financeSystem).toContain('FINANCE_BODY');
+    expect(financeSystem).toContain('TENANT_FINANCE_BODY');
+    expect(financeSystem).not.toContain('HR_BODY');
+    expect(financeSystem).not.toContain('DRAFT_BODY');
+    expect(chats[0]!.appId).toBe('app-finance');
+
+    // 无应用上下文：只有全局技能可见，appId 不传
+    await handlers['llm:1']!(makeContext() as never);
+    const plainSystem = String(
+      (chats[1]!.messages as Array<{ role: string; content: string }>)[0]!.content,
+    );
+    expect(plainSystem).toContain('GLOBAL_BODY');
+    expect(plainSystem).not.toContain('FINANCE_BODY');
+    expect(plainSystem).not.toContain('TENANT_FINANCE_BODY');
+    expect(plainSystem).not.toContain('HR_BODY');
+    expect(chats[1]!.appId).toBeUndefined();
+    await store.close();
+  });
+});
+
 describe('工作流触发器可观测性与手动触发', () => {
   it('列表合并 schedule 下次/最近触发；POST /:id/trigger 走 fireTriggerNow；停用 409', async () => {
     const express = (await import('express')).default;
@@ -160,6 +261,9 @@ describe('工作流触发器可观测性与手动触发', () => {
       temporalScheduleId: 'eap-trigger-trg-1', createdBy: 'u-owner', createdAt: now, updatedAt: now,
     };
     await store.upsertWorkflowTrigger(trigger);
+    await store.upsertApplication({
+      id: 'app-finance', tenantId: 't-1', name: '财务应用', qpsLimit: 20, perRequestTokenLimit: 32000, monthlyBudgetUsd: 50, enabled: true,
+    });
     const calls: Array<{ op: string; id?: string; input?: unknown }> = [];
     const service = {
       syncTrigger: async () => undefined,
@@ -203,13 +307,52 @@ describe('工作流触发器可观测性与手动触发', () => {
       const other = (await (await call('/api/workflow-triggers?workflowId=' + wfId, { headers: { 'x-test-user': 'other' } })).json()) as { data: unknown[] };
       expect(other.data).toEqual([]);
 
-      // 手动触发：传入 input 原样交给 service
+      // 创建触发器可带 config.appId（校验必须指向本租户存在的应用），并原样返回
+      const created = await call('/api/workflow-triggers', {
+        method: 'POST',
+        body: JSON.stringify({
+          workflowId: wfId, kind: 'schedule', enabled: false,
+          config: { cron: '15 4 * * *', timezone: 'UTC', appId: 'app-finance' },
+        }),
+      });
+      expect(created.status).toBe(201);
+      expect(((await created.json()) as { data: { config: Record<string, unknown> } }).data.config.appId).toBe('app-finance');
+      const badApp = await call('/api/workflow-triggers', {
+        method: 'POST',
+        body: JSON.stringify({
+          workflowId: wfId, kind: 'schedule', enabled: false,
+          config: { cron: '15 4 * * *', timezone: 'UTC', appId: 'app-missing' },
+        }),
+      });
+      expect(badApp.status).toBe(400);
+
+      // 已拉起运行的触发器：列表带最近运行（幂等键前缀 trigger:<id>:）
+      const seededRun = {
+        ...runRecord('run-triggered-1', wfId),
+        traceId: 'trace-triggered',
+        idempotencyKey: 'trigger:trg-1:scheduled',
+        status: 'succeeded' as const,
+      };
+      expect(await store.insertWorkflowRun(seededRun)).toBe(true);
+      const withRun = (await (await call('/api/workflow-triggers?workflowId=' + wfId)).json()) as {
+        data: Array<{ id: string; lastRunId?: string; lastRunStatus?: string; lastRunAt?: string }>;
+      };
+      const trgView = withRun.data.find((item) => item.id === 'trg-1');
+      expect(trgView).toMatchObject({ lastRunId: 'run-triggered-1', lastRunStatus: 'succeeded' });
+
+      // 手动触发：传入 input 原样交给 service；若运行已出现则把 runId 一并返回
+      expect(await store.insertWorkflowRun({
+        ...runRecord('run-manual-1', wfId),
+        traceId: 'trace-manual',
+        idempotencyKey: 'trigger:trg-1:manual-event-1',
+      })).toBe(true);
       const fired = await call('/api/workflow-triggers/trg-1/trigger', {
         method: 'POST',
         body: JSON.stringify({ input: { hello: '世界' } }),
       });
       expect(fired.status).toBe(202);
-      expect(((await fired.json()) as { data: { fired: boolean; eventId: string } }).data).toMatchObject({ fired: true, eventId: 'manual-event-1' });
+      expect(((await fired.json()) as { data: { fired: boolean; eventId: string; runId?: string; runStatus?: string } }).data)
+        .toMatchObject({ fired: true, eventId: 'manual-event-1', runId: 'run-manual-1', runStatus: 'queued' });
       expect(calls.find((item) => item.op === 'fire')).toMatchObject({ id: 'trg-1', input: { hello: '世界' } });
 
       // 停用后拒绝手动触发（409 trigger_disabled）
