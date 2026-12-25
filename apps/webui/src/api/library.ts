@@ -1,7 +1,10 @@
 import { GATEWAY_URL, request, requestRaw, unwrap } from '../api';
 import type {
   LibraryItemView,
+  LibraryMemberSubjectType,
   LibrarySpace,
+  LibrarySpaceMember,
+  LibrarySpaceRole,
   LibrarySpaceUsage,
   LibraryTaskContext,
   LibraryUsage,
@@ -51,13 +54,20 @@ export function listLibraryFolders(space?: LibrarySpace, signal?: AbortSignal): 
   return request<{ data: LibraryItemView[] }>(GATEWAY_URL, `/v1/library/folders${query}`, { signal });
 }
 
-export function listLibraryTrash(options: Pick<LibraryListOptions, 'q' | 'limit' | 'offset' | 'signal'> = {}): Promise<{ data: LibraryItemView[]; total: number }> {
+export interface LibraryTrashResult {
+  data: LibraryItemView[];
+  total: number;
+  /** 回收站保留期（天），0 = 未开启自动清理 */
+  retentionDays: number;
+}
+
+export function listLibraryTrash(options: Pick<LibraryListOptions, 'q' | 'limit' | 'offset' | 'signal'> = {}): Promise<LibraryTrashResult> {
   const params = new URLSearchParams();
   if (options.q?.trim()) params.set('q', options.q.trim());
   if (options.limit !== undefined) params.set('limit', String(options.limit));
   if (options.offset !== undefined) params.set('offset', String(options.offset));
   const query = params.toString();
-  return request<{ data: LibraryItemView[]; total: number }>(GATEWAY_URL, `/v1/library/trash${query ? `?${query}` : ''}`, { signal: options.signal });
+  return request<LibraryTrashResult>(GATEWAY_URL, `/v1/library/trash${query ? `?${query}` : ''}`, { signal: options.signal });
 }
 
 export async function createLibraryItem(input: {
@@ -142,10 +152,69 @@ export async function updateLibraryFile(id: string, file: Blob, mimeType?: strin
   }));
 }
 
-export function downloadLibraryFile(id: string, download = false): Promise<Blob> {
-  return requestRaw<Blob>(GATEWAY_URL, `/v1/library/files/${encodeURIComponent(id)}/content${download ? '?download=1' : ''}`, {
+export function downloadLibraryFile(id: string, download = false, version?: number): Promise<Blob> {
+  const params = new URLSearchParams();
+  if (download) params.set('download', '1');
+  if (version !== undefined) params.set('version', String(version));
+  const query = params.toString();
+  return requestRaw<Blob>(GATEWAY_URL, `/v1/library/files/${encodeURIComponent(id)}/content${query ? `?${query}` : ''}`, {
     responseType: 'blob',
   });
+}
+
+export interface LibraryVersionEntry {
+  version: number;
+  current: boolean;
+  sizeBytes: number;
+  mimeType?: string;
+  createdBy: string;
+  createdAt: string;
+  sha256: string | null;
+}
+
+export async function listLibraryItemVersions(id: string): Promise<{ currentVersion: number; versions: LibraryVersionEntry[] }> {
+  return unwrap<{ currentVersion: number; versions: LibraryVersionEntry[] }>(
+    await request(GATEWAY_URL, `/v1/library/items/${encodeURIComponent(id)}/versions`),
+  );
+}
+
+export function fetchLibrarySpaceRoles(): Promise<{ roles: Record<string, LibrarySpaceRole>; spaces: Array<{ spaceId: string; role: LibrarySpaceRole }> }> {
+  return request<{ data: { roles: Record<string, LibrarySpaceRole>; spaces: Array<{ spaceId: string; role: LibrarySpaceRole }> } }>(
+    GATEWAY_URL,
+    '/v1/library/spaces',
+  ).then((payload) => payload.data);
+}
+
+export async function listLibrarySpaceMembers(spaceId: string): Promise<LibrarySpaceMember[]> {
+  const payload = await request<{ data: LibrarySpaceMember[] }>(
+    GATEWAY_URL,
+    `/v1/library/spaces/${encodeURIComponent(spaceId)}/members`,
+  );
+  return payload.data;
+}
+
+export async function upsertLibrarySpaceMember(
+  spaceId: string,
+  input: { subjectType: LibraryMemberSubjectType; subjectId: string; role: LibrarySpaceRole },
+): Promise<LibrarySpaceMember> {
+  const payload = await request<{ data: LibrarySpaceMember }>(
+    GATEWAY_URL,
+    `/v1/library/spaces/${encodeURIComponent(spaceId)}/members`,
+    { method: 'POST', body: input },
+  );
+  return payload.data;
+}
+
+export async function deleteLibrarySpaceMember(
+  spaceId: string,
+  subjectType: LibraryMemberSubjectType,
+  subjectId: string,
+): Promise<void> {
+  await request(
+    GATEWAY_URL,
+    `/v1/library/spaces/${encodeURIComponent(spaceId)}/members/${encodeURIComponent(subjectType)}/${encodeURIComponent(subjectId)}`,
+    { method: 'DELETE' },
+  );
 }
 
 export async function getLibraryTaskContext(id: string): Promise<LibraryTaskContext> {

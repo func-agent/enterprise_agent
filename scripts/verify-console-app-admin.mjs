@@ -2,8 +2,9 @@
 /**
  * **应用（应用与配额）管理**浏览器验收。
  *
- * 覆盖：平台管理员在「预算看板」看到「应用与配额」→ 新建应用 → 列表出现且状态启用 →
- * 编辑改名并停用 → 状态变停用，且停用后不出现在 `/v1/apps`（应用上下文选择器的数据源）里；
+ * 覆盖：平台管理员在「预算看板」看到「应用与配额」（含应用级用量列：已用成本 / 已用 Token /
+ * 请求数 / 使用率）→ 新建应用 → 列表出现且状态启用 → 编辑改名并停用 → 状态变停用，
+ * 且停用后不出现在 `/v1/apps`（应用上下文选择器的数据源）里 → 未引用应用可二次确认删除；
  * 控制台无异常。
  *
  * 用法：node scripts/verify-console-app-admin.mjs
@@ -50,6 +51,11 @@ try {
   await page.getByRole('button', { name: '预算看板', exact: true }).first().click();
   await page.waitForSelector('h1:has-text("预算看板")', { timeout: 15000 });
   await page.getByText('应用与配额').waitFor({ timeout: 15000 });
+  const tableText = await page.locator('table').first().innerText();
+  for (const header of ['已用成本', '已用 Token', '请求数', '使用率']) {
+    assert(tableText.includes(header), `应用与配额表应含列「${header}」`);
+  }
+  console.log('通过：应用与配额表含应用级用量列');
 
   const stamp = Date.now();
   const appId = `app-e2e-${stamp}`;
@@ -96,6 +102,32 @@ try {
   });
   assert(!visibleIds.includes(appId), '停用后的应用不应出现在 /v1/apps');
   console.log('通过：停用应用不出现在 /v1/apps 选择器数据源');
+
+  // 预算看板下发应用级用量（apps 数组含该应用）
+  const budgetApps = await page.evaluate(async () => {
+    const res = await fetch('/v1/admin/budget', { headers: { Authorization: `Bearer ${localStorage.getItem('eap.token')}` } });
+    const payload = await res.json();
+    return Array.isArray(payload.apps) ? payload.apps : null;
+  });
+  assert(budgetApps, '预算看板应返回 apps 数组');
+  const appUsage = budgetApps.find((item) => item.appId === appId);
+  assert(appUsage, '预算看板 apps 应包含刚创建的应用');
+  assert.equal(appUsage.requests, 0, '未使用应用的请求数应为 0');
+  assert.equal(typeof appUsage.ratio, 'number', '应用用量应带 ratio');
+  console.log('通过：预算看板返回应用级用量（成本/Token/请求数/使用率）');
+
+  // 未引用应用：对话框内二次确认删除
+  await disabledRow.getByRole('button', { name: `编辑应用 ${appName}-停用` }).click();
+  const deleteDialog = page.getByRole('dialog');
+  await deleteDialog.waitFor();
+  await deleteDialog.getByRole('button', { name: '删除应用', exact: true }).click();
+  await deleteDialog.getByRole('button', { name: '确认删除（不可恢复）', exact: true }).click();
+  await deleteDialog.waitFor({ state: 'detached', timeout: 10000 });
+  await page.waitForFunction((id) => {
+    const rows = [...document.querySelectorAll('table tbody tr')];
+    return !rows.some((item) => item.textContent?.includes(id));
+  }, appId, { timeout: 10000 });
+  console.log('通过：未引用应用可二次确认删除并从列表消失');
 
   assert.equal(errors.length, 0, `控制台不应有异常：${errors.join(' | ')}`);
   console.log('应用管理浏览器验收通过。');

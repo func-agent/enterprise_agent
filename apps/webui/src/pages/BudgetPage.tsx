@@ -7,6 +7,7 @@ import { Pencil, Plus, RefreshCw } from 'lucide-react';
 import {
   ApiError,
   createManagedApp,
+  deleteManagedApp,
   errorMessage,
   fetchBudget,
   fetchManagedApps,
@@ -48,6 +49,8 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
   const [appForm, setAppForm] = useState<AppFormState>(EMPTY_APP_FORM);
   const [appFormError, setAppFormError] = useState<string | null>(null);
   const [appSaving, setAppSaving] = useState(false);
+  const [appDeleting, setAppDeleting] = useState(false);
+  const [confirmDeleteApp, setConfirmDeleteApp] = useState(false);
   const canManageApps = identity.role === 'platform-admin';
 
   const loadApps = useCallback(async (): Promise<void> => {
@@ -83,6 +86,7 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
     setEditingAppId(null);
     setAppForm({ ...EMPTY_APP_FORM, id: '' });
     setAppFormError(null);
+    setConfirmDeleteApp(false);
     setAppDialogOpen(true);
   };
 
@@ -97,7 +101,26 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
       enabled: app.enabled,
     });
     setAppFormError(null);
+    setConfirmDeleteApp(false);
     setAppDialogOpen(true);
+  };
+
+  const removeApp = async (): Promise<void> => {
+    if (!editingAppId) return;
+    setAppDeleting(true);
+    setAppFormError(null);
+    try {
+      await deleteManagedApp(editingAppId);
+      setAppDialogOpen(false);
+      setConfirmDeleteApp(false);
+      await load();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
+      setAppFormError(errorMessage(err));
+      setConfirmDeleteApp(false);
+    } finally {
+      setAppDeleting(false);
+    }
   };
 
   const saveApp = async (event: FormEvent): Promise<void> => {
@@ -243,11 +266,17 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
                       <th>QPS 上限</th>
                       <th>单请求 Token 上限</th>
                       <th>月度预算</th>
+                      <th>已用成本</th>
+                      <th>已用 Token</th>
+                      <th>请求数</th>
+                      <th>使用率</th>
                       {canManageApps ? <th className="text-end">操作</th> : null}
                     </tr>
                   </thead>
                   <tbody>
-                    {apps.map((app) => (
+                    {apps.map((app) => {
+                      const appUsage = data.apps?.find((row) => row.appId === app.id && row.tenantId === app.tenantId);
+                      return (
                       <tr key={app.id}>
                         <td><code className="code-name">{app.id}</code></td>
                         <td>{app.name}</td>
@@ -257,6 +286,12 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
                         <td>{formatNumber(app.qpsLimit)}</td>
                         <td>{formatNumber(app.perRequestTokenLimit)}</td>
                         <td>{formatUsd(app.monthlyBudgetUsd)}</td>
+                        <td>{appUsage ? formatUsd(appUsage.usedUsd) : '—'}</td>
+                        <td>{appUsage ? formatTokens(appUsage.usedTokens) : '—'}</td>
+                        <td>{appUsage ? formatNumber(appUsage.requests) : '—'}</td>
+                        <td className="td-usage">
+                          <UsageBar ratio={appUsage?.ratio ?? 0} />
+                        </td>
                         {canManageApps ? (
                           <td className="text-end">
                             <button
@@ -271,7 +306,8 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
                           </td>
                         ) : null}
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -286,6 +322,7 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
             <DialogTitle>{editingAppId ? `编辑应用 · ${editingAppId}` : '新建应用'}</DialogTitle>
             <DialogDescription>
               应用承载预算 / 限流与技能应用级绑定（appIds）。停用后不再出现在应用选择器中；已绑定的技能仍保留引用。
+              未被引用的应用可删除；被技能 / 触发器 / 工作流运行 / 会话引用的应用不能删除，请改为停用（归档）。
             </DialogDescription>
           </DialogHeader>
           {appFormError ? <ErrorNotice message={appFormError} /> : null}
@@ -350,10 +387,23 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
               启用
             </label>
             <DialogFooter className="sm:col-span-2">
-              <button type="button" className="btn btn-ghost" disabled={appSaving} onClick={() => setAppDialogOpen(false)}>
+              {editingAppId ? (
+                <button
+                  type="button"
+                  className="btn btn-danger me-auto"
+                  disabled={appSaving || appDeleting}
+                  onClick={() => {
+                    if (confirmDeleteApp) void removeApp();
+                    else setConfirmDeleteApp(true);
+                  }}
+                >
+                  {appDeleting ? '删除中…' : confirmDeleteApp ? '确认删除（不可恢复）' : '删除应用'}
+                </button>
+              ) : null}
+              <button type="button" className="btn btn-ghost" disabled={appSaving || appDeleting} onClick={() => setAppDialogOpen(false)}>
                 取消
               </button>
-              <button type="submit" className="btn btn-primary" disabled={appSaving}>
+              <button type="submit" className="btn btn-primary" disabled={appSaving || appDeleting}>
                 {appSaving ? '保存中…' : '保存应用'}
               </button>
             </DialogFooter>

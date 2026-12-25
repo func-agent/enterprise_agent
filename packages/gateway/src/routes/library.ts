@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import {
   asyncHandler,
@@ -8,14 +9,20 @@ import {
   identityIsRestricted,
   identityRestrictionMessage,
   isTextLibraryItem,
+  LIBRARY_MEMBER_SUBJECT_TYPES,
+  LIBRARY_SPACE_ROLES,
   LibraryStoreError,
   parseSensitivityLevel,
   sensitivityClearance,
   uuid,
   type Identity,
   type LibraryItem,
+  type LibraryItemVersion,
   type LibraryItemView,
   type LibrarySpace,
+  type LibrarySpaceMember,
+  type LibrarySpaceRoleMap,
+  type LibraryMemberSubjectType,
   type LibraryUsage,
 } from '@eap/platform-core';
 import { requireIdentity } from '@eap/auth-middleware';
@@ -24,6 +31,7 @@ import type { AppContext } from '../context.js';
 const log = createLogger('gateway:route:library');
 const NAME_PATTERN = /^[^/\\\0\r\n]+$/;
 const SPACE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+const MEMBER_SUBJECT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
 const IMAGE_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const MAX_PAGE_SIZE = 200;
 
@@ -67,12 +75,19 @@ function quotas(): { spaceBytes: number; tenantBytes: number } {
  * 团队空间是共享的：同空间的成员可以互相修正内容（协作语义），
  * 但**改密级与删除**另走 `canManageLibraryItem` —— 那两件事不可逆。
  */
-function canModifyLibraryItem(identity: Identity, item: LibraryItem): boolean {
+function explicitSpaceRole(roles: LibrarySpaceRoleMap, item: LibraryItem): string | undefined {
+  if (item.space !== 'team') return undefined;
+  return roles[item.spaceId];
+}
+
+function canModifyLibraryItem(identity: Identity, item: LibraryItem, roles: LibrarySpaceRoleMap = {}): boolean {
   if (item.tenantId !== identity.tenantId) return false;
   if (identityIsRestricted(identity)) return false;
   if (item.space === 'personal') return item.spaceId === identity.userId;
   if (identityIsAdmin(identity)) return true;
-  return item.spaceId === 'all' || identityDepartmentIds(identity).includes(item.spaceId);
+  if (item.spaceId === 'all' || identityDepartmentIds(identity).includes(item.spaceId)) return true;
+  const role = explicitSpaceRole(roles, item);
+  return role === 'editor' || role === 'owner';
 }
 
 /**
@@ -81,23 +96,26 @@ function canModifyLibraryItem(identity: Identity, item: LibraryItem): boolean {
  * 只有 owner 与平台管理员 —— 密级降级会让**别人原本看不到的资料变得可见**，
  * 删除会带走别人的东西，这两件事不能由同空间普通成员发起。
  */
-function canManageLibraryItem(identity: Identity, item: LibraryItem): boolean {
+function canManageLibraryItem(identity: Identity, item: LibraryItem, roles: LibrarySpaceRoleMap = {}): boolean {
   if (item.tenantId !== identity.tenantId || identityIsRestricted(identity)) return false;
-  return item.ownerId === identity.userId || identityIsAdmin(identity);
+  if (item.ownerId === identity.userId || identityIsAdmin(identity)) return true;
+  // 团队空间的显式 owner 角色可管理该空间内资料
+  return explicitSpaceRole(roles, item) === 'owner';
 }
 
 /** 密级门槛 —— 调用者能不能看这一份。 */
-function canViewLibraryItem(identity: Identity, item: LibraryItem): boolean {
+function canViewLibraryItem(identity: Identity, item: LibraryItem, roles: LibrarySpaceRoleMap = {}): boolean {
   if (item.tenantId !== identity.tenantId) return false;
   if (identityIsRestricted(identity)) {
     return item.space === 'team' && item.spaceId === 'all' && sensitivityClearance(item.sensitivity) < sensitivityClearance('confidential');
   }
   if (sensitivityClearance(item.sensitivity) > sensitivityClearance(identity.sensitivity)) return false;
   if (item.space === 'personal') return item.spaceId === identity.userId;
-  return identityIsAdmin(identity) || identityDepartmentIds(identity).includes(item.spaceId) || item.spaceId === 'all';
+  if (identityIsAdmin(identity) || identityDepartmentIds(identity).includes(item.spaceId) || item.spaceId === 'all') return true;
+  return Boolean(roles[item.spaceId]);
 }
 
-function scopeFor(identity: Identity, space?: LibrarySpace) {
+function scopeFor(identity: Identity, space?: LibrarySpace, roles: LibrarySpaceRoleMap = {}) {
   return {
     tenantId: identity.tenantId,
     userId: identity.userId,
@@ -106,10 +124,11 @@ function scopeFor(identity: Identity, space?: LibrarySpace) {
     admin: identityIsAdmin(identity),
     restricted: identityIsRestricted(identity),
     space,
+    memberSpaceIds: Object.keys(roles),
   };
 }
 
-function targetSpace(identity: Identity, input: Record<string, unknown>): { space: LibrarySpace; spaceId: string } {
+function targetSpace(identity: Identity, input: Record<string, unknown>, roles: LibrarySpaceRoleMap = {}): { space: LibrarySpace; spaceId: string } {
   const space = text(input.space);
   if (space !== 'personal' && space !== 'team') {
     throw new LibraryHttpError(400, 'invalid_library_space', '空间类型必须是 personal 或 team');
@@ -117,7 +136,9 @@ function targetSpace(identity: Identity, input: Record<string, unknown>): { spac
   if (space === 'personal') return { space, spaceId: identity.userId };
   const spaceId = text(input.spaceId) || identity.deptId;
   if (!SPACE_ID_PATTERN.test(spaceId)) throw new LibraryHttpError(400, 'invalid_library_department', '团队空间部门 ID 无效');
-  if (!identityIsAdmin(identity) && !identityDepartmentIds(identity).includes(spaceId)) {
+  const explicitRole = roles[spaceId];
+  const canWriteExplicit = explicitRole === 'editor' || explicitRole === 'owner';
+  if (!identityIsAdmin(identity) && !identityDepartmentIds(identity).includes(spaceId) && !canWriteExplicit) {
     throw new LibraryHttpError(403, 'library_department_forbidden', '不能写入本人部门范围之外的团队空间');
   }
   return { space, spaceId };
@@ -139,8 +160,8 @@ function targetSensitivity(identity: Identity, value: unknown): LibraryItem['sen
  * 降级（把资料改得更公开）会让**原本看不到它的人突然能看到**，
  * 所以只能由 owner 或平台管理员发起，并要求目标密级仍不低于调用者自己的密级。
  */
-function assertSensitivityChangeAllowed(identity: Identity, item: LibraryItem): void {
-  if (canManageLibraryItem(identity, item)) return;
+function assertSensitivityChangeAllowed(identity: Identity, item: LibraryItem, roles: LibrarySpaceRoleMap = {}): void {
+  if (canManageLibraryItem(identity, item, roles)) return;
   throw new LibraryHttpError(403, 'library_sensitivity_forbidden', '只有资料所有者或平台管理员可以调整密级');
 }
 
@@ -160,12 +181,12 @@ function contentDisposition(item: LibraryItem, attachment: boolean): string {
 }
 
 /** 对外暴露的资料视图 —— 不带 objectKey，带上「你能做什么」的判定。 */
-export function libraryItemView(identity: Identity, item: LibraryItem): LibraryItemView {
+export function libraryItemView(identity: Identity, item: LibraryItem, roles: LibrarySpaceRoleMap = {}): LibraryItemView {
   const { objectKey: _objectKey, ...visible } = item;
   return {
     ...visible,
-    canEdit: canModifyLibraryItem(identity, item),
-    canManage: canManageLibraryItem(identity, item),
+    canEdit: canModifyLibraryItem(identity, item, roles),
+    canManage: canManageLibraryItem(identity, item, roles),
   };
 }
 
@@ -173,18 +194,31 @@ export function libraryRoutes(ctx: AppContext): Router {
   const router = Router();
   const rawFile = express.raw({ type: 'application/octet-stream', limit: config.library.maxFileBytes });
 
-  const getVisible = async (identity: Identity, id: string): Promise<LibraryItem> => {
+  const loadRoles = (identity: Identity): Promise<LibrarySpaceRoleMap> =>
+    ctx.store.getLibrarySpaceRoles(identity.tenantId, identity.userId, identityDepartmentIds(identity));
+
+  const getVisible = async (
+    identity: Identity,
+    id: string,
+    rolesArg?: LibrarySpaceRoleMap,
+  ): Promise<LibraryItem> => {
     const item = await ctx.store.getLibraryItem(id, identity.tenantId);
-    if (!item || item.deletedAt || !canViewLibraryItem(identity, item)) {
+    const roles = rolesArg ?? await loadRoles(identity);
+    if (!item || item.deletedAt || !canViewLibraryItem(identity, item, roles)) {
       throw new LibraryHttpError(404, 'library_item_not_found', '资料不存在或不可访问');
     }
     return item;
   };
 
   /** 回收站里的资料 —— 仍按可见性口径取，但不做密级升级。 */
-  const getDeleted = async (identity: Identity, id: string): Promise<LibraryItem> => {
+  const getDeleted = async (
+    identity: Identity,
+    id: string,
+    rolesArg?: LibrarySpaceRoleMap,
+  ): Promise<LibraryItem> => {
     const item = await ctx.store.getLibraryItem(id, identity.tenantId);
-    if (!item || !item.deletedAt || !canViewLibraryItem(identity, item)) {
+    const roles = rolesArg ?? await loadRoles(identity);
+    if (!item || !item.deletedAt || !canViewLibraryItem(identity, item, roles)) {
       throw new LibraryHttpError(404, 'library_item_not_found', '资料不存在或不可访问');
     }
     return item;
@@ -252,6 +286,7 @@ export function libraryRoutes(ctx: AppContext): Router {
 
   router.get('/v1/library/items', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
+    const roles = await loadRoles(identity);
     const spaceText = text(req.query.space);
     if (spaceText && spaceText !== 'personal' && spaceText !== 'team') {
       throw new LibraryHttpError(400, 'invalid_library_space', '空间类型必须是 personal 或 team');
@@ -266,7 +301,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     const rootOnly = text(req.query.root) === '1';
     const parentId = parentParam || (rootOnly ? null : undefined);
 
-    const page = await ctx.store.listLibraryItems(scopeFor(identity, space), {
+    const page = await ctx.store.listLibraryItems(scopeFor(identity, space, roles), {
       parentId,
       q: query || undefined,
       // 「最近更新」= 排除文件夹 —— 过滤在 SQL 里做，**分页照常生效**。
@@ -279,8 +314,8 @@ export function libraryRoutes(ctx: AppContext): Router {
     const items = page.items;
 
     const [personal, teamSpaces] = await Promise.all([
-      ctx.store.getLibraryUsage({ ...scopeFor(identity), space: 'personal' }, config.library.spaceQuotaBytes),
-      ctx.store.listLibrarySpaceUsage({ ...scopeFor(identity), space: 'team' }, config.library.spaceQuotaBytes),
+      ctx.store.getLibraryUsage({ ...scopeFor(identity, undefined, roles), space: 'personal' }, config.library.spaceQuotaBytes),
+      ctx.store.listLibrarySpaceUsage({ ...scopeFor(identity, undefined, roles), space: 'team' }, config.library.spaceQuotaBytes),
     ]);
     const team: LibraryUsage & { spaces: { spaceId: string; usedBytes: number; quotaBytes: number }[] } = {
       usedBytes: teamSpaces.reduce((sum, space) => sum + space.usedBytes, 0),
@@ -288,7 +323,7 @@ export function libraryRoutes(ctx: AppContext): Router {
       spaces: teamSpaces,
     };
     res.json({
-      data: items.map((item) => libraryItemView(identity, item)),
+      data: items.map((item) => libraryItemView(identity, item, roles)),
       total: page.total,
       usage: {
         personal: { ...personal, quotaBytes: config.library.spaceQuotaBytes },
@@ -299,28 +334,134 @@ export function libraryRoutes(ctx: AppContext): Router {
 
   router.get('/v1/library/folders', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
+    const roles = await loadRoles(identity);
     const spaceText = text(req.query.space);
     if (spaceText && spaceText !== 'personal' && spaceText !== 'team') {
       throw new LibraryHttpError(400, 'invalid_library_space', '空间类型必须是 personal 或 team');
     }
     const space = spaceText ? spaceText as LibrarySpace : undefined;
-    const folders = await ctx.store.listLibraryFolders(scopeFor(identity, space));
-    res.json({ data: folders.map((item) => libraryItemView(identity, item)) });
+    const folders = await ctx.store.listLibraryFolders(scopeFor(identity, space, roles));
+    res.json({ data: folders.map((item) => libraryItemView(identity, item, roles)) });
   }));
 
   router.get('/v1/library/trash', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
-    const page = await ctx.store.listLibraryTrash(scopeFor(identity), {
+    const roles = await loadRoles(identity);
+    const page = await ctx.store.listLibraryTrash(scopeFor(identity, undefined, roles), {
       q: text(req.query.q) || undefined,
       limit: Math.min(positiveInt(req.query.limit, 50), MAX_PAGE_SIZE),
       offset: nonNegativeInt(req.query.offset, 0),
     });
-    res.json({ data: page.items.map((item) => libraryItemView(identity, item)), total: page.total });
+    res.json({
+      data: page.items.map((item) => libraryItemView(identity, item, roles)),
+      total: page.total,
+      // 回收站保留期（天，0 = 未开启）—— 前端据此展示「剩余 N 天自动清理」
+      retentionDays: config.library.trashRetentionDays,
+    });
+  }));
+
+  // —— 团队空间成员级 ACL（仅管理员：admin / platform-admin）——
+  const assertMemberAdmin = (identity: Identity): void => {
+    if (identityIsRestricted(identity) || !identityIsAdmin(identity)) {
+      throw new LibraryHttpError(403, 'library_member_forbidden', '只有管理员可以管理团队空间成员权限');
+    }
+  };
+  const memberSpaceId = (value: unknown): string => {
+    const spaceId = text(value);
+    if (!SPACE_ID_PATTERN.test(spaceId) || spaceId === 'all') {
+      throw new LibraryHttpError(400, 'invalid_library_department', '团队空间部门 ID 无效');
+    }
+    return spaceId;
+  };
+
+  router.get('/v1/library/spaces', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const roles = await loadRoles(identity);
+    res.json({
+      data: {
+        roles,
+        spaces: Object.entries(roles).map(([spaceId, role]) => ({ spaceId, role })),
+      },
+    });
+  }));
+
+  router.get('/v1/library/spaces/:spaceId/members', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    assertMemberAdmin(identity);
+    const spaceId = memberSpaceId(req.params.spaceId);
+    const members = await ctx.store.listLibrarySpaceMembers(identity.tenantId, spaceId);
+    res.json({ data: members });
+  }));
+
+  router.post('/v1/library/spaces/:spaceId/members', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    assertMemberAdmin(identity);
+    const spaceId = memberSpaceId(req.params.spaceId);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const subjectType = text(body.subjectType) as LibraryMemberSubjectType;
+    const subjectId = text(body.subjectId);
+    const role = text(body.role);
+    if (!LIBRARY_MEMBER_SUBJECT_TYPES.includes(subjectType)) {
+      throw new LibraryHttpError(400, 'invalid_library_member_subject', 'subjectType 必须是 user 或 department');
+    }
+    if (!MEMBER_SUBJECT_PATTERN.test(subjectId)) {
+      throw new LibraryHttpError(400, 'invalid_library_member_subject', 'subjectId 格式无效');
+    }
+    if (!LIBRARY_SPACE_ROLES.includes(role as (typeof LIBRARY_SPACE_ROLES)[number])) {
+      throw new LibraryHttpError(400, 'invalid_library_member_role', 'role 必须是 viewer / editor / owner');
+    }
+    const existing = (await ctx.store.listLibrarySpaceMembers(identity.tenantId, spaceId)).find(
+      (member) => member.subjectType === subjectType && member.subjectId === subjectId,
+    );
+    const now = new Date().toISOString();
+    const member: LibrarySpaceMember = {
+      tenantId: identity.tenantId,
+      spaceId,
+      subjectType,
+      subjectId,
+      role: role as LibrarySpaceMember['role'],
+      createdBy: existing?.createdBy ?? identity.userId,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    await ctx.store.upsertLibrarySpaceMember(member);
+    await ctx.audit.record({
+      kind: 'library',
+      identity,
+      traceId: `library-${uuid()}`,
+      status: 'ok',
+      reason: 'library.space_member.upsert',
+      detail: { spaceId, subjectType, subjectId, role },
+    });
+    res.status(existing ? 200 : 201).json({ data: member });
+  }));
+
+  router.delete('/v1/library/spaces/:spaceId/members/:subjectType/:subjectId', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    assertMemberAdmin(identity);
+    const spaceId = memberSpaceId(req.params.spaceId);
+    const subjectType = text(req.params.subjectType) as LibraryMemberSubjectType;
+    const subjectId = text(req.params.subjectId);
+    if (!LIBRARY_MEMBER_SUBJECT_TYPES.includes(subjectType)) {
+      throw new LibraryHttpError(400, 'invalid_library_member_subject', 'subjectType 必须是 user 或 department');
+    }
+    const removed = await ctx.store.deleteLibrarySpaceMember(identity.tenantId, spaceId, subjectType, subjectId);
+    if (!removed) throw new LibraryHttpError(404, 'library_member_not_found', '成员权限不存在');
+    await ctx.audit.record({
+      kind: 'library',
+      identity,
+      traceId: `library-${uuid()}`,
+      status: 'ok',
+      reason: 'library.space_member.delete',
+      detail: { spaceId, subjectType, subjectId },
+    });
+    res.json({ data: { spaceId, subjectType, subjectId, removed: true } });
   }));
 
   router.get('/v1/library/items/:id', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
-    res.json({ data: libraryItemView(identity, await getVisible(identity, String(req.params.id))) });
+    const roles = await loadRoles(identity);
+    res.json({ data: libraryItemView(identity, await getVisible(identity, String(req.params.id), roles), roles) });
   }));
 
   router.post('/v1/library/items', asyncHandler(async (req: Request, res: Response) => {
@@ -329,7 +470,8 @@ export function libraryRoutes(ctx: AppContext): Router {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const kind = text(body.kind);
     if (kind !== 'folder' && kind !== 'link') throw new LibraryHttpError(400, 'invalid_library_kind', '此接口只能新建文件夹或链接');
-    const { space, spaceId } = targetSpace(identity, body);
+    const roles = await loadRoles(identity);
+    const { space, spaceId } = targetSpace(identity, body, roles);
     const now = new Date().toISOString();
     const item: LibraryItem = {
       id: uuid(),
@@ -350,13 +492,14 @@ export function libraryRoutes(ctx: AppContext): Router {
     item.name = itemName(item.name);
     await ctx.store.createLibraryItem(item, quotas());
     await audit(identity, `library.${kind}.create`, item);
-    res.status(201).json({ data: libraryItemView(identity, item) });
+    res.status(201).json({ data: libraryItemView(identity, item, roles) });
   }));
 
   router.post('/v1/library/files', rawFile, asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
-    const { space, spaceId } = targetSpace(identity, req.query as unknown as Record<string, unknown>);
+    const roles = await loadRoles(identity);
+    const { space, spaceId } = targetSpace(identity, req.query as unknown as Record<string, unknown>, roles);
     if (!Buffer.isBuffer(req.body)) throw new LibraryHttpError(400, 'invalid_library_file_body', '文件正文必须使用 application/octet-stream');
     const body = req.body as Buffer;
     const now = new Date().toISOString();
@@ -386,14 +529,15 @@ export function libraryRoutes(ctx: AppContext): Router {
       throw err;
     }
     await audit(identity, 'library.file.create', item);
-    res.status(201).json({ data: libraryItemView(identity, item) });
+    res.status(201).json({ data: libraryItemView(identity, item, roles) });
   }));
 
   router.put('/v1/library/items/:id', asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
-    const current = await getVisible(identity, String(req.params.id));
-    if (!canModifyLibraryItem(identity, current)) {
+    const roles = await loadRoles(identity);
+    const current = await getVisible(identity, String(req.params.id), roles);
+    if (!canModifyLibraryItem(identity, current, roles)) {
       throw new LibraryHttpError(403, 'library_edit_forbidden', '只能修改本人资料或本人所在团队空间的资料');
     }
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -403,7 +547,7 @@ export function libraryRoutes(ctx: AppContext): Router {
       : current.parentId;
     if (current.kind === 'folder') await assertNoFolderCycle(identity, current, parentId);
     const nextSensitivity = body.sensitivity === undefined ? current.sensitivity : targetSensitivity(identity, body.sensitivity);
-    if (nextSensitivity !== current.sensitivity) assertSensitivityChangeAllowed(identity, current);
+    if (nextSensitivity !== current.sensitivity) assertSensitivityChangeAllowed(identity, current, roles);
     const updated: LibraryItem = {
       ...current,
       name: body.name === undefined ? current.name : itemName(body.name),
@@ -418,15 +562,16 @@ export function libraryRoutes(ctx: AppContext): Router {
       previousSensitivity: current.sensitivity,
       sensitivityChanged: current.sensitivity !== updated.sensitivity,
     });
-    res.json({ data: libraryItemView(identity, updated) });
+    res.json({ data: libraryItemView(identity, updated, roles) });
   }));
 
   router.put('/v1/library/files/:id/content', rawFile, asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
-    const current = await getVisible(identity, String(req.params.id));
+    const roles = await loadRoles(identity);
+    const current = await getVisible(identity, String(req.params.id), roles);
     if (current.kind !== 'file' || !current.objectKey) throw new LibraryHttpError(404, 'library_item_not_found', '文件不存在或不可访问');
-    if (!canModifyLibraryItem(identity, current)) {
+    if (!canModifyLibraryItem(identity, current, roles)) {
       throw new LibraryHttpError(403, 'library_edit_forbidden', '只能修改本人资料或本人所在团队空间的资料');
     }
     if (!Buffer.isBuffer(req.body)) throw new LibraryHttpError(400, 'invalid_library_file_body', '文件正文必须使用 application/octet-stream');
@@ -440,23 +585,89 @@ export function libraryRoutes(ctx: AppContext): Router {
       updatedBy: identity.userId,
       updatedAt: new Date().toISOString(),
     };
-    await ctx.objects.put(objectKey, body, updated.mimeType);
+    // 旧当前版进入历史版本表：对象**保留**（除非被保留策略立刻裁掉），并记录旧内容 sha256
+    let previousSha256: string | undefined;
     try {
-      await ctx.store.updateLibraryItem(updated, quotas());
+      const oldBody = await ctx.objects.get(current.objectKey);
+      previousSha256 = createHash('sha256').update(oldBody).digest('hex');
+    } catch {
+      // 旧对象缺失不阻塞覆盖（旧版本记录仍然保留指针，下载时再报错）
+    }
+    const previousVersion: LibraryItemVersion = {
+      tenantId: identity.tenantId,
+      itemId: current.id,
+      version: Number(current.version ?? 1),
+      objectKey: current.objectKey,
+      sizeBytes: current.sizeBytes,
+      sha256: previousSha256,
+      mimeType: current.mimeType,
+      createdBy: current.updatedBy,
+      createdAt: current.updatedAt,
+    };
+    await ctx.objects.put(objectKey, body, updated.mimeType);
+    let saved: LibraryItem;
+    let prunedObjectKeys: string[];
+    try {
+      const replaced = await ctx.store.replaceLibraryItemContent(
+        updated,
+        previousVersion,
+        quotas(),
+        config.library.versionRetention,
+      );
+      saved = replaced.item;
+      prunedObjectKeys = replaced.prunedObjectKeys;
     } catch (err) {
       await ctx.objects.delete(objectKey).catch((cleanupError) => log.warn('资料更新失败，新对象清理失败', { error: String(cleanupError) }));
       throw err;
     }
-    await ctx.objects.delete(current.objectKey).catch((err) => log.warn('旧资料对象清理失败', { itemId: current.id, error: String(err) }));
-    await audit(identity, 'library.file.update', updated, { previousSensitivity: current.sensitivity });
-    res.json({ data: libraryItemView(identity, updated) });
+    // 超出保留策略的旧版本对象在这里删除；单个失败只记日志（孤儿巡检兜底）
+    for (const key of prunedObjectKeys) {
+      await ctx.objects.delete(key).catch((err) => log.warn('历史版本对象清理失败', { itemId: current.id, error: String(err) }));
+    }
+    await audit(identity, 'library.file.update', saved, {
+      previousSensitivity: current.sensitivity,
+      version: saved.version,
+      previousVersion: previousVersion.version,
+      prunedVersions: prunedObjectKeys.length,
+    });
+    res.json({ data: libraryItemView(identity, saved, roles) });
+  }));
+
+  router.get('/v1/library/items/:id/versions', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const roles = await loadRoles(identity);
+    const item = await getVisible(identity, String(req.params.id), roles);
+    const versions = await ctx.store.listLibraryItemVersions(identity.tenantId, item.id);
+    const currentVersion = Number(item.version ?? 1);
+    const entries = [
+      {
+        version: currentVersion,
+        current: true,
+        sizeBytes: item.sizeBytes,
+        mimeType: item.mimeType,
+        createdBy: item.updatedBy,
+        createdAt: item.updatedAt,
+        sha256: null,
+      },
+      ...versions.map((version) => ({
+        version: version.version,
+        current: false,
+        sizeBytes: version.sizeBytes,
+        mimeType: version.mimeType,
+        createdBy: version.createdBy,
+        createdAt: version.createdAt,
+        sha256: version.sha256 ?? null,
+      })),
+    ].sort((a, b) => b.version - a.version);
+    res.json({ data: { currentVersion, versions: entries } });
   }));
 
   router.delete('/v1/library/items/:id', asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
-    const current = await getVisible(identity, String(req.params.id));
-    if (!canManageLibraryItem(identity, current)) {
+    const roles = await loadRoles(identity);
+    const current = await getVisible(identity, String(req.params.id), roles);
+    if (!canManageLibraryItem(identity, current, roles)) {
       throw new LibraryHttpError(403, 'library_delete_forbidden', '只有资料所有者或平台管理员可以删除资料');
     }
     if (!await ctx.store.deleteLibraryItem(current.id, identity.tenantId)) {
@@ -470,8 +681,9 @@ export function libraryRoutes(ctx: AppContext): Router {
   router.post('/v1/library/items/:id/restore', asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
-    const current = await getDeleted(identity, String(req.params.id));
-    if (!canManageLibraryItem(identity, current)) {
+    const roles = await loadRoles(identity);
+    const current = await getDeleted(identity, String(req.params.id), roles);
+    if (!canManageLibraryItem(identity, current, roles)) {
       throw new LibraryHttpError(403, 'library_delete_forbidden', '只有资料所有者或平台管理员可以还原资料');
     }
     if (!await ctx.store.restoreLibraryItem(current.id, identity.tenantId, quotas())) {
@@ -484,16 +696,22 @@ export function libraryRoutes(ctx: AppContext): Router {
   router.delete('/v1/library/items/:id/purge', asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
-    const current = await getDeleted(identity, String(req.params.id));
-    if (!canManageLibraryItem(identity, current)) {
+    const roles = await loadRoles(identity);
+    const current = await getDeleted(identity, String(req.params.id), roles);
+    if (!canManageLibraryItem(identity, current, roles)) {
       throw new LibraryHttpError(403, 'library_delete_forbidden', '只有资料所有者或平台管理员可以彻底删除资料');
     }
+    // 版本历史对象与当前对象一起清理（元数据事务会同步删版本表记录）
+    const versions = await ctx.store.listLibraryItemVersions(identity.tenantId, current.id);
     const purged = await ctx.store.purgeLibraryItem(current.id, identity.tenantId);
     if (!purged) throw new LibraryHttpError(404, 'library_item_not_found', '资料不存在或不可访问');
-    if (purged.objectKey) {
-      await ctx.objects.delete(purged.objectKey).catch((err) => log.warn('资料对象清理失败', { itemId: purged.id, error: String(err) }));
+    const objectKeys = [purged.objectKey, ...versions.map((version) => version.objectKey)].filter(
+      (key): key is string => Boolean(key),
+    );
+    for (const key of objectKeys) {
+      await ctx.objects.delete(key).catch((err) => log.warn('资料对象清理失败', { itemId: purged.id, error: String(err) }));
     }
-    await audit(identity, 'library.item.purge', purged);
+    await audit(identity, 'library.item.purge', purged, { purgedVersions: versions.length });
     res.json({ data: { id: purged.id, purged: true } });
   }));
 
@@ -501,13 +719,32 @@ export function libraryRoutes(ctx: AppContext): Router {
     const identity = requireIdentity(req);
     const item = await getVisible(identity, String(req.params.id));
     if (item.kind !== 'file' || !item.objectKey) throw new LibraryHttpError(404, 'library_item_not_found', '文件不存在或不可访问');
-    const body = await ctx.objects.get(item.objectKey);
-    const mime = item.mimeType ?? 'application/octet-stream';
+    const rawVersion = text(req.query.version);
+    let versionNo: number | undefined;
+    if (rawVersion) {
+      versionNo = Number(rawVersion);
+      if (!Number.isInteger(versionNo) || versionNo <= 0) {
+        throw new LibraryHttpError(400, 'invalid_library_version', '版本号必须是正整数');
+      }
+    }
+    const currentVersion = Number(item.version ?? 1);
+    let objectKey = item.objectKey;
+    let mime = item.mimeType ?? 'application/octet-stream';
+    if (versionNo !== undefined && versionNo !== currentVersion) {
+      const version = await ctx.store.getLibraryItemVersion(identity.tenantId, item.id, versionNo);
+      if (!version) throw new LibraryHttpError(404, 'library_version_not_found', '历史版本不存在或已清理');
+      objectKey = version.objectKey;
+      mime = version.mimeType ?? mime;
+    }
+    const body = await ctx.objects.get(objectKey);
     const textPreview = isTextLibraryItem(item) && mime !== 'text/html' && !mime.toLowerCase().includes('html');
     const imagePreview = IMAGE_MIME_TYPES.has(mime.toLowerCase());
     const attachment = text(req.query.download) === '1' || (!textPreview && !imagePreview);
     // 读取也要留痕 —— 机密资料的下载行为不该没有记录。
-    await audit(identity, 'library.file.read', item, { attachment });
+    await audit(identity, 'library.file.read', item, {
+      attachment,
+      ...(versionNo !== undefined ? { version: versionNo } : {}),
+    });
     res.status(200);
     res.setHeader('Content-Type', textPreview && !mime.startsWith('text/') ? `text/plain; charset=utf-8` : mime);
     res.setHeader('Content-Length', body.length);
@@ -519,7 +756,8 @@ export function libraryRoutes(ctx: AppContext): Router {
 
   router.get('/v1/library/items/:id/task-context', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
-    const item = await getVisible(identity, String(req.params.id));
+    const roles = await loadRoles(identity);
+    const item = await getVisible(identity, String(req.params.id), roles);
     let content: string;
     if (item.kind === 'link') {
       content = `资料名称：${item.name}\n网页链接：${item.url ?? ''}`;
@@ -535,7 +773,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     });
     res.json({
       data: {
-        item: libraryItemView(identity, item),
+        item: libraryItemView(identity, item, roles),
         content: truncated ? content.slice(0, config.library.taskContextChars) : content,
         truncated,
       },

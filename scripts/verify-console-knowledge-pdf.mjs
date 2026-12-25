@@ -4,8 +4,8 @@ import { requiredPasswordFor } from './demo-credentials.mjs';
  * 控制台「知识库 PDF」端到端验收（需要 Keycloak + 全栈，不在 CI）。
  *
  * 覆盖：管理员上传 PDF → 生成审批单（不立即落库）→ 另一位管理员审批 → 列表出现
- * 「PDF · N 页」徽标 → 详情有来源信息与按页/章节预览 → 检索验证命中带页码 →
- * 删除走审批且生效后从列表消失。
+ * 「PDF · N 页」徽标与 Contextual 状态徽标 → 列表按生效日期区间过滤与排序 →
+ * 详情有来源信息与按页/章节预览 → 检索验证命中带页码 → 删除走审批且生效后从列表消失。
  *
  * 用法：node scripts/verify-console-knowledge-pdf.mjs [控制台地址]
  */
@@ -171,6 +171,39 @@ async function main() {
     check('列表出现「PDF · 2 页 / 版本 / 生效日期」徽标',
       rowText.includes('PDF · 2 页') && rowText.includes('版本 v2.1') && rowText.includes('生效 2026-06-01'),
       rowText.replace(/\s+/g, ' ').slice(0, 100));
+    // 后台 Contextual 状态徽标（生成中/已生成/待刷新/失败 均可，至少要出现徽标）
+    const contextualVisible = await page.waitForFunction((needle) => {
+      const row = [...document.querySelectorAll('tr')].find((item) => item.textContent?.includes(needle));
+      return Boolean(row?.textContent?.includes('Contextual'));
+    }, title, { timeout: 15000 }).then(() => true).catch(() => false);
+    check('列表展示 Contextual 状态徽标', contextualVisible,
+      await page.locator('tr', { hasText: title }).first().innerText().catch(() => ''));
+
+    // 列表按生效日期区间过滤（2026-06-01 生效：下界晚于它 ⇒ 不展示；清空后恢复）
+    await page.fill('input[aria-label="列表生效日期起（可选）"]', '2027-01-01');
+    const hiddenByAfter = await page.waitForFunction((needle) =>
+      ![...document.querySelectorAll('tr')].some((item) => item.textContent?.includes(needle)), title, { timeout: 10000 })
+      .then(() => true).catch(() => false);
+    check('列表生效日期下界过滤生效（晚于生效日期 ⇒ 文档不展示）', hiddenByAfter);
+    await page.fill('input[aria-label="列表生效日期起（可选）"]', '2026-01-01');
+    await page.fill('input[aria-label="列表生效日期止（可选）"]', '2026-12-31');
+    await page.locator(`button:has-text("${title}")`).first().waitFor({ timeout: 10000 });
+    check('列表生效日期区间命中（2026 年内 ⇒ 文档展示）', true);
+    await page.fill('input[aria-label="列表生效日期起（可选）"]', '');
+    await page.fill('input[aria-label="列表生效日期止（可选）"]', '');
+    await page.selectOption('select[aria-label="文档排序方式"]', 'title:asc');
+    await page.waitForSelector('table tbody tr', { timeout: 10000 });
+    await page.waitForTimeout(700);
+    const sortedByTitle = await page.evaluate(() => {
+      const titles = [...document.querySelectorAll('table tbody tr')]
+        .map((row) => row.querySelector('button')?.textContent?.trim() ?? '')
+        .filter(Boolean);
+      return titles.length > 0 && titles.every((text, index) => index === 0 || titles[index - 1].localeCompare(text, 'zh-CN') <= 0);
+    });
+    check('列表排序切换（标题 A→Z）后按标题升序', sortedByTitle);
+    await page.selectOption('select[aria-label="文档排序方式"]', 'updatedAt:desc');
+    await page.locator(`button:has-text("${title}")`).first().waitFor({ timeout: 10000 });
+
     await page.locator(`button:has-text("${title}")`).first().click();
     await page.waitForSelector('[aria-label="文档详情"]', { timeout: 10000 });
     await page.waitForTimeout(800);

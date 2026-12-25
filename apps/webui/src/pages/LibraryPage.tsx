@@ -20,29 +20,38 @@ import { ApiError, errorMessage } from '../api';
 import {
   createLibraryItem,
   deleteLibraryItem,
+  deleteLibrarySpaceMember,
   downloadLibraryFile,
+  fetchLibrarySpaceRoles,
   getLibraryTaskContext,
   listLibraryFolders,
+  listLibraryItemVersions,
   listLibraryItems,
+  listLibrarySpaceMembers,
   listLibraryTrash,
   purgeLibraryItem,
   restoreLibraryItem,
   updateLibraryFile,
   updateLibraryItem,
+  upsertLibrarySpaceMember,
   uploadLibraryFile,
   type LibraryItemView,
   type LibrarySpaceUsage,
+  type LibraryVersionEntry,
 } from '../api/library';
 import type {
   Identity,
+  LibraryMemberSubjectType,
   LibrarySpace,
+  LibrarySpaceMember,
+  LibrarySpaceRole,
   LibraryTaskContext,
   LibraryUsage,
   Sensitivity,
   TaskContextRequest,
 } from '../types';
 import { formatBytes, formatDateTime, sensitivityLabel, sensitivityTone } from '../format';
-import { availableSensitivities, buildLibraryTree, libraryDescendantIds, libraryItemPath } from '../library';
+import { availableSensitivities, buildLibraryTree, libraryDescendantIds, libraryItemPath, trashRemainingDays } from '../library';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { displayUserName, useUserNames } from '../useUserNames';
 import { useToast } from '../components/Toast';
@@ -113,6 +122,19 @@ export function LibraryPage({
   const [items, setItems] = useState<LibraryItemView[]>([]);
   const [folders, setFolders] = useState<LibraryItemView[]>([]);
   const [trash, setTrash] = useState<LibraryItemView[]>([]);
+  const [trashRetentionDays, setTrashRetentionDays] = useState(0);
+  const [versions, setVersions] = useState<LibraryVersionEntry[]>([]);
+  const [versionsLoading, setVersionsLoading] = useState(false);
+  const [versionsError, setVersionsError] = useState<string | null>(null);
+  const [memberSpaces, setMemberSpaces] = useState<string[]>([]);
+  const [membersOpen, setMembersOpen] = useState(false);
+  const [members, setMembers] = useState<LibrarySpaceMember[]>([]);
+  const [membersLoading, setMembersLoading] = useState(false);
+  const [memberError, setMemberError] = useState<string | null>(null);
+  const [memberBusy, setMemberBusy] = useState<'add' | string | null>(null);
+  const [memberSubjectType, setMemberSubjectType] = useState<LibraryMemberSubjectType>('user');
+  const [memberSubjectId, setMemberSubjectId] = useState('');
+  const [memberRole, setMemberRole] = useState<LibrarySpaceRole>('viewer');
   const [total, setTotal] = useState(0);
   const [usage, setUsage] = useState<{ personal: LibraryUsage; team: LibraryUsage & { spaces: LibrarySpaceUsage[] } }>({
     personal: EMPTY_USAGE,
@@ -137,9 +159,9 @@ export function LibraryPage({
   const [uploadOpen, setUploadOpen] = useState(false);
   const [files, setFiles] = useState<File[]>([]);
   const teamDepartments = useMemo(() => {
-    const values = [...new Set([identity.dept_id, ...(identity.dept_ids ?? [])].filter(Boolean))];
+    const values = [...new Set([identity.dept_id, ...(identity.dept_ids ?? []), ...memberSpaces].filter(Boolean))];
     return isAdmin ? [...values, 'all'] : values;
-  }, [identity.dept_id, identity.dept_ids, isAdmin]);
+  }, [identity.dept_id, identity.dept_ids, isAdmin, memberSpaces]);
   const [teamSpaceId, setTeamSpaceId] = useState(identity.dept_id || 'dept-general');
 
   const [selected, setSelected] = useState<LibraryItemView | null>(null);
@@ -169,6 +191,15 @@ export function LibraryPage({
     if (err instanceof ApiError && err.status === 401) onUnauthorized();
   }, [onUnauthorized]);
 
+  // 显式成员 ACL 授予的团队空间——让上传目标选择器也能列出跨部门被授权的空间
+  useEffect(() => {
+    let cancelled = false;
+    void fetchLibrarySpaceRoles()
+      .then((result) => { if (!cancelled) setMemberSpaces(Object.keys(result.roles)); })
+      .catch((err) => { if (!cancelled) handleError(err); });
+    return () => { cancelled = true; };
+  }, [handleError, identity.user_id]);
+
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     setError(null);
@@ -176,6 +207,7 @@ export function LibraryPage({
       if (view === 'trash') {
         const result = await listLibraryTrash({ q: query || undefined, limit: pageSize, offset: (page - 1) * pageSize });
         setTrash(result.data);
+        setTrashRetentionDays(result.retentionDays ?? 0);
         setItems([]);
         setTotal(result.total);
         return;
@@ -329,6 +361,22 @@ export function LibraryPage({
     setDetailText('');
     setPreviewUrl(null);
     setEditingContent(false);
+    setVersions([]);
+    setVersionsError(null);
+    if (item.kind === 'file') {
+      setVersionsLoading(true);
+      void listLibraryItemVersions(item.id)
+        .then((result) => { if (detailRequest.current === requestId) setVersions(result.versions); })
+        .catch((err) => {
+          if (detailRequest.current === requestId) {
+            setVersionsError(errorMessage(err));
+            handleError(err);
+          }
+        })
+        .finally(() => { if (detailRequest.current === requestId) setVersionsLoading(false); });
+    } else {
+      setVersionsLoading(false);
+    }
     if (item.kind === 'link' || (item.kind === 'file' && !isTextLibraryItem(item) && !IMAGE_MIME_TYPES.has(item.mimeType?.toLowerCase() ?? ''))) {
       setDetailLoading(false);
       return;
@@ -355,15 +403,15 @@ export function LibraryPage({
     setEditingContent(false);
   }, []);
 
-  const download = async (item: LibraryItemView): Promise<void> => {
+  const download = async (item: LibraryItemView, version?: number): Promise<void> => {
     setBusy(`download:${item.id}`);
     setActionError(null);
     try {
-      const blob = await downloadLibraryFile(item.id, true);
+      const blob = await downloadLibraryFile(item.id, true, version);
       const href = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = href;
-      anchor.download = item.name;
+      anchor.download = version !== undefined ? `${item.name}.v${version}` : item.name;
       anchor.click();
       window.setTimeout(() => URL.revokeObjectURL(href), 0);
     } catch (err) {
@@ -371,6 +419,57 @@ export function LibraryPage({
       handleError(err);
     } finally {
       setBusy(null);
+    }
+  };
+
+  const loadMembers = useCallback(async (): Promise<void> => {
+    setMembersLoading(true);
+    setMemberError(null);
+    try {
+      setMembers(await listLibrarySpaceMembers(teamSpaceId));
+    } catch (err) {
+      setMemberError(errorMessage(err));
+      handleError(err);
+    } finally {
+      setMembersLoading(false);
+    }
+  }, [teamSpaceId, handleError]);
+
+  const openMembersDialog = async (): Promise<void> => {
+    setMemberError(null);
+    setMembersOpen(true);
+    await loadMembers();
+  };
+
+  const addMember = async (): Promise<void> => {
+    const subjectId = memberSubjectId.trim();
+    if (!subjectId) return;
+    setMemberBusy('add');
+    setMemberError(null);
+    try {
+      await upsertLibrarySpaceMember(teamSpaceId, { subjectType: memberSubjectType, subjectId, role: memberRole });
+      setMemberSubjectId('');
+      toast.push('已保存成员权限', 'success');
+      await loadMembers();
+    } catch (err) {
+      setMemberError(errorMessage(err));
+      handleError(err);
+    } finally {
+      setMemberBusy(null);
+    }
+  };
+
+  const removeMember = async (member: LibrarySpaceMember): Promise<void> => {
+    setMemberBusy(`${member.subjectType}:${member.subjectId}`);
+    setMemberError(null);
+    try {
+      await deleteLibrarySpaceMember(teamSpaceId, member.subjectType, member.subjectId);
+      await loadMembers();
+    } catch (err) {
+      setMemberError(errorMessage(err));
+      handleError(err);
+    } finally {
+      setMemberBusy(null);
     }
   };
 
@@ -383,6 +482,14 @@ export function LibraryPage({
       setSelected(updated);
       setDetailText(editDraft);
       setEditingContent(false);
+      // 内容替换会产生新版本：同步刷新版本历史区块（旧当前版已进入历史表）
+      try {
+        const versionResult = await listLibraryItemVersions(updated.id);
+        setVersions(versionResult.versions);
+        setVersionsError(null);
+      } catch {
+        // 版本刷新失败不阻塞内容保存提示
+      }
       toast.push('文件内容已保存', 'success');
       await load();
     } catch (err) {
@@ -570,15 +677,30 @@ export function LibraryPage({
             />
           </nav>
           {view !== 'trash' ? (
-            <div className="text-muted-foreground flex items-center gap-2 text-xs">
+            <div className="text-muted-foreground flex flex-wrap items-center gap-2 text-xs">
               <span>{view === 'team' ? `团队空间 ${teamSpaceId}` : '个人空间'}</span>
               <span className="tabular-nums">{formatBytes(currentUsage.usedBytes)} / {formatBytes(currentUsage.quotaBytes)}</span>
               <div className="w-32">
                 <UsageBar ratio={currentUsage.quotaBytes > 0 ? currentUsage.usedBytes / currentUsage.quotaBytes : 0} />
               </div>
+              {view === 'team' && teamSpaceId !== 'all' && !query && (identity.role === 'admin' || identity.role === 'platform-admin') ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={() => void openMembersDialog()}
+                >
+                  管理成员
+                </button>
+              ) : null}
             </div>
           ) : null}
         </div>
+
+        {view === 'trash' && trashRetentionDays > 0 ? (
+          <p className="text-muted-foreground mb-3 text-xs">
+            回收站保留 {trashRetentionDays} 天：到期后每天由后台任务自动清理，清理前可随时还原。
+          </p>
+        ) : null}
 
         {/* 目录树也从左侧列挪进了主面板，收成可折叠块（有选中目录时默认展开）。 */}
         {view !== 'recent' && view !== 'trash' && !query ? (
@@ -619,6 +741,15 @@ export function LibraryPage({
                               <div className="min-w-0">
                                 <button type="button" className="hover:text-primary block max-w-full min-h-6 truncate text-left text-sm font-medium" title={libraryItemPath(item, folders).join(' / ')} onClick={() => item.kind === 'folder' ? openFolder(item) : void openDetail(item)}>{item.name}</button>
                                 {query ? <div className="text-muted-foreground mt-0.5 truncate text-xs">{libraryItemPath(item, folders).join(' / ')}</div> : null}
+                                {view === 'trash' && (() => {
+                                  const days = trashRemainingDays(item.deletedAt, trashRetentionDays);
+                                  if (days === null) return null;
+                                  return (
+                                    <div className="text-muted-foreground mt-0.5 text-xs">
+                                      {days > 0 ? `剩余 ${days} 天自动清理` : '今天将自动清理'}
+                                    </div>
+                                  );
+                                })()}
                               </div>
                             </div>
                           </td>
@@ -691,7 +822,7 @@ export function LibraryPage({
           {selected ? (
             <>
               <DialogHeader><DialogTitle className="break-all">{selected.name}</DialogTitle><DialogDescription>{itemExtension(selected)} · {formatBytes(selected.sizeBytes)} · 更新于 {formatDateTime(selected.updatedAt)}</DialogDescription></DialogHeader>
-              <div className="flex flex-wrap items-center gap-2"><Badge tone={sensitivityTone(selected.sensitivity)}>{sensitivityLabel(selected.sensitivity)}</Badge><Badge tone="neutral">{selected.space === 'personal' ? '我的资料' : `团队空间 ${selected.spaceId}`}</Badge></div>
+              <div className="flex flex-wrap items-center gap-2"><Badge tone={sensitivityTone(selected.sensitivity)}>{sensitivityLabel(selected.sensitivity)}</Badge><Badge tone="neutral">{selected.space === 'personal' ? '我的资料' : `团队空间 ${selected.spaceId}`}</Badge>{selected.kind === 'file' ? <Badge tone="neutral">v{selected.version ?? 1}</Badge> : null}</div>
               {selected.kind === 'link' ? <a className="text-primary break-all text-sm underline-offset-2 hover:underline" href={selected.url} target="_blank" rel="noopener noreferrer">{selected.url}</a> : null}
               {detailLoading ? <Loading text="文件预览加载中…" /> : null}
               {detailError ? <div className="inline-error mb-0" role="alert">{detailError}</div> : null}
@@ -700,6 +831,43 @@ export function LibraryPage({
               ) : null}
               {!detailLoading && previewUrl ? <img className="mx-auto max-h-96 max-w-full object-contain" src={previewUrl} alt={selected.name} /> : null}
               {!detailLoading && selected.kind === 'file' && !isTextLibraryItem(selected) && !previewUrl && !detailError ? <EmptyState compact text="该文件类型暂不支持预览" hint="可下载文件后查看；文本文件可加入工作任务。" /> : null}
+              {selected.kind === 'file' ? (
+                <div className="border-border rounded-lg border p-3">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium">版本历史</span>
+                    <span className="text-muted-foreground text-xs">当前 v{selected.version ?? 1}</span>
+                  </div>
+                  {versionsLoading ? (
+                    <span className="text-muted-foreground text-xs">版本加载中…</span>
+                  ) : versionsError ? (
+                    <span className="text-destructive text-xs">{versionsError}</span>
+                  ) : versions.length === 0 ? (
+                    <span className="text-muted-foreground text-xs">暂无版本记录</span>
+                  ) : (
+                    <ul className="flex flex-col gap-1">
+                      {versions.map((version) => (
+                        <li key={version.version} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span>
+                            v{version.version}
+                            {version.current ? '（当前）' : ''} · {formatBytes(version.sizeBytes)} · {formatDateTime(version.createdAt)}
+                          </span>
+                          {!version.current ? (
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-sm min-h-6"
+                              disabled={busy !== null}
+                              aria-label={`下载 ${selected.name} v${version.version}`}
+                              onClick={() => void download(selected, version.version)}
+                            >
+                              下载 v{version.version}
+                            </button>
+                          ) : null}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              ) : null}
               <DialogFooter>
                 {(selected.kind === 'link' || isTextLibraryItem(selected)) ? <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => void addToTask(selected)}><MessageSquarePlus aria-hidden="true" className="size-4" />添加到工作任务</button> : null}
                 {selected.kind === 'file' ? <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => void download(selected)}><Download aria-hidden="true" className="size-4" />下载</button> : null}
@@ -707,6 +875,92 @@ export function LibraryPage({
               </DialogFooter>
             </>
           ) : null}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={membersOpen} onOpenChange={(open) => { if (memberBusy === null) setMembersOpen(open); }}>
+        <DialogContent showCloseButton={memberBusy === null}>
+          <DialogHeader>
+            <DialogTitle>团队空间成员权限（{teamSpaceId}）</DialogTitle>
+            <DialogDescription>
+              显式成员与部门共享并存：viewer 只读、editor 可写（改名/上传/替换内容）、owner 可管理（含删除与密级）。个人空间不适用成员授权。
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex flex-col gap-1 text-xs font-medium" htmlFor="library-member-subject-type">
+              <span>主体类型</span>
+              <Select
+                id="library-member-subject-type"
+                aria-label="成员主体类型"
+                value={memberSubjectType}
+                onChange={(event) => setMemberSubjectType(event.target.value as LibraryMemberSubjectType)}
+              >
+                <option value="user">用户</option>
+                <option value="department">部门</option>
+              </Select>
+            </label>
+            <label className="flex min-w-44 flex-1 flex-col gap-1 text-xs font-medium" htmlFor="library-member-subject-id">
+              <span>主体 ID</span>
+              <Input
+                id="library-member-subject-id"
+                aria-label="成员主体 ID"
+                placeholder={memberSubjectType === 'user' ? '用户 ID（如 u-2）' : '部门 ID（如 dept-east）'}
+                value={memberSubjectId}
+                onChange={(event) => setMemberSubjectId(event.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs font-medium" htmlFor="library-member-role">
+              <span>角色</span>
+              <Select
+                id="library-member-role"
+                aria-label="成员角色"
+                value={memberRole}
+                onChange={(event) => setMemberRole(event.target.value as LibrarySpaceRole)}
+              >
+                <option value="viewer">viewer（只读）</option>
+                <option value="editor">editor（可写）</option>
+                <option value="owner">owner（可管理）</option>
+              </Select>
+            </label>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={memberBusy !== null || !memberSubjectId.trim()}
+              onClick={() => void addMember()}
+            >
+              {memberBusy === 'add' ? '保存中…' : '添加成员'}
+            </button>
+          </div>
+          {memberError ? <div className="inline-error mb-0" role="alert">{memberError}</div> : null}
+          {membersLoading ? (
+            <Loading text="成员权限加载中…" />
+          ) : members.length === 0 ? (
+            <EmptyState compact text="暂无显式成员权限" hint="默认仍按部门共享：本部门成员可见可写。" />
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {members.map((member) => (
+                <li key={`${member.subjectType}:${member.subjectId}`} className="flex flex-wrap items-center justify-between gap-2 text-sm">
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    <Badge tone="neutral">{member.subjectType === 'department' ? '部门' : '用户'}</Badge>
+                    <code className="code-name">{member.subjectId}</code>
+                    <Badge tone={member.role === 'viewer' ? 'neutral' : member.role === 'editor' ? 'primary' : 'success'}>{member.role}</Badge>
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm text-destructive hover:text-destructive"
+                    disabled={memberBusy !== null}
+                    aria-label={`移除成员 ${member.subjectType}:${member.subjectId}`}
+                    onClick={() => void removeMember(member)}
+                  >
+                    移除
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <DialogFooter>
+            <button type="button" className="btn btn-ghost" disabled={memberBusy !== null} onClick={() => setMembersOpen(false)}>关闭</button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 

@@ -12,7 +12,11 @@ import {
 import { SqliteMetadataStore, uuid, type KnowledgeChunkRecord } from '@eap/platform-core';
 import { createKnowledgeTools } from '../packages/mcp-hub/src/servers/knowledge.js';
 import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { makeOutlinedPdf, makePdf, makePositionedPdf } from './helpers/make-pdf.js';
+
+const FIXTURE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), 'fixtures/knowledge');
 
 const LIMITS = { maxBytes: 1024 * 1024, maxPages: 10, maxChars: 50_000, maxChunks: 100 };
 
@@ -539,6 +543,50 @@ describe('PDF 书签大纲与双栏重排', () => {
     expect(headingsPage2.filter((h) => h.text === 'Chapter 2')).toHaveLength(1);
     const drafts = chunkParsedDocument(doc, { docTitle: '带书签的文档', chunkTargetTokens: 200 });
     expect(drafts.some((d) => (d.sectionPath ?? '').includes('Chapter 2'))).toBe(true);
+  });
+
+  it('入库夹具 outlined.pdf（qpdf 校验通过）：真实书签大纲解析为章节标题与 sectionPath', async () => {
+    const doc = await parsePdf(readFileSync(resolve(FIXTURE_DIR, 'outlined.pdf')), LIMITS);
+    expect(doc.pageCount).toBe(3);
+    expect(doc.warnings).toEqual([]);
+    expect(doc.outline).toEqual([
+      { title: 'Chapter One Overview', level: 1, page: 1 },
+      { title: 'Chapter 2 Budget', level: 1, page: 2 },
+      { title: 'Appendix Notes', level: 1, page: 3 },
+    ]);
+    expect(doc.markdown).toContain('# Chapter One Overview');
+    expect(doc.markdown).toContain('# Chapter 2 Budget');
+    expect(doc.markdown).toContain('# Appendix Notes');
+    // 第 2 页正文已有同名标题「Chapter 2 Budget」→ 不重复补
+    expect(doc.elements.filter((e) => e.type === 'heading' && e.text === 'Chapter 2 Budget')).toHaveLength(1);
+    const drafts = chunkParsedDocument(doc, { docTitle: '带书签的真实夹具', chunkTargetTokens: 200 });
+    expect(drafts.some((d) => (d.sectionPath ?? '').includes('Chapter 2 Budget'))).toBe(true);
+    // 第 3 页书签标题下方紧跟正文标题「Chapter 3 Appendix」→ sectionPath 取最近的正文标题
+    expect(drafts.some((d) => (d.sectionPath ?? '').includes('Chapter 3 Appendix'))).toBe(true);
+  });
+
+  it('入库夹具 two-column.pdf：Chromium 真实双栏版面按栏重排，不误判为表格、不报 multi_column_suspect', async () => {
+    const doc = await parsePdf(readFileSync(resolve(FIXTURE_DIR, 'two-column.pdf')), LIMITS);
+    expect(doc.pageCount).toBe(1);
+    expect(doc.warnings).toEqual([]);
+    // 真实逐词拆分的 PDF 曾被旧启发式判成 2 列表格 —— 现在必须按双栏重排为段落
+    expect(doc.elements.some((e) => e.type === 'table')).toBe(false);
+    const text = doc.markdown;
+    const mustOrder = [
+      'LEFT-ALPHA one', 'LEFT-BETA two', 'LEFT-GAMMA three', 'LEFT-DELTA four',
+      'RIGHT-OMEGA one', 'RIGHT-SIGMA two', 'RIGHT-TAU three', 'RIGHT-PHI four',
+    ];
+    let prev = -1;
+    for (const marker of mustOrder) {
+      const idx = text.indexOf(marker);
+      expect(idx, `缺少标记 ${marker}`).toBeGreaterThan(-1);
+      expect(idx, `${marker} 应排在 ${mustOrder[Math.max(0, mustOrder.indexOf(marker) - 1)]} 之后`).toBeGreaterThan(prev);
+      prev = idx;
+    }
+    // 左栏最后一段必须早于右栏第一段（按栏重排而非按行交错）
+    expect(text.indexOf('LEFT-DELTA four')).toBeLessThan(text.indexOf('RIGHT-OMEGA one'));
+    // 最后一栏最后一个短语属于右栏，确保右栏尾部没有被截断
+    expect(text).toContain('next meeting follow-ups.');
   });
 
   it('双栏排版按栏重排（左栏读完再读右栏），并避免 multi_column_suspect 误报', async () => {

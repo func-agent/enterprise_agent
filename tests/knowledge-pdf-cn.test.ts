@@ -1,5 +1,5 @@
 /**
- * **中文 PDF 合成夹具（`tests/fixtures/knowledge/chinese-policy.pdf`）回归**。
+ * **中文 PDF 合成夹具（`tests/fixtures/knowledge/chinese-policy.pdf` / `chinese-leave.pdf`）回归**。
  *
  * 夹具由 `scripts/make-chinese-pdf-fixture.mjs` 用 Chromium 从 HTML 合成（产物入库，
  * CI 不跑生成器）。它覆盖中文场景下最容易坏的四件事：
@@ -118,5 +118,25 @@ describe('中文 PDF 合成夹具：解析 / 清洗 / 表格', () => {
       expect(matched, `中文黄金用例未命中：${item.query} → 期望命中第 ${item.page} 页`).toBe(true);
     }
     await store.close();
+  });
+
+  it('第二份中文夹具（员工年假与考勤管理制度）：无目录页、页眉页脚清洗与表格列语义', async () => {
+    const leavePath = resolve(ROOT, 'tests/fixtures/knowledge/chinese-leave.pdf');
+    const doc = await parsePdf(readFileSync(leavePath), LIMITS);
+    expect(doc.pageCount).toBe(3);
+    expect(doc.quality).toBe('ok');
+    expect(doc.warnings).toEqual([]);
+    expect(doc.removed).toEqual({ repeated: 0, pageNumbers: 3, watermark: 3, toc: 0 });
+    expect(doc.markdown).not.toContain('内部资料');
+    expect(doc.markdown).not.toContain('第 1 页');
+    expect(doc.markdown).toContain('员工年假与考勤管理制度');
+    expect(doc.markdown).toContain('# 第一章 总则');
+    expect(doc.markdown).toContain('# 第二章 请假流程与审批');
+    expect(doc.markdown).toContain('# 第三章 附则');
+    expect(doc.markdown).toContain('入职满一年可享受五天带薪年假');
+    const table = doc.elements.find((e) => e.type === 'table');
+    expect(table?.page).toBe(2);
+    expect(table?.text.split('\n')[0]).toBe('| 假期类型 | 提前申请 | 所需材料 |');
+    expect(table?.text).toContain('| 病假 | 当日补报 | 二级及以上医院诊断证明 |');
   });
 });

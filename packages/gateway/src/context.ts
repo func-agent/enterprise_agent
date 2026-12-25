@@ -34,6 +34,8 @@ import { TracingService } from './observability/tracing.js';
 import { KeycloakUserError, KeycloakUserService, revokeUserAuthorization } from './identity/user-admin.js';
 import { EpochReconciler } from './identity/reconciliation.js';
 import { UnhandledRejectionTracker } from './unhandled-rejections.js';
+import { purgeExpiredLibraryTrash } from './library/maintenance.js';
+import { observeOrphansOnce } from './routes/storage.js';
 
 const log = createLogger('gateway');
 
@@ -179,6 +181,32 @@ export async function createContext(): Promise<AppContext> {
     });
   }, 24 * 60 * 60 * 1000);
   retentionPurgeTimer.unref?.();
+
+  // 回收站保留期清理（默认关闭；`LIBRARY_TRASH_RETENTION_DAYS=0` 时不注册任务）
+  if (config.library.trashRetentionDays > 0) {
+    const trashRetentionTimer = setInterval(() => {
+      void purgeExpiredLibraryTrash({ store, objects, audit }).catch((err) => {
+        log.warn('回收站保留期清理失败（本轮跳过，下轮重试）', { error: String(err) });
+      });
+    }, 24 * 60 * 60 * 1000);
+    trashRetentionTimer.unref?.();
+    void purgeExpiredLibraryTrash({ store, objects, audit }).catch((err) => {
+      log.warn('回收站保留期清理失败（启动时）', { error: String(err) });
+    });
+  }
+
+  // 对象存储孤儿「自动 GC 观察模式」（默认关闭；开启后只扫描记录，不删除任何对象）
+  if (config.objectStore.orphanGcObserve) {
+    const orphanObserveTimer = setInterval(() => {
+      void observeOrphansOnce({ store, objects }).catch((err) => {
+        log.warn('对象存储孤儿观察巡检失败（本轮跳过，下轮重试）', { error: String(err) });
+      });
+    }, config.objectStore.orphanGcIntervalMs);
+    orphanObserveTimer.unref?.();
+    void observeOrphansOnce({ store, objects }).catch((err) => {
+      log.warn('对象存储孤儿观察巡检失败（启动时）', { error: String(err) });
+    });
+  }
 
   const tracing = new TracingService(store, {
     otlpEndpoint: config.observability.otlpEndpoint,

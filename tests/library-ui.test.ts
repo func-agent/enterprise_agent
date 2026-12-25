@@ -8,6 +8,7 @@ import {
   buildLibraryTree,
   libraryDescendantIds,
   libraryItemPath,
+  trashRemainingDays,
 } from '../apps/webui/src/library';
 import type { Identity, LibraryItemView } from '../apps/webui/src/types';
 
@@ -133,3 +134,23 @@ describe('资料空间密级选项（纯函数）', () => {
 function leaf(folders: LibraryItemView[]): LibraryItemView {
   return folders.find((item) => item.id === 'leaf') as LibraryItemView;
 }
+
+describe('回收站保留期倒计时（纯函数）', () => {
+  const now = Date.parse('2026-12-25T12:00:00.000Z');
+  it('按 deletedAt + 保留天数计算剩余天数并向上取整', () => {
+    // 30 天保留期，删除于 10 天前 ⇒ 剩 20 天
+    expect(trashRemainingDays('2026-12-15T12:00:00.000Z', 30, now)).toBe(20);
+    // 剩 19 小时 12 分 ⇒ 向上取整 1 天
+    expect(trashRemainingDays('2026-11-26T07:12:00.000Z', 30, now)).toBe(1);
+    // 剩 1 天 1 小时 ⇒ 向上取整 2 天
+    expect(trashRemainingDays('2026-11-26T13:00:00.000Z', 30, now)).toBe(2);
+    // 已到期 / 刚好到点 ⇒ 0（即将清理）
+    expect(trashRemainingDays('2026-11-25T12:00:00.000Z', 30, now)).toBe(0);
+    expect(trashRemainingDays('2026-11-20T12:00:00.000Z', 30, now)).toBe(0);
+  });
+  it('未开启保留期、缺少/非法 deletedAt 时返回 null', () => {
+    expect(trashRemainingDays('2026-12-15T12:00:00.000Z', 0, now)).toBeNull();
+    expect(trashRemainingDays(undefined, 30, now)).toBeNull();
+    expect(trashRemainingDays('not-a-date', 30, now)).toBeNull();
+  });
+});

@@ -68,6 +68,8 @@ export interface KnowledgeSummary {
   parseQuality?: 'ok' | 'low' | null;
   docVersion?: string | null;
   effectiveDate?: string | null;
+  /** 最近一次后台 Contextual 任务状态（none = 从未运行 / 纯文本文档） */
+  contextualStatus?: 'none' | 'running' | 'ok' | 'failed' | 'blocked';
 }
 
 /** 判断文档对某身份是否可见（密级优先，其次部门） */
@@ -114,6 +116,7 @@ function toSummary(doc: KnowledgeDoc): KnowledgeSummary {
     parseQuality: doc.parseQuality ?? null,
     docVersion: doc.docVersion ?? null,
     effectiveDate: doc.effectiveDate ?? null,
+    contextualStatus: doc.contextualStatus ?? 'none',
   };
 }
 
@@ -162,7 +165,16 @@ function schedulePdfContextual(
       log.info('Contextual Retrieval 已有另一个任务在进行，跳过本次', { docId });
       return;
     }
+    const setState = async (
+      status: 'running' | 'ok' | 'failed' | 'blocked',
+      error?: string | null,
+    ): Promise<void> => {
+      await ctx.store
+        .updateKnowledgeDocContextualState(tenantId, docId, { status, error: error ?? null, updatedAt: new Date().toISOString() })
+        .catch((err) => log.warn('写入 Contextual 状态失败', { docId, error: String(err) }));
+    };
     try {
+    await setState('running');
     const startedAt = Date.now();
     const chunks = await ctx.store.listKnowledgeChunks(tenantId, docId, 'child');
     if (chunks.length === 0) return;
@@ -241,6 +253,7 @@ function schedulePdfContextual(
     if (updates.length === 0) {
       // pendingBefore === 0：所有子块本来就有上下文（幂等重放）；否则就是失败（已重试一次）。
       const ok = lastError === undefined;
+      await setState(ok ? 'ok' : 'failed', ok ? null : (lastError ?? '未生成上下文说明'));
       log.info(ok ? 'Contextual Retrieval 后台结束（未生成上下文）' : 'Contextual Retrieval 后台失败，跳过上下文说明', {
         docId,
         chunks: chunks.length,
@@ -267,24 +280,38 @@ function schedulePdfContextual(
       return;
     }
     const updated = await ctx.store.updateKnowledgeChunkContexts(tenantId, updates);
-    // 刷新块级索引（带上下文重新向量化）；失败只记日志 —— BM25 读库已经生效。
-    const reindexed = await ctx.mcp
-      .call({
-        identity,
-        serverId: 'knowledge',
-        toolName: KB_REINDEX_PDF_TOOL,
-        args: { id: docId },
-        traceId: auditTraceId,
-        sessionId: 'console',
-      })
-      .catch((err) => ({ ok: false, content: String(err) }));
-    const reindexOk = Boolean((reindexed as { ok?: boolean }).ok);
+    // 刷新块级索引（带上下文重新向量化）：失败重试一次；仍失败只记审计/状态 —— BM25 读库已经生效。
+    let reindexOk = false;
+    let reindexError: string | undefined;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      try {
+        const reindexed = await ctx.mcp.call({
+          identity,
+          serverId: 'knowledge',
+          toolName: KB_REINDEX_PDF_TOOL,
+          args: { id: docId },
+          traceId: auditTraceId,
+          sessionId: 'console',
+        });
+        reindexOk = Boolean((reindexed as { ok?: boolean }).ok);
+        if (reindexOk) {
+          reindexError = undefined;
+          break;
+        }
+        reindexError = String((reindexed as { content?: string }).content ?? 'reindex 返回 ok=false').slice(0, 200);
+      } catch (err) {
+        reindexError = String(err).slice(0, 200);
+      }
+      if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+    await setState(reindexOk ? 'ok' : 'blocked', reindexOk ? null : `索引刷新失败：${reindexError ?? '未知错误'}`);
     log.info('Contextual Retrieval 后台完成', {
       docId,
       chunks: chunks.length,
       withContext: generated,
       updated,
       reindexOk,
+      ...(reindexOk ? {} : { reindexError }),
       latencyMs: Date.now() - startedAt,
     });
     await ctx.audit
@@ -301,10 +328,18 @@ function schedulePdfContextual(
           updated,
           reindexOk,
           ...(lastError ? { error: lastError } : {}),
+          ...(reindexError ? { reindexError } : {}),
           latencyMs: Date.now() - startedAt,
         },
       })
       .catch(() => undefined);
+    } catch (err) {
+      await ctx.store
+        .updateKnowledgeDocContextualState(tenantId, docId, {
+          status: 'failed', error: String(err).slice(0, 200), updatedAt: new Date().toISOString(),
+        })
+        .catch(() => undefined);
+      throw err;
     } finally {
       if (ctx.cache) await ctx.cache.del(lockKey).catch(() => undefined);
     }
@@ -540,7 +575,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     return { approvalId: approval.id };
   };
 
-  // —— 列表（支持按部门 / 密级 / 关键字过滤）——
+  // —— 列表（支持按部门 / 密级 / 关键字 / 生效日期过滤，及排序）——
   router.get('/v1/knowledge/docs', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const all = await ctx.store.listKnowledgeDocs(identity.tenantId);
@@ -558,7 +593,62 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       );
     }
 
-    docs.sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
+    // 生效日期区间（可选）：与检索同口径 —— 有区间过滤时**没有生效日期的文档不命中**。
+    const effectiveAfter = String(req.query.effectiveAfter ?? '').trim() || undefined;
+    const effectiveBefore = String(req.query.effectiveBefore ?? '').trim() || undefined;
+    for (const [label, value] of [['effectiveAfter', effectiveAfter], ['effectiveBefore', effectiveBefore]] as const) {
+      if (value && !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+        res.status(400).json({ error: 'bad_request', message: `${label} 格式必须是 YYYY-MM-DD` });
+        return;
+      }
+    }
+    if (effectiveAfter && effectiveBefore && effectiveAfter > effectiveBefore) {
+      res.status(400).json({ error: 'bad_request', message: 'effectiveAfter 不能晚于 effectiveBefore' });
+      return;
+    }
+    if (effectiveAfter || effectiveBefore) {
+      docs = docs.filter((d) => {
+        const date = d.effectiveDate;
+        if (!date) return false;
+        if (effectiveAfter && date < effectiveAfter) return false;
+        if (effectiveBefore && date > effectiveBefore) return false;
+        return true;
+      });
+    }
+
+    // 排序：updatedAt（默认）/ effectiveDate / title；order 默认降序（title 默认升序）。
+    const sortKey = String(req.query.sort ?? 'updatedAt').trim() || 'updatedAt';
+    if (sortKey !== 'updatedAt' && sortKey !== 'effectiveDate' && sortKey !== 'title') {
+      res.status(400).json({ error: 'bad_request', message: 'sort 必须是 updatedAt / effectiveDate / title' });
+      return;
+    }
+    const defaultOrder = sortKey === 'title' ? 'asc' : 'desc';
+    const sortOrder = String(req.query.order ?? defaultOrder).trim() || defaultOrder;
+    if (sortOrder !== 'asc' && sortOrder !== 'desc') {
+      res.status(400).json({ error: 'bad_request', message: 'order 必须是 asc / desc' });
+      return;
+    }
+    const dir = sortOrder === 'asc' ? 1 : -1;
+    docs.sort((a, b) => {
+      let cmp = 0;
+      if (sortKey === 'title') {
+        cmp = a.title.localeCompare(b.title, 'zh-CN');
+      } else if (sortKey === 'effectiveDate') {
+        // 没有生效日期的文档永远排在最后（不受升降序影响）
+        const ad = a.effectiveDate ?? '';
+        const bd = b.effectiveDate ?? '';
+        if (!ad && !bd) cmp = 0;
+        else if (!ad) return 1;
+        else if (!bd) return -1;
+        else cmp = ad < bd ? -1 : ad > bd ? 1 : 0;
+      } else {
+        cmp = a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0;
+      }
+      if (cmp !== 0) return cmp * dir;
+      // 稳定兜底：更新时间倒序，再按 id 升序
+      if (a.updatedAt !== b.updatedAt) return a.updatedAt < b.updatedAt ? 1 : -1;
+      return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+    });
     const total = docs.length;
     const page = Math.max(1, Math.floor(Number(req.query.page ?? 1)) || 1);
     const pageSize = Math.min(200, Math.max(1, Math.floor(Number(req.query.pageSize ?? 50)) || 50));
@@ -604,6 +694,9 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     const contextual = {
       total: childChunks.length,
       withContext: childChunks.filter((chunk) => Boolean((chunk.contextSummary ?? '').trim())).length,
+      status: doc.contextualStatus ?? 'none',
+      error: doc.contextualError ?? null,
+      updatedAt: doc.contextualUpdatedAt ?? null,
     };
     const wantChunks = String((req.query as Record<string, unknown>).chunks ?? '') === '1';
     const chunks = wantChunks

@@ -351,11 +351,11 @@ CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_i
 | 层次 | 内容 | 落点 |
 |---|---|---|
 | 解析与分块单测 | fixtures（小文本 PDF、加密 PDF、纯图 PDF、损坏、双栏样例）→ 错误分类、元素/标题识别、父子块不跨章节、表格整表、表头重复、前缀、页码、hash 稳定 | `tests/knowledge-pdf.test.ts` + `tests/fixtures/knowledge/*.pdf`（<50KB） |
-| 存储契约 | 迁移 0009 双端幂等；老库补列；chunks 事务写/父子查询/级联删；staging CRUD/TTL；SQLite + 真实 PG | `tests/knowledge-pdf-store.test.ts` |
+| 存储契约 | 迁移 0009 双端幂等；老库补列；chunks 事务写/父子查询/级联删；staging CRUD/TTL；SQLite + 真实 PG | `tests/knowledge-pdf.test.ts`、`tests/knowledge-pdf-store-pg.test.ts` |
 | 网关接口 | 上传解析→审批 args 不含正文；审批通过写 docs/chunks + 调 Infinity + 删 staging；对象写入/删除；非管理员 403；各 4xx 错误码 | `tests/knowledge-pdf-api.test.ts` |
-| 检索与证据 | child 命中→父块聚合、页码、`section_path`、每文档块数上限；部门/密级过滤不变；BM25 降级；旧 text 文档回归；`renderHits` 引用格式 | `tests/knowledge-pdf-search.test.ts`、`tests/knowledge.test.ts` |
-| 黄金集回归 | 小型黄金集（12–20 条：问题 → 期望文档/页）：断言 recall@k 与页码命中；`scripts/eval-knowledge-pdf.mjs`（本地/人工扩充） | `tests/knowledge-pdf-eval.test.ts` + `tests/fixtures/knowledge/golden.json` |
-| 前端 / 门禁 | 错误码→中文文案映射；徽标/详情/检索结果；`ui-tokens` / `console-layout` 不退化 | `tests/knowledge-pdf-ui.test.ts`、既有 UI 门禁 |
+| 检索与证据 | child 命中→父块聚合、页码、`section_path`、每文档块数上限；部门/密级过滤不变；BM25 降级；旧 text 文档回归；`renderHits` 引用格式 | `tests/knowledge-pdf.test.ts`、`tests/knowledge.test.ts` |
+| 黄金集回归 | 小型黄金集（12–20 条：问题 → 期望文档/页）：断言 recall@k 与页码命中；`scripts/eval-knowledge-pdf.mjs`（本地/人工扩充） | `tests/knowledge-pdf-eval.test.ts` + `tests/fixtures/knowledge/golden.sample.json`（另有 `golden.local.json` / `golden.offline.json`） |
+| 前端 / 门禁 | 错误码→中文文案映射；徽标/详情/检索结果；`ui-tokens` / `console-layout` 不退化 | `tests/knowledge-pdf.test.ts`、`tests/ui-tokens.test.ts`、`tests/console-layout.test.ts` |
 | 浏览器验收（非 CI） | 上传 PDF→审批→列表 `PDF · N 页`→详情按页预览→检索验证命中带页码→删除审批清理对象与索引 | `scripts/verify-console-knowledge-pdf.mjs`（登记 `docs/guards.md`） |
 | 交付前 | `npm run build` + `npm run typecheck` + 全量 `npx vitest run`（真实 PG/Redis）+ CI；交付记录 | — |
 
@@ -551,9 +551,11 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
   没有兼容分解，按常用字映射表归一（`⻚→页`、`⻔→门`、`⻋→车` 等）。对正常汉字是恒等变换。
 - **夹具**：`scripts/make-chinese-pdf-fixture.mjs` 用本机 Chromium（`Droid Sans Fallback` 字体）把 HTML 合成
   `tests/fixtures/knowledge/chinese-policy.pdf`（3 页：目录 + 页眉水印 `内部资料` + 页脚 `第 N 页 / 共 3 页`
-  + 章节标题 + HTML 表格），产物入库、生成器不在 CI 跑。
-- **判据**（`tests/knowledge-pdf-cn.test.ts`）：清洗计数精确为 `watermark:3 / pageNumbers:3 / toc:4`；
-  Markdown 文本无部首码点残留；表格逐行精确等于 Markdown 表格；中文查询命中正确页码（住宿费第 2 页、附则第 3 页）。
+  + 章节标题 + HTML 表格）与 `tests/fixtures/knowledge/chinese-leave.pdf`（3 页：员工年假与考勤管理制度，
+  无目录、含请假流程表格），产物入库、生成器不在 CI 跑；支持 `--only policy|leave`。
+- **判据**（`tests/knowledge-pdf-cn.test.ts`）：清洗计数精确为 `watermark:3 / pageNumbers:3 / toc:4`（policy）
+  与 `toc:0`（leave）；Markdown 文本无部首码点残留；表格逐行精确等于 Markdown 表格；中文查询命中正确页码
+  （住宿费第 2 页、附则第 3 页）；第二份夹具解析、表格与章节标题同样通过。
 
 ### 12.5 书签大纲、双栏重排、Contextual 分布式锁与进度（2026-12-25）
 
@@ -561,13 +563,22 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
   显式数组目标都支持），归一化标题后记录到 `ParsedDocument.outline`（`{ title, level, page }`），并在对应页首补一条
   `heading` 元素（若正文已有同名行则不重复补）。好处：真实 PDF 里大量标题并不是「第 X 章 / Chapter N」这种文本形态，
   没有大纲就只能落成普通段落，`sectionPath` 丢层级。
-- **双栏重排**：`detectTwoColumns` 保守启发式（左右两栏各 ≥ 4 行、平均行长 ≥ 12 字符、几乎无文字项横跨中线、
-  两栏间隙充足）判定后按「左栏全部行 → 右栏全部行」重排；被处理的页不再报 `multi_column_suspect`。表格行
-  （单元格短）不会误判成双栏。
-- **Contextual 多副本互斥**：`schedulePdfContextual` 用 `ctx.cache.incr('knowledge:contextual:lock:<tenant>:<doc>')`
+- **双栏重排**：`detectTwoColumns` 保守启发式（左右两栏各 ≥ 3 行、**按 y 聚合后的行文本**平均长度 ≥ 12 字符、
+  几乎无文字项横跨中线、两栏间隙 ≥ 页宽 8%）判定后按「左栏全部行 → 右栏全部行」重排；被处理的页不再报
+  `multi_column_suspect`。**真实 Chromium 双栏夹具**（`scripts/make-pdf-layout-fixtures.mjs` 生成的
+  `tests/fixtures/knowledge/two-column.pdf`）暴露过旧启发式的缺陷：Chromium 把文本项拆成逐词（平均 4–8 字符），
+  按「项」算平均长度会漏判并退化成 2 列表格；现已改为按行聚合判定，并有真实入库夹具回归。
+  书签侧同脚本生成带 `/Outlines` 的 `tests/fixtures/knowledge/outlined.pdf`（qpdf 校验通过）做真实文件回归。
+- **Contextual 多副本互斥与状态**：`schedulePdfContextual` 用 `ctx.cache.incr('knowledge:contextual:lock:<tenant>:<doc>')`
   当分布式锁（TTL 600s，拿锁返回 1；进程崩溃靠 TTL 自动释放；缓存故障时降级不互斥以免丢上下文），拿不到锁直接跳过。
-  后台任务失败/0 成功会等 1.5s 重试一次，成功/失败写 `knowledge.pdf.contextual_completed` / `contextual_failed` 审计。
-- **进度可见**：`GET /v1/knowledge/docs/:id` 返回 `contextual: { total, withContext }`（子块口径），控制台详情展示
-  「Contextual 上下文 m / n 个子块已生成」；列表摘要补 `docVersion` / `effectiveDate` 徽标；检索命中可展开父块 `context`。
-- **离线评测**：`scripts/eval-knowledge-pdf.mjs --offline`（默认黄金集 `tests/fixtures/knowledge/golden.offline.json`）
-  直接解析本地夹具 + 内存 SQLite 建块级 BM25 索引评测，不依赖在线栈；当前夹具 2 用例 Hit@K 2/2、页码命中 2/2。
+  后台任务失败/0 成功会等 1.5s 重试一次；索引刷新（`knowledge.reindex_pdf_document`）失败也会重试一次，
+  仍失败状态记 `blocked` + 错误摘要 `索引刷新失败：<原因>`。文档行记录 `contextual_status / contextual_error /
+  contextual_updated_at`（迁移 0012），成功/失败/blocked 写 `knowledge.pdf.contextual_completed` / `contextual_failed` 审计。
+- **进度与列表可见**：`GET /v1/knowledge/docs/:id` 返回 `contextual: { total, withContext, status, error, updatedAt }`，
+  控制台详情按状态展示「生成失败 / 后台生成中 / m / n 个子块已生成（索引刷新失败）」；列表摘要补 `docVersion` /
+  `effectiveDate` / `contextualStatus`（控制台列表徽标）；列表支持 `effectiveAfter` / `effectiveBefore` 生效日期过滤与
+  `sort=updatedAt|effectiveDate|title` + `order=asc|desc` 排序；检索命中可展开父块 `context`。
+- **离线评测**：`scripts/eval-knowledge-pdf.mjs --offline`（默认黄金集 `tests/fixtures/knowledge/golden.offline.json`：
+  2 份中文制度 PDF / 14 条用例）直接解析本地夹具 + 内存 SQLite 建块级 BM25 索引评测，不依赖在线栈；
+  当前夹具 Hit@K 14/14、页码命中 14/14，基线写入 `tests/fixtures/knowledge/baseline.offline.json`；
+  支持 `--baseline` / `--write-baseline` / `--json` / `--fail-on-regression`（默认不设阈值）。

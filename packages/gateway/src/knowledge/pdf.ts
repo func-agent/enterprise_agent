@@ -163,9 +163,13 @@ interface TextItem {
 /**
  * 双栏排版判定（保守启发式）。
  *
- * 条件：两栏各有 ≥4 个不同行的文字项、每栏文本平均长度 ≥ 12 字符、两栏之间水平间隙
- * 超过页宽的 25%，且几乎没有文字项横跨中线（≤5%）。表格的单元格通常很短
- * （被「平均长度 ≥ 12」排除），不会误判成双栏。
+ * 条件：两栏各有 ≥3 行文字、每栏**行文本**平均长度 ≥ 12 字符、两栏之间水平间隙
+ * 超过页宽的 8%，且几乎没有文字项横跨中线（≤5%）。表格的单元格通常很短
+ * （被「平均行长 ≥ 12」排除），不会误判成双栏。
+ *
+ * ⚠ 不能用「文本项」平均长度：Chromium / Word 等产出的 PDF 文本项常常是逐词拆分的
+ * （每个词 4–8 字符），按项平均会把真实双栏页判成非双栏，随后被表格识别误判成 2 列表格。
+ * 所以先按 y 把项聚合成行，再算平均行长。
  */
 function detectTwoColumns(items: readonly TextItem[], pageWidth: number): { left: TextItem[]; right: TextItem[] } | null {
   if (!pageWidth || items.length < 8) return null;
@@ -181,15 +185,27 @@ function detectTwoColumns(items: readonly TextItem[], pageWidth: number): { left
     if (center < mid) left.push(item);
     else right.push(item);
   }
-  const substantive = left.filter((i) => i.str.trim()).length + right.filter((i) => i.str.trim()).length;
+  const substantive = left.length + right.length;
   if (left.length < 4 || right.length < 4 || substantive === 0) return null;
   if (crossing / substantive > 0.05) return null;
-  const leftLines = new Set(left.map((i) => Math.round(i.y))).size;
-  const rightLines = new Set(right.map((i) => Math.round(i.y))).size;
-  if (leftLines < 3 || rightLines < 3) return null;
-  const avg = (list: TextItem[]): number =>
-    list.reduce((sum, item) => sum + item.str.trim().length, 0) / Math.max(1, list.length);
-  if (avg(left) < 12 || avg(right) < 12) return null;
+  const groupLines = (side: TextItem[]): string[] => {
+    const sorted = [...side].sort((a, b) => b.y - a.y || a.x - b.x);
+    const groups: Array<{ y: number; items: TextItem[] }> = [];
+    for (const item of sorted) {
+      const last = groups[groups.length - 1];
+      if (last && Math.abs(last.y - item.y) <= 2) last.items.push(item);
+      else groups.push({ y: item.y, items: [item] });
+    }
+    return groups.map((group) =>
+      group.items.sort((a, b) => a.x - b.x).map((item) => item.str.trim()).join(' ').replace(/\s+/g, ' ').trim(),
+    ).filter(Boolean);
+  };
+  const leftTextLines = groupLines(left);
+  const rightTextLines = groupLines(right);
+  if (leftTextLines.length < 3 || rightTextLines.length < 3) return null;
+  const avgLineLen = (lines: string[]): number =>
+    lines.reduce((sum, line) => sum + line.length, 0) / Math.max(1, lines.length);
+  if (avgLineLen(leftTextLines) < 12 || avgLineLen(rightTextLines) < 12) return null;
   const leftMax = Math.max(...left.map((i) => i.x + Math.max(0, i.width)));
   const rightMin = Math.min(...right.map((i) => i.x));
   if (rightMin - leftMax < pageWidth * 0.08) return null;

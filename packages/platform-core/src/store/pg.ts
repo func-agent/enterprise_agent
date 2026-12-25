@@ -9,7 +9,12 @@ import { config } from '../config.js';
 import { approvalAssignmentOf } from '../types.js';
 import type {
   Application,
+  ApplicationReferenceCounts,
   ApprovalRequest,
+  LibraryItemVersion,
+  LibraryMemberSubjectType,
+  LibrarySpaceMember,
+  LibrarySpaceRoleMap,
   AuditEvent,
   ProviderCredential,
   ProviderDefinition,
@@ -114,6 +119,9 @@ import {
   type SkillScope,
   type SkillStatus,
 } from './skill.js';
+import {
+  LIBRARY_FOLLOWUPS_POSTGRES_DDL,
+} from './library-followups.js';
 import {
   KNOWLEDGE_PDF_POSTGRES_DDL,
   knowledgeChunkFromRow,
@@ -268,6 +276,7 @@ ${PG_WORKFLOW_BUDGET_SCHEMA}
 ${SKILL_POSTGRES_DDL}
 ${SKILL_TRIGGER_POSTGRES_DDL}
 ${KNOWLEDGE_PDF_POSTGRES_DDL}
+${LIBRARY_FOLLOWUPS_POSTGRES_DDL}
 `;
 
 export class PgMetadataStore implements MetadataStore {
@@ -397,12 +406,18 @@ export class PgMetadataStore implements MetadataStore {
         await addColumn('knowledge_docs', 'source_size', 'INTEGER');
         await addColumn('knowledge_docs', 'source_sha256', 'TEXT');
         await addColumn('knowledge_docs', 'source_object_key', 'TEXT');
+        // 后台 Contextual 状态（迁移 0012 同口径；老库补列）。
+        await addColumn('knowledge_docs', 'contextual_status', 'TEXT');
+        await addColumn('knowledge_docs', 'contextual_error', 'TEXT');
+        await addColumn('knowledge_docs', 'contextual_updated_at', 'TEXT');
         await addColumn('knowledge_docs', 'page_count', 'INTEGER');
         await addColumn('knowledge_docs', 'parse_quality', 'TEXT');
         await addColumn('knowledge_docs', 'parse_version', 'TEXT');
         await addColumn('knowledge_docs', 'chunk_count', 'INTEGER NOT NULL DEFAULT 0');
         await addColumn('knowledge_docs', 'doc_version', 'TEXT');
         await addColumn('knowledge_docs', 'effective_date', 'TEXT');
+        // 文件版本历史（迁移 0013 同口径；老库补列）。
+        await addColumn('library_items', 'version', 'INTEGER NOT NULL DEFAULT 1');
         stage = 'library_trash_schema';
         await this.library.init(query);
         stage = 'COMMIT';
@@ -499,6 +514,48 @@ export class PgMetadataStore implements MetadataStore {
       monthlyBudgetUsd: Number(row.monthly_budget_usd),
       enabled: row.enabled,
     }));
+  }
+
+  async deleteApplication(tenantId: string, id: string): Promise<boolean> {
+    const r = await this.pool.query('DELETE FROM applications WHERE tenant_id=$1 AND id=$2', [tenantId, id]);
+    return (r.rowCount ?? 0) > 0;
+  }
+
+  async countApplicationReferences(tenantId: string, appId: string): Promise<ApplicationReferenceCounts> {
+    const skillRes = await this.pool.query(
+      `SELECT COUNT(DISTINCT skill_id)::int AS n FROM skills
+       WHERE app_ids::jsonb ? $1`,
+      [appId],
+    );
+    const triggerRes = await this.pool.query(
+      'SELECT config_json FROM workflow_triggers WHERE tenant_id=$1',
+      [tenantId],
+    );
+    let triggers = 0;
+    for (const row of triggerRes.rows as Array<{ config_json?: unknown }>) {
+      try {
+        const cfg = typeof row.config_json === 'string'
+          ? JSON.parse(row.config_json || '{}')
+          : row.config_json;
+        if ((cfg as { appId?: unknown } | null)?.appId === appId) triggers += 1;
+      } catch {
+        // 坏 config 不会让引用检查整体失败
+      }
+    }
+    const runRes = await this.pool.query(
+      'SELECT COUNT(*)::int AS n FROM workflow_runs WHERE tenant_id=$1 AND app_id=$2',
+      [tenantId, appId],
+    );
+    const sessionRes = await this.pool.query(
+      'SELECT COUNT(*)::int AS n FROM sessions WHERE tenant_id=$1 AND app_id=$2',
+      [tenantId, appId],
+    );
+    return {
+      skills: Number(skillRes.rows[0]?.n ?? 0),
+      triggers,
+      workflowRuns: Number(runRes.rows[0]?.n ?? 0),
+      sessions: Number(sessionRes.rows[0]?.n ?? 0),
+    };
   }
 
   async upsertVirtualModel(m: VirtualModel): Promise<void> {
@@ -1583,6 +1640,20 @@ export class PgMetadataStore implements MetadataStore {
     return result.rows.length ? mapWorkflowRunRow(result.rows[0]) : undefined;
   }
 
+  async latestTriggeredRun(
+    tenantId: string,
+    triggerId: string,
+  ): Promise<{ id: string; status: WorkflowRunStatus; createdAt: string } | undefined> {
+    const result = await this.pool.query(
+      `SELECT id, status, created_at FROM workflow_runs
+       WHERE tenant_id=$1 AND idempotency_key LIKE $2
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+      [tenantId, `trigger:${triggerId}:%`],
+    );
+    const row = result.rows[0] as { id: string; status: WorkflowRunStatus; created_at: string } | undefined;
+    return row ? { id: row.id, status: row.status, createdAt: row.created_at } : undefined;
+  }
+
   async listWorkflowRuns(filter: {
     tenantId: string;
     actor?: WorkflowActor;
@@ -2373,6 +2444,18 @@ export class PgMetadataStore implements MetadataStore {
     return r.rows.map((row) => String(row.dept_id ?? '')).filter((d) => d.length > 0);
   }
 
+  async updateKnowledgeDocContextualState(
+    tenantId: string,
+    docId: string,
+    state: { status: KnowledgeDoc['contextualStatus']; error?: string | null; updatedAt: string },
+  ): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE knowledge_docs SET contextual_status=$1, contextual_error=$2, contextual_updated_at=$3 WHERE tenant_id=$4 AND id=$5`,
+      [state.status ?? null, state.error ?? null, normalizeTimestamp(state.updatedAt), tenantId, docId],
+    );
+    return (result.rowCount ?? 0) > 0;
+  }
+
   async upsertKnowledgeDocWithChunks(d: KnowledgeDoc, chunks: KnowledgeChunkRecord[]): Promise<boolean> {
     const client = await this.pool.connect();
     try {
@@ -2580,6 +2663,48 @@ export class PgMetadataStore implements MetadataStore {
 
   async listLibraryTrash(scope: LibraryAccessScope, options?: Pick<LibraryListOptions, 'limit' | 'offset' | 'q'>): Promise<LibraryListPage> {
     return this.library.listLibraryTrash(scope, options);
+  }
+
+  async listExpiredLibraryTrash(cutoffIso: string, limit?: number): Promise<LibraryItem[]> {
+    return this.library.listExpiredLibraryTrash(cutoffIso, limit);
+  }
+
+  async getLibrarySpaceRoles(tenantId: string, userId: string, deptIds: string[]): Promise<LibrarySpaceRoleMap> {
+    return this.library.getLibrarySpaceRoles(tenantId, userId, deptIds);
+  }
+
+  async listLibrarySpaceMembers(tenantId: string, spaceId: string): Promise<LibrarySpaceMember[]> {
+    return this.library.listLibrarySpaceMembers(tenantId, spaceId);
+  }
+
+  async upsertLibrarySpaceMember(member: LibrarySpaceMember): Promise<void> {
+    return this.library.upsertLibrarySpaceMember(member);
+  }
+
+  async deleteLibrarySpaceMember(
+    tenantId: string,
+    spaceId: string,
+    subjectType: LibraryMemberSubjectType,
+    subjectId: string,
+  ): Promise<boolean> {
+    return this.library.deleteLibrarySpaceMember(tenantId, spaceId, subjectType, subjectId);
+  }
+
+  async listLibraryItemVersions(tenantId: string, itemId: string): Promise<LibraryItemVersion[]> {
+    return this.library.listLibraryItemVersions(tenantId, itemId);
+  }
+
+  async getLibraryItemVersion(tenantId: string, itemId: string, version: number): Promise<LibraryItemVersion | undefined> {
+    return this.library.getLibraryItemVersion(tenantId, itemId, version);
+  }
+
+  async replaceLibraryItemContent(
+    item: LibraryItem,
+    previous: LibraryItemVersion,
+    quotas: LibraryQuotas,
+    retention: number,
+  ): Promise<{ item: LibraryItem; prunedObjectKeys: string[] }> {
+    return this.library.replaceLibraryItemContent(item, previous, quotas, retention);
   }
 
   async getAuthEpoch(tenantId: string, userId: string): Promise<AuthEpochRecord | undefined> {

@@ -11,6 +11,9 @@ import type { FormEvent } from 'react';
 import { CalendarClock, Plus, RefreshCw, Trash2, Webhook } from 'lucide-react';
 import { ApiError, errorMessage } from '../../api';
 import { useToast } from '../Toast';
+import { AppSelector } from '../AppSelector';
+import { listApps } from '../../api';
+import { navigateWorkflow } from '../../workflow/router';
 import { Badge, ErrorNotice, WarningNotice } from '../ui';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../ui/dialog';
 import { Input } from '../ui/input';
@@ -45,6 +48,8 @@ export function WorkflowTriggersDialog({
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [kind, setKind] = useState<WorkflowTriggerKind>('schedule');
+  const [appOptions, setAppOptions] = useState<Array<{ id: string; name: string }>>([]);
+  const [appId, setAppId] = useState('');
   const [cron, setCron] = useState('0 9 * * 1-5');
   const [timezone, setTimezone] = useState('UTC');
   const [enabled, setEnabled] = useState(true);
@@ -76,6 +81,9 @@ export function WorkflowTriggersDialog({
       return;
     }
     void load();
+    void listApps()
+      .then((apps) => setAppOptions(apps))
+      .catch(() => setAppOptions([]));
   }, [open, load]);
 
   const add = async (event: FormEvent): Promise<void> => {
@@ -91,7 +99,10 @@ export function WorkflowTriggersDialog({
         workflowId,
         kind,
         enabled,
-        config: kind === 'schedule' ? { cron: cron.trim(), timezone: timezone.trim() || 'UTC' } : {},
+        config: {
+          ...(kind === 'schedule' ? { cron: cron.trim(), timezone: timezone.trim() || 'UTC' } : {}),
+          ...(appId ? { appId } : {}),
+        },
       });
       if (created.secret) {
         setRevealed({ triggerId: created.id, secret: created.secret, webhookPath: created.webhookPath });
@@ -122,8 +133,24 @@ export function WorkflowTriggersDialog({
     setBusy(trigger.id);
     setError(null);
     try {
-      await fireWorkflowTrigger(trigger.id);
-      toast.push('已发起手动触发（稍后在运行列表查看）', 'success');
+      const result = await fireWorkflowTrigger(trigger.id);
+      toast.push('已发起手动触发', 'success');
+      if (result.runId) {
+        onOpenChange(false);
+        navigateWorkflow({ kind: 'run', workflowId: trigger.workflowId, runId: result.runId });
+        return;
+      }
+      // worker 晚几秒才落 run：继续轮询列表里的 lastRunId（最多 ~20s）再跳详情
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        const rows = await listWorkflowTriggers(trigger.workflowId).catch(() => []);
+        const latestRunId = rows.find((item) => item.id === trigger.id)?.lastRunId;
+        if (latestRunId) {
+          onOpenChange(false);
+          navigateWorkflow({ kind: 'run', workflowId: trigger.workflowId, runId: latestRunId });
+          return;
+        }
+      }
       await load();
     } catch (err) {
       handleError(err);
@@ -227,6 +254,17 @@ export function WorkflowTriggersDialog({
               创建后会返回一次性私钥与回调路径，调用方用私钥对请求签名。
             </p>
           )}
+          <div className="field mb-0">
+            <span className="field-label">应用上下文（可选）</span>
+            <AppSelector
+              apps={appOptions}
+              value={appId}
+              loading={false}
+              onChange={setAppId}
+              ariaLabel="触发器应用上下文"
+              title="触发器拉起的运行按该 appId 过滤节点技能"
+            />
+          </div>
           <label className="flex min-h-8 items-center gap-1.5 text-xs">
             <input type="checkbox" className="accent-primary" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} />
             创建后启用
@@ -254,6 +292,9 @@ export function WorkflowTriggersDialog({
                     trigger.lastTriggeredAt ? `最近触发：${new Date(trigger.lastTriggeredAt).toLocaleString('zh-CN', { hour12: false })}` : '',
                   ].filter(Boolean).join(' · ')
                   : '';
+                const lastRunInfo = trigger.lastRunId
+                  ? `最近运行：${trigger.lastRunStatus ?? 'unknown'}${trigger.lastRunAt ? `（${new Date(trigger.lastRunAt).toLocaleString('zh-CN', { hour12: false })}）` : ''}`
+                  : '';
                 return (
                   <li key={trigger.id} className="flex flex-wrap items-start gap-3 p-3">
                     <span className="bg-primary/10 text-primary mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md">
@@ -269,6 +310,21 @@ export function WorkflowTriggersDialog({
                       <p className="text-muted-foreground mt-0.5 break-all text-xs">{cronText}</p>
                       {scheduleInfo ? (
                         <p className="text-muted-foreground mt-0.5 break-all text-xs">{scheduleInfo}</p>
+                      ) : null}
+                      {lastRunInfo ? (
+                        <p className="text-muted-foreground mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
+                          <span>{lastRunInfo}</span>
+                          <button
+                            type="button"
+                            className="text-primary underline-offset-2 hover:underline"
+                            onClick={() => {
+                              onOpenChange(false);
+                              navigateWorkflow({ kind: 'run', workflowId: trigger.workflowId, runId: trigger.lastRunId! });
+                            }}
+                          >
+                            查看运行
+                          </button>
+                        </p>
                       ) : null}
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">

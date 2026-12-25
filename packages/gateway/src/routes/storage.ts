@@ -11,13 +11,65 @@
  * `audit/` 前缀的归档对象由审计保留期清理逻辑管理，不在孤儿范围内。
  */
 import { Router, type Request, type Response } from 'express';
-import { asyncHandler, identityIsRestricted, uuid } from '@eap/platform-core';
+import { asyncHandler, config, createLogger, identityIsRestricted, uuid } from '@eap/platform-core';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { AppContext } from '../context.js';
 
 const MANAGED_PREFIXES = ['audit/'];
 const MAX_LIST = 500;
 const MAX_PURGE = 200;
+const log = createLogger('gateway:storage:orphans');
+
+export interface OrphanScanResult {
+  orphans: string[];
+  objectTotal: number;
+  referenced: number;
+}
+
+/** 计算「DB 没有引用、对象还在」的孤儿对象（忽略审计归档前缀）；巡检接口与自动 GC 观察模式共用。 */
+export async function scanOrphanObjects(
+  ctx: Pick<AppContext, 'store' | 'objects'>,
+  prefix = '',
+): Promise<OrphanScanResult> {
+  const referencedKeys = await ctx.store.listReferencedObjectKeys();
+  const referenced = new Set(referencedKeys);
+  const objects = await ctx.objects.list(prefix);
+  const orphans = objects
+    .filter((key) => !MANAGED_PREFIXES.some((managed) => key.startsWith(managed)))
+    .filter((key) => !referenced.has(key))
+    .sort();
+  return { orphans, objectTotal: objects.length, referenced: referenced.size };
+}
+
+export interface OrphanObservationResult {
+  enabled: boolean;
+  objectTotal: number;
+  referenced: number;
+  orphanCount: number;
+  sample: string[];
+}
+
+/**
+ * **自动 GC 观察模式**（`STORAGE_ORPHAN_GC_OBSERVE=true`）：
+ * 周期扫描孤儿对象并记录数量与少量 key 样例，**不删除任何对象**。
+ * 用于自动删除上线前观察误报率（例如对象存储与 DB 短暂不一致）。
+ */
+export async function observeOrphansOnce(
+  ctx: Pick<AppContext, 'store' | 'objects'>,
+  options: { enabled?: boolean } = {},
+): Promise<OrphanObservationResult> {
+  const enabled = options.enabled ?? config.objectStore.orphanGcObserve;
+  if (!enabled) return { enabled: false, objectTotal: 0, referenced: 0, orphanCount: 0, sample: [] };
+  const { orphans, objectTotal, referenced } = await scanOrphanObjects(ctx);
+  const sample = orphans.slice(0, 10);
+  log.info('对象存储孤儿巡检（观察模式，不删除）', {
+    objectTotal,
+    referenced,
+    orphanCount: orphans.length,
+    sample,
+  });
+  return { enabled: true, objectTotal, referenced, orphanCount: orphans.length, sample };
+}
 
 export function storageRoutes(ctx: AppContext) {
   const router = Router();
@@ -35,16 +87,7 @@ export function storageRoutes(ctx: AppContext) {
     return true;
   };
 
-  const scanOrphans = async (prefix: string): Promise<{ orphans: string[]; objectTotal: number; referenced: number }> => {
-    const referencedKeys = await ctx.store.listReferencedObjectKeys();
-    const referenced = new Set(referencedKeys);
-    const objects = await ctx.objects.list(prefix);
-    const orphans = objects
-      .filter((key) => !MANAGED_PREFIXES.some((managed) => key.startsWith(managed)))
-      .filter((key) => !referenced.has(key))
-      .sort();
-    return { orphans, objectTotal: objects.length, referenced: referenced.size };
-  };
+  const scanOrphans = (prefix: string): Promise<OrphanScanResult> => scanOrphanObjects(ctx, prefix);
 
   router.get('/v1/admin/storage/orphans', asyncHandler(async (req: Request, res: Response) => {
     if (!assertPlatformAdmin(req, res)) return;

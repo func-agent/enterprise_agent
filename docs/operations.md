@@ -1357,6 +1357,18 @@ openssl rand -base64 48
 - 归档保留期只清理**对象存储里的归档**，元数据库里的审计表保留期清理脚本尚未交付；
   保留期设为 0 或日期无法识别的对象一律不删，避免误删。
 
+### 11.5.1 资料空间保留期、版本历史与对象孤儿巡检
+
+| 变量 | 默认 | 说明 |
+|---|---:|---|
+| `LIBRARY_TRASH_RETENTION_DAYS` | 0 | 回收站保留天数：>0 时网关后台维护任务（每日一次，启动时先跑一轮）分批彻底清理 `deleted_at` 超过该天数的回收站条目；先删元数据与容量计数、再删当前/历史版本对象，对象删除失败只记日志留给孤儿巡检兜底；按租户写审计 `library.trash.purged`（只记数量，不记文件名） |
+| `LIBRARY_VERSION_RETENTION` | 3 | 文件版本历史保留总版本数（含当前版，1–20）：内容替换时旧当前版进入 `library_item_versions`，超出保留数的最旧版本与对象被清理；历史版本占用计入空间/租户配额 |
+| `STORAGE_ORPHAN_GC_OBSERVE` | false | 对象孤儿**自动 GC 观察模式**：开启后按周期扫描孤儿对象，只记录日志（数量 + 前 10 个 key 样例），**绝不删除**；用于自动删除前观察误报率 |
+| `STORAGE_ORPHAN_GC_INTERVAL_MS` | 21600000（6h） | 观察模式扫描周期（最小 60s） |
+
+- 控制台入口：审计与 Trace 页底部「对象存储孤儿巡检」（仅平台管理员）：扫描 → 清理预演 → 确认清理（单次最多 200，删除前重新核对引用，`audit/` 由审计归档保留期管理）。
+- 回收站 UI：开启保留期后回收站列表会显示「剩余 N 天自动清理」；`GET /v1/library/trash` 返回 `retentionDays`。
+
 ---
 
 ## 12. 演示数据播种（`scripts/seed-demo-data.ts`）
@@ -2308,6 +2320,18 @@ node scripts/ops-workflow-cleanup.mjs --apply    # 删除失效 schedule；仅�
 
 ### 知识库 PDF 离线评测
 
-`node scripts/eval-knowledge-pdf.mjs --offline` 不需要在线栈/Keycloak（需先 `npm run build:backend`）：读取
-`tests/fixtures/knowledge/golden.offline.json`，直接解析本地夹具（当前为 3 页中文制度 PDF）并在内存 SQLite 建块级 BM25
-索引，输出 Hit@K / Recall@K / 页码命中；换 embedding / reranker 前可先测离线基线。
+`node scripts/eval-knowledge-pdf.mjs --offline` 不需要在线栈/Keycloak（需先 `npm run build:backend`）：默认读取
+`tests/fixtures/knowledge/golden.offline.json`（2 份中文制度 PDF 夹具 / 14 条用例），直接解析本地夹具并在内存 SQLite
+建块级 BM25 索引，输出 Hit@K / Recall@K / 页码命中；**不设默认通过阈值**（只出指标）。
+换 embedding / reranker / 分块改动前可先测离线基线并对比：
+
+```bash
+node scripts/eval-knowledge-pdf.mjs --offline --write-baseline tests/fixtures/knowledge/baseline.offline.json
+node scripts/eval-knowledge-pdf.mjs --offline --baseline tests/fixtures/knowledge/baseline.offline.json
+node scripts/eval-knowledge-pdf.mjs --offline --json
+node scripts/eval-knowledge-pdf.mjs --offline --baseline tests/fixtures/knowledge/baseline.offline.json --fail-on-regression  # 可选的显式回归门
+```
+
+PDF 夹具（产物入库，CI 不重跑生成器）：`scripts/make-chinese-pdf-fixture.mjs`（`chinese-policy.pdf` /
+`chinese-leave.pdf`，支持 `--only policy|leave`）与 `scripts/make-pdf-layout-fixtures.mjs`
+（Chromium 真实双栏 `two-column.pdf` + 带 `/Outlines` 书签 `outlined.pdf`）。

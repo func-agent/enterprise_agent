@@ -263,6 +263,24 @@ function runErrorCopy(raw: string): { title: string; message: string } {
       message: '当前账号缺少必要的身份属性（部门或密级），请联系管理员补齐后重试。',
     };
   }
+  if (raw.includes('预算配额已触达')) {
+    return {
+      title: '预算配额已触达',
+      message: '当前应用或租户的月度预算已用尽，请联系管理员调整预算，或等待下月额度恢复。',
+    };
+  }
+  if (raw.includes('请求配额已触达')) {
+    return {
+      title: '请求配额已触达',
+      message: '当前应用的 QPS 或单请求 Token 超出上限，请稍后重试或联系管理员调整配额。',
+    };
+  }
+  if (raw.includes('应用不存在或已停用')) {
+    return {
+      title: '应用不可用',
+      message: '当前选择的应用不存在或已停用，请切换应用后重试。',
+    };
+  }
   if (/HTTP 503|所有 Failover|未配置|未连接/.test(raw)) {
     return {
       title: '模型服务暂不可用',

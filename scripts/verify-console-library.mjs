@@ -141,10 +141,18 @@ try {
   const detail = demo.getByRole('dialog');
   assert((await detail.boundingBox()).width > 800, '文件详情弹窗应使用桌面端 4xl 宽度');
   await detail.getByText(`${marker}-第一版`, { exact: false }).waitFor();
+  // 版本历史区块（当前 v1）+ 当前版徽标
+  await detail.getByText('版本历史', { exact: true }).waitFor({ timeout: 10000 });
+  const detailHeadText = await detail.innerText();
+  assert(detailHeadText.includes('当前 v1'), '详情应展示当前版徽标 v1');
+  console.log('通过：文件详情展示版本历史（当前 v1）');
   await detail.getByRole('button', { name: '编辑正文', exact: true }).click();
   await detail.getByRole('textbox', { name: '文件正文编辑', exact: true }).fill(`# 验收周报\n${marker}-第二版`);
   await detail.getByRole('button', { name: '保存内容', exact: true }).click();
   await detail.getByText(`${marker}-第二版`, { exact: false }).waitFor();
+  // 保存内容 = 版本替换：当前版升为 v2，v1 进入历史并可下载
+  await detail.getByText('当前 v2', { exact: false }).waitFor({ timeout: 10000 });
+  assert((await detail.innerText()).includes('下载 v1'), '保存后版本历史应出现可下载的 v1');
   const downloadEvent = demo.waitForEvent('download');
   await detail.getByRole('button', { name: '下载', exact: true }).click();
   const downloaded = await downloadEvent;
@@ -229,6 +237,7 @@ try {
   await demo.getByRole('button', { name: '创建', exact: true }).click();
   await search(demo, teamDocumentName);
   await demo.locator('tbody button').filter({ hasText: teamDocumentName }).first().waitFor();
+  await clearSearch(demo);
 
   const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   contexts.push(adminContext);
@@ -238,6 +247,20 @@ try {
   await selectSpace(admin, '团队空间');
   await search(admin, teamDocumentName);
   await admin.locator('tbody button').filter({ hasText: teamDocumentName }).first().waitFor();
+  // 管理员在团队空间管理成员 ACL（添加 viewer → 列表出现 → 移除）
+  await clearSearch(admin);
+  await admin.getByRole('button', { name: '管理成员', exact: true }).click();
+  const membersDialog = admin.getByRole('dialog');
+  await membersDialog.getByText(/团队空间成员权限/).waitFor({ timeout: 10000 });
+  const tempMemberId = `u-e2e-${marker}`;
+  await membersDialog.locator('#library-member-subject-id').fill(tempMemberId);
+  await membersDialog.getByRole('button', { name: '添加成员', exact: true }).click();
+  await membersDialog.getByText(tempMemberId, { exact: true }).waitFor({ timeout: 10000 });
+  await membersDialog.getByRole('button', { name: `移除成员 user:${tempMemberId}` }).click();
+  await membersDialog.getByText(tempMemberId, { exact: true }).waitFor({ state: 'detached', timeout: 10000 });
+  await membersDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await membersDialog.waitFor({ state: 'detached' });
+  console.log('通过：团队空间成员权限对话框可添加/移除成员');
   await selectSpace(admin, '我的资料');
   await search(admin, documentName);
   await admin.getByText('没有找到匹配的资料', { exact: true }).waitFor();

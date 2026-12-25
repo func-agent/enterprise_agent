@@ -10,7 +10,12 @@ import { approvalAssignmentOf } from '../types.js';
 import type {
   ApprovalRequest,
   Application,
+  ApplicationReferenceCounts,
   AuditEvent,
+  LibraryItemVersion,
+  LibraryMemberSubjectType,
+  LibrarySpaceMember,
+  LibrarySpaceRoleMap,
   Tenant,
   TraceRecord,
   VirtualModel,
@@ -43,6 +48,9 @@ import {
   type SkillTriggerFilter,
   type SkillTriggerRecord,
 } from './skill-trigger.js';
+import {
+  LIBRARY_FOLLOWUPS_SQLITE_DDL,
+} from './library-followups.js';
 import {
   KNOWLEDGE_PDF_SQLITE_DDL,
   knowledgeChunkFromRow,
@@ -183,6 +191,10 @@ export interface KnowledgeDoc {
   chunkCount?: number;
   docVersion?: string;
   effectiveDate?: string;
+  /** 后台 Contextual 任务状态（最近一次）：running / ok / failed / blocked */
+  contextualStatus?: 'running' | 'ok' | 'failed' | 'blocked';
+  contextualError?: string;
+  contextualUpdatedAt?: string;
 }
 
 /** 知识文档行 → 领域对象（两端共用；新列缺省时回落 text 语义）。 */
@@ -206,6 +218,9 @@ export function knowledgeDocFromRow(row: Record<string, unknown>, updatedAt?: st
     sourceSize: num(row.source_size),
     sourceSha256: str(row.source_sha256),
     sourceObjectKey: str(row.source_object_key),
+    contextualStatus: (str(row.contextual_status) as KnowledgeDoc['contextualStatus'] | undefined) ?? undefined,
+    contextualError: str(row.contextual_error),
+    contextualUpdatedAt: str(row.contextual_updated_at),
     pageCount: num(row.page_count),
     parseQuality: str(row.parse_quality) === 'low' ? 'low' : (str(row.parse_quality) === 'ok' ? 'ok' : undefined),
     parseVersion: str(row.parse_version),
@@ -427,6 +442,10 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   listTenants(): Promise<Tenant[]>;
   upsertApplication(a: Application): Promise<void>;
   listApplications(tenantId?: string): Promise<Application[]>;
+  /** 删除应用（仅当 route 已确认无引用时调用）；返回是否真的删掉了行。 */
+  deleteApplication(tenantId: string, id: string): Promise<boolean>;
+  /** 应用被引用的规模统计（技能/触发器/工作流运行/会话），删除前做引用检查。 */
+  countApplicationReferences(tenantId: string, appId: string): Promise<ApplicationReferenceCounts>;
 
   // 虚拟模型
   upsertVirtualModel(m: VirtualModel): Promise<void>;
@@ -525,6 +544,12 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
    * 不要为此把整个租户的知识表拉进内存（全量列表在高文档量时放大内存与延迟）。
    */
   getKnowledgeDoc(tenantId: string, id: string): Promise<KnowledgeDoc | undefined>;
+  /** 写入后台 Contextual 任务状态（只动状态/错误/时间三列，不影响正文与索引字段）。 */
+  updateKnowledgeDocContextualState(
+    tenantId: string,
+    docId: string,
+    state: { status: KnowledgeDoc['contextualStatus']; error?: string | null; updatedAt: string },
+  ): Promise<boolean>;
   /**
    * 列出租户内出现过的部门 ID（去重）。
    *
@@ -570,6 +595,19 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   restoreLibraryItem(id: string, tenantId: string, quotas: LibraryQuotas): Promise<boolean>;
   purgeLibraryItem(id: string, tenantId: string): Promise<LibraryItem | undefined>;
   listLibraryTrash(scope: LibraryAccessScope, options?: Pick<LibraryListOptions, 'limit' | 'offset' | 'q'>): Promise<LibraryListPage>;
+  listExpiredLibraryTrash(cutoffIso: string, limit?: number): Promise<LibraryItem[]>;
+  getLibrarySpaceRoles(tenantId: string, userId: string, deptIds: string[]): Promise<LibrarySpaceRoleMap>;
+  listLibrarySpaceMembers(tenantId: string, spaceId: string): Promise<LibrarySpaceMember[]>;
+  upsertLibrarySpaceMember(member: LibrarySpaceMember): Promise<void>;
+  deleteLibrarySpaceMember(tenantId: string, spaceId: string, subjectType: LibraryMemberSubjectType, subjectId: string): Promise<boolean>;
+  listLibraryItemVersions(tenantId: string, itemId: string): Promise<LibraryItemVersion[]>;
+  getLibraryItemVersion(tenantId: string, itemId: string, version: number): Promise<LibraryItemVersion | undefined>;
+  replaceLibraryItemContent(
+    item: LibraryItem,
+    previous: LibraryItemVersion,
+    quotas: LibraryQuotas,
+    retention: number,
+  ): Promise<{ item: LibraryItem; prunedObjectKeys: string[] }>;
 
   // 撤权 epoch（Batch 2 / C5）—— 权威源
   /** 取某个用户当前的撤权状态；从未撤权过则返回 undefined。 */
@@ -803,6 +841,7 @@ ${SQLITE_WORKFLOW_BUDGET_SCHEMA}
 ${SKILL_SQLITE_DDL}
 ${SKILL_TRIGGER_SQLITE_DDL}
 ${KNOWLEDGE_PDF_SQLITE_DDL}
+${LIBRARY_FOLLOWUPS_SQLITE_DDL}
 `;
 
 export class SqliteMetadataStore implements MetadataStore {
@@ -870,12 +909,18 @@ export class SqliteMetadataStore implements MetadataStore {
     this.addColumnIfMissing('knowledge_docs', 'source_size', 'INTEGER');
     this.addColumnIfMissing('knowledge_docs', 'source_sha256', 'TEXT');
     this.addColumnIfMissing('knowledge_docs', 'source_object_key', 'TEXT');
+    // 后台 Contextual 状态（迁移 0012 同口径；老库补列）。
+    this.addColumnIfMissing('knowledge_docs', 'contextual_status', 'TEXT');
+    this.addColumnIfMissing('knowledge_docs', 'contextual_error', 'TEXT');
+    this.addColumnIfMissing('knowledge_docs', 'contextual_updated_at', 'TEXT');
     this.addColumnIfMissing('knowledge_docs', 'page_count', 'INTEGER');
     this.addColumnIfMissing('knowledge_docs', 'parse_quality', 'TEXT');
     this.addColumnIfMissing('knowledge_docs', 'parse_version', 'TEXT');
     this.addColumnIfMissing('knowledge_docs', 'chunk_count', 'INTEGER NOT NULL DEFAULT 0');
     this.addColumnIfMissing('knowledge_docs', 'doc_version', 'TEXT');
     this.addColumnIfMissing('knowledge_docs', 'effective_date', 'TEXT');
+    // 文件版本历史（迁移 0013 同口径；老库补列）。
+    this.addColumnIfMissing('library_items', 'version', 'INTEGER NOT NULL DEFAULT 1');
   }
 
   /**
@@ -955,6 +1000,42 @@ export class SqliteMetadataStore implements MetadataStore {
       monthlyBudgetUsd: r.monthly_budget_usd,
       enabled: !!r.enabled,
     }));
+  }
+
+  async deleteApplication(tenantId: string, id: string): Promise<boolean> {
+    const result = this.db.prepare('DELETE FROM applications WHERE tenant_id=? AND id=?').run(tenantId, id);
+    return result.changes > 0;
+  }
+
+  async countApplicationReferences(tenantId: string, appId: string): Promise<ApplicationReferenceCounts> {
+    const count = (sql: string, args: unknown[]): number =>
+      Number((this.db.prepare(sql).get(...args) as { n?: number } | undefined)?.n ?? 0);
+    const skills = count(
+      `SELECT COUNT(DISTINCT skill_id) AS n FROM skills
+       WHERE EXISTS (SELECT 1 FROM json_each(skills.app_ids) WHERE json_each.value = ?)`,
+      [appId],
+    );
+    const triggerRows = this.db
+      .prepare('SELECT config_json FROM workflow_triggers WHERE tenant_id=?')
+      .all(tenantId) as Array<{ config_json?: string | null }>;
+    let triggers = 0;
+    for (const row of triggerRows) {
+      try {
+        const cfg = JSON.parse(row.config_json ?? '{}') as { appId?: unknown };
+        if (cfg.appId === appId) triggers += 1;
+      } catch {
+        // 坏 config 不会让引用检查整体失败
+      }
+    }
+    const workflowRuns = count(
+      'SELECT COUNT(*) AS n FROM workflow_runs WHERE tenant_id=? AND app_id=?',
+      [tenantId, appId],
+    );
+    const sessions = count(
+      'SELECT COUNT(*) AS n FROM sessions WHERE tenant_id=? AND app_id=?',
+      [tenantId, appId],
+    );
+    return { skills, triggers, workflowRuns, sessions };
   }
 
   async upsertVirtualModel(m: VirtualModel): Promise<void> {
@@ -1946,6 +2027,18 @@ export class SqliteMetadataStore implements MetadataStore {
     return row ? mapWorkflowRunRow(row) : undefined;
   }
 
+  async latestTriggeredRun(
+    tenantId: string,
+    triggerId: string,
+  ): Promise<{ id: string; status: WorkflowRunStatus; createdAt: string } | undefined> {
+    const row = this.db.prepare(
+      `SELECT id, status, created_at FROM workflow_runs
+       WHERE tenant_id=? AND idempotency_key LIKE ?
+       ORDER BY created_at DESC, id DESC LIMIT 1`,
+    ).get(tenantId, `trigger:${triggerId}:%`) as { id: string; status: WorkflowRunStatus; created_at: string } | undefined;
+    return row ? { id: row.id, status: row.status, createdAt: row.created_at } : undefined;
+  }
+
   async listWorkflowRuns(filter: {
     tenantId: string;
     actor?: WorkflowActor;
@@ -2649,6 +2742,17 @@ export class SqliteMetadataStore implements MetadataStore {
     return rows.map((r) => String(r.dept_id ?? '')).filter((d) => d.length > 0);
   }
 
+  async updateKnowledgeDocContextualState(
+    tenantId: string,
+    docId: string,
+    state: { status: KnowledgeDoc['contextualStatus']; error?: string | null; updatedAt: string },
+  ): Promise<boolean> {
+    const info = this.db
+      .prepare(`UPDATE knowledge_docs SET contextual_status=?, contextual_error=?, contextual_updated_at=? WHERE tenant_id=? AND id=?`)
+      .run(state.status ?? null, state.error ?? null, normalizeTimestamp(state.updatedAt), tenantId, docId);
+    return info.changes > 0;
+  }
+
   async upsertKnowledgeDocWithChunks(d: KnowledgeDoc, chunks: KnowledgeChunkRecord[]): Promise<boolean> {
     const run = this.db.transaction(() => {
       const result = this.db
@@ -2833,6 +2937,48 @@ export class SqliteMetadataStore implements MetadataStore {
 
   async listLibraryTrash(scope: LibraryAccessScope, options?: Pick<LibraryListOptions, 'limit' | 'offset' | 'q'>): Promise<LibraryListPage> {
     return this.library.listLibraryTrash(scope, options);
+  }
+
+  async listExpiredLibraryTrash(cutoffIso: string, limit?: number): Promise<LibraryItem[]> {
+    return this.library.listExpiredLibraryTrash(cutoffIso, limit);
+  }
+
+  async getLibrarySpaceRoles(tenantId: string, userId: string, deptIds: string[]): Promise<LibrarySpaceRoleMap> {
+    return this.library.getLibrarySpaceRoles(tenantId, userId, deptIds);
+  }
+
+  async listLibrarySpaceMembers(tenantId: string, spaceId: string): Promise<LibrarySpaceMember[]> {
+    return this.library.listLibrarySpaceMembers(tenantId, spaceId);
+  }
+
+  async upsertLibrarySpaceMember(member: LibrarySpaceMember): Promise<void> {
+    return this.library.upsertLibrarySpaceMember(member);
+  }
+
+  async deleteLibrarySpaceMember(
+    tenantId: string,
+    spaceId: string,
+    subjectType: LibraryMemberSubjectType,
+    subjectId: string,
+  ): Promise<boolean> {
+    return this.library.deleteLibrarySpaceMember(tenantId, spaceId, subjectType, subjectId);
+  }
+
+  async listLibraryItemVersions(tenantId: string, itemId: string): Promise<LibraryItemVersion[]> {
+    return this.library.listLibraryItemVersions(tenantId, itemId);
+  }
+
+  async getLibraryItemVersion(tenantId: string, itemId: string, version: number): Promise<LibraryItemVersion | undefined> {
+    return this.library.getLibraryItemVersion(tenantId, itemId, version);
+  }
+
+  async replaceLibraryItemContent(
+    item: LibraryItem,
+    previous: LibraryItemVersion,
+    quotas: LibraryQuotas,
+    retention: number,
+  ): Promise<{ item: LibraryItem; prunedObjectKeys: string[] }> {
+    return this.library.replaceLibraryItemContent(item, previous, quotas, retention);
   }
 
   async getAuthEpoch(tenantId: string, userId: string): Promise<AuthEpochRecord | undefined> {

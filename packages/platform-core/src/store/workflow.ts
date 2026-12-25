@@ -972,6 +972,11 @@ export interface WorkflowStore extends WorkflowBudgetStore {
     initiatorId: string,
     key: string,
   ): Promise<WorkflowRunRecord | undefined>;
+  /** 某触发器最近一次拉起的运行（幂等键前缀 `trigger:<triggerId>:`），用于可观测性展示。 */
+  latestTriggeredRun(
+    tenantId: string,
+    triggerId: string,
+  ): Promise<{ id: string; status: WorkflowRunStatus; createdAt: string } | undefined>;
   listWorkflowRuns(filter: {
     tenantId: string;
     /** 调用者身份：给出时按运行可见范围过滤；省略表示平台内部可信访问。 */

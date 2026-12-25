@@ -92,3 +92,19 @@ export function availableSensitivities(clearance: string): Sensitivity[] {
   const limit = index >= 0 ? index : SENSITIVITY_ORDER.indexOf('internal');
   return SENSITIVITY_ORDER.slice(0, limit + 1);
 }
+
+/**
+ * 回收站条目在保留期配置下的剩余天数（向上取整；0 表示今天到期即将清理）。
+ * 未开启保留期（<= 0）或缺少 deletedAt 时返回 null（不显示倒计时）。
+ */
+export function trashRemainingDays(
+  deletedAt: string | undefined,
+  retentionDays: number,
+  now: number = Date.now(),
+): number | null {
+  if (!retentionDays || retentionDays <= 0 || !deletedAt) return null;
+  const deletedMs = Date.parse(deletedAt);
+  if (!Number.isFinite(deletedMs)) return null;
+  const remainingMs = deletedMs + retentionDays * 86_400_000 - now;
+  return Math.max(0, Math.ceil(remainingMs / 86_400_000));
+}

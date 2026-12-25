@@ -71,6 +71,31 @@ const SENSITIVITY_LABEL: Record<string, string> = {
   confidential: '机密',
 };
 
+const LIST_SORT_OPTIONS = [
+  { key: 'updatedAt:desc', label: '最近更新' },
+  { key: 'effectiveDate:desc', label: '生效日期（新→旧）' },
+  { key: 'effectiveDate:asc', label: '生效日期（旧→新）' },
+  { key: 'title:asc', label: '标题（A→Z）' },
+] as const;
+
+type ListSortKey = (typeof LIST_SORT_OPTIONS)[number]['key'];
+
+/** 列表项 Contextual 状态徽标：none 不展示（纯文本/尚未触发） */
+function contextualBadge(status: string | undefined): { tone: 'neutral' | 'success' | 'warning' | 'error'; text: string } | null {
+  switch (status) {
+    case 'running':
+      return { tone: 'neutral', text: 'Contextual 生成中' };
+    case 'ok':
+      return { tone: 'success', text: 'Contextual 已生成' };
+    case 'blocked':
+      return { tone: 'warning', text: 'Contextual 待刷新' };
+    case 'failed':
+      return { tone: 'error', text: 'Contextual 失败' };
+    default:
+      return null;
+  }
+}
+
 
 function DocumentDetail({
   selectedId,
@@ -184,11 +209,20 @@ function DocumentDetail({
                 <span>{detail.effectiveDate ?? detail.source?.effectiveDate}</span>
               </div>
             ) : null}
-            {detail.contextual && detail.contextual.total > 0 ? (
+            {detail.contextual && (detail.contextual.total > 0
+              || detail.contextual.status === 'failed'
+              || detail.contextual.status === 'blocked') ? (
               <div>
                 <span className="detail-label">Contextual 上下文</span>
                 <span>
-                  {detail.contextual.withContext} / {detail.contextual.total} 个子块已生成
+                  {detail.contextual.status === 'failed'
+                    ? `生成失败：${detail.contextual.error ?? '未知错误'}`
+                    : detail.contextual.status === 'running'
+                      ? '后台生成中…'
+                      : `${detail.contextual.withContext} / ${detail.contextual.total} 个子块已生成${
+                        detail.contextual.status === 'blocked' ? '（索引刷新失败）' : ''
+                      }`}
+                  {detail.contextual.updatedAt ? ` · ${formatDateTime(detail.contextual.updatedAt)}` : ''}
                 </span>
               </div>
             ) : null}
@@ -360,6 +394,10 @@ export function KnowledgePage({
   const [deptFilter, setDeptFilter] = useState('');
   const [sensFilter, setSensFilter] = useState('');
   const [keyword, setKeyword] = useState('');
+  // 列表生效日期区间与排序（与上方「检索验证」的日期过滤相互独立）
+  const [listEffectiveAfter, setListEffectiveAfter] = useState('');
+  const [listEffectiveBefore, setListEffectiveBefore] = useState('');
+  const [listSort, setListSort] = useState<ListSortKey>('updatedAt:desc');
   // 关键词防抖：每键一次列表请求既浪费也会让结果闪动
   const [debouncedKeyword, setDebouncedKeyword] = useState('');
   useEffect(() => {
@@ -405,11 +443,25 @@ export function KnowledgePage({
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     setError(null);
+    const after = listEffectiveAfter.trim();
+    const before = listEffectiveBefore.trim();
+    if (after && before && after > before) {
+      setDocs([]);
+      setPagination({ page, pageSize, total: 0, totalPages: 0 });
+      setError('列表生效日期起不能晚于生效日期止');
+      setLoading(false);
+      return;
+    }
+    const [sortKey, sortOrder] = listSort.split(':') as ['updatedAt' | 'effectiveDate' | 'title', 'asc' | 'desc'];
     try {
       const result = await listKnowledgeDocs({
         deptId: deptFilter || undefined,
         sensitivity: sensFilter || undefined,
         q: debouncedKeyword.trim() || undefined,
+        effectiveAfter: after || undefined,
+        effectiveBefore: before || undefined,
+        sort: sortKey,
+        order: sortOrder,
         page,
         pageSize,
       });
@@ -424,7 +476,11 @@ export function KnowledgePage({
     } finally {
       setLoading(false);
     }
-  }, [deptFilter, sensFilter, debouncedKeyword, page, pageSize, onUnauthorized]);
+  }, [
+    deptFilter, sensFilter, debouncedKeyword,
+    listEffectiveAfter, listEffectiveBefore, listSort,
+    page, pageSize, onUnauthorized,
+  ]);
 
   useEffect(() => {
     void load();
@@ -439,7 +495,11 @@ export function KnowledgePage({
 
   useEffect(() => {
     closeDetail();
-  }, [page, pageSize, deptFilter, sensFilter, keyword, closeDetail]);
+  }, [
+    page, pageSize, deptFilter, sensFilter, keyword,
+    listEffectiveAfter, listEffectiveBefore, listSort,
+    closeDetail,
+  ]);
 
   const openDetail = useCallback(
     async (id: string, source: 'list' | 'search' = 'list'): Promise<void> => {
@@ -571,12 +631,17 @@ export function KnowledgePage({
     return [...set].sort();
   }, [docs]);
 
-  const hasFilters = Boolean(deptFilter || sensFilter || keyword);
+  const hasFilters = Boolean(
+    deptFilter || sensFilter || keyword || listEffectiveAfter || listEffectiveBefore,
+  );
 
   const resetFilters = () => {
     setDeptFilter('');
     setSensFilter('');
     setKeyword('');
+    setListEffectiveAfter('');
+    setListEffectiveBefore('');
+    setListSort('updatedAt:desc');
     setPage(1);
   };
 
@@ -810,6 +875,30 @@ export function KnowledgePage({
             >
               {SENSITIVITY_OPTIONS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
             </Select>
+            <Input
+              type="date"
+              className="w-36"
+              aria-label="列表生效日期起（可选）"
+              title="生效日期起（列表过滤）"
+              value={listEffectiveAfter}
+              onChange={(e) => { setListEffectiveAfter(e.target.value); setPage(1); }}
+            />
+            <Input
+              type="date"
+              className="w-36"
+              aria-label="列表生效日期止（可选）"
+              title="生效日期止（列表过滤）"
+              value={listEffectiveBefore}
+              onChange={(e) => { setListEffectiveBefore(e.target.value); setPage(1); }}
+            />
+            <Select
+              className="sm:w-44"
+              value={listSort}
+              onChange={(e) => { setListSort(e.target.value as ListSortKey); setPage(1); }}
+              aria-label="文档排序方式"
+            >
+              {LIST_SORT_OPTIONS.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+            </Select>
             {hasFilters ? (
               <button type="button" className="btn btn-ghost" onClick={resetFilters}>重置</button>
             ) : null}
@@ -854,6 +943,10 @@ export function KnowledgePage({
                                 ) : null}
                                 {doc.docVersion ? <Badge tone="neutral">版本 {doc.docVersion}</Badge> : null}
                                 {doc.effectiveDate ? <Badge tone="neutral">生效 {doc.effectiveDate}</Badge> : null}
+                                {(() => {
+                                  const badge = contextualBadge(doc.contextualStatus);
+                                  return badge ? <Badge tone={badge.tone}>{badge.text}</Badge> : null;
+                                })()}
                                 <span>{doc.contentLength} 字</span>
                               </div>
                             </td>

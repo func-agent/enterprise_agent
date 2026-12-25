@@ -7,6 +7,9 @@
  *   ③ 原 PDF 落对象存储，staging 落库；非管理员 403；
  *   ④ 审批回放白名单含 knowledge.upsert_pdf_document；删除 PDF 文档时清理旧对象。
  */
+import { readFile } from 'node:fs/promises';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
@@ -330,7 +333,7 @@ describe('PDF 上传接口', () => {
     } finally {
       (config.knowledge as { contextualChunks: boolean }).contextualChunks = previous;
     }
-  });
+  }, 30_000);
 
   it('上传可填文档版本 / 生效日期；解析成功与失败都留审计与延迟', async () => {
     const pdf = makePdf([
@@ -446,7 +449,7 @@ describe('PDF 上传接口', () => {
     } finally {
       (config.knowledge as { contextualChunks: boolean }).contextualChunks = previous;
     }
-  });
+  }, 30_000);
 
   it('Contextual 跨副本去重：拿不到锁的后台任务跳过；详情返回 contextual 进度；列表摘要带版本/生效日期', async () => {
     const previous = config.knowledge.contextualChunks;
@@ -504,7 +507,7 @@ describe('PDF 上传接口', () => {
       const detailRes = await fetch(`${baseUrl}/v1/knowledge/docs/pdf-lock`, { headers: { 'x-test-user': 'admin' } });
       expect(detailRes.status).toBe(200);
       const detail = (await detailRes.json()) as { data: Record<string, unknown> };
-      expect(detail.data.contextual).toEqual({ total: 1, withContext: 1 });
+      expect(detail.data.contextual).toMatchObject({ total: 1, withContext: 1, status: 'ok', error: null });
       expect(detail.data.docVersion).toBe('v7');
       // 列表摘要也带 docVersion / effectiveDate（控制台列表徽标的数据源）
       const listRes = await fetch(`${baseUrl}/v1/knowledge/docs`, { headers: { 'x-test-user': 'admin' } });
@@ -516,6 +519,227 @@ describe('PDF 上传接口', () => {
       expect(cacheCounters.size).toBe(0);
     } finally {
       (config.knowledge as { contextualChunks: boolean }).contextualChunks = previous;
+    }
+  }, 30_000);
+
+  it('列表支持生效日期区间过滤与排序，摘要带 contextualStatus', async () => {
+    const base = {
+      tenantId: 't-1', deptId: 'dept-general', content: '正文', sensitivity: 'internal' as const,
+      ownerId: 'u-admin', sourceType: 'pdf' as const, sourceName: 'x.pdf', sourceMime: 'application/pdf',
+      sourceSize: 1024, sourceSha256: 'sha', pageCount: 1, parseQuality: 'ok' as const,
+      parseVersion: 'local-text@test', chunkCount: 0,
+    };
+    await store.upsertKnowledgeDocWithChunks(
+      { ...base, id: 'list-ctx-1', title: '列表筛选-B', updatedAt: '2026-01-01T00:00:00.000Z', effectiveDate: '2024-01-01', docVersion: 'v1' },
+      [],
+    );
+    await store.upsertKnowledgeDocWithChunks(
+      { ...base, id: 'list-ctx-2', title: '列表筛选-A', updatedAt: '2026-03-01T00:00:00.000Z', effectiveDate: '2025-06-01' },
+      [],
+    );
+    await store.upsertKnowledgeDocWithChunks(
+      { ...base, id: 'list-ctx-3', title: '列表筛选-C', updatedAt: '2026-02-01T00:00:00.000Z', effectiveDate: '2026-02-01' },
+      [],
+    );
+    await store.upsertKnowledgeDocWithChunks(
+      { ...base, id: 'list-ctx-4', title: '列表筛选-D', updatedAt: '2026-04-01T00:00:00.000Z' },
+      [],
+    );
+    await store.updateKnowledgeDocContextualState('t-1', 'list-ctx-1', {
+      status: 'ok', error: null, updatedAt: '2026-04-02T00:00:00.000Z',
+    });
+    const get = async (query: string) => {
+      const res = await fetch(`${baseUrl}/v1/knowledge/docs?q=${encodeURIComponent('列表筛选-')}${query}`, {
+        headers: { 'x-test-user': 'admin' },
+      });
+      return { status: res.status, body: (await res.json()) as { data?: Array<Record<string, unknown>>; message?: string } };
+    };
+    const ids = async (query: string) => {
+      const out = await get(query);
+      expect(out.status).toBe(200);
+      return out.body.data!.map((d) => d.id);
+    };
+
+    // 默认按更新时间倒序；摘要带 contextualStatus
+    expect(await ids('')).toEqual(['list-ctx-4', 'list-ctx-2', 'list-ctx-3', 'list-ctx-1']);
+    const listed = await get('');
+    const first = listed.body.data!.find((d) => d.id === 'list-ctx-1');
+    expect(first?.contextualStatus).toBe('ok');
+    const none = listed.body.data!.find((d) => d.id === 'list-ctx-2');
+    expect(none?.contextualStatus).toBe('none');
+    // 生效日期排序：无生效日期的文档永远排最后
+    expect(await ids('&sort=effectiveDate&order=asc')).toEqual(['list-ctx-1', 'list-ctx-2', 'list-ctx-3', 'list-ctx-4']);
+    expect(await ids('&sort=effectiveDate&order=desc')).toEqual(['list-ctx-3', 'list-ctx-2', 'list-ctx-1', 'list-ctx-4']);
+    expect(await ids('&sort=title&order=asc')).toEqual(['list-ctx-2', 'list-ctx-1', 'list-ctx-3', 'list-ctx-4']);
+    // 生效日期区间过滤：未填生效日期的文档不命中（与检索同口径）
+    expect(await ids('&effectiveAfter=2025-01-01')).toEqual(['list-ctx-2', 'list-ctx-3']);
+    expect(await ids('&effectiveBefore=2025-06-01')).toEqual(['list-ctx-2', 'list-ctx-1']);
+    expect(await ids('&effectiveAfter=2025-01-01&effectiveBefore=2026-01-01')).toEqual(['list-ctx-2']);
+    expect(await ids('&effectiveAfter=2030-01-01')).toEqual([]);
+    // 参数校验
+    expect((await get('&effectiveAfter=2025/01/01')).status).toBe(400);
+    expect((await get('&effectiveAfter=2026-01-01&effectiveBefore=2025-01-01')).status).toBe(400);
+    expect((await get('&sort=owner')).status).toBe(400);
+    expect((await get('&order=up')).status).toBe(400);
+  });
+
+  it('Contextual 锁降级：缓存不可用时不做跨副本互斥，仍生成并回写状态', async () => {
+    const previous = config.knowledge.contextualChunks;
+    (config.knowledge as { contextualChunks: boolean }).contextualChunks = true;
+    try {
+      const parentId = uuid();
+      const childId = uuid();
+      await store.upsertKnowledgeDocWithChunks(
+        {
+          id: 'pdf-lock-degrade', tenantId: 't-1', deptId: 'dept-general', title: '锁降级文档', content: '正文',
+          sensitivity: 'internal', ownerId: 'u-admin', updatedAt: '2026-12-25T00:00:00.000Z',
+          sourceType: 'pdf', sourceName: 'd.pdf', sourceMime: 'application/pdf', sourceSize: 1024,
+          sourceSha256: 'sha', sourceObjectKey: 'knowledge/t-1/pdf-lock-degrade/x.pdf', pageCount: 1,
+          parseQuality: 'ok', parseVersion: 'local-text@test', chunkCount: 1,
+        },
+        [
+          { id: parentId, tenantId: 't-1', docId: 'pdf-lock-degrade', level: 'parent', chunkIndex: 0, chunkType: 'parent', sectionPath: '章', pageNo: 1, pageEnd: 1, content: '父块', contentHash: 'hp', tokenCount: 2, createdAt: '2026-12-25T00:00:00.000Z' },
+          { id: childId, tenantId: 't-1', docId: 'pdf-lock-degrade', level: 'child', parentId, chunkIndex: 1, chunkType: 'text', sectionPath: '章', pageNo: 1, pageEnd: 1, content: '子块正文内容', contentHash: 'hc', tokenCount: 6, createdAt: '2026-12-25T00:00:00.000Z' },
+        ],
+      );
+      const localCtx = {
+        ...(ctx() as unknown as Record<string, unknown>),
+        cache: {
+          incr: async () => { throw new Error('redis down'); },
+          del: async () => { throw new Error('redis down'); },
+        },
+        router: { chat: async () => ({ content: '背景：缓存故障下仍生成上下文' }) },
+      };
+      const approval = {
+        id: 'a-lock-degrade', tenantId: 't-1', userId: 'u-admin', sessionId: 'console', traceId: 'tr-lock-degrade',
+        tool: KB_UPSERT_PDF_TOOL, args: { id: 'pdf-lock-degrade', title: '锁降级文档' },
+        reason: '上传 PDF', status: 'pending' as const, createdAt: '2026-12-25T00:00:00.000Z',
+        identityScope: { role: 'platform-admin', deptId: 'dept-general', sensitivity: 'internal' as const },
+      };
+      const outcome = await executeApprovedKnowledgeWrite(localCtx as never, approval as never, 'u-approver');
+      expect(outcome.ok).toBe(true);
+      let summary: string | undefined;
+      let status: string | undefined;
+      for (let i = 0; i < 150; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        summary = (await store.listKnowledgeChunks('t-1', 'pdf-lock-degrade', 'child'))[0]?.contextSummary;
+        status = (await store.getKnowledgeDoc('t-1', 'pdf-lock-degrade'))?.contextualStatus;
+        if (summary && status === 'ok') break;
+      }
+      expect(summary).toBe('背景：缓存故障下仍生成上下文');
+      expect(status).toBe('ok');
+    } finally {
+      (config.knowledge as { contextualChunks: boolean }).contextualChunks = previous;
+    }
+  }, 30_000);
+
+  it('Contextual 索引刷新（reindex）失败会重试一次；失败时详情状态为 blocked 并带错误摘要', async () => {
+    const previous = config.knowledge.contextualChunks;
+    (config.knowledge as { contextualChunks: boolean }).contextualChunks = true;
+    try {
+      const parentId = uuid();
+      const childId = uuid();
+      await store.upsertKnowledgeDocWithChunks(
+        {
+          id: 'pdf-reindex-retry', tenantId: 't-1', deptId: 'dept-general', title: '索引重试文档', content: '正文',
+          sensitivity: 'internal', ownerId: 'u-admin', updatedAt: '2026-12-25T00:00:00.000Z',
+          sourceType: 'pdf', sourceName: 'r.pdf', sourceMime: 'application/pdf', sourceSize: 1024,
+          sourceSha256: 'sha', sourceObjectKey: 'knowledge/t-1/pdf-reindex-retry/x.pdf', pageCount: 1,
+          parseQuality: 'ok', parseVersion: 'local-text@test', chunkCount: 1,
+        },
+        [
+          { id: parentId, tenantId: 't-1', docId: 'pdf-reindex-retry', level: 'parent', chunkIndex: 0, chunkType: 'parent', sectionPath: '章', pageNo: 1, pageEnd: 1, content: '父块', contentHash: 'hp', tokenCount: 2, createdAt: '2026-12-25T00:00:00.000Z' },
+          { id: childId, tenantId: 't-1', docId: 'pdf-reindex-retry', level: 'child', parentId, chunkIndex: 1, chunkType: 'text', sectionPath: '章', pageNo: 1, pageEnd: 1, content: '子块正文内容', contentHash: 'hc', tokenCount: 6, createdAt: '2026-12-25T00:00:00.000Z' },
+        ],
+      );
+      let reindexAttempts = 0;
+      const localCtx = {
+        ...(ctx() as unknown as Record<string, unknown>),
+        router: { chat: async () => ({ content: '背景：索引重试测试上下文' }) },
+        mcp: {
+          call: async (params: { toolName: string }) => {
+            if (params.toolName === 'knowledge.reindex_pdf_document') {
+              reindexAttempts += 1;
+              if (reindexAttempts === 1) return { ok: false, content: 'mcp timeout' };
+            }
+            return { ok: true, content: 'ok', structured: {}, traceId: 't' };
+          },
+        },
+      };
+      const approval = {
+        id: 'a-reindex', tenantId: 't-1', userId: 'u-admin', sessionId: 'console', traceId: 'tr-reindex',
+        tool: KB_UPSERT_PDF_TOOL, args: { id: 'pdf-reindex-retry', title: '索引重试文档' },
+        reason: '上传 PDF', status: 'pending' as const, createdAt: '2026-12-25T00:00:00.000Z',
+        identityScope: { role: 'platform-admin', deptId: 'dept-general', sensitivity: 'internal' as const },
+      };
+      await executeApprovedKnowledgeWrite(localCtx as never, approval as never, 'u-approver');
+      for (let i = 0; i < 150; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const doc = await store.getKnowledgeDoc('t-1', 'pdf-reindex-retry');
+        if (doc?.contextualStatus === 'ok') break;
+      }
+      expect(reindexAttempts).toBe(2);
+      const doc = await store.getKnowledgeDoc('t-1', 'pdf-reindex-retry');
+      expect(doc?.contextualStatus).toBe('ok');
+
+      // 再跑一次：这次 reindex 两次都失败 → 状态 blocked，详情带 reindex 错误摘要
+      const localCtx2 = {
+        ...(ctx() as unknown as Record<string, unknown>),
+        router: { chat: async () => ({ content: '背景：第二次上下文' }) },
+        mcp: {
+          call: async (params: { toolName: string }) =>
+            params.toolName === 'knowledge.reindex_pdf_document'
+              ? { ok: false, content: 'mcp down' }
+              : { ok: true, content: 'ok', structured: {}, traceId: 't' },
+        },
+      };
+      const approval2 = { ...approval, id: 'a-reindex-2', traceId: 'tr-reindex-2' };
+      await executeApprovedKnowledgeWrite(localCtx2 as never, approval2 as never, 'u-approver');
+      for (let i = 0; i < 150; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        const latest = await store.getKnowledgeDoc('t-1', 'pdf-reindex-retry');
+        if (latest?.contextualStatus === 'blocked') break;
+      }
+      const blocked = await store.getKnowledgeDoc('t-1', 'pdf-reindex-retry');
+      expect(blocked?.contextualStatus).toBe('blocked');
+      expect(blocked?.contextualError ?? '').toContain('mcp down');
+      const detailRes = await fetch(`${baseUrl}/v1/knowledge/docs/pdf-reindex-retry`, {
+        headers: { 'x-test-user': 'admin' },
+      });
+      const detail = (await detailRes.json()) as { data: { contextual: Record<string, unknown> } };
+      expect(detail.data.contextual).toMatchObject({ status: 'blocked', error: expect.stringContaining('索引刷新失败') });
+      // 列表摘要也带同一状态（控制台列表徽标数据源）
+      const listRes = await fetch(`${baseUrl}/v1/knowledge/docs?q=${encodeURIComponent('索引重试文档')}`, {
+        headers: { 'x-test-user': 'admin' },
+      });
+      const list = (await listRes.json()) as { data: Array<Record<string, unknown>> };
+      expect(list.data.find((d) => d.id === 'pdf-reindex-retry')?.contextualStatus).toBe('blocked');
+    } finally {
+      (config.knowledge as { contextualChunks: boolean }).contextualChunks = previous;
+    }
+  }, 30_000);
+});
+
+describe('迁移 0012（knowledge_docs.contextual_*）自包含与补列一致', () => {
+  const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  it('两端 DDL 自包含、列名一致，且与 init() 的补列逐字对得上', async () => {
+    const sqlite = await import('../packages/platform-core/src/store/migrations/0012_knowledge_contextual_status/sqlite.js');
+    const postgres = await import('../packages/platform-core/src/store/migrations/0012_knowledge_contextual_status/postgres.js');
+    const columns = ['contextual_status', 'contextual_error', 'contextual_updated_at'];
+    const sqliteStmts = sqlite.SQL.split(';').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    const pgStmts = postgres.SQL.split(';').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean);
+    expect(sqliteStmts).toEqual(columns.map((c) => `ALTER TABLE knowledge_docs ADD COLUMN ${c} TEXT`));
+    expect(pgStmts).toEqual(columns.map((c) => `ALTER TABLE knowledge_docs ADD COLUMN IF NOT EXISTS ${c} TEXT`));
+    const metadata = await readFile(resolve(ROOT, 'packages/platform-core/src/store/metadata.ts'), 'utf8');
+    const pg = await readFile(resolve(ROOT, 'packages/platform-core/src/store/pg.ts'), 'utf8');
+    for (const col of columns) {
+      expect(metadata).toContain(`this.addColumnIfMissing('knowledge_docs', '${col}', 'TEXT')`);
+      expect(pg).toContain(`await addColumn('knowledge_docs', '${col}', 'TEXT')`);
+    }
+    for (const name of ['sqlite.ts', 'postgres.ts', 'index.ts']) {
+      const source = await readFile(resolve(ROOT, 'packages/platform-core/src/store/migrations/0012_knowledge_contextual_status', name), 'utf8');
+      expect(source).not.toMatch(/from '\.\.\/\.\.\//);
+      expect(source).not.toMatch(/from '@eap\//);
     }
   });
 });

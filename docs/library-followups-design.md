@@ -1,47 +1,70 @@
-# 资料空间后续专项设计（2026-12-25）
+# 资料空间后续专项设计（2026-12-25，已全部落地）
 
 路线图 §6 把资料空间的「孤儿对象 GC、回收站保留期、团队空间成员级权限、文件版本」列为后续专项。
-本轮先落地了**低风险、只读+显式确认**的孤儿对象巡检/清理；其余三项给出设计取舍与建议实施顺序，避免直接写码
-时把权限/配额模型打散。已实现部分见 `packages/gateway/src/routes/storage.ts` 与 `tests/storage-orphans.test.ts`。
+第一轮先落地了低风险孤儿巡检 + 设计；第二轮（第七十六节）把四项全部实现并验证：
+**回收站保留期清理、团队空间成员级 ACL、文件版本历史、孤儿巡检控制台入口 + 自动 GC 观察模式**。
+实现入口：`packages/platform-core/src/store/library.ts` / `library-pg.ts`、`library-followups.ts`（迁移 0013）、
+`packages/gateway/src/routes/library.ts`、`routes/storage.ts`、`library/maintenance.ts`、`apps/webui/src/pages/LibraryPage.tsx` / `AuditPage.tsx`。
 
-## 1. 孤儿对象（已实现巡检 + dry-run 清理）
+## 1. 孤儿对象（巡检 + 清理 + 控制台入口 + 自动 GC 观察模式）
 
-- 现状：资料软删/覆盖、知识文档删除、PDF 驳回清理都会删对象，但异常中断（进程崩溃 / 对象存储超时）可能留下
-  「数据库没有引用、对象还在」的孤儿。对象来源：`library_items.object_key`、`knowledge_docs.source_object_key`、
-  `knowledge_doc_staging.object_key`、`knowledge_page_images.object_key`；`audit/` 前缀由审计保留期清理逻辑管理。
-- 已实现：
-  - `MetadataStore.listReferencedObjectKeys()`（SQLite/PG 同 SQL，四表 UNION）；
-  - `GET /v1/admin/storage/orphans[?prefix=]`（平台管理员）：返回对象总数、引用去重数、孤儿清单（最多 500，带 `truncated`）、忽略前缀；
-  - `POST /v1/admin/storage/orphans/purge`：默认 dry-run 只算不删；`confirm: true` 才删；删除前**重新计算引用**
-    （用过期清单也不会误删），一次最多删 200 个，写审计 `storage.orphans.purged`；响应带 `deletedKeys` 与 `skipped`。
-- 刻意未做（自动 GC）：后台定时删除需要「对象存储与 DB 的最终一致性窗口」与「正在进行的上传/审批回放」白名单，
-  建议先保留人工 dry-run 观察误报率为 0，再考虑按 prefix/年龄自动清理。
+- 引用来源：`library_items.object_key`、`knowledge_docs.source_object_key`、`knowledge_doc_staging.object_key`、
+  `knowledge_page_images.object_key`；`audit/` 前缀由审计保留期清理逻辑管理，不在孤儿判定内。
+- `MetadataStore.listReferencedObjectKeys()`（SQLite/PG 同 SQL 四表 UNION）；
+  `GET /v1/admin/storage/orphans[?prefix=]`（平台管理员，返回对象总数/引用去重数/孤儿清单最多 500/`truncated`/忽略前缀）；
+  `POST /v1/admin/storage/orphans/purge`：默认 dry-run，`confirm:true` 才删，删除前**重新计算引用**，
+  单次最多 200，写审计 `storage.orphans.purged`。
+- 控制台入口：「审计与 Trace」页底部「对象存储孤儿巡检」面板（仅 platform-admin）：扫描 → 清理预演 → 确认清理。
+- **自动 GC 观察模式**：`STORAGE_ORPHAN_GC_OBSERVE=true`（默认 false）时按 `STORAGE_ORPHAN_GC_INTERVAL_MS`
+  （默认 6h，最小 60s）周期扫描并在启动时跑一次，记录 `objectTotal / referenced / orphanCount / 前 10 个 key 样例`，
+  **不删除任何对象**；用于自动删除上线前观察误报率。
+- 刻意仍未做：观察模式之外的自动删除（仍需先观察误报率为 0 并补「上传/审批回放白名单」）。
 
-## 2. 回收站保留期清理（建议下一步）
+## 2. 回收站保留期清理（已实现）
 
-- 现状：删进回收站只标记 `deleted_at`，对象与记录永久保留；彻底删除才删对象。缺少「超过 N 天自动清理回收站」。
-- 设计：配置 `LIBRARY_TRASH_RETENTION_DAYS`（0 = 关闭，默认关闭，避免静默删数据）；后台维护任务（与证据/审计保留期清理
-  同一调度器）分批：先按 `deleted_at < cutoff` 取 id → 事务删除元数据与容量计数 → 删对象（失败只记日志，孤儿交给第 1 项巡检）。
-  配额释放与彻底删除走同一段逻辑；审计记 `library.trash.purged`（数量，不记文件名）。需先补「回收站列表」能展示剩余天数。
+- 配置 `LIBRARY_TRASH_RETENTION_DAYS`（0 = 关闭，默认关闭，避免静默删用户数据）。
+- 后台维护：网关 `createContext` 在保留期 > 0 时注册每日任务（启动时先跑一轮），调用
+  `purgeExpiredLibraryTrash`（`packages/gateway/src/library/maintenance.ts`）：
+  - `MetadataStore.listExpiredLibraryTrash(cutoff, limit)` 按 `deleted_at` 升序跨租户取过期条目（子项先于父目录）；
+  - 每批 200、单轮最多 10 批；逐条调用 `purgeLibraryItem`（与手动彻底删除同一段元数据逻辑，容量计数同步释放）；
+  - 元数据删掉后删当前对象与全部历史版本对象；对象删除失败只记 WARN（留给孤儿巡检兜底）；
+  - 按租户写审计 `library.trash.purged`（只记 `{ purged, retentionDays, cutoff }`，不记文件名）。
+- 回收站 UI：`GET /v1/library/trash` 返回 `retentionDays`，条目带 `deletedAt`；开启保留期后列表顶部显示
+  「回收站保留 N 天：到期后每天由后台任务自动清理」，每行显示「剩余 N 天自动清理 / 今天将自动清理」
+  （`trashRemainingDays` 纯函数，向上取整）。
 
-## 3. 团队空间成员级权限（先出 ACL 模型，暂不写码）
+## 3. 团队空间成员级 ACL（已实现，迁移 0013）
 
-- 现状：团队空间按**部门**共享（同部门可见/可写），没有「某个团队空间只给指定成员/角色」的粒度；个人空间仅本人（管理员也不能读）。
-- 建议模型：新增 `library_space_members(space_id, subject_type, subject_id, role)`（subject_type = user/department，
-  role = viewer/editor/owner）；判定顺序保持「个人空间 → 本人；团队空间 → 所有者/显式成员 ∪ 部门共享（兼容现有）」；
-  管理员仍不得读取他人个人空间（保持现有红线）。需要同步 `library_items` 可见性 SQL、下载/预览/加入任务的鉴权、
-  以及搜索/列表的分页过滤；改动面较大，建议单独 milestone 并先写迁移与反向用例（跨部门越权）。
+- 表 `library_space_members(tenant_id, space_id, subject_type, subject_id, role, created_by, created_at, updated_at)`，
+  PK `(tenant_id, space_id, subject_type, subject_id)`；`subject_type ∈ user|department`，`role ∈ viewer|editor|owner`。
+- 判定顺序：个人空间 → 仅本人（管理员也不能读，红线不变）；团队空间 → 管理员 / 部门共享（兼容现有）/ 显式成员并集；
+  受限身份不享用显式 ACL（仍仅 `all` 且非涉密）。同主体多条命中取最高角色（owner > editor > viewer）。
+- 角色能力：`viewer` 只读；`editor` 可改名/移动/替换内容/上传/新建；`owner` 额外可改密级/删除/还原（以及管理该空间资料）。
+  部门共享成员保留原有可写权限；`canEdit`/`canManage` 随视图返回。
+- 接口：`GET /v1/library/spaces`（自身角色）、`GET /v1/library/spaces/:spaceId/members`、
+  `POST /v1/library/spaces/:spaceId/members`（新增 201 / 更新 200）、
+  `DELETE /v1/library/spaces/:spaceId/members/:subjectType/:subjectId`（404 不存在）；
+  仅 admin/platform-admin 且身份属性已确认；拒绝 `spaceId='all'`；审计 `library.space_member.upsert` / `delete`；
+  前端「资料空间 → 团队空间 → 管理成员」对话框增删成员；上传目标选择器会合并自身被授权的团队空间。
+- 授予/撤销即时生效（每次请求重新读取角色，不缓存在令牌里）；不可见仍统一 404。
 
-## 4. 文件版本历史（先出保留策略，暂不写码）
+## 4. 文件版本历史（已实现，迁移 0013）
 
-- 现状：上传新版本是覆盖对象（旧对象立刻删）；没有版本链。导出/审计只能看到当前内容。
-- 建议模型：`library_item_versions(item_id, version, object_key, size, sha256, created_by, created_at)`；当前版本仍在
-  `library_items` 上（兼容全部读取路径），新上传插入旧指针到版本表并保留对象；下载支持 `?version=`；保留策略
-  （默认保留最近 N 版 / 容量上限）与回收站彻底删除联动清理所有版本对象；OCR/文本检索只需当前版本。先做「保留最近 3 版 +
-  总容量计入配额」的最小闭环，再考虑版本对比 UI。
+- 当前版本仍在 `library_items` 上（新增 `version INTEGER NOT NULL DEFAULT 1`，兼容全部读取路径）；
+  旧版本指针存 `library_item_versions(tenant_id, item_id, version, object_key, size_bytes, sha256, mime_type, created_by, created_at)`。
+- 内容替换（`PUT /v1/library/files/:id/content`）：旧当前版写入版本表并**保留对象**（并记录旧内容 sha256），
+  当前版 `version+1`；保留策略 `LIBRARY_VERSION_RETENTION`（默认 3，含当前版 = 当前 + 最近 2 历史），
+  超出部分连同对象一起删除；响应与审计带版本号/裁剪数。
+- 读取：`GET /v1/library/items/:id/versions` 返回 `currentVersion` + 版本列表（不暴露 `objectKey`）；
+  `GET /v1/library/files/:id/content?version=N` 可下载历史版本（非法版本 400、已裁剪/不存在 404）。
+- 配额：历史版本字节计入空间与租户容量（`getLibraryUsage` / `listLibrarySpaceUsage` / 创建/更新/还原/替换的配额校验），
+  升级当前版时净增量 = 新版本大小（旧版仍占空间）；还原也把该条目的历史版本字节计入校验。
+- 联动清理：彻底删除（`DELETE .../purge`）与回收站保留期清理都会删除版本行与当前/全部历史对象。
+- 前端：详情弹窗展示「版本历史」区块（版本号、大小、时间、下载历史版本按钮）与当前版 `vN` 徽标。
+- 刻意未做（后续）：版本对比 UI、历史版本恢复为当前版（目前只能下载）、OCR/检索索引多版本（检索只针对当前版）。
 
-## 5. 建议顺序
+## 5. 后续可做
 
-1. 回收站保留期（配置默认关闭 + 审计 + 复用孤儿巡检兜底）；
-2. 团队空间成员级 ACL（先迁移与判定矩阵单测，再逐个入口接线）；
-3. 文件版本（先版本表 + 当前版本兼容 + 配额统计，再做 UI）。
+1. 版本对比 UI（diff）与「回滚到历史版本」；
+2. 自动 GC 观察期结束后，按 prefix + 最小年龄的自动删除（带白名单）；
+3. ACL 批量导入/按目录继承，以及成员权限变更审计的 UI 历史查看。

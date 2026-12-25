@@ -14,7 +14,7 @@ import {
   type SensitivityLevel,
 } from '@eap/platform-core/types';
 
-export type { LibraryItem, LibraryItemView, LibrarySpace, LibrarySpaceUsage, LibraryTaskContext, LibraryUsage } from '@eap/platform-core/types';
+export type { LibraryItem, LibraryItemVersion, LibraryItemView, LibraryMemberSubjectType, LibrarySpace, LibrarySpaceMember, LibrarySpaceRole, LibrarySpaceUsage, LibraryTaskContext, LibraryUsage } from '@eap/platform-core/types';
 
 /**
  * 平台角色 —— 取自 `@eap/platform-core`（三端共用的唯一来源）。
@@ -374,10 +374,25 @@ export interface TenantBudget {
 }
 
 /** 预算看板 */
+export interface AppBudgetUsage {
+  tenantId: string;
+  appId: string;
+  name: string;
+  enabled: boolean;
+  qpsLimit: number;
+  perRequestTokenLimit: number;
+  budgetUsd: number;
+  usedUsd: number;
+  usedTokens: number;
+  requests: number;
+  ratio: number;
+}
+
 export interface BudgetSummary {
   month: string;
   platform: PlatformUsage;
   tenants: TenantBudget[];
+  apps?: AppBudgetUsage[];
 }
 
 /** 审计事件 */
@@ -449,6 +464,8 @@ export interface KnowledgeSummary {
   /** 文档版本 / 生效日期（JSON 字段与后端一致；未填为 null/undefined） */
   docVersion?: string | null;
   effectiveDate?: string | null;
+  /** 最近一次后台 Contextual 任务状态（none = 从未运行 / 纯文本文档） */
+  contextualStatus?: 'none' | 'running' | 'ok' | 'failed' | 'blocked';
 }
 
 /** PDF 来源元信息 */
@@ -480,8 +497,14 @@ export interface KnowledgeChunkView {
 
 /** 知识库文档详情（含正文） */
 export interface KnowledgeDoc extends KnowledgeSummary {
-  /** Contextual 上下文生成进度（子块口径） */
-  contextual?: { total: number; withContext: number };
+  /** Contextual 上下文生成进度（子块口径）与最近一次后台任务状态 */
+  contextual?: {
+    total: number;
+    withContext: number;
+    status?: string;
+    error?: string | null;
+    updatedAt?: string | null;
+  };
   tenantId: string;
   content: string;
   source?: KnowledgeSource;

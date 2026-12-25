@@ -460,7 +460,7 @@ function Console() {
             {visited.has('providers') ? pane('providers', <ProvidersPage identity={auth.identity} onUnauthorized={onUnauthorized} onOpenModels={() => changeTab('models')} />) : null}
             {visited.has('models') ? pane('models', <ModelsPage identity={auth.identity} onUnauthorized={onUnauthorized} onOpenProviders={() => changeTab('providers')} />) : null}
             {visited.has('budget') ? pane('budget', <BudgetPage identity={auth.identity} onUnauthorized={onUnauthorized} />) : null}
-            {visited.has('audit') ? pane('audit', <AuditPage onUnauthorized={onUnauthorized} />) : null}
+            {visited.has('audit') ? pane('audit', <AuditPage identity={auth.identity} onUnauthorized={onUnauthorized} />) : null}
           </div>
         </Suspense>
       </SidebarInset>
