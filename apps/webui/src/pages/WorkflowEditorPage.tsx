@@ -16,7 +16,7 @@ import {
   type NodeChangeset,
 } from '@xyflow/react';
 import { ArrowLeft, CheckCircle2, Play, Rocket, Save, Send, ShieldCheck, XCircle } from 'lucide-react';
-import { ApiError, errorMessage } from '../api';
+import { ApiError, errorMessage, listApps, type AppOption } from '../api';
 import type { Identity } from '../types';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { Badge, ErrorNotice, Loading, NavToggle } from '../components/ui';
@@ -26,6 +26,7 @@ import { useToast } from '../components/Toast';
 import { WorkflowCanvas } from '../components/workflow/WorkflowCanvas';
 import { VersionHistoryPanel } from '../components/workflow/VersionHistoryPanel';
 import { WorkflowTriggersDialog } from '../components/workflow/WorkflowTriggersDialog';
+import { AppSelector } from '../components/AppSelector';
 import { NodeConfigForm } from '../components/workflow/NodeConfigForm';
 import {
   allowsBranch,
@@ -156,6 +157,16 @@ export function WorkflowEditorPage({
   const { tools, models } = useWorkflowResources(onUnauthorized);
 
   const [summary, setSummary] = useState<WorkflowSummary | null>(null);
+  // 应用上下文：决定节点技能下拉能看到哪些技能，并在发起运行/调试时随请求下发。
+  const [apps, setApps] = useState<AppOption[]>([]);
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [appId, setAppId] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('eap-workflow-app-id') ?? '';
+    } catch {
+      return '';
+    }
+  });
   const [definition, setDefinition] = useState<WorkflowDefinition | null>(null);
   /** 当前草稿版本（含状态与作者）——审核、送审、发布都按它判定。 */
   const [draftVersion, setDraftVersion] = useState<WorkflowVersion | null>(null);
@@ -259,6 +270,35 @@ export function WorkflowEditorPage({
   workflowIdRef.current = workflowId;
 
   /* ---------------- 加载工作流与草稿 ---------------- */
+
+  useEffect(() => {
+    let cancelled = false;
+    setAppsLoading(true);
+    void listApps()
+      .then((items) => {
+        if (!cancelled) setApps(items);
+      })
+      .catch(() => {
+        /* 应用列表拉不到不阻塞编辑 —— 只是没有应用上下文可选。 */
+      })
+      .finally(() => {
+        if (!cancelled) setAppsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const selectApp = useCallback((nextAppId: string): void => {
+    setAppId(nextAppId);
+    try {
+      if (nextAppId) window.localStorage.setItem('eap-workflow-app-id', nextAppId);
+      else window.localStorage.removeItem('eap-workflow-app-id');
+    } catch {
+      /* 存不了就只在内存里生效。 */
+    }
+  }, []);
+
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
@@ -802,7 +842,12 @@ export function WorkflowEditorPage({
             currentDraftVersion: version.version,
           } : current,
         );
-        const run = await startDebugRun(workflowId, { input, ...(nodeId ? { nodeId } : {}), ...(mockOutputs ? { mockOutputs } : {}) });
+        const run = await startDebugRun(workflowId, {
+          input,
+          ...(appId ? { appId } : {}),
+          ...(nodeId ? { nodeId } : {}),
+          ...(mockOutputs ? { mockOutputs } : {}),
+        });
         toast.push('调试运行已启动', 'success');
         navigateWorkflow({ kind: 'run', workflowId, runId: run.id });
       } catch (err) {
@@ -815,7 +860,7 @@ export function WorkflowEditorPage({
         setBusy(null);
       }
     },
-    [definition, busy, workflowId, name, description, visibility, deptId, clearDept, onUnauthorized, toast],
+    [definition, busy, workflowId, name, description, visibility, deptId, clearDept, appId, onUnauthorized, toast],
   );
 
   /**
@@ -831,7 +876,11 @@ export function WorkflowEditorPage({
       setBusy('run');
       setError(null);
       try {
-        const run = await startPublishedRun(workflowId, { input, version: publishedVersion.version });
+        const run = await startPublishedRun(workflowId, {
+          input,
+          ...(appId ? { appId } : {}),
+          version: publishedVersion.version,
+        });
         toast.push('正式运行已启动', 'success');
         navigateWorkflow({ kind: 'run', workflowId, runId: run.id });
       } catch (err) {
@@ -844,7 +893,7 @@ export function WorkflowEditorPage({
         setBusy(null);
       }
     },
-    [publishedVersion, busy, workflowId, onUnauthorized, toast],
+    [publishedVersion, busy, workflowId, appId, onUnauthorized, toast],
   );
 
   /* ---------------- 渲染 ---------------- */
@@ -954,6 +1003,14 @@ export function WorkflowEditorPage({
               {busy === 'publish' ? '发布中…' : '直接发布'}
             </button>
           ) : null}
+          <AppSelector
+            apps={apps}
+            value={appId}
+            loading={appsLoading}
+            onChange={selectApp}
+            ariaLabel="工作流应用上下文"
+            title="应用上下文：节点技能下拉按该应用过滤，发起运行/调试时随请求下发 appId"
+          />
           {!restricted && (isOwner || isAdmin) ? (
             <button
               type="button"
@@ -1167,6 +1224,7 @@ export function WorkflowEditorPage({
                 <NodeConfigForm
                   node={selectedNode}
                   definition={definition}
+                  appId={appId || undefined}
                   tools={tools}
                   models={models}
                   onChange={updateNode}

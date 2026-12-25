@@ -93,7 +93,8 @@ export function workflowTriggerRoutes(options: TriggerRouteOptions): Router {
     for (const record of records) {
       try {
         await workflowForTrigger(store, identity, record.workflowId);
-        allowed.push(triggerSummary(record));
+        const info = await service.triggerScheduleInfo(record);
+        allowed.push({ ...triggerSummary(record), ...info });
       } catch {
         // 无权限的工作流及其触发器一并隐藏。
       }
@@ -176,6 +177,25 @@ export function workflowTriggerRoutes(options: TriggerRouteOptions): Router {
   };
   router.post('/:id/enable', asyncHandler((req, res) => setEnabled(req, res, true)));
   router.post('/:id/disable', asyncHandler((req, res) => setEnabled(req, res, false)));
+
+  // 手动「立即触发一次」：仅属主/管理员可触发；停用中的触发器拒绝（与 worker 的
+  // createTriggeredRun 口径一致 —— 停用就真的不跑）。
+  router.post('/:id/trigger', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const record = await loadTrigger(options, identity, String(req.params.id));
+    if (!record.enabled) {
+      throw new WorkflowHttpError(409, 'trigger_disabled', '触发器已停用，请先启用再触发');
+    }
+    const body = req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+      ? req.body as Record<string, unknown>
+      : {};
+    const input = body.input === undefined ? undefined : requireObject(body.input, 'input ');
+    const eventId = await service.fireTriggerNow(record, input);
+    await recordWorkflowAudit(store, identity, 'workflow.trigger.manual_fire', {
+      triggerId: record.id, workflowId: record.workflowId, eventId,
+    });
+    res.status(202).json({ data: { fired: true, triggerId: record.id, eventId } });
+  }));
 
   router.post('/:id/rotate-secret', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);

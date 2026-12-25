@@ -18,6 +18,7 @@ import { Select } from '../ui/select';
 import {
   createWorkflowTrigger,
   deleteWorkflowTrigger,
+  fireWorkflowTrigger,
   listWorkflowTriggers,
   rotateWorkflowTriggerSecret,
   setWorkflowTriggerEnabled,
@@ -109,6 +110,20 @@ export function WorkflowTriggersDialog({
     setError(null);
     try {
       await setWorkflowTriggerEnabled(trigger.id, !trigger.enabled);
+      await load();
+    } catch (err) {
+      handleError(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const fire = async (trigger: WorkflowTrigger): Promise<void> => {
+    setBusy(trigger.id);
+    setError(null);
+    try {
+      await fireWorkflowTrigger(trigger.id);
+      toast.push('已发起手动触发（稍后在运行列表查看）', 'success');
       await load();
     } catch (err) {
       handleError(err);
@@ -233,6 +248,12 @@ export function WorkflowTriggersDialog({
                 const cronText = trigger.kind === 'schedule'
                   ? `${String(trigger.config.cron ?? '')} · ${String(trigger.config.timezone ?? 'UTC')}`
                   : `/api/workflow-hooks/${trigger.id}`;
+                const scheduleInfo = trigger.kind === 'schedule' && (trigger.nextRunAt || trigger.lastTriggeredAt)
+                  ? [
+                    trigger.nextRunAt ? `下次触发：${new Date(trigger.nextRunAt).toLocaleString('zh-CN', { hour12: false })}` : '',
+                    trigger.lastTriggeredAt ? `最近触发：${new Date(trigger.lastTriggeredAt).toLocaleString('zh-CN', { hour12: false })}` : '',
+                  ].filter(Boolean).join(' · ')
+                  : '';
                 return (
                   <li key={trigger.id} className="flex flex-wrap items-start gap-3 p-3">
                     <span className="bg-primary/10 text-primary mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md">
@@ -246,8 +267,20 @@ export function WorkflowTriggersDialog({
                         <Badge tone={trigger.enabled ? 'success' : 'neutral'}>{trigger.enabled ? '已启用' : '已停用'}</Badge>
                       </div>
                       <p className="text-muted-foreground mt-0.5 break-all text-xs">{cronText}</p>
+                      {scheduleInfo ? (
+                        <p className="text-muted-foreground mt-0.5 break-all text-xs">{scheduleInfo}</p>
+                      ) : null}
                     </div>
                     <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm min-h-6"
+                        title={trigger.enabled ? '立即触发一次' : '停用中，先启用再触发'}
+                        disabled={busy === trigger.id || !trigger.enabled}
+                        onClick={() => void fire(trigger)}
+                      >
+                        立即触发
+                      </button>
                       <button
                         type="button"
                         className="btn btn-ghost btn-sm min-h-6"

@@ -588,6 +588,10 @@ export function workflowRunRoutes(options: WorkflowRouteOptions): Router {
       throw new WorkflowHttpError(409, 'invalid_version_state', '正式运行只能使用已发布版本');
     }
     const input = requireObject(body.input ?? {}, 'input ');
+    // 本次运行的应用上下文（可选）：用于节点技能的应用级绑定过滤。
+    const appId = body.appId !== undefined && body.appId !== null && body.appId !== ''
+      ? text(body.appId, 'appId', 64, true)
+      : undefined;
     const key = idempotencyKey(body.idempotencyKey);
     const original = version.definition as WorkflowDefinition;
     const nodeId = mode === 'debug' && body.nodeId !== undefined ? text(body.nodeId, 'nodeId', 128, true) : undefined;
@@ -607,6 +611,7 @@ export function workflowRunRoutes(options: WorkflowRouteOptions): Router {
       workflowId: workflow.id,
       workflowVersion: version.version,
       initiatorId: identity.userId,
+      ...(appId ? { appId } : {}),
       input,
       mode,
       definition: executable,
@@ -615,6 +620,7 @@ export function workflowRunRoutes(options: WorkflowRouteOptions): Router {
     }, identity, req.rawToken!);
     await recordWorkflowAudit(store, identity, 'workflow.run.start', {
       workflowId: workflow.id, version: version.version, runId: run.id, mode, nodeId, actorId: identity.userId,
+      ...(appId ? { appId } : {}),
     }, { traceId: run.traceId, sessionId: run.id });
     res.status(202).json({ data: run });
   };

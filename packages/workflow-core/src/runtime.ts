@@ -113,6 +113,8 @@ export interface WorkflowStartRequest {
   workflowId: string;
   workflowVersion: number;
   initiatorId: string;
+  /** 应用上下文（可选；透传到执行上下文用于技能应用级绑定过滤）。 */
+  appId?: string;
   identitySnapshot: Record<string, unknown>;
   input: Record<string, unknown>;
   mode: 'debug' | 'published';
@@ -553,6 +555,11 @@ export class WorkflowRuntime {
     if (!isRecord(request.input)) {
       throw new WorkflowRuntimeError('invalid_input', '运行输入必须是对象');
     }
+    if (request.appId !== undefined) {
+      if (typeof request.appId !== 'string' || !request.appId.trim() || request.appId.trim().length > 64) {
+        throw new WorkflowRuntimeError('invalid_run_request', 'appId 必须为 1–64 字符的非空字符串');
+      }
+    }
     assertUsableDefinition(request.definition, request.input, {
       resources: request.resources,
       platformLimits: request.platformLimits,
@@ -584,6 +591,7 @@ export class WorkflowRuntime {
       workflowId: request.workflowId,
       workflowVersion: request.workflowVersion,
       initiatorId: request.initiatorId,
+      appId: request.appId?.trim(),
       identitySnapshot: request.identitySnapshot,
       input: request.input,
       mode: request.mode,

@@ -23,7 +23,7 @@ import type { AppOption } from '../api';
 import type { Approval, Identity, SkillSummary, TaskContextRequest, VirtualModel } from '../types';
 import { canDecideApproval, canViewAdminPages } from '../permissions';
 import { useToast } from '../components/Toast';
-import { ChatAppSelector } from '../components/ChatAppSelector';
+import { AppSelector } from '../components/AppSelector';
 import { ChatModelSelector } from '../components/ChatModelSelector';
 import { SkillPicker } from '../components/SkillPicker';
 import { PageHead } from '../components/ui';
@@ -379,11 +379,12 @@ export function ChatPage({
           <div className="min-h-0 flex-1">
             <Thread
               appSelector={(
-                <ChatAppSelector
+                <AppSelector
                   apps={appOptions}
                   value={appId}
                   loading={appsLoading}
                   onChange={selectApp}
+                  ariaLabel="选择应用"
                 />
               )}
               modelSelector={canSelectModel ? (
