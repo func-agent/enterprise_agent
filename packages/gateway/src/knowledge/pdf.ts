@@ -48,6 +48,8 @@ export interface ParsedDocument {
   charCount: number;
   /** 清洗统计（页眉页脚 / 页码 / 水印 / 目录行各去掉多少行）—— 便于观测清洗是否过度。 */
   removed?: { repeated: number; pageNumbers: number; watermark: number; toc: number };
+  /** PDF 书签/大纲提取结果（best-effort；没有大纲时为空）。 */
+  outline?: Array<{ title: string; level: number; page: number }>;
 }
 
 export interface ParseLimits {
@@ -150,8 +152,52 @@ export function normalizeExtractedText(text: string): string {
  * 一串（`Seniority Days`），表格列信息就丢了。这里按 y 聚行、按 x 间距判断列分隔：
  * 间距超过 1.2 个字宽 ⇒ 插入两个空格（`looksLikeTableRow` 认这个），普通词距 ⇒ 一个空格。
  */
+interface TextItem {
+  str: string;
+  x: number;
+  y: number;
+  width: number;
+  fontSize: number;
+}
+
+/**
+ * 双栏排版判定（保守启发式）。
+ *
+ * 条件：两栏各有 ≥4 个不同行的文字项、每栏文本平均长度 ≥ 12 字符、两栏之间水平间隙
+ * 超过页宽的 25%，且几乎没有文字项横跨中线（≤5%）。表格的单元格通常很短
+ * （被「平均长度 ≥ 12」排除），不会误判成双栏。
+ */
+function detectTwoColumns(items: readonly TextItem[], pageWidth: number): { left: TextItem[]; right: TextItem[] } | null {
+  if (!pageWidth || items.length < 8) return null;
+  const mid = pageWidth / 2;
+  const left: TextItem[] = [];
+  const right: TextItem[] = [];
+  let crossing = 0;
+  for (const item of items) {
+    const raw = String(item.str ?? '');
+    if (!raw.trim()) continue;
+    const center = item.x + (item.width > 0 ? item.width : 0) / 2;
+    if (item.x < mid && item.x + (item.width > 0 ? item.width : 0) > mid) crossing += 1;
+    if (center < mid) left.push(item);
+    else right.push(item);
+  }
+  const substantive = left.filter((i) => i.str.trim()).length + right.filter((i) => i.str.trim()).length;
+  if (left.length < 4 || right.length < 4 || substantive === 0) return null;
+  if (crossing / substantive > 0.05) return null;
+  const leftLines = new Set(left.map((i) => Math.round(i.y))).size;
+  const rightLines = new Set(right.map((i) => Math.round(i.y))).size;
+  if (leftLines < 3 || rightLines < 3) return null;
+  const avg = (list: TextItem[]): number =>
+    list.reduce((sum, item) => sum + item.str.trim().length, 0) / Math.max(1, list.length);
+  if (avg(left) < 12 || avg(right) < 12) return null;
+  const leftMax = Math.max(...left.map((i) => i.x + Math.max(0, i.width)));
+  const rightMin = Math.min(...right.map((i) => i.x));
+  if (rightMin - leftMax < pageWidth * 0.08) return null;
+  return { left, right };
+}
+
 function reconstructPageText(
-  items: readonly { str: string; x: number; y: number; width: number; fontSize: number }[],
+  items: readonly TextItem[],
 ): string {
   if (items.length === 0) return '';
   const sorted = [...items].sort((a, b) => (Math.abs(b.y - a.y) > 0.5 ? b.y - a.y : a.x - b.x));
@@ -225,11 +271,68 @@ export async function parsePdf(
   }
 
   let pages: string[];
+  let outline: Array<{ title: string; level: number; page: number }> = [];
+  let columnPages = new Set<number>();
   try {
     const pdf = await getDocumentProxy(new Uint8Array(buf));
     const result = await extractTextItems(pdf);
-    pages = (result.items ?? []).map((pageItems) => reconstructPageText(pageItems));
+    const items = result.items ?? [];
+    pages = [];
+    for (let index = 0; index < items.length; index += 1) {
+      const pageItems = items[index] ?? [];
+      let pageWidth = 0;
+      try {
+        const pageProxy = await pdf.getPage(index + 1);
+        pageWidth = pageProxy.getViewport({ scale: 1 }).width;
+      } catch {
+        pageWidth = 0;
+      }
+      const columns = detectTwoColumns(pageItems, pageWidth);
+      if (columns) {
+        columnPages.add(index + 1);
+        pages.push(`${reconstructPageText(columns.left)}\n${reconstructPageText(columns.right)}`);
+      } else {
+        pages.push(reconstructPageText(pageItems));
+      }
+    }
     if (pages.length === 0) pages = [''];
+    // 书签 / 大纲：best-effort，解析失败不影响主流程
+    try {
+      const rawOutline = typeof (pdf as { getOutline?: () => Promise<unknown> }).getOutline === 'function'
+        ? await (pdf as unknown as { getOutline: () => Promise<unknown[]> }).getOutline()
+        : [];
+      const resolveDestPage = async (dest: unknown): Promise<number | undefined> => {
+        try {
+          let target = dest;
+          if (typeof target === 'string') {
+            target = await (pdf as unknown as { getDestination: (name: string) => Promise<unknown> }).getDestination(target);
+          }
+          if (!Array.isArray(target) || target.length === 0) return undefined;
+          const first = target[0] as unknown;
+          if (typeof first === 'number') return first + 1;
+          if (first && typeof first === 'object') {
+            const pageIndex = await (pdf as unknown as { getPageIndex: (ref: unknown) => Promise<number> }).getPageIndex(first);
+            return pageIndex + 1;
+          }
+        } catch {
+          /* 解析不到的条目不收 */
+        }
+        return undefined;
+      };
+      const walk = async (entries: unknown[], level: number): Promise<void> => {
+        for (const raw of entries) {
+          if (!raw || typeof raw !== 'object') continue;
+          const entry = raw as { title?: unknown; dest?: unknown; items?: unknown[] };
+          const title = normalizeExtractedText(String(entry.title ?? '')).replace(/\s+/g, ' ').trim();
+          const page = title ? await resolveDestPage(entry.dest) : undefined;
+          if (title && page && page >= 1) outline.push({ title, level: Math.min(6, Math.max(1, level)), page });
+          if (Array.isArray(entry.items) && entry.items.length) await walk(entry.items, level + 1);
+        }
+      };
+      if (Array.isArray(rawOutline)) await walk(rawOutline, 1);
+    } catch {
+      outline = [];
+    }
   } catch (err) {
     const name = String((err as { name?: string })?.name ?? '');
     const message = String((err as { message?: string })?.message ?? err);
@@ -292,6 +395,13 @@ export async function parsePdf(
     return true;
   };
 
+  const outlineByPage = new Map<number, Array<{ title: string; level: number }>>();
+  for (const entry of outline) {
+    const list = outlineByPage.get(entry.page) ?? [];
+    list.push({ title: entry.title, level: entry.level });
+    outlineByPage.set(entry.page, list);
+  }
+
   pages.forEach((pageText, index) => {
     const page = index + 1;
     const rawLines = pageText.split(/\r?\n/);
@@ -300,11 +410,19 @@ export async function parsePdf(
       .filter(cleanedLine);
     charCount += lines.reduce((sum, l) => sum + l.trim().length, 0);
 
-    // 多栏 / 错行风险提示：长短行剧烈交替的页
-    if (lines.length >= 6) {
+    // 多栏 / 错行风险提示：长短行剧烈交替的页（已按双栏重排过的页不再提示）
+    if (lines.length >= 6 && !columnPages.has(page)) {
       const short = lines.filter((l) => l.trim().length < 20).length;
       const long = lines.filter((l) => l.trim().length > 40).length;
       if (short / lines.length > 0.4 && long / lines.length > 0.3) warnings.add('multi_column_suspect');
+    }
+
+    // 书签大纲优先：页首补一条 outline 标题（若正文里已有同名标题/行则不重复补）
+    const normalizedLines = new Set(lines.map((l) => normalizeExtractedText(l.trim()).replace(/\s+/g, ' ')));
+    for (const entry of outlineByPage.get(page) ?? []) {
+      const key = normalizeExtractedText(entry.title).replace(/\s+/g, ' ');
+      if (normalizedLines.has(key)) continue;
+      elements.push({ type: 'heading', page, text: entry.title, level: entry.level });
     }
 
     let paragraphBuf: string[] = [];
@@ -368,6 +486,7 @@ export async function parsePdf(
     quality,
     charCount,
     removed,
+    ...(outline.length ? { outline } : {}),
   };
 }
 

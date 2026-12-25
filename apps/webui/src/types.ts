@@ -480,6 +480,8 @@ export interface KnowledgeChunkView {
 
 /** 知识库文档详情（含正文） */
 export interface KnowledgeDoc extends KnowledgeSummary {
+  /** Contextual 上下文生成进度（子块口径） */
+  contextual?: { total: number; withContext: number };
   tenantId: string;
   content: string;
   source?: KnowledgeSource;
