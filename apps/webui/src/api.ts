@@ -696,6 +696,16 @@ export async function createManagedApp(input: {
   return payload.data;
 }
 
+/** 删除应用（仅当无技能/触发器/运行/会话引用时成功；被引用返回 409 app_in_use） */
+export async function deleteManagedApp(id: string): Promise<{ id: string; deleted: boolean }> {
+  const payload = await request<{ data: { id: string; deleted: boolean } }>(
+    GATEWAY_URL,
+    `/v1/admin/apps/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+  );
+  return payload.data;
+}
+
 export async function updateManagedApp(
   id: string,
   input: {
@@ -979,13 +989,27 @@ export interface KnowledgeListPage {
 }
 
 export async function listKnowledgeDocs(
-  filter: { deptId?: string; sensitivity?: string; q?: string; page?: number; pageSize?: number } = {},
+  filter: {
+    deptId?: string;
+    sensitivity?: string;
+    q?: string;
+    effectiveAfter?: string;
+    effectiveBefore?: string;
+    sort?: 'updatedAt' | 'effectiveDate' | 'title';
+    order?: 'asc' | 'desc';
+    page?: number;
+    pageSize?: number;
+  } = {},
   signal?: AbortSignal,
 ): Promise<KnowledgeListPage> {
   const query = new URLSearchParams();
   if (filter.deptId) query.set('dept_id', filter.deptId);
   if (filter.sensitivity) query.set('sensitivity', filter.sensitivity);
   if (filter.q) query.set('q', filter.q);
+  if (filter.effectiveAfter) query.set('effectiveAfter', filter.effectiveAfter);
+  if (filter.effectiveBefore) query.set('effectiveBefore', filter.effectiveBefore);
+  if (filter.sort) query.set('sort', filter.sort);
+  if (filter.order) query.set('order', filter.order);
   query.set('page', String(filter.page ?? 1));
   query.set('pageSize', String(filter.pageSize ?? 50));
   return request<KnowledgeListPage>(GATEWAY_URL, `/v1/knowledge/docs?${query.toString()}`, { signal });
@@ -1191,4 +1215,47 @@ export async function chat(input: ChatInput, signal?: AbortSignal): Promise<Chat
   if (input.model) body.model = input.model;
 
   return request<ChatResponse>(AGENT_URL, '/api/chat', { method: 'POST', body, signal });
+}
+
+/* ===== 对象存储孤儿巡检（平台管理员） ===== */
+
+export interface StorageOrphanScan {
+  prefix: string;
+  objectTotal: number;
+  referencedObjectCount: number;
+  orphanCount: number;
+  orphans: string[];
+  truncated: boolean;
+  ignoredPrefixes: string[];
+}
+
+export interface StorageOrphanPurgeResult {
+  dryRun: boolean;
+  matchedCount: number;
+  deleted: number;
+  remaining?: number;
+  wouldDelete?: string[];
+  deletedKeys?: string[];
+  skipped?: string[];
+}
+
+export async function fetchStorageOrphans(prefix?: string, signal?: AbortSignal): Promise<StorageOrphanScan> {
+  const query = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
+  const payload = await request<{ data: StorageOrphanScan }>(
+    GATEWAY_URL,
+    `/v1/admin/storage/orphans${query}`,
+    { signal },
+  );
+  return payload.data;
+}
+
+export async function purgeStorageOrphans(
+  input: { keys?: string[]; prefix?: string; confirm?: boolean } = {},
+): Promise<StorageOrphanPurgeResult> {
+  const payload = await request<{ data: StorageOrphanPurgeResult }>(
+    GATEWAY_URL,
+    '/v1/admin/storage/orphans/purge',
+    { method: 'POST', body: input },
+  );
+  return payload.data;
 }

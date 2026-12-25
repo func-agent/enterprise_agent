@@ -641,6 +641,10 @@ export interface WorkflowTrigger {
   /** 定时触发器：下次触发 / 最近一次触发时间（来自 Temporal schedule） */
   nextRunAt?: string;
   lastTriggeredAt?: string;
+  /** 最近一次由该触发器拉起的运行（幂等键 trigger:<id>:*） */
+  lastRunId?: string;
+  lastRunStatus?: string;
+  lastRunAt?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;
@@ -696,8 +700,10 @@ export async function rotateWorkflowTriggerSecret(id: string): Promise<WorkflowT
 export async function fireWorkflowTrigger(
   id: string,
   input?: Record<string, unknown>,
-): Promise<{ fired: boolean; triggerId: string; eventId: string }> {
-  const payload = await request<{ data: { fired: boolean; triggerId: string; eventId: string } }>(
+): Promise<{ fired: boolean; triggerId: string; eventId: string; runId?: string; runStatus?: string }> {
+  const payload = await request<{
+    data: { fired: boolean; triggerId: string; eventId: string; runId?: string; runStatus?: string };
+  }>(
     AGENT_URL,
     `/api/workflow-triggers/${encodeURIComponent(id)}/trigger`,
     { method: 'POST', body: input === undefined ? {} : { input } },

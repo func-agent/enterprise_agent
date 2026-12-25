@@ -11,10 +11,14 @@ import {
   downloadAuditCsv,
   errorMessage,
   fetchAuditPage,
+  fetchStorageOrphans,
   fetchTraces,
+  purgeStorageOrphans,
   type AuditQuery,
+  type StorageOrphanPurgeResult,
+  type StorageOrphanScan,
 } from '../api';
-import type { AuditEvent, TraceRecord } from '../types';
+import type { AuditEvent, Identity, TraceRecord } from '../types';
 import { formatDateTime, formatTokens, formatUsd, localDateTimeToIso, prettyJson, truncate } from '../format';
 import {
   Badge,
@@ -155,7 +159,7 @@ function explainEvent(event: AuditEvent): { title: string; lines: string[] } | n
   return { title, lines };
 }
 
-export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
+export function AuditPage({ identity, onUnauthorized }: { identity: Identity; onUnauthorized: () => void }) {
   const [kind, setKind] = useState<KindFilter>('all');
   const [status, setStatus] = useState<StatusFilter>('all');
   const [userId, setUserId] = useState('');
@@ -179,6 +183,13 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
   const [traceId, setTraceId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+
+  // —— 对象存储孤儿巡检（仅平台管理员）——
+  const [orphanScan, setOrphanScan] = useState<StorageOrphanScan | null>(null);
+  const [orphanPreview, setOrphanPreview] = useState<StorageOrphanPurgeResult | null>(null);
+  const [orphanResult, setOrphanResult] = useState<StorageOrphanPurgeResult | null>(null);
+  const [orphanError, setOrphanError] = useState<string | null>(null);
+  const [orphanBusy, setOrphanBusy] = useState<'scan' | 'preview' | 'purge' | null>(null);
   const userNames = useUserNames([
     ...events.map((event) => event.userId),
     ...traces.map((trace) => trace.userId),
@@ -330,6 +341,51 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
     model.trim() !== '' ||
     from !== '' ||
     to !== '';
+
+  const scanOrphanPanel = useCallback(async (): Promise<void> => {
+    setOrphanBusy('scan');
+    setOrphanError(null);
+    try {
+      setOrphanScan(await fetchStorageOrphans());
+      setOrphanPreview(null);
+      setOrphanResult(null);
+    } catch (err) {
+      setOrphanError(errorMessage(err));
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
+    } finally {
+      setOrphanBusy(null);
+    }
+  }, [onUnauthorized]);
+
+  const previewOrphanPurge = useCallback(async (): Promise<void> => {
+    setOrphanBusy('preview');
+    setOrphanError(null);
+    try {
+      setOrphanPreview(await purgeStorageOrphans({}));
+      setOrphanResult(null);
+    } catch (err) {
+      setOrphanError(errorMessage(err));
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
+    } finally {
+      setOrphanBusy(null);
+    }
+  }, [onUnauthorized]);
+
+  const confirmOrphanPurge = useCallback(async (): Promise<void> => {
+    setOrphanBusy('purge');
+    setOrphanError(null);
+    try {
+      setOrphanResult(await purgeStorageOrphans({ confirm: true }));
+      setOrphanPreview(null);
+      // 清理后重扫一次，让计数反映剩余孤儿
+      setOrphanScan(await fetchStorageOrphans());
+    } catch (err) {
+      setOrphanError(errorMessage(err));
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
+    } finally {
+      setOrphanBusy(null);
+    }
+  }, [onUnauthorized]);
 
   return (
     <PageShell>
@@ -650,6 +706,76 @@ export function AuditPage({ onUnauthorized }: { onUnauthorized: () => void }) {
           </div>
         )}
       </Panel>
+
+      {identity.role === 'platform-admin' ? (
+        <Panel title="对象存储孤儿巡检" className="mt-5">
+          <p className="text-muted-foreground mb-3 text-xs">
+            找出「数据库无引用、对象存储还在」的孤儿对象。清理默认只预演不删除；确认清理每次最多 200 个，
+            删除前重新核对引用；<code>audit/</code> 归档对象由审计保留期管理，不在范围内。
+            自动 GC 观察模式可用 <code>STORAGE_ORPHAN_GC_OBSERVE=true</code> 开启（只记录日志，不删除）。
+          </p>
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={orphanBusy !== null}
+              onClick={() => void scanOrphanPanel()}
+            >
+              {orphanBusy === 'scan' ? '扫描中…' : '扫描孤儿'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={orphanBusy !== null || !orphanScan}
+              onClick={() => void previewOrphanPurge()}
+            >
+              {orphanBusy === 'preview' ? '预演中…' : '清理预演'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger btn-sm"
+              disabled={orphanBusy !== null || !orphanPreview || orphanPreview.matchedCount === 0}
+              onClick={() => void confirmOrphanPurge()}
+            >
+              {orphanBusy === 'purge'
+                ? '清理中…'
+                : orphanPreview?.matchedCount
+                  ? `确认清理（${Math.min(orphanPreview.matchedCount, 200)}）`
+                  : '确认清理'}
+            </button>
+          </div>
+          {orphanError ? <WarningNotice message={orphanError} /> : null}
+          {orphanScan ? (
+            <div className="text-muted-foreground mb-2 text-xs">
+              对象 {orphanScan.objectTotal} 个 / DB 引用 {orphanScan.referencedObjectCount} 个 / 孤儿{' '}
+              <strong className="text-foreground">{orphanScan.orphanCount}</strong> 个
+              {orphanScan.truncated ? '（列表只展示前 500 个）' : ''}
+            </div>
+          ) : null}
+          {orphanScan && orphanScan.orphanCount > 0 ? (
+            <pre className="border-border bg-muted/40 mb-3 max-h-48 overflow-auto rounded-md border p-2 text-xs whitespace-pre-wrap">
+              {orphanScan.orphans.join('\n')}
+            </pre>
+          ) : null}
+          {orphanScan && orphanScan.orphanCount === 0 ? (
+            <p className="text-muted-foreground text-xs">未发现孤儿对象。</p>
+          ) : null}
+          {orphanPreview ? (
+            <p className="text-muted-foreground text-xs">
+              预演结果：匹配 {orphanPreview.matchedCount} 个孤儿，尚未删除（点「确认清理」才会真正删除）。
+            </p>
+          ) : null}
+          {orphanResult ? (
+            <p className="text-xs">
+              已清理 <strong>{orphanResult.deleted}</strong> 个
+              {typeof orphanResult.remaining === 'number' && orphanResult.remaining > 0
+                ? `；本次上限 200 个，仍有 ${orphanResult.remaining} 个待下一批`
+                : ''}
+              。
+            </p>
+          ) : null}
+        </Panel>
+      ) : null}
 
       <TraceChainDialog
         traceId={traceId}
