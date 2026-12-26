@@ -584,4 +584,107 @@ describe('资料空间接口', () => {
       cfg.library.tenantQuotaBytes = prevTenant;
     }
   });
+
+  it('团队空间 ACL 批量授权：整批校验失败零落库、去重后覆盖角色、保留已有创建信息并写审计', async () => {
+    expect((await call('/v1/library/spaces/dept-general/members/batch', 'employee', {
+      method: 'POST', body: JSON.stringify({ members: [{ subjectType: 'user', subjectId: 'u-3', role: 'viewer' }] }),
+    })).status).toBe(403);
+    expect((await call('/v1/library/spaces/dept-general/members/batch', 'admin', {
+      method: 'POST', body: JSON.stringify({ members: [] }),
+    })).status).toBe(400);
+    expect((await call('/v1/library/spaces/dept-general/members/batch', 'admin', {
+      method: 'POST', body: JSON.stringify({ members: Array.from({ length: 101 }, (_, i) => ({ subjectType: 'user', subjectId: `u-${i}`, role: 'viewer' })) }),
+    })).status).toBe(400);
+    // 含非法项的整批请求必须 400 且一条都不落库
+    expect((await call('/v1/library/spaces/dept-general/members/batch', 'admin', {
+      method: 'POST',
+      body: JSON.stringify({
+        members: [
+          { subjectType: 'user', subjectId: 'u-3', role: 'viewer' },
+          { subjectType: 'user', subjectId: 'u-2', role: 'superuser' },
+        ],
+      }),
+    })).status).toBe(400);
+    expect(await store.listLibrarySpaceMembers('t-1', 'dept-general')).toEqual([]);
+
+    // 先单条授予 u-2 viewer，再批量（u-2 升 editor + 重复项取最后角色 + 部门主体）
+    const created = await call('/v1/library/spaces/dept-general/members', 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'user', subjectId: 'u-2', role: 'viewer' }),
+    });
+    expect(created.status).toBe(201);
+    const before = (await store.listLibrarySpaceMembers('t-1', 'dept-general')).find((m) => m.subjectId === 'u-2');
+    const batch = await call('/v1/library/spaces/dept-general/members/batch', 'admin', {
+      method: 'POST',
+      body: JSON.stringify({
+        members: [
+          { subjectType: 'user', subjectId: 'u-2', role: 'owner' },
+          { subjectType: 'user', subjectId: 'u-2', role: 'editor' },
+          { subjectType: 'user', subjectId: 'u-3', role: 'viewer' },
+          { subjectType: 'department', subjectId: 'dept-east', role: 'editor' },
+        ],
+      }),
+    });
+    expect(batch.status).toBe(200);
+    const body = (await batch.json()) as { data: { upserted: number; members: Array<{ subjectType: string; subjectId: string; role: string; createdAt: string; createdBy: string }> } };
+    expect(body.data.upserted).toBe(3);
+    const u2 = body.data.members.find((m) => m.subjectId === 'u-2');
+    expect(u2?.role).toBe('editor');
+    // 已存在成员保留原 createdBy/createdAt
+    expect(u2?.createdBy).toBe(before?.createdBy);
+    expect(u2?.createdAt).toBe(before?.createdAt);
+    expect(await store.getLibrarySpaceRoles('t-1', 'u-3', [])).toEqual({ 'dept-general': 'viewer' });
+    // 跨部门批量授予 dept-east 编辑器后，东区用户可写该团队空间
+    const upload = await call('/v1/library/files?name=batch-upload.md&space=team&spaceId=dept-general', 'east', {
+      method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: 'from east',
+    });
+    expect(upload.status).toBe(201);
+    expect(audits.some((event) => event.reason === 'library.space_member.batch_upsert')).toBe(true);
+    const audit = audits.find((event) => event.reason === 'library.space_member.batch_upsert');
+    expect(audit?.detail).toMatchObject({ spaceId: 'dept-general', count: 3 });
+  });
+
+  it('文件版本回滚：复制目标历史版本成新当前版（不重写历史）、写审计、校验权限与版本号', async () => {
+    const created = await createFile('回滚测试.txt', 'version-one');
+    // 更新两次：当前 v3，历史 v2/v1
+    for (const body of ['version-two', 'version-three']) {
+      expect((await call(`/v1/library/files/${created.id}/content`, 'employee', {
+        method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body,
+      })).status).toBe(200);
+    }
+    expect(await (await call(`/v1/library/files/${created.id}/content`)).text()).toBe('version-three');
+
+    // 权限：同租户同事看不到个人文件 => 404；显式 viewer 能看团队文件但不能回滚 => 403
+    expect((await call(`/v1/library/files/${created.id}/versions/1/restore`, 'peer', { method: 'POST', body: '{}' })).status).toBe(404);
+    const teamFile = await createFile('回滚团队.txt', 'team-v1', { space: 'team', spaceId: 'dept-general' });
+    expect((await call(`/v1/library/files/${teamFile.id}/content`, 'employee', {
+      method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: 'team-v2',
+    })).status).toBe(200);
+    await call('/v1/library/spaces/dept-general/members', 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'user', subjectId: 'u-3', role: 'viewer' }),
+    });
+    expect((await call(`/v1/library/files/${teamFile.id}/versions/1/restore`, 'east', { method: 'POST', body: '{}' })).status).toBe(403);
+    // 非法版本号 400；当前版本 400；不存在版本 404
+    expect((await call(`/v1/library/files/${created.id}/versions/abc/restore`, 'employee', { method: 'POST', body: '{}' })).status).toBe(400);
+    expect((await call(`/v1/library/files/${created.id}/versions/0/restore`, 'employee', { method: 'POST', body: '{}' })).status).toBe(400);
+    expect((await call(`/v1/library/files/${created.id}/versions/3/restore`, 'employee', { method: 'POST', body: '{}' })).status).toBe(400);
+    expect((await call(`/v1/library/files/${created.id}/versions/99/restore`, 'employee', { method: 'POST', body: '{}' })).status).toBe(404);
+
+    // 回滚到 v1：生成新当前版 v4（内容 = v1），历史保留最近 2 个（v3/v2），v1 作为历史行被裁剪但内容已复制
+    const restored = await call(`/v1/library/files/${created.id}/versions/1/restore`, 'employee', { method: 'POST', body: '{}' });
+    expect(restored.status).toBe(200);
+    const restoredBody = (await restored.json()) as { data: LibraryItemView };
+    expect(restoredBody.data.version).toBe(4);
+    expect(await (await call(`/v1/library/files/${created.id}/content`)).text()).toBe('version-one');
+    // 历史版本仍是 v3/v2（回滚不改写历史，目标 v1 行按保留策略被裁）
+    const versions = (await (await call(`/v1/library/items/${created.id}/versions`)).json()) as {
+      data: { currentVersion: number; versions: Array<{ version: number; current: boolean }> };
+    };
+    expect(versions.data.currentVersion).toBe(4);
+    expect(versions.data.versions.map((v) => v.version)).toEqual([4, 3, 2]);
+    expect(versions.data.versions.find((v) => v.version === 4)?.current).toBe(true);
+    const audit = audits.find((event) => event.reason === 'library.file.version.restore');
+    expect(audit?.detail).toMatchObject({ fromVersion: 3, toVersion: 1, version: 4 });
+    // 历史版仍可下载
+    expect(await (await call(`/v1/library/files/${created.id}/content?version=2`)).text()).toBe('version-two');
+  });
 });

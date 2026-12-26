@@ -35,7 +35,7 @@ import { KeycloakUserError, KeycloakUserService, revokeUserAuthorization } from 
 import { EpochReconciler } from './identity/reconciliation.js';
 import { UnhandledRejectionTracker } from './unhandled-rejections.js';
 import { purgeExpiredLibraryTrash } from './library/maintenance.js';
-import { observeOrphansOnce } from './routes/storage.js';
+import { runOrphanGcOnce } from './routes/storage.js';
 
 const log = createLogger('gateway');
 
@@ -195,16 +195,16 @@ export async function createContext(): Promise<AppContext> {
     });
   }
 
-  // 对象存储孤儿「自动 GC 观察模式」（默认关闭；开启后只扫描记录，不删除任何对象）
-  if (config.objectStore.orphanGcObserve) {
-    const orphanObserveTimer = setInterval(() => {
-      void observeOrphansOnce({ store, objects }).catch((err) => {
-        log.warn('对象存储孤儿观察巡检失败（本轮跳过，下轮重试）', { error: String(err) });
+  // 对象存储孤儿自动 GC（默认 off；observe 只记录不删除；apply 按白名单+最小年龄+单轮上限删除）
+  if (config.objectStore.orphanGcMode !== 'off') {
+    const orphanGcTimer = setInterval(() => {
+      void runOrphanGcOnce({ store, objects }).catch((err) => {
+        log.warn('对象存储孤儿 GC 巡检失败（本轮跳过，下轮重试）', { error: String(err) });
       });
     }, config.objectStore.orphanGcIntervalMs);
-    orphanObserveTimer.unref?.();
-    void observeOrphansOnce({ store, objects }).catch((err) => {
-      log.warn('对象存储孤儿观察巡检失败（启动时）', { error: String(err) });
+    orphanGcTimer.unref?.();
+    void runOrphanGcOnce({ store, objects }).catch((err) => {
+      log.warn('对象存储孤儿 GC 巡检失败（启动时）', { error: String(err) });
     });
   }
 
