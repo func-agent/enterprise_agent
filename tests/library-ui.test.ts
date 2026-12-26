@@ -1,15 +1,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isTextLibraryItem } from '@eap/platform-core/types';
-import { updateLibraryItem, uploadLibraryFile } from '../apps/webui/src/api/library';
+import { restoreLibraryItemVersionsBatch, updateLibraryItem, uploadLibraryFile } from '../apps/webui/src/api/library';
 import { canAccessTab } from '../apps/webui/src/components/AppSidebar';
 import { formatBytes } from '../apps/webui/src/format';
 import {
   availableSensitivities,
   buildLibraryTree,
   diffLines,
+  latestHistoricalVersion,
   libraryDescendantIds,
   libraryItemPath,
   parseMemberBatch,
+  selectableBatchRestoreIds,
   trashRemainingDays,
 } from '../apps/webui/src/library';
 import type { Identity, LibraryItemView } from '../apps/webui/src/types';
@@ -205,5 +207,55 @@ describe('版本对比行级 diff 与成员批量解析（纯函数）', () => {
     expect(bad.errors[0]).toContain('第 1 行');
     expect(bad.errors[1]).toContain('主体类型');
     expect(bad.errors[2]).toContain('角色');
+  });
+});
+
+describe('资料空间批量回滚（前端契约）', () => {
+  it('仅可编辑文件进入批量选择，目录/链接/只读项排除且去重', () => {
+    const items: Array<Pick<LibraryItemView, 'id' | 'kind' | 'canEdit'>> = [
+      { id: 'f1', kind: 'file', canEdit: true },
+      { id: 'f2', kind: 'file', canEdit: false },
+      { id: 'd1', kind: 'folder', canEdit: true },
+      { id: 'l1', kind: 'link', canEdit: true },
+      { id: 'f1', kind: 'file', canEdit: true },
+      { id: 'f3', kind: 'file', canEdit: true },
+    ];
+    expect(selectableBatchRestoreIds(items)).toEqual(['f1', 'f3']);
+  });
+
+  it('默认历史版本取最高版本号且排除当前版，无历史返回 null', () => {
+    expect(latestHistoricalVersion([
+      { version: 3, current: true },
+      { version: 2, current: false },
+      { version: 1, current: false },
+    ])).toBe(2);
+    expect(latestHistoricalVersion([{ version: 1, current: true }])).toBeNull();
+    expect(latestHistoricalVersion([])).toBeNull();
+  });
+
+  it('批量回滚请求命中批量接口并原样携带 items', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      data: {
+        restored: [{ id: 'f1', version: 1, newVersion: 3 }],
+        failed: [{ id: 'f2', version: 1, status: 404, error: 'not_found', message: '文件不存在' }],
+        restoredCount: 1,
+        failedCount: 1,
+      },
+    })));
+    const result = await restoreLibraryItemVersionsBatch([
+      { id: 'f1', version: 1 },
+      { id: 'f2', version: 1 },
+    ]);
+    expect(result.restoredCount).toBe(1);
+    expect(result.failed[0]?.message).toBe('文件不存在');
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain('/v1/library/files/versions/batch-restore');
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({
+      items: [
+        { id: 'f1', version: 1 },
+        { id: 'f2', version: 1 },
+      ],
+    });
   });
 });

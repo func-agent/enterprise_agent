@@ -209,3 +209,35 @@ export function parseMemberBatch(input: string): ParsedMemberBatch {
   });
   return { members, errors };
 }
+
+/**
+ * 列表页批量回滚可选择的对象：仅当前用户可编辑的文件（目录/链接/只读项不参与）。
+ * 结果去重，顺序沿用列表顺序。
+ */
+export function selectableBatchRestoreIds(
+  items: readonly Pick<LibraryItemView, 'id' | 'kind' | 'canEdit'>[],
+): string[] {
+  const seen = new Set<string>();
+  const ids: string[] = [];
+  for (const item of items) {
+    if (item.kind !== 'file' || !item.canEdit || seen.has(item.id)) continue;
+    seen.add(item.id);
+    ids.push(item.id);
+  }
+  return ids;
+}
+
+/**
+ * 版本历史中「最高的历史版本号」（排除当前版）。
+ * 版本列表通常按版本号降序返回，但这里不依赖顺序；没有历史版本时返回 null。
+ */
+export function latestHistoricalVersion(
+  versions: readonly { version: number; current: boolean }[],
+): number | null {
+  let max: number | null = null;
+  for (const version of versions) {
+    if (version.current) continue;
+    if (max === null || version.version > max) max = version.version;
+  }
+  return max;
+}

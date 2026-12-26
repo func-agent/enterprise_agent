@@ -188,6 +188,41 @@ export async function restoreLibraryItemVersion(id: string, version: number): Pr
   ));
 }
 
+export interface LibraryBatchRestoreItemResult {
+  id: string;
+  version: number;
+  newVersion: number;
+}
+
+export interface LibraryBatchRestoreFailure {
+  id: string;
+  version: number;
+  status: number;
+  error: string;
+  message: string;
+}
+
+export interface LibraryBatchRestoreResult {
+  restored: LibraryBatchRestoreItemResult[];
+  failed: LibraryBatchRestoreFailure[];
+  restoredCount: number;
+  failedCount: number;
+}
+
+/**
+ * 批量回滚到各自指定的历史版本：服务端按文件逐项执行（同一文件只取最后一次版本号），
+ * 单项失败不阻断其它文件，返回逐项成功/失败清单。
+ */
+export async function restoreLibraryItemVersionsBatch(
+  items: Array<{ id: string; version: number }>,
+): Promise<LibraryBatchRestoreResult> {
+  return unwrap<LibraryBatchRestoreResult>(await request(
+    GATEWAY_URL,
+    '/v1/library/files/versions/batch-restore',
+    { method: 'POST', body: { items } },
+  ));
+}
+
 export function fetchLibrarySpaceRoles(): Promise<{ roles: Record<string, LibrarySpaceRole>; spaces: Array<{ spaceId: string; role: LibrarySpaceRole }> }> {
   return request<{ data: { roles: Record<string, LibrarySpaceRole>; spaces: Array<{ spaceId: string; role: LibrarySpaceRole }> } }>(
     GATEWAY_URL,
