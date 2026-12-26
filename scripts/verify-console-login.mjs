@@ -89,6 +89,39 @@ async function main() {
     const ssoButton = page.locator('button', { hasText: '使用企业账号登录' });
     check('登录页展示「使用企业账号登录」入口', (await ssoButton.count()) > 0);
 
+    /* ---------- 3b. 外部 IdP 快捷入口（AUTH_EXTERNAL_IDPS 非空时显示） ---------- */
+    const externalIdps = Array.isArray(cfg.externalIdps) ? cfg.externalIdps : [];
+    if (externalIdps.length > 0) {
+      const first = externalIdps[0];
+      const idpButton = page.getByRole('button', { name: `使用${first.label}登录`, exact: true });
+      const idpVisible = (await idpButton.count()) > 0;
+      check(`登录页展示外部 IdP 入口「使用${first.label}登录」`, idpVisible, `alias=${first.alias}`);
+      if (idpVisible) {
+        let hintedUrl = '';
+        await page.route('**/protocol/openid-connect/auth**', async (route) => {
+          hintedUrl = route.request().url();
+          await route.fulfill({ status: 200, contentType: 'text/html', body: '<html><body>idp-hint-intercepted</body></html>' });
+        });
+        try {
+          await idpButton.click();
+          await page.waitForURL(/protocol\/openid-connect\/auth/, { timeout: 10000 });
+          const hinted = new URL(hintedUrl || page.url());
+          check(
+            '外部 IdP 跳转携带 kc_idp_hint 且仍走同一 Keycloak 客户端',
+            hinted.searchParams.get('kc_idp_hint') === first.alias && hinted.searchParams.get('client_id') === cfg.clientId,
+            `kc_idp_hint=${hinted.searchParams.get('kc_idp_hint')}`,
+          );
+        } finally {
+          await page.unroute('**/protocol/openid-connect/auth**');
+        }
+        // 回到登录页，继续默认 Keycloak 统一登录流程
+        await page.goto(CONSOLE_URL, { waitUntil: 'domcontentloaded' });
+        await page.waitForSelector('.login-card', { timeout: 15000 });
+      }
+    } else {
+      check('未配置外部 IdP（AUTH_EXTERNAL_IDPS 为空，登录页仅显示统一登录入口）', true);
+    }
+
     /* ---------- 4. 点击后跳转到 Keycloak ---------- */
     await ssoButton.first().click();
     await page.waitForURL(/protocol\/openid-connect\/auth/, { timeout: 15000 });

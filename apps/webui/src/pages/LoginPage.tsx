@@ -9,6 +9,7 @@
 import { useState, type FormEvent } from 'react';
 import {
   BookOpen,
+  Building2,
   Sparkles,
   GaugeCircle,
   KeyRound,
@@ -131,6 +132,8 @@ export function LoginPage({ onLogin, config, configError, onRetryConfig }: Login
   const [deptId, setDeptId] = useState('dept-general');
   const [sensitivity, setSensitivity] = useState<string>('internal');
   const [submitting, setSubmitting] = useState(false);
+  /** 正在跳转的目标：'keycloak' = 默认统一登录；其它字符串 = 外部 IdP alias */
+  const [pendingIdp, setPendingIdp] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (event: FormEvent): Promise<void> => {
@@ -149,15 +152,17 @@ export function LoginPage({ onLogin, config, configError, onRetryConfig }: Login
     }
   };
 
-  /** 跳转 Keycloak 统一登录 */
-  const startSso = async (): Promise<void> => {
+  /** 跳转 Keycloak 统一登录（idpHint 非空时经 kc_idp_hint 直达对应外部 IdP） */
+  const startSso = async (idpHint?: string): Promise<void> => {
     if (!config) return;
     setSubmitting(true);
+    setPendingIdp(idpHint ?? 'keycloak');
     setError(null);
     try {
-      await startOidcLogin(config);
+      await startOidcLogin(config, idpHint ? { idpHint } : undefined);
     } catch (err) {
       setError(err instanceof Error ? err.message : '无法发起统一登录');
+      setPendingIdp(null);
       setSubmitting(false);
     }
   };
@@ -194,6 +199,7 @@ export function LoginPage({ onLogin, config, configError, onRetryConfig }: Login
 
   /* ---------------- OIDC 统一登录 ---------------- */
   if (config.mode === 'oidc') {
+    const externalIdps = config.externalIdps ?? [];
     return (
       <LoginCard>
         {error ? (
@@ -211,14 +217,39 @@ export function LoginPage({ onLogin, config, configError, onRetryConfig }: Login
           onClick={() => void startSso()}
           className="login-submit bg-primary text-primary-foreground hover:bg-primary/90 flex h-10 w-full items-center justify-center gap-2 rounded-md text-sm font-medium transition-colors disabled:opacity-60"
         >
-          {submitting ? <Loader2 className="size-4 animate-spin" /> : <KeyRound className="size-4" />}
-          {submitting ? '跳转中…' : '使用企业账号登录'}
+          {submitting && pendingIdp === 'keycloak' ? <Loader2 className="size-4 animate-spin" /> : <KeyRound className="size-4" />}
+          {submitting && pendingIdp === 'keycloak' ? '跳转中…' : '使用企业账号登录'}
         </button>
+
+        {externalIdps.length > 0 ? (
+          <>
+            <div className="text-muted-foreground my-4 flex items-center gap-3 text-xs">
+              <span className="bg-border h-px flex-1" aria-hidden="true" />
+              <span>或使用外部身份源</span>
+              <span className="bg-border h-px flex-1" aria-hidden="true" />
+            </div>
+            <div className="flex flex-col gap-2">
+              {externalIdps.map((idp) => (
+                <button
+                  key={idp.alias}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => void startSso(idp.alias)}
+                  className="login-submit border-border bg-background hover:bg-muted/50 flex h-10 w-full items-center justify-center gap-2 rounded-md border text-sm font-medium transition-colors disabled:opacity-60"
+                >
+                  {submitting && pendingIdp === idp.alias ? <Loader2 className="size-4 animate-spin" /> : <Building2 className="size-4" />}
+                  {submitting && pendingIdp === idp.alias ? '跳转中…' : `使用${idp.label}登录`}
+                </button>
+              ))}
+            </div>
+          </>
+        ) : null}
 
         <div className="login-note bg-muted/40 text-muted-foreground mt-5 rounded-lg px-3 py-3 text-xs leading-relaxed">
           <ul className="list-disc space-y-1.5 ps-4 marker:text-primary/70">
             <li>Keycloak 统一认证（授权码 + PKCE）</li>
             <li>租户、部门、角色与密级访问控制</li>
+            {externalIdps.length > 0 ? <li>外部身份源：{externalIdps.map((idp) => idp.label).join(' / ')}（经 Keycloak 身份代理）</li> : null}
             <li>
               <span>身份源</span>
               <code className="text-foreground mt-1 block break-all font-mono text-xs">{config.issuer}</code>

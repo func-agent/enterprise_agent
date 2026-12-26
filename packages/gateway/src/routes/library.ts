@@ -8,6 +8,7 @@ import {
   identityIsAdmin,
   identityIsRestricted,
   identityRestrictionMessage,
+  isPdfLibraryItem,
   isTextLibraryItem,
   LIBRARY_MEMBER_SUBJECT_TYPES,
   LIBRARY_SPACE_ROLES,
@@ -1206,16 +1207,26 @@ export function libraryRoutes(ctx: AppContext): Router {
       mime = version.mimeType ?? mime;
     }
     const body = await ctx.objects.get(objectKey);
+    const normalizedMime = mime.toLowerCase().split(';')[0]?.trim() ?? '';
     const textPreview = isTextLibraryItem(item) && mime !== 'text/html' && !mime.toLowerCase().includes('html');
     const imagePreview = IMAGE_MIME_TYPES.has(mime.toLowerCase());
-    const attachment = text(req.query.download) === '1' || (!textPreview && !imagePreview);
+    // PDF 允许内嵌预览（浏览器内置阅读器）；只有明确 PDF 类型或兜底 octet-stream + .pdf 才算，
+    // 声明为 text/html 等其它类型的同名文件不会进入内联分支。
+    const pdfPreview = isPdfLibraryItem(item)
+      && (normalizedMime === 'application/pdf' || normalizedMime === 'application/x-pdf' || normalizedMime === 'application/octet-stream');
+    const attachment = text(req.query.download) !== '1' ? (!textPreview && !imagePreview && !pdfPreview) : true;
     // 读取也要留痕 —— 机密资料的下载行为不该没有记录。
     await audit(identity, 'library.file.read', item, {
       attachment,
       ...(versionNo !== undefined ? { version: versionNo } : {}),
     });
     res.status(200);
-    res.setHeader('Content-Type', textPreview && !mime.startsWith('text/') ? `text/plain; charset=utf-8` : mime);
+    const responseMime = pdfPreview && normalizedMime === 'application/octet-stream'
+      ? 'application/pdf'
+      : textPreview && !mime.startsWith('text/')
+        ? 'text/plain; charset=utf-8'
+        : mime;
+    res.setHeader('Content-Type', responseMime);
     res.setHeader('Content-Length', body.length);
     res.setHeader('Content-Disposition', contentDisposition(item, attachment));
     res.setHeader('X-Content-Type-Options', 'nosniff');

@@ -30,7 +30,8 @@ GET /v1/auth/config
   "redirectPath": "/auth/callback",
   "devMode": false,
   "defaultTenantId": "t-default",
-  "singleTenantMode": true
+  "singleTenantMode": true,
+  "externalIdps": []
 }
 ```
 
@@ -38,6 +39,7 @@ GET /v1/auth/config
 回调地址为 `${页面 origin}${redirectPath}`，令牌交换在浏览器侧完成。
 `KEYCLOAK_PUBLIC_URL` 决定 `authorizationUrl` / `tokenUrl` 的主机部分 —— 必须是**浏览器可达**的地址。
 `defaultTenantId` 与 `singleTenantMode` 用于前端和服务端采用同一租户映射：单租户可使用默认租户；多租户缺少 `tenant_id` 时保持空租户并进入受限状态。
+`externalIdps` 为外部 IdP 登录快捷入口（`[{ alias, label }]`，来自 `AUTH_EXTERNAL_IDPS=alias=显示名,...`，未配置时为空数组）：登录页按此显示「使用<显示名>登录」按钮，点击仍在同一 `authorizationUrl` 上附加 `kc_idp_hint=<alias>`，令牌仍由 Keycloak 签发（realm 需已配置对应 `identityProvider`）。
 
 ### 1.1 开发态登录
 

@@ -135,6 +135,11 @@ spec:
                 configMapKeyRef:
                   name: {{ include "eap.fullname" . }}-platform-config
                   key: KEYCLOAK_WEB_SCOPE
+            - name: AUTH_EXTERNAL_IDPS
+              valueFrom:
+                configMapKeyRef:
+                  name: {{ include "eap.fullname" . }}-platform-config
+                  key: AUTH_EXTERNAL_IDPS
             - name: AUTH_DEV_MODE
               value: "false"
             - name: AUTH_SINGLE_TENANT_MODE

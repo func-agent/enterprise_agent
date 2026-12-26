@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -259,7 +259,31 @@ try {
   await demo.getByRole('dialog').waitFor({ state: 'hidden' });
   console.log('通过：二进制上传、删除与移动到根目录');
 
+  // PDF 资料：上传 → 列表 PDF 类型 → 详情内嵌 iframe 预览（blob URL）→ 关闭
   await clearSearch(demo);
+  const pdfName = `${marker}-制度.pdf`;
+  await demo.getByRole('button', { name: '上传文件', exact: true }).click();
+  await demo.locator('input[type="file"]').setInputFiles({
+    name: pdfName,
+    mimeType: 'application/pdf',
+    buffer: readFileSync(resolve(ROOT, 'tests/fixtures/knowledge/chinese-policy.pdf')),
+  });
+  await demo.getByRole('button', { name: '开始上传', exact: true }).click();
+  await search(demo, pdfName);
+  const pdfRow = demo.locator('tbody tr').filter({ hasText: pdfName });
+  await pdfRow.waitFor();
+  assert((await pdfRow.innerText()).includes('PDF'), 'PDF 资料列表应显示 PDF 类型');
+  await demo.locator('tbody button').filter({ hasText: pdfName }).first().click();
+  const pdfDetail = demo.getByRole('dialog');
+  const pdfFrame = pdfDetail.locator('iframe[title^="PDF 预览"]');
+  await pdfFrame.waitFor({ timeout: 10000 });
+  assert((await pdfFrame.getAttribute('src') ?? '').startsWith('blob:'), 'PDF 详情应以内嵌 iframe + blob URL 预览');
+  assert(!(await pdfDetail.innerText()).includes('该文件类型暂不支持预览'), 'PDF 不应显示不支持预览提示');
+  await demo.keyboard.press('Escape');
+  await pdfDetail.waitFor({ state: 'detached', timeout: 10000 });
+  await clearSearch(demo);
+  console.log('通过：PDF 上传、类型显示与详情内嵌预览');
+
   await demo.getByRole('button', { name: '新建资料', exact: true }).click();
   await demo.getByLabel('类型', { exact: true }).selectOption('link');
   await demo.getByLabel('名称', { exact: true }).fill(linkName);

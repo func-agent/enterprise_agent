@@ -5,7 +5,7 @@
  * 否则控制台展示的身份会与网关实际判定的身份对不上（审计与权限判定以网关为准）。
  */
 import { describe, expect, it } from 'vitest';
-import { identityFromClaims } from '../apps/webui/src/oidc';
+import { identityFromClaims, oidcAuthorizationParams } from '../apps/webui/src/oidc';
 import { identityMissingAttributes, isIdentityRestricted } from '../apps/webui/src/permissions';
 
 describe('OIDC claim → 平台身份', () => {
@@ -129,5 +129,36 @@ describe('OIDC claim → 平台身份', () => {
     expect(identityMissingAttributes({
       tenant_id: 't-1', dept_id: 'd-1', sensitivity: 'internal', missing_attributes: [],
     })).toEqual([]);
+  });
+});
+
+describe('OIDC 授权参数与外部 IdP hint', () => {
+  const baseInput = {
+    redirectUri: 'http://127.0.0.1:5173/auth/callback',
+    state: 'state-1',
+    nonce: 'nonce-1',
+    codeChallenge: 'challenge-1',
+  };
+  const cfg = { clientId: 'eap-webui', scope: 'openid profile email' };
+
+  it('默认不带 kc_idp_hint，保留 PKCE / state / nonce 参数', () => {
+    const params = oidcAuthorizationParams(cfg, baseInput);
+    expect(params.get('client_id')).toBe('eap-webui');
+    expect(params.get('redirect_uri')).toBe('http://127.0.0.1:5173/auth/callback');
+    expect(params.get('response_type')).toBe('code');
+    expect(params.get('code_challenge')).toBe('challenge-1');
+    expect(params.get('code_challenge_method')).toBe('S256');
+    expect(params.get('state')).toBe('state-1');
+    expect(params.get('nonce')).toBe('nonce-1');
+    expect(params.has('kc_idp_hint')).toBe(false);
+  });
+
+  it('合法 alias 追加 kc_idp_hint；非法 alias 被忽略', () => {
+    const hinted = oidcAuthorizationParams(cfg, { ...baseInput, idpHint: 'feishu' });
+    expect(hinted.get('kc_idp_hint')).toBe('feishu');
+    for (const invalid of ['bad alias', 'a&b=c', '../x', 'x'.repeat(65), '']) {
+      const params = oidcAuthorizationParams(cfg, { ...baseInput, idpHint: invalid });
+      expect(params.has('kc_idp_hint'), `不应接受非法 alias: ${invalid}`).toBe(false);
+    }
   });
 });

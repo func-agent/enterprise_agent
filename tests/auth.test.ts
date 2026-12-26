@@ -3,8 +3,12 @@
  */
 import { describe, expect, it, afterEach } from 'vitest';
 import { SignJWT } from 'jose';
+import express from 'express';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
 import { AuthService } from '../packages/auth-middleware/src/index.js';
-import { config, identityFromClaims, identityIsRestricted, signDevToken } from '@eap/platform-core';
+import { config, identityFromClaims, identityIsRestricted, parseExternalIdps, signDevToken } from '@eap/platform-core';
+import { authRoutes } from '../packages/gateway/src/routes/auth.js';
 import { mutableConfig } from './helpers/mutable-config.js';
 
 /** 可变视图：运行时仍是同一个 config 对象，只放开类型层的 readonly。 */
@@ -247,5 +251,43 @@ describe('主体标识回退（user_id 不得塌缩）', () => {
       .sign(new TextEncoder().encode(config.auth.devSecret));
     const identity = await service.verify(token);
     expect(identity.userId).toBe('eap-ops');
+  });
+});
+
+describe('外部 IdP 登录快捷入口配置（AUTH_EXTERNAL_IDPS）', () => {
+  it('解析 alias=显示名 列表：空白/非法 alias/重复项忽略，无显示名回落 alias', () => {
+    expect(parseExternalIdps(undefined)).toEqual([]);
+    expect(parseExternalIdps('')).toEqual([]);
+    expect(parseExternalIdps('feishu=飞书, dingtalk=钉钉')).toEqual([
+      { alias: 'feishu', label: '飞书' },
+      { alias: 'dingtalk', label: '钉钉' },
+    ]);
+    expect(parseExternalIdps('wecom')).toEqual([{ alias: 'wecom', label: 'wecom' }]);
+    expect(parseExternalIdps('ok=正常, bad alias=非法, dup=一, dup=二, x=   , =无别名')).toEqual([
+      { alias: 'ok', label: '正常' },
+      { alias: 'dup', label: '一' },
+      { alias: 'x', label: 'x' },
+    ]);
+  });
+
+  it('GET /v1/auth/config 下发 externalIdps（未配置为空数组）', async () => {
+    const original = cfg.auth.externalIdps;
+    cfg.auth.externalIdps = [];
+    const app = express();
+    app.use(express.json());
+    app.use(authRoutes());
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const empty = await (await fetch(`${base}/v1/auth/config`)).json() as { externalIdps: unknown[] };
+      expect(empty.externalIdps).toEqual([]);
+      cfg.auth.externalIdps = [{ alias: 'feishu', label: '飞书' }];
+      const configured = await (await fetch(`${base}/v1/auth/config`)).json() as { externalIdps: unknown[] };
+      expect(configured.externalIdps).toEqual([{ alias: 'feishu', label: '飞书' }]);
+    } finally {
+      cfg.auth.externalIdps = original;
+      server.close();
+    }
   });
 });

@@ -5,6 +5,8 @@
 # OIDC 登录、管理页、模型选择（拦截响应）、资料空间、知识库 PDF 等无模型浏览器路径。
 # 存储默认用临时 SQLite + 文件对象存储（每次全新），不写仓库数据目录；
 # 所有进程共享同一份临时库，启动顺序固定为 网关（先建表）→ MCP Hub → agent-core → 前端。
+# 轻栈默认注入 AUTH_EXTERNAL_IDPS=feishu=飞书（仅用于登录页外部 IdP 入口验收；不配置
+# Keycloak identityProvider，verify-console-login 用请求拦截核对 kc_idp_hint）。
 #
 # 用法：
 #   bash scripts/ci-browser-stack.sh start   # 启动并等待就绪
@@ -159,6 +161,7 @@ COMMON_ENV=(
   "MCP_SERVERS=knowledge=http://127.0.0.1:${MCP_KNOWLEDGE_PORT}/mcp,chatbi=http://127.0.0.1:${MCP_CHATBI_PORT}/mcp,business=http://127.0.0.1:${MCP_BUSINESS_PORT}/mcp"
   "CHATBI_ENABLED=true"
   "KNOWLEDGE_CONTEXTUAL_CHUNKS=true"
+  "AUTH_EXTERNAL_IDPS=${AUTH_EXTERNAL_IDPS:-feishu=飞书}"
   "STORAGE_ORPHAN_GC_MODE=off"
   "LIBRARY_TRASH_RETENTION_DAYS=0"
 )

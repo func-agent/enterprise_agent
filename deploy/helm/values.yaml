@@ -195,6 +195,8 @@ identityLayer:
     publicUrl: "https://sso.example.com"
     webClientId: eap-webui
     webScope: "openid profile email"
+    # 外部 IdP 登录快捷入口（经 Keycloak Identity Broker；格式 alias=显示名,...；留空=只显示统一登录）
+    externalIdps: ""
     # Keycloak 26.0 requested_subject 受控模拟，仅 eap-agent 服务账号持有该权限。
     features: "token-exchange"
     ingress:

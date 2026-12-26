@@ -754,6 +754,7 @@ services:
       AUTH_DEV_MODE: ${AUTH_DEV_MODE:-false}
       AUTH_SINGLE_TENANT_MODE: ${AUTH_SINGLE_TENANT_MODE:-true}
       AUTH_DEFAULT_TENANT_ID: ${AUTH_DEFAULT_TENANT_ID:-t-default}
+      AUTH_EXTERNAL_IDPS: ${AUTH_EXTERNAL_IDPS:-}
       # —— 存储
       # 默认与 Helm 对齐用 postgres：四容器共用同一份 SQLite 文件会撞 SQLITE_BUSY
       STORE_KIND: ${STORE_KIND:-postgres}

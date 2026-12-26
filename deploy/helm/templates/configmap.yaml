@@ -100,6 +100,7 @@ data:
   KEYCLOAK_PUBLIC_URL: {{ .Values.identityLayer.keycloak.publicUrl | quote }}
   KEYCLOAK_WEB_CLIENT_ID: {{ .Values.identityLayer.keycloak.webClientId | quote }}
   KEYCLOAK_WEB_SCOPE: {{ .Values.identityLayer.keycloak.webScope | quote }}
+  AUTH_EXTERNAL_IDPS: {{ .Values.identityLayer.keycloak.externalIdps | default "" | quote }}
   # —— 观测（唯一观测组件，见 3.1）
   OTEL_EXPORTER_OTLP_ENDPOINT: {{ printf "http://%s-langfuse.%s.svc:%v/api/public/otel" (include "eap.fullname" .) (include "eap.ns.support" .) .Values.observabilityLayer.langfuse.service.port | quote }}
   # —— 预算（见 4.3 核心能力）
