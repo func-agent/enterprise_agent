@@ -1299,7 +1299,7 @@ openssl rand -base64 48
 | 组件健康 | K8s 探针 / Docker restart 策略 |
 | RAGFlow / Infinity | 自带管理页，人工巡检解析队列积压与检索状态 |
 | DB-GPT | 自带管理页，巡检数据源连接与沙箱状态 |
-| 网关 | 内置 `GET /metrics`，临时抓取排查，不建常驻监控栈 |
+| 网关 | 内置 `GET /metrics`（需管理员令牌），临时抓取排查，不建常驻监控栈；除本月用量与未处理 rejection 外，还暴露回收站/孤儿 GC 的生效与配置模式、最近运行与累计计数（`eap_storage_*`） |
 
 告警降级：核心兜底是 agentgateway 的 Failover 链自动切换，模型故障不中断服务；
 辅助手段是关键日志（磁盘、PG 连接、429 频率）用轻量 cron 脚本巡检 + 企业微信/钉钉 webhook 通知。
@@ -1372,7 +1372,9 @@ openssl rand -base64 48
 | `STORAGE_ORPHAN_GC_MAX_DELETE_PER_TENANT` | 20 | apply 模式每个租户单轮最多删除数（1–200） |
 | `STORAGE_ORPHAN_GC_ALERT_THRESHOLD` | 10 | 孤儿数量 ≥ 该阈值（或 apply 有删除）时记 WARN 告警日志，并在 `/healthz` 的 `maintenance.orphanGc.lastRun.alert` / `/v1/admin/storage/maintenance` 标记 `alert:true` |
 
-- 控制台入口：审计与 Trace 页底部「对象存储孤儿巡检」（仅平台管理员）：展示回收站保留期与孤儿 GC 配置/最近运行（来自 `GET /v1/admin/storage/maintenance`）→ 扫描 → 清理预演 → 确认清理（单次最多 200，删除前重新核对引用，`audit/` 由审计归档保留期管理）；`/healthz` 的 `eap.maintenance` 提供脱敏运行摘要（不含白名单配置）。
+- 控制台入口：审计与 Trace 页底部「对象存储孤儿巡检」（仅平台管理员）：展示回收站保留期与孤儿 GC 配置/最近运行（来自 `GET /v1/admin/storage/maintenance`）→ 存储维护开关（切换 GC 模式 / 改保留天数 / 恢复配置默认，均带二次确认；「立即运行孤儿 GC」在 `apply` 模式使用危险确认）→ 扫描 → 清理预演 → 确认清理（单次最多 200，删除前重新核对引用，`audit/` 由审计归档保留期管理）；`/healthz` 的 `eap.maintenance` 提供脱敏运行摘要（不含白名单配置）。
+- 运行时覆盖：控制台开关写入 `runtime_settings`（迁移 0015 `setting_key = storage.orphan_gc_mode / library.trash_retention_days`），网关启动时装载并覆盖上述环境变量，重启后仍生效；`PUT/DELETE /v1/admin/storage/maintenance/settings` 必须 `confirm: true`，写审计 `storage.maintenance.settings_updated` / `storage.maintenance.settings_reset`；后台任务始终注册、每次运行读取生效值（off/0 时直接返回）。
+- 指标：`GET /metrics`（平台管理员鉴权）额外暴露 `eap_storage_trash_retention_days` / `eap_storage_trash_config_retention_days` / `eap_storage_trash_last_run_timestamp_seconds` / `eap_storage_trash_last_run_purged` / `eap_storage_trash_last_run_objects_deleted` / `eap_storage_trash_runs_total` / `eap_storage_trash_purged_total` / `eap_storage_trash_objects_deleted_total` / `eap_storage_orphan_gc_mode{mode}` / `eap_storage_orphan_gc_config_mode{mode}` / `eap_storage_orphan_gc_last_run_timestamp_seconds` / `eap_storage_orphan_gc_last_run_orphan_count` / `eap_storage_orphan_gc_last_run_deleted_count` / `eap_storage_orphan_gc_last_run_alert` / `eap_storage_orphan_gc_runs_total{mode}` / `eap_storage_orphan_gc_deleted_total`（最近运行与累计计数为进程内自启动以来，重启归零）。
 - 回收站 UI：开启保留期后回收站列表会显示「剩余 N 天自动清理」；`GET /v1/library/trash` 返回 `retentionDays`。
 
 ---
@@ -1502,6 +1504,12 @@ curl -s http://127.0.0.1:8080/metrics -H "Authorization: Bearer $TOKEN"
 # 构建与测试
 npm run build
 npm test
+
+# 可选浏览器轻栈（无真实商业模型；Keycloak 容器 + 网关/MCP Hub/agent-core + 控制台预览，临时 SQLite）
+# 需先 npm run build；CI 见 .github/workflows/browser.yml（手动 smoke/full 或 PR 打 browser-smoke 标签）
+bash scripts/ci-browser-stack.sh start    # 停：bash scripts/ci-browser-stack.sh stop
+bash scripts/ci-browser-smoke.sh smoke    # 5 个脚本；full 为 13 个（含资料批量回滚/知识库 PDF/维护开关/触控目标）
+# 注：verify-console-knowledge.mjs 断言检索引擎为 infinity（需完整重型栈），不在轻栈 full 内
 
 # 控制台登录端到端（真实浏览器跑完整 OIDC 授权码 + PKCE）
 npx playwright install chromium          # 首次

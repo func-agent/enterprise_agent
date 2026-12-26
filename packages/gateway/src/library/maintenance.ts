@@ -11,9 +11,9 @@
  * 顺序按 `deleted_at` 升序：被删子项一定早于（或等于）父目录被删，
  * 这样先删子项后删父目录，不会因「文件夹非空」反复跳过。
  */
-import { config, createLogger, uuid, type Identity } from '@eap/platform-core';
+import { createLogger, uuid, type Identity } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
-import { recordTrashRun } from '../maintenance-status.js';
+import { getEffectiveTrashRetentionDays, recordTrashRun } from '../maintenance-status.js';
 
 const log = createLogger('gateway:library:maintenance');
 export const TRASH_PURGE_BATCH = 200;
@@ -33,7 +33,7 @@ export async function purgeExpiredLibraryTrash(
   ctx: Pick<AppContext, 'store' | 'objects' | 'audit'>,
   options: { now?: Date; retentionDays?: number } = {},
 ): Promise<TrashPurgeResult> {
-  const retentionDays = options.retentionDays ?? config.library.trashRetentionDays;
+  const retentionDays = options.retentionDays ?? getEffectiveTrashRetentionDays();
   if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
     return { retentionDays: retentionDays > 0 ? retentionDays : 0, purged: 0, objectsDeleted: 0, skipped: 0, batches: 0 };
   }

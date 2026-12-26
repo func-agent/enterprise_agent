@@ -94,6 +94,21 @@ describe('数据分级与出网路由', () => {
     expect(out.blocked).toBe(true);
     expect(out.reason).toContain('涉密');
   });
+
+  it('小写 enum 值 confidential 不误判为涉密（技能文档/配置说明场景）；大写/首字母大写仍阻断', () => {
+    // 技能正文里的枚举说明：public / internal / confidential —— 不应把对话提升为涉密
+    const doc = g.apply({
+      text: '文档密级（`public` / `internal` / `confidential`），请按部门规范填写。',
+      sensitivity: 'internal',
+    });
+    expect(doc.effectiveSensitivity).toBe('internal');
+    expect(doc.blocked).toBe(false);
+    for (const marker of ['CONFIDENTIAL: M&A plan', 'Confidential draft', '机密文件', '内部秘密']) {
+      const out = g.apply({ text: marker, sensitivity: 'internal' });
+      expect(out.effectiveSensitivity, marker).toBe('confidential');
+      expect(out.blocked, marker).toBe(true);
+    }
+  });
 });
 
 describe('出网分级对护栏的影响（见 8.1）', () => {

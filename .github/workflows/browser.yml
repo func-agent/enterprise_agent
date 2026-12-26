@@ -1,0 +1,105 @@
+name: Browser E2E (可选)
+
+# 可选浏览器门禁：不跑真实商业模型、不依赖 compose 全栈。
+# 触发方式：
+#   · Actions → Browser E2E (可选) → Run workflow（选 smoke / full）
+#   · PR 上由维护者打 `browser-smoke` 标签（等价 smoke）
+# 轻栈 = Keycloak 容器 + 网关（临时 SQLite/文件对象存储）+ agent-core（Redis + Temporal 开发 CLI）
+#        + 控制台 vite preview；四个演示账号使用固定测试口令（仅本次 job 生效）。
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: '浏览器验收范围（smoke 无模型基础集；full 追加资料空间/用户管理/PDF/维护开关/触控目标）'
+        required: true
+        default: smoke
+        type: choice
+        options:
+          - smoke
+          - full
+  pull_request:
+    types: [labeled]
+
+concurrency:
+  group: browser-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  browser:
+    name: browser (${{ inputs.suite || 'smoke' }})
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'browser-smoke'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      EAP_CI_DIR: /tmp/eap-ci-browser
+      EAP_CI_KEYCLOAK_CONTAINER: eap-ci-keycloak
+      EAP_CI_WITH_AGENT_CORE: '1'
+      REDIS_URL: redis://127.0.0.1:6379
+      TEMPORAL_ADDRESS: 127.0.0.1:7233
+      EAP_CONSOLE_URL: http://127.0.0.1:5173
+      EAP_GATEWAY_URL: http://127.0.0.1:8080
+      EAP_KEYCLOAK_URL: http://127.0.0.1:8082
+      KEYCLOAK_BASE_URL: http://127.0.0.1:8082
+      # 仅用于本次 job 的临时 Keycloak/Gateway 演示账号，不是任何真实环境凭据。
+      EAP_ADMIN_PASSWORD: ci-browser-admin-pass
+      EAP_OPS_PASSWORD: ci-browser-ops-pass
+      EAP_DEMO_PASSWORD: ci-browser-demo-pass
+      EAP_MANAGER_PASSWORD: ci-browser-manager-pass
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - name: 安装依赖并构建
+        run: |
+          npm ci
+          npm run build
+      - name: 安装 Chromium 与中文字体
+        run: |
+          npx playwright install --with-deps chromium
+          sudo apt-get update
+          sudo apt-get install -y fonts-wqy-zenhei
+      - name: 下载 Temporal 开发 CLI
+        run: |
+          mkdir -p .cache/temporal
+          curl -fsSL "https://github.com/temporalio/cli/releases/download/v1.10.2/temporal_cli_1.10.2_linux_amd64.tar.gz" | tar -xz -C .cache/temporal temporal
+          .cache/temporal/temporal --version
+      - name: 启动最小栈并运行浏览器套件
+        env:
+          SUITE: ${{ inputs.suite || 'smoke' }}
+        run: |
+          mkdir -p "$EAP_CI_DIR"
+          nohup .cache/temporal/temporal server start-dev --ip 127.0.0.1 --port 7233 --ui-port 8233 --headless --db-filename "$EAP_CI_DIR/temporal.db" > "$EAP_CI_DIR/temporal.log" 2>&1 &
+          echo $! > "$EAP_CI_DIR/temporal.pid"
+          for _ in $(seq 1 60); do
+            if timeout 1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/7233' 2>/dev/null; then break; fi
+            sleep 1
+          done
+          bash scripts/ci-browser-stack.sh start
+          bash scripts/ci-browser-smoke.sh "$SUITE"
+      - name: 失败时上传日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-logs-${{ github.run_id }}
+          path: /tmp/eap-ci-browser
+          if-no-files-found: ignore
+      - name: 清理
+        if: always()
+        run: |
+          bash scripts/ci-browser-stack.sh stop || true
+          if [ -f "$EAP_CI_DIR/temporal.pid" ]; then kill "$(cat "$EAP_CI_DIR/temporal.pid")" 2>/dev/null || true; fi

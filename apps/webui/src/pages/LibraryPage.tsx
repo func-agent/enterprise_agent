@@ -37,6 +37,7 @@ import {
   purgeLibraryItem,
   restoreLibraryItem,
   restoreLibraryItemVersion,
+  restoreLibraryItemVersionsBatch,
   updateLibraryFile,
   updateLibraryItem,
   upsertLibraryItemMember,
@@ -45,6 +46,7 @@ import {
   upsertLibrarySpaceMembersBatch,
   uploadLibraryFile,
   type LibraryAclHistoryEvent,
+  type LibraryBatchRestoreResult,
   type LibraryItemView,
   type LibrarySpaceUsage,
   type LibraryVersionEntry,
@@ -62,7 +64,7 @@ import type {
   TaskContextRequest,
 } from '../types';
 import { formatBytes, formatDateTime, sensitivityLabel, sensitivityTone } from '../format';
-import { availableSensitivities, buildLibraryTree, diffLines, libraryDescendantIds, libraryItemPath, parseMemberBatch, trashRemainingDays } from '../library';
+import { availableSensitivities, buildLibraryTree, diffLines, latestHistoricalVersion, libraryDescendantIds, libraryItemPath, parseMemberBatch, selectableBatchRestoreIds, trashRemainingDays } from '../library';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { displayUserName, useUserNames } from '../useUserNames';
 import { useToast } from '../components/Toast';
@@ -189,6 +191,17 @@ export function LibraryPage({
   const [compareBaseError, setCompareBaseError] = useState<string | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<LibraryVersionEntry | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
+  const [batchIds, setBatchIds] = useState<string[]>([]);
+  const [batchOpen, setBatchOpen] = useState(false);
+  const [batchLoading, setBatchLoading] = useState(false);
+  const [batchError, setBatchError] = useState<string | null>(null);
+  const [batchChoices, setBatchChoices] = useState<Array<{
+    item: LibraryItemView;
+    historical: LibraryVersionEntry[];
+    version: string;
+    error?: string;
+  }>>([]);
+  const [batchResult, setBatchResult] = useState<LibraryBatchRestoreResult | null>(null);
   const [total, setTotal] = useState(0);
   const [usage, setUsage] = useState<{ personal: LibraryUsage; team: LibraryUsage & { spaces: LibrarySpaceUsage[] } }>({
     personal: EMPTY_USAGE,
@@ -335,6 +348,12 @@ export function LibraryPage({
   const currentSpace = (): LibrarySpace => view === 'recent' || view === 'trash' ? 'personal' : view;
   const currentParent = query || view === 'recent' || view === 'trash' ? undefined : currentFolderId;
   const rows = view === 'trash' ? trash : items;
+  const selectableIds = selectableBatchRestoreIds(rows);
+
+  // 切换视图/目录/搜索/分页/团队空间后，旧的勾选不再对应当前列表 → 清空。
+  useEffect(() => {
+    setBatchIds([]);
+  }, [view, currentFolderId, query, page, teamSpaceId]);
 
   const openCreate = useCallback((): void => {
     setCreateKind('md');
@@ -670,6 +689,76 @@ export function LibraryPage({
     }
   };
 
+  const toggleBatchId = (id: string, checked: boolean): void => {
+    setBatchIds((current) => {
+      if (checked) return current.includes(id) ? current : [...current, id];
+      return current.filter((value) => value !== id);
+    });
+  };
+
+  const closeBatchDialog = (): void => {
+    if (busy !== null) return;
+    setBatchOpen(false);
+    setBatchResult(null);
+    setBatchError(null);
+  };
+
+  const openBatchRestore = async (): Promise<void> => {
+    const targets = rows.filter((item) => batchIds.includes(item.id) && item.kind === 'file' && item.canEdit);
+    if (targets.length === 0) return;
+    setBatchOpen(true);
+    setBatchError(null);
+    setBatchResult(null);
+    setBatchChoices([]);
+    setBatchLoading(true);
+    try {
+      const choices = await Promise.all(targets.map(async (item) => {
+        try {
+          const result = await listLibraryItemVersions(item.id);
+          const historical = result.versions.filter((version) => !version.current);
+          const latest = latestHistoricalVersion(result.versions);
+          return { item, historical, version: latest !== null ? String(latest) : '' };
+        } catch (err) {
+          return { item, historical: [], version: '', error: errorMessage(err) };
+        }
+      }));
+      setBatchChoices(choices);
+    } finally {
+      setBatchLoading(false);
+    }
+  };
+
+  const confirmBatchRestore = async (): Promise<void> => {
+    const items = batchChoices
+      .filter((choice) => !choice.error && choice.version !== '')
+      .map((choice) => ({ id: choice.item.id, version: Number(choice.version) }))
+      .filter((item) => Number.isInteger(item.version) && item.version > 0);
+    if (items.length === 0) {
+      setBatchError('所选文件没有可回滚的历史版本');
+      return;
+    }
+    setBusy('batch-restore');
+    setBatchError(null);
+    try {
+      const result = await restoreLibraryItemVersionsBatch(items);
+      setBatchResult(result);
+      if (result.failedCount === 0) {
+        toast.push(`已批量回滚 ${result.restoredCount} 个文件`, 'success');
+        setBatchOpen(false);
+        setBatchIds([]);
+        await load();
+      } else {
+        toast.push(`批量回滚完成：成功 ${result.restoredCount} 个，失败 ${result.failedCount} 个`, 'error');
+        await load();
+      }
+    } catch (err) {
+      setBatchError(errorMessage(err));
+      handleError(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const saveContent = async (): Promise<void> => {
     if (!selected) return;
     setBusy('content');
@@ -920,6 +1009,16 @@ export function LibraryPage({
           </details>
         ) : null}
 
+          {view !== 'trash' && batchIds.length > 0 ? (
+            <div className="border-border bg-muted/30 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+              <span>已选 {batchIds.length} 个文件可批量回滚</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="btn btn-ghost btn-sm" disabled={busy !== null} onClick={() => setBatchIds([])}>清空选择</button>
+                <button type="button" className="btn btn-primary btn-sm" disabled={busy !== null} onClick={() => void openBatchRestore()}>批量回滚所选版本</button>
+              </div>
+            </div>
+          ) : null}
+
           {loading ? <Loading text="资料加载中…" /> : null}
           {error ? <ErrorNotice message={error} onRetry={() => void load()} /> : null}
           {!loading && !error ? (
@@ -932,10 +1031,45 @@ export function LibraryPage({
               ) : (
                 <div className="table-wrap">
                   <table className="table">
-                    <thead><tr><th>名称</th><th>类型</th><th>密级</th><th>大小</th><th>更新人</th><th>更新时间</th><th className="text-end">操作</th></tr></thead>
+                    <thead>
+                      <tr>
+                        {view !== 'trash' ? (
+                          <th className="w-10">
+                            <input
+                              type="checkbox"
+                              className="accent-primary size-4 align-middle"
+                              aria-label="全选当前页可回滚文件"
+                              checked={selectableIds.length > 0 && selectableIds.every((id) => batchIds.includes(id))}
+                              disabled={selectableIds.length === 0 || busy !== null}
+                              onChange={(event) => {
+                                const checked = event.target.checked;
+                                setBatchIds((current) => checked
+                                  ? [...new Set([...current, ...selectableIds])]
+                                  : current.filter((id) => !selectableIds.includes(id)));
+                              }}
+                            />
+                          </th>
+                        ) : null}
+                        <th>名称</th><th>类型</th><th>密级</th><th>大小</th><th>更新人</th><th>更新时间</th><th className="text-end">操作</th>
+                      </tr>
+                    </thead>
                     <tbody>
                       {rows.map((item) => (
                         <tr key={item.id}>
+                          {view !== 'trash' ? (
+                            <td className="w-10">
+                              {item.kind === 'file' && item.canEdit ? (
+                                <input
+                                  type="checkbox"
+                                  className="accent-primary size-4 align-middle"
+                                  aria-label={`选择 ${item.name} 参与批量回滚`}
+                                  checked={batchIds.includes(item.id)}
+                                  disabled={busy !== null}
+                                  onChange={(event) => toggleBatchId(item.id, event.target.checked)}
+                                />
+                              ) : null}
+                            </td>
+                          ) : null}
                           <td className="min-w-56 max-w-md">
                             <div className="flex items-center gap-2">
                               <ItemIcon item={item} />
@@ -1350,6 +1484,78 @@ export function LibraryPage({
           </div>
           <DialogFooter>
             <button type="button" className="btn btn-ghost" disabled={memberBusy !== null} onClick={() => setMembersOpen(false)}>关闭</button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={batchOpen} onOpenChange={(open) => { if (!open) closeBatchDialog(); }}>
+        <DialogContent className="sm:max-w-2xl" showCloseButton={busy === null}>
+          <DialogHeader>
+            <DialogTitle>批量回滚所选版本</DialogTitle>
+            <DialogDescription>
+              回滚不会改写历史：每个文件选定的版本内容会被复制为新的当前版（版本号递增），逐项独立执行，单项失败不影响其它文件。
+            </DialogDescription>
+          </DialogHeader>
+          {batchLoading ? (
+            <Loading text="正在加载所选文件的版本历史…" />
+          ) : (
+            <div className="flex flex-col gap-2">
+              {batchChoices.map((choice) => (
+                <div key={choice.item.id} className="border-border flex flex-wrap items-center justify-between gap-2 rounded-lg border p-2 text-xs">
+                  <span className="min-w-0 flex-1 truncate font-medium">{choice.item.name}</span>
+                  {choice.error ? (
+                    <span className="text-destructive">{choice.error}</span>
+                  ) : choice.historical.length === 0 ? (
+                    <span className="text-muted-foreground">无历史版本（跳过）</span>
+                  ) : (
+                    <Select
+                      className="h-7 w-44 text-xs"
+                      aria-label={`回滚 ${choice.item.name} 到版本`}
+                      value={choice.version}
+                      disabled={busy !== null}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setBatchChoices((current) => current.map((row) => row.item.id === choice.item.id ? { ...row, version: value } : row));
+                      }}
+                    >
+                      {choice.historical.map((version) => (
+                        <option key={version.version} value={version.version}>v{version.version} · {formatDateTime(version.createdAt)}</option>
+                      ))}
+                    </Select>
+                  )}
+                </div>
+              ))}
+              {batchResult ? (
+                <div className={`rounded-lg border p-2 text-xs ${batchResult.failedCount > 0 ? 'border-destructive/40' : 'border-border'}`} role="status">
+                  <div>成功 {batchResult.restoredCount} 个，失败 {batchResult.failedCount} 个。</div>
+                  {batchResult.failed.length > 0 ? (
+                    <ul className="mt-1 flex flex-col gap-1">
+                      {batchResult.failed.map((failure) => (
+                        <li key={`${failure.id}-${failure.version}`} className="text-destructive">
+                          {batchChoices.find((choice) => choice.item.id === failure.id)?.item.name ?? failure.id} v{failure.version}：{failure.message}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          )}
+          {batchError ? <div className="inline-error mb-0" role="alert">{batchError}</div> : null}
+          <DialogFooter>
+            <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={closeBatchDialog}>
+              {batchResult && batchResult.failedCount > 0 ? '关闭' : '取消'}
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={busy !== null || batchLoading || batchChoices.every((choice) => Boolean(choice.error) || choice.historical.length === 0)}
+              onClick={() => void confirmBatchRestore()}
+            >
+              {busy === 'batch-restore'
+                ? '回滚中…'
+                : `确认回滚所选（${batchChoices.filter((choice) => !choice.error && choice.version !== '').length}）`}
+            </button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

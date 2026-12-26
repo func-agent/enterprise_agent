@@ -525,7 +525,7 @@ Keycloak 是人员身份的唯一事实来源，平台数据库不保存人员�
 
 - **可追溯 ≠ 逐句蕴含 ≠ 业务正确** —— 答案可能仍然答错，只是引用是真的。
 - **只覆盖 `knowledge.search` 一条链**；写工具、无工具支撑的 `public_web` 类内容都不覆盖。
-- **证据记录没有清理机制** —— 只增不减，需要按保留期人工清理或后续补任务。
+- **证据记录有保留期清理**（`EVIDENCE_RETENTION_DAYS` 默认 30 天，`<=0` 关闭）：写入时惰性清理（按 `EVIDENCE_PURGE_INTERVAL_MINUTES` 节流）+ 显式入口 `scripts/purge-evidence.ts`（`--dry-run` / `--retention-days`）；不能给 `evidence_records` 加 `created_at` 索引（会改 B6 的 V1 冻结基线导致 checksum 不一致），因此清理是全表扫描。
 - **没有真实模型端到端实测** —— 本轮是构造样本 + 打桩 MCP Server。
 - **核验块以纯文本追加在答案末尾**，控制台没有专门的来源展示组件。
 

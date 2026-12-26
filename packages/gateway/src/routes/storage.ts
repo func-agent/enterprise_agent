@@ -14,7 +14,21 @@ import { Router, type Request, type Response } from 'express';
 import { asyncHandler, config, createLogger, identityIsRestricted, uuid } from '@eap/platform-core';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { AppContext } from '../context.js';
-import { getMaintenanceStatus, recordOrphanGcRun } from '../maintenance-status.js';
+import {
+  RUNTIME_SETTING_ORPHAN_GC_MODE,
+  RUNTIME_SETTING_TRASH_RETENTION_DAYS,
+  TRASH_RETENTION_MAX_DAYS,
+  getEffectiveOrphanGcMode,
+  getEffectiveTrashRetentionDays,
+  getMaintenanceStatus,
+  loadMaintenanceOverrides,
+  parseOrphanGcMode,
+  parseTrashRetentionDays,
+  recordOrphanGcRun,
+  type OrphanGcMode,
+} from '../maintenance-status.js';
+
+export type { OrphanGcMode };
 
 const MANAGED_PREFIXES = ['audit/'];
 const MAX_LIST = 500;
@@ -74,8 +88,6 @@ export interface OrphanObservationResult {
   sample: string[];
 }
 
-export type OrphanGcMode = 'off' | 'observe' | 'apply';
-
 export interface OrphanGcResult extends OrphanObservationResult {
   mode: OrphanGcMode;
   eligibleCount: number;
@@ -130,7 +142,7 @@ export async function runOrphanGcOnce(
     alertThreshold?: number;
   } = {},
 ): Promise<OrphanGcResult> {
-  const mode = options.mode ?? config.objectStore.orphanGcMode;
+  const mode = options.mode ?? getEffectiveOrphanGcMode();
   const emptySkipped = { prefix: 0, missingAge: 0, tooNew: 0, referenced: 0, limit: 0, tenantPolicy: 0, perTenantLimit: 0 };
   if (mode === 'off') {
     return {
@@ -275,7 +287,7 @@ export async function observeOrphansOnce(
   ctx: Pick<AppContext, 'store' | 'objects'>,
   options: { enabled?: boolean } = {},
 ): Promise<OrphanObservationResult> {
-  const mode = config.objectStore.orphanGcMode;
+  const mode = getEffectiveOrphanGcMode();
   const enabled = options.enabled ?? (mode !== 'off');
   if (!enabled) return { enabled: false, objectTotal: 0, referenced: 0, orphanCount: 0, sample: [] };
   const result = await runOrphanGcOnce(ctx, { mode: 'observe' });
@@ -309,6 +321,157 @@ export function storageRoutes(ctx: AppContext) {
   router.get('/v1/admin/storage/maintenance', asyncHandler(async (req: Request, res: Response) => {
     if (!assertPlatformAdmin(req, res)) return;
     res.json({ data: getMaintenanceStatus() });
+  }));
+
+  // 控制台维护开关（回收站保留期 / 孤儿 GC 模式）：持久化到 runtime_settings，
+  // 覆盖环境变量配置；显式 `confirm: true` 才允许变更（二次确认）。
+  router.put('/v1/admin/storage/maintenance/settings', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertPlatformAdmin(req, res)) return;
+    const identity = requireIdentity(req);
+    const body = (req.body ?? {}) as { orphanGcMode?: unknown; trashRetentionDays?: unknown; confirm?: unknown };
+    if (body.confirm !== true) {
+      res.status(400).json({ error: 'confirmation_required', message: '修改存储维护开关需要二次确认（confirm: true）' });
+      return;
+    }
+    const hasMode = Object.prototype.hasOwnProperty.call(body, 'orphanGcMode');
+    const hasDays = Object.prototype.hasOwnProperty.call(body, 'trashRetentionDays');
+    if (!hasMode && !hasDays) {
+      res.status(400).json({ error: 'invalid_settings', message: '至少需要提供 orphanGcMode 或 trashRetentionDays' });
+      return;
+    }
+    let nextMode: OrphanGcMode | null | undefined;
+    if (hasMode) {
+      if (body.orphanGcMode === null) {
+        nextMode = null;
+      } else {
+        nextMode = parseOrphanGcMode(body.orphanGcMode);
+        if (nextMode === undefined) {
+          res.status(400).json({ error: 'invalid_mode', message: 'orphanGcMode 只能是 off / observe / apply 或 null' });
+          return;
+        }
+      }
+    }
+    let nextDays: number | null | undefined;
+    if (hasDays) {
+      if (body.trashRetentionDays === null) {
+        nextDays = null;
+      } else {
+        nextDays = parseTrashRetentionDays(body.trashRetentionDays);
+        if (nextDays === undefined) {
+          res.status(400).json({
+            error: 'invalid_retention_days',
+            message: `trashRetentionDays 必须是 0–${TRASH_RETENTION_MAX_DAYS} 的整数`,
+          });
+          return;
+        }
+      }
+    }
+    const changes: Record<string, unknown> = {};
+    if (nextMode !== undefined) {
+      if (nextMode === null) {
+        await ctx.store.deleteRuntimeSetting(RUNTIME_SETTING_ORPHAN_GC_MODE);
+      } else {
+        await ctx.store.setRuntimeSetting(RUNTIME_SETTING_ORPHAN_GC_MODE, nextMode, identity.userId);
+      }
+      changes.orphanGcMode = nextMode;
+    }
+    if (nextDays !== undefined) {
+      if (nextDays === null) {
+        await ctx.store.deleteRuntimeSetting(RUNTIME_SETTING_TRASH_RETENTION_DAYS);
+      } else {
+        await ctx.store.setRuntimeSetting(RUNTIME_SETTING_TRASH_RETENTION_DAYS, String(nextDays), identity.userId);
+      }
+      changes.trashRetentionDays = nextDays;
+    }
+    await loadMaintenanceOverrides(ctx.store);
+    await ctx.audit
+      .record({
+        kind: 'admin',
+        identity,
+        traceId: `storage-settings-${uuid()}`,
+        status: 'ok',
+        reason: 'storage.maintenance.settings_updated',
+        detail: {
+          changes,
+          effective: {
+            orphanGcMode: getEffectiveOrphanGcMode(),
+            trashRetentionDays: getEffectiveTrashRetentionDays(),
+          },
+        },
+      })
+      .catch(() => undefined);
+    res.json({ data: getMaintenanceStatus() });
+  }));
+
+  // 清除控制台覆盖值，回落到环境变量/默认配置。
+  router.delete('/v1/admin/storage/maintenance/settings', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertPlatformAdmin(req, res)) return;
+    const identity = requireIdentity(req);
+    const body = (req.body ?? {}) as { confirm?: unknown };
+    if (body.confirm !== true) {
+      res.status(400).json({ error: 'confirmation_required', message: '恢复默认存储维护配置需要二次确认（confirm: true）' });
+      return;
+    }
+    await ctx.store.deleteRuntimeSetting(RUNTIME_SETTING_ORPHAN_GC_MODE);
+    await ctx.store.deleteRuntimeSetting(RUNTIME_SETTING_TRASH_RETENTION_DAYS);
+    await loadMaintenanceOverrides(ctx.store);
+    await ctx.audit
+      .record({
+        kind: 'admin',
+        identity,
+        traceId: `storage-settings-reset-${uuid()}`,
+        status: 'ok',
+        reason: 'storage.maintenance.settings_reset',
+        detail: {
+          effective: {
+            orphanGcMode: getEffectiveOrphanGcMode(),
+            trashRetentionDays: getEffectiveTrashRetentionDays(),
+          },
+        },
+      })
+      .catch(() => undefined);
+    res.json({ data: getMaintenanceStatus() });
+  }));
+
+  // 立即按当前生效模式运行一次孤儿 GC（off 时拒绝；apply 会真实删除，需要二次确认）。
+  router.post('/v1/admin/storage/maintenance/orphan-gc/run', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertPlatformAdmin(req, res)) return;
+    const identity = requireIdentity(req);
+    const body = (req.body ?? {}) as { confirm?: unknown };
+    const mode = getEffectiveOrphanGcMode();
+    if (mode === 'off') {
+      res.status(409).json({
+        error: 'orphan_gc_off',
+        message: '孤儿 GC 当前为 off（不扫描不删除）；请先启用 observe 或 apply',
+      });
+      return;
+    }
+    if (mode === 'apply' && body.confirm !== true) {
+      res.status(400).json({
+        error: 'confirmation_required',
+        message: 'apply 模式会真实删除孤儿对象，需要二次确认（confirm: true）',
+      });
+      return;
+    }
+    const result = await runOrphanGcOnce(ctx);
+    await ctx.audit
+      .record({
+        kind: 'admin',
+        identity,
+        traceId: `storage-gc-run-${uuid()}`,
+        status: 'ok',
+        reason: 'storage.orphan_gc.run',
+        detail: {
+          mode: result.mode,
+          objectTotal: result.objectTotal,
+          orphanCount: result.orphanCount,
+          eligibleCount: result.eligibleCount,
+          deletedCount: result.deletedCount,
+          alert: result.alert,
+        },
+      })
+      .catch(() => undefined);
+    res.json({ data: result });
   }));
 
   router.get('/v1/admin/storage/orphans', asyncHandler(async (req: Request, res: Response) => {

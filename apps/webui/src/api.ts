@@ -1267,16 +1267,22 @@ export async function purgeStorageOrphans(
 
 /* ===== 后台维护状态（回收站保留期 / 孤儿自动 GC） ===== */
 
+export type OrphanGcMode = 'off' | 'observe' | 'apply';
+
 export interface MaintenanceStatusSnapshot {
   trash: {
     retentionDays: number;
+    configRetentionDays: number;
+    overrideRetentionDays?: number;
     lastRun?: {
       at: string; retentionDays: number; purged: number; objectsDeleted: number;
       skipped: number; batches: number; cutoff?: string;
     };
   };
   orphanGc: {
-    mode: 'off' | 'observe' | 'apply';
+    mode: OrphanGcMode;
+    configMode: OrphanGcMode;
+    overrideMode?: OrphanGcMode;
     intervalMs: number;
     allowPrefixes: string[];
     minAgeMs: number;
@@ -1285,11 +1291,30 @@ export interface MaintenanceStatusSnapshot {
     tenantAllowlist: string[];
     alertThreshold: number;
     lastRun?: {
-      at: string; mode: 'off' | 'observe' | 'apply'; objectTotal: number; referenced: number;
+      at: string; mode: OrphanGcMode; objectTotal: number; referenced: number;
       orphanCount: number; eligibleCount: number; deletedCount: number; alert: boolean;
       skipped: Record<string, number>;
     };
   };
+}
+
+export interface MaintenanceSettingsUpdate {
+  orphanGcMode?: OrphanGcMode | null;
+  trashRetentionDays?: number | null;
+}
+
+export interface OrphanGcRunResult {
+  enabled: boolean;
+  mode: OrphanGcMode;
+  objectTotal: number;
+  referenced: number;
+  orphanCount: number;
+  eligibleCount: number;
+  deletedCount: number;
+  deletedKeys: string[];
+  alert: boolean;
+  sample: string[];
+  skipped: Record<string, number>;
 }
 
 export async function fetchStorageMaintenance(signal?: AbortSignal): Promise<MaintenanceStatusSnapshot> {
@@ -1297,6 +1322,38 @@ export async function fetchStorageMaintenance(signal?: AbortSignal): Promise<Mai
     GATEWAY_URL,
     '/v1/admin/storage/maintenance',
     { signal },
+  );
+  return payload.data;
+}
+
+/** 修改存储维护开关（二次确认由调用方对话框承担，请求固定携带 confirm: true）。 */
+export async function updateStorageMaintenanceSettings(
+  update: MaintenanceSettingsUpdate,
+): Promise<MaintenanceStatusSnapshot> {
+  const payload = await request<{ data: MaintenanceStatusSnapshot }>(
+    GATEWAY_URL,
+    '/v1/admin/storage/maintenance/settings',
+    { method: 'PUT', body: { ...update, confirm: true } },
+  );
+  return payload.data;
+}
+
+/** 清除控制台覆盖值，回落到环境变量/默认配置。 */
+export async function resetStorageMaintenanceSettings(): Promise<MaintenanceStatusSnapshot> {
+  const payload = await request<{ data: MaintenanceStatusSnapshot }>(
+    GATEWAY_URL,
+    '/v1/admin/storage/maintenance/settings',
+    { method: 'DELETE', body: { confirm: true } },
+  );
+  return payload.data;
+}
+
+/** 立即按当前生效模式运行一次孤儿 GC（apply 模式由调用方二次确认后传 confirm: true）。 */
+export async function runStorageOrphanGc(confirm = false): Promise<OrphanGcRunResult> {
+  const payload = await request<{ data: OrphanGcRunResult }>(
+    GATEWAY_URL,
+    '/v1/admin/storage/maintenance/orphan-gc/run',
+    { method: 'POST', body: { confirm } },
   );
   return payload.data;
 }

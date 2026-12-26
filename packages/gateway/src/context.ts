@@ -36,6 +36,7 @@ import { EpochReconciler } from './identity/reconciliation.js';
 import { UnhandledRejectionTracker } from './unhandled-rejections.js';
 import { purgeExpiredLibraryTrash } from './library/maintenance.js';
 import { runOrphanGcOnce } from './routes/storage.js';
+import { loadMaintenanceOverrides } from './maintenance-status.js';
 
 const log = createLogger('gateway');
 
@@ -90,6 +91,13 @@ export async function createContext(): Promise<AppContext> {
   // 走平台统一的工厂：配了 PG 却没给连接串时**启动直接失败**，不静默回落 SQLite。
   const store: MetadataStore = createMetadataStore();
   await store.init();
+  // 控制台维护开关（回收站保留期 / 孤儿 GC 模式）持久化在 runtime_settings：
+  // 启动装载失败不阻断服务，回落环境变量配置并打 WARN。
+  try {
+    await loadMaintenanceOverrides(store);
+  } catch (err) {
+    log.warn('加载运行时维护开关失败，使用环境变量配置', { error: String(err) });
+  }
 
   const objects: ObjectStore =
     config.objectStore.kind === 'minio'
@@ -183,31 +191,29 @@ export async function createContext(): Promise<AppContext> {
   }, 24 * 60 * 60 * 1000);
   retentionPurgeTimer.unref?.();
 
-  // 回收站保留期清理（默认关闭；`LIBRARY_TRASH_RETENTION_DAYS=0` 时不注册任务）
-  if (config.library.trashRetentionDays > 0) {
-    const trashRetentionTimer = setInterval(() => {
-      void purgeExpiredLibraryTrash({ store, objects, audit }).catch((err) => {
-        log.warn('回收站保留期清理失败（本轮跳过，下轮重试）', { error: String(err) });
-      });
-    }, 24 * 60 * 60 * 1000);
-    trashRetentionTimer.unref?.();
+  // 回收站保留期清理：任务**始终注册**，每次运行读取生效的保留期（控制台开关可覆盖 env）；
+  // 生效值为 0（关闭）时函数直接返回，不查库不删对象。
+  const trashRetentionTimer = setInterval(() => {
     void purgeExpiredLibraryTrash({ store, objects, audit }).catch((err) => {
-      log.warn('回收站保留期清理失败（启动时）', { error: String(err) });
+      log.warn('回收站保留期清理失败（本轮跳过，下轮重试）', { error: String(err) });
     });
-  }
+  }, 24 * 60 * 60 * 1000);
+  trashRetentionTimer.unref?.();
+  void purgeExpiredLibraryTrash({ store, objects, audit }).catch((err) => {
+    log.warn('回收站保留期清理失败（启动时）', { error: String(err) });
+  });
 
-  // 对象存储孤儿自动 GC（默认 off；observe 只记录不删除；apply 按白名单+最小年龄+单轮上限删除）
-  if (config.objectStore.orphanGcMode !== 'off') {
-    const orphanGcTimer = setInterval(() => {
-      void runOrphanGcOnce({ store, objects }).catch((err) => {
-        log.warn('对象存储孤儿 GC 巡检失败（本轮跳过，下轮重试）', { error: String(err) });
-      });
-    }, config.objectStore.orphanGcIntervalMs);
-    orphanGcTimer.unref?.();
+  // 对象存储孤儿自动 GC：同样始终注册，每次运行读取生效模式（off 直接返回；
+  // observe 只记录不删除；apply 按白名单+最小年龄+单轮上限删除）。
+  const orphanGcTimer = setInterval(() => {
     void runOrphanGcOnce({ store, objects }).catch((err) => {
-      log.warn('对象存储孤儿 GC 巡检失败（启动时）', { error: String(err) });
+      log.warn('对象存储孤儿 GC 巡检失败（本轮跳过，下轮重试）', { error: String(err) });
     });
-  }
+  }, config.objectStore.orphanGcIntervalMs);
+  orphanGcTimer.unref?.();
+  void runOrphanGcOnce({ store, objects }).catch((err) => {
+    log.warn('对象存储孤儿 GC 巡检失败（启动时）', { error: String(err) });
+  });
 
   const tracing = new TracingService(store, {
     otlpEndpoint: config.observability.otlpEndpoint,

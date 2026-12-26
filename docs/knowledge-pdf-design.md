@@ -356,7 +356,7 @@ CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_i
 | 检索与证据 | child 命中→父块聚合、页码、`section_path`、每文档块数上限；部门/密级过滤不变；BM25 降级；旧 text 文档回归；`renderHits` 引用格式 | `tests/knowledge-pdf.test.ts`、`tests/knowledge.test.ts` |
 | 黄金集回归 | 小型黄金集（12–20 条：问题 → 期望文档/页）：断言 recall@k 与页码命中；`scripts/eval-knowledge-pdf.mjs`（本地/人工扩充） | `tests/knowledge-pdf-eval.test.ts` + `tests/fixtures/knowledge/golden.sample.json`（另有 `golden.local.json` / `golden.offline.json`） |
 | 前端 / 门禁 | 错误码→中文文案映射；徽标/详情/检索结果；`ui-tokens` / `console-layout` 不退化 | `tests/knowledge-pdf.test.ts`、`tests/ui-tokens.test.ts`、`tests/console-layout.test.ts` |
-| 浏览器验收（非 CI） | 上传 PDF→审批→列表 `PDF · N 页`→详情按页预览→检索验证命中带页码→删除审批清理对象与索引 | `scripts/verify-console-knowledge-pdf.mjs`（登记 `docs/guards.md`） |
+| 浏览器验收（默认 `verify` CI 不跑；可选 `Browser E2E (可选)` 的 `full` 轻栈套件覆盖） | 上传 PDF→审批→列表 `PDF · N 页`→详情按页预览→检索验证命中带页码→删除审批清理对象与索引 | `scripts/verify-console-knowledge-pdf.mjs`（登记 `docs/guards.md`；轻栈由 `scripts/ci-browser-stack.sh` 启动，无需真实模型） |
 | 交付前 | `npm run build` + `npm run typecheck` + 全量 `npx vitest run`（真实 PG/Redis）+ CI；交付记录 | — |
 
 > 反向验证：解析错误分类、父子块边界、审批载荷不含正文、检索权限过滤、黄金集页码命中 —— 新增判据都要「写坏→红→改回→绿」。
@@ -425,7 +425,7 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
 | `packages/mcp-hub/src/retrieval/infinity.ts` | child 行模型（chunk_id/parent_id/chunk_index/section_path/page_no/chunk_type）、重建回灌 |
 | `packages/mcp-hub/src/main.ts` | 回灌按 docs + chunks 同步 |
 | `apps/webui/src/pages/KnowledgePage.tsx` | 上传 PDF 入口 / 对话框 / 列表徽标 / 详情来源与按页预览 / 检索命中页码 / `parseQuality` 提示 |
-| `scripts/verify-console-knowledge-pdf.mjs`、`scripts/eval-knowledge-pdf.mjs` | 浏览器验收与黄金集评测（非 CI） |
+| `scripts/verify-console-knowledge-pdf.mjs`、`scripts/eval-knowledge-pdf.mjs` | 浏览器验收（轻栈可选 `full` CI 套件）与黄金集评测（非 CI） |
 | `tests/knowledge-pdf*.test.ts`、`tests/fixtures/knowledge/` | 单测、存储契约、接口、检索、黄金集回归与 fixtures |
 | `.env.example`、`README.md`、`docs/gating-contract.md`、`docs/guards.md` | 配置项、功能表、门禁登记 |
 
