@@ -55,7 +55,11 @@ const CONFIDENTIAL_MARKERS = [
   /机密/,
   /涉密/,
   /\bTOP\s*SECRET\b/i,
-  /\bCONFIDENTIAL\b/i,
+  // 英文密级标记区分大小写：`confidential`（全小写）常作为枚举值/代码字段出现在技能文档
+  // 与配置说明里（如 `public` / `internal` / `confidential`），不应把整段对话误判成涉密；
+  // 真实密级标识一般写作 `CONFIDENTIAL` 或 `Confidential`。
+  /\bCONFIDENTIAL\b/,
+  /\bConfidential\b/,
   /内部\s*秘密/,
 ];
 
