@@ -41,6 +41,12 @@ export interface McpServerConfig {
    * 对方**必须**还能验过旧的那把（否则是**随机失败**）。
    */
   assertionSecrets?: string[];
+  /** 断言算法（默认 HS256；ES256 需要 `assertionPrivateKey`）。 */
+  assertionAlgorithm?: 'HS256' | 'ES256';
+  /** ES256 签发私钥（PKCS8 PEM，P-256）；给了时默认按 ES256 签发。 */
+  assertionPrivateKey?: string;
+  /** ES256 可选 `kid`（写进 JWT header）。 */
+  assertionKid?: string;
   /** `external` 时的断言时效（秒）。 */
   assertionTtlSeconds?: number;
   /**
@@ -76,7 +82,11 @@ export async function buildMcpCallArguments(
   // —— 内部 MCP **没有**配断言密钥 → 保持现状（明文 `__ctx`），零影响。
   //    ⚠ 生产环境**不允许**走到这一支（见 `assertInternalMcpAssertionConfigured`）。
   const secrets = cfg.assertionSecrets ?? [];
-  if (!isExternal && secrets.length === 0) return out;
+  const algorithm = cfg.assertionAlgorithm ?? (cfg.assertionPrivateKey ? 'ES256' : 'HS256');
+  const hasAssertionKey = algorithm === 'ES256'
+    ? typeof cfg.assertionPrivateKey === 'string' && cfg.assertionPrivateKey.length > 0
+    : secrets.length > 0;
+  if (!isExternal && !hasAssertionKey) return out;
 
   // —— 外部 MCP：**删掉明文身份** —— 这正是 C4 要堵的口子。
   //    对方可能是第三方实现（不保证会覆盖 `__ctx`），所以**这一层不能省**。
@@ -96,7 +106,7 @@ export async function buildMcpCallArguments(
     }
     throw new Error(`调用${isExternal ? '外部' : '内部'} MCP ${cfg.id} 缺少调用者身份，拒绝发送`);
   }
-  if (secrets.length === 0) {
+  if (!hasAssertionKey) {
     // fail closed：配了外部 MCP 却没密钥时**拒绝调用**，绝不回落到明文 __ctx。
     throw new Error(`${isExternal ? '外部' : '内部'} MCP ${cfg.id} 没有配断言密钥，拒绝调用`);
   }
@@ -113,8 +123,10 @@ export async function buildMcpCallArguments(
   //    固定身份过滤」的那种**静默降级**。
   out[MCP_ASSERTION_PARAM] = await signMcpAssertion(caller, {
     audience: cfg.audience ?? (isExternal ? cfg.id : MCP_INTERNAL_ASSERTION_AUDIENCE),
-    // —— **签发用第一把**（当前密钥）；验签在**服务端**用全部。
-    secret: secrets[0]!,
+    // —— HS256 签发用第一把（当前密钥）；验签在服务端用全部；ES256 用私钥 + kid。
+    ...(algorithm === 'ES256'
+      ? { privateKey: cfg.assertionPrivateKey!, kid: cfg.assertionKid }
+      : { secret: secrets[0]! }),
     ttlSeconds: cfg.assertionTtlSeconds,
   });
   return out;
@@ -201,7 +213,13 @@ export class McpClientManager {
    */
   static parseExternalServers(
     spec: string[],
-    opts: { assertionSecret?: string; assertionTtlSeconds?: number } = {},
+    opts: {
+      assertionSecret?: string;
+      assertionAlgorithm?: 'HS256' | 'ES256';
+      assertionPrivateKey?: string;
+      assertionKid?: string;
+      assertionTtlSeconds?: number;
+    } = {},
   ): McpServerConfig[] {
     const out: McpServerConfig[] = [];
     for (const item of spec) {
@@ -216,6 +234,9 @@ export class McpClientManager {
         trust: 'external',
         audience: id,
         assertionSecrets: opts.assertionSecret ? [opts.assertionSecret] : undefined,
+        assertionAlgorithm: opts.assertionAlgorithm,
+        assertionPrivateKey: opts.assertionPrivateKey,
+        assertionKid: opts.assertionKid,
         assertionTtlSeconds: opts.assertionTtlSeconds,
       });
     }
