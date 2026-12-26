@@ -14,19 +14,24 @@ import {
   RotateCcw,
   Trash2,
   Upload,
+  Users,
 } from 'lucide-react';
 import { isTextLibraryItem } from '@eap/platform-core/types';
 import { ApiError, errorMessage } from '../api';
 import {
   createLibraryItem,
   deleteLibraryItem,
+  deleteLibraryItemMember,
   deleteLibrarySpaceMember,
   downloadLibraryFile,
   fetchLibrarySpaceRoles,
   getLibraryTaskContext,
   listLibraryFolders,
+  listLibraryItemAclHistory,
+  listLibraryItemMembers,
   listLibraryItemVersions,
   listLibraryItems,
+  listLibrarySpaceAclHistory,
   listLibrarySpaceMembers,
   listLibraryTrash,
   purgeLibraryItem,
@@ -34,15 +39,19 @@ import {
   restoreLibraryItemVersion,
   updateLibraryFile,
   updateLibraryItem,
+  upsertLibraryItemMember,
+  upsertLibraryItemMembersBatch,
   upsertLibrarySpaceMember,
   upsertLibrarySpaceMembersBatch,
   uploadLibraryFile,
+  type LibraryAclHistoryEvent,
   type LibraryItemView,
   type LibrarySpaceUsage,
   type LibraryVersionEntry,
 } from '../api/library';
 import type {
   Identity,
+  LibraryItemMember,
   LibraryMemberSubjectType,
   LibrarySpace,
   LibrarySpaceMember,
@@ -85,6 +94,31 @@ type CreateKind = (typeof CREATE_TYPES)[number]['value'];
 type View = 'recent' | LibrarySpace | 'trash';
 
 const EMPTY_USAGE: { usedBytes: number; quotaBytes: number } = { usedBytes: 0, quotaBytes: 0 };
+
+const ACL_REASON_LABEL: Record<string, string> = {
+  'library.space_member.upsert': '空间授权',
+  'library.space_member.batch_upsert': '空间批量授权',
+  'library.space_member.delete': '空间撤权',
+  'library.item_member.upsert': '目录授权',
+  'library.item_member.batch_upsert': '目录批量授权',
+  'library.item_member.delete': '目录撤权',
+};
+
+function aclEventSummary(event: LibraryAclHistoryEvent): string {
+  const detail = (event.detail ?? {}) as Record<string, unknown>;
+  const subjectType = typeof detail.subjectType === 'string' ? detail.subjectType : '';
+  const subjectId = typeof detail.subjectId === 'string' ? detail.subjectId : '';
+  const role = typeof detail.role === 'string' ? detail.role : '';
+  if (subjectId) {
+    const label = subjectType === 'department' ? '部门' : '用户';
+    return `${label} ${subjectId} → ${role || '已移除'}`;
+  }
+  const count = typeof detail.count === 'number' ? detail.count : 0;
+  const subjects = Array.isArray(detail.subjects)
+    ? detail.subjects.filter((value): value is string => typeof value === 'string')
+    : [];
+  return `批量 ${count} 条：${subjects.slice(0, 3).join('、')}${count > 3 ? '…' : ''}`;
+}
 
 function itemExtension(item: LibraryItemView): string {
   if (item.kind === 'folder') return '文件夹';
@@ -130,7 +164,13 @@ export function LibraryPage({
   const [versionsError, setVersionsError] = useState<string | null>(null);
   const [memberSpaces, setMemberSpaces] = useState<string[]>([]);
   const [membersOpen, setMembersOpen] = useState(false);
-  const [members, setMembers] = useState<LibrarySpaceMember[]>([]);
+  const [memberTarget, setMemberTarget] = useState<
+    { kind: 'space'; spaceId: string } | { kind: 'folder'; itemId: string; name: string }
+  >({ kind: 'space', spaceId: identity.dept_id || 'dept-general' });
+  const [members, setMembers] = useState<Array<LibrarySpaceMember | LibraryItemMember>>([]);
+  const [memberHistory, setMemberHistory] = useState<LibraryAclHistoryEvent[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
   const [membersLoading, setMembersLoading] = useState(false);
   const [memberError, setMemberError] = useState<string | null>(null);
   const [memberBusy, setMemberBusy] = useState<'add' | string | null>(null);
@@ -143,6 +183,10 @@ export function LibraryPage({
   const [compareOldText, setCompareOldText] = useState<string | null>(null);
   const [compareLoading, setCompareLoading] = useState(false);
   const [compareError, setCompareError] = useState<string | null>(null);
+  const [compareBaseVersion, setCompareBaseVersion] = useState<number | null>(null);
+  const [compareBaseText, setCompareBaseText] = useState<string | null>(null);
+  const [compareBaseLoading, setCompareBaseLoading] = useState(false);
+  const [compareBaseError, setCompareBaseError] = useState<string | null>(null);
   const [restoreTarget, setRestoreTarget] = useState<LibraryVersionEntry | null>(null);
   const [restoreError, setRestoreError] = useState<string | null>(null);
   const [total, setTotal] = useState(0);
@@ -377,6 +421,10 @@ export function LibraryPage({
     setCompareOldText(null);
     setCompareError(null);
     setCompareLoading(false);
+    setCompareBaseVersion(null);
+    setCompareBaseText(null);
+    setCompareBaseError(null);
+    setCompareBaseLoading(false);
     if (item.kind === 'file') {
       setVersionsLoading(true);
       void listLibraryItemVersions(item.id)
@@ -419,6 +467,10 @@ export function LibraryPage({
     setCompareOldText(null);
     setCompareError(null);
     setCompareLoading(false);
+    setCompareBaseVersion(null);
+    setCompareBaseText(null);
+    setCompareBaseError(null);
+    setCompareBaseLoading(false);
     setRestoreTarget(null);
     setRestoreError(null);
   }, []);
@@ -442,23 +494,45 @@ export function LibraryPage({
     }
   };
 
-  const loadMembers = useCallback(async (): Promise<void> => {
+  type MemberTarget = { kind: 'space'; spaceId: string } | { kind: 'folder'; itemId: string; name: string };
+
+  const loadMembers = async (target: MemberTarget): Promise<void> => {
     setMembersLoading(true);
+    setHistoryLoading(true);
     setMemberError(null);
+    setHistoryError(null);
     try {
-      setMembers(await listLibrarySpaceMembers(teamSpaceId));
+      const [memberRows, historyRows] = target.kind === 'folder'
+        ? await Promise.all([listLibraryItemMembers(target.itemId), listLibraryItemAclHistory(target.itemId)])
+        : await Promise.all([listLibrarySpaceMembers(target.spaceId), listLibrarySpaceAclHistory(target.spaceId)]);
+      setMembers(memberRows);
+      setMemberHistory(historyRows);
     } catch (err) {
       setMemberError(errorMessage(err));
+      setHistoryError(errorMessage(err));
       handleError(err);
     } finally {
       setMembersLoading(false);
+      setHistoryLoading(false);
     }
-  }, [teamSpaceId, handleError]);
+  };
 
   const openMembersDialog = async (): Promise<void> => {
+    const target: MemberTarget = { kind: 'space', spaceId: teamSpaceId };
+    setMemberTarget(target);
     setMemberError(null);
+    setMemberHistory([]);
     setMembersOpen(true);
-    await loadMembers();
+    await loadMembers(target);
+  };
+
+  const openFolderMembersDialog = async (item: LibraryItemView): Promise<void> => {
+    const target: MemberTarget = { kind: 'folder', itemId: item.id, name: item.name };
+    setMemberTarget(target);
+    setMemberError(null);
+    setMemberHistory([]);
+    setMembersOpen(true);
+    await loadMembers(target);
   };
 
   const addMember = async (): Promise<void> => {
@@ -467,10 +541,14 @@ export function LibraryPage({
     setMemberBusy('add');
     setMemberError(null);
     try {
-      await upsertLibrarySpaceMember(teamSpaceId, { subjectType: memberSubjectType, subjectId, role: memberRole });
+      if (memberTarget.kind === 'folder') {
+        await upsertLibraryItemMember(memberTarget.itemId, { subjectType: memberSubjectType, subjectId, role: memberRole });
+      } else {
+        await upsertLibrarySpaceMember(memberTarget.spaceId, { subjectType: memberSubjectType, subjectId, role: memberRole });
+      }
       setMemberSubjectId('');
       toast.push('已保存成员权限', 'success');
-      await loadMembers();
+      await loadMembers(memberTarget);
     } catch (err) {
       setMemberError(errorMessage(err));
       handleError(err);
@@ -479,12 +557,16 @@ export function LibraryPage({
     }
   };
 
-  const removeMember = async (member: LibrarySpaceMember): Promise<void> => {
+  const removeMember = async (member: LibraryItemMember | LibrarySpaceMember): Promise<void> => {
     setMemberBusy(`${member.subjectType}:${member.subjectId}`);
     setMemberError(null);
     try {
-      await deleteLibrarySpaceMember(teamSpaceId, member.subjectType, member.subjectId);
-      await loadMembers();
+      if (memberTarget.kind === 'folder') {
+        await deleteLibraryItemMember(memberTarget.itemId, member.subjectType, member.subjectId);
+      } else {
+        await deleteLibrarySpaceMember(memberTarget.spaceId, member.subjectType, member.subjectId);
+      }
+      await loadMembers(memberTarget);
     } catch (err) {
       setMemberError(errorMessage(err));
       handleError(err);
@@ -507,10 +589,12 @@ export function LibraryPage({
     setMemberBusy('batch');
     setMemberError(null);
     try {
-      const result = await upsertLibrarySpaceMembersBatch(teamSpaceId, parsed.members);
+      const result = memberTarget.kind === 'folder'
+        ? await upsertLibraryItemMembersBatch(memberTarget.itemId, parsed.members)
+        : await upsertLibrarySpaceMembersBatch(memberTarget.spaceId, parsed.members);
       toast.push(`已批量保存 ${result.upserted} 条成员权限`, 'success');
       setMemberBatchText('');
-      await loadMembers();
+      await loadMembers(memberTarget);
     } catch (err) {
       setMemberError(errorMessage(err));
       handleError(err);
@@ -537,6 +621,34 @@ export function LibraryPage({
       }
     } finally {
       if (detailRequest.current === requestId) setCompareLoading(false);
+    }
+  };
+
+  const selectCompareBase = async (item: LibraryItemView, rawValue: string): Promise<void> => {
+    const version = Number(rawValue);
+    if (!Number.isInteger(version) || version <= 0) {
+      setCompareBaseVersion(null);
+      setCompareBaseText(null);
+      setCompareBaseError(null);
+      return;
+    }
+    const requestId = detailRequest.current;
+    setCompareBaseVersion(version);
+    setCompareBaseText(null);
+    setCompareBaseError(null);
+    setCompareBaseLoading(true);
+    try {
+      const blob = await downloadLibraryFile(item.id, false, version);
+      const text = await blob.text();
+      if (detailRequest.current !== requestId) return;
+      setCompareBaseText(text);
+    } catch (err) {
+      if (detailRequest.current === requestId) {
+        setCompareBaseError(errorMessage(err));
+        handleError(err);
+      }
+    } finally {
+      if (detailRequest.current === requestId) setCompareBaseLoading(false);
     }
   };
 
@@ -569,6 +681,8 @@ export function LibraryPage({
       setEditingContent(false);
       setCompareVersion(null);
       setCompareOldText(null);
+      setCompareBaseVersion(null);
+      setCompareBaseText(null);
       // 内容替换会产生新版本：同步刷新版本历史区块（旧当前版已进入历史表）
       try {
         const versionResult = await listLibraryItemVersions(updated.id);
@@ -859,6 +973,9 @@ export function LibraryPage({
                                 <>
                                   {item.kind === 'file' ? <button type="button" className="btn btn-ghost btn-sm min-h-6" title="下载文件" aria-label={`下载 ${item.name}`} disabled={busy !== null} onClick={() => void download(item)}><Download aria-hidden="true" className="size-3.5" /></button> : null}
                                   {item.kind !== 'folder' ? <button type="button" className="btn btn-ghost btn-sm min-h-6" title={item.kind === 'link' || isTextLibraryItem(item) ? '添加到工作任务' : '当前文件格式暂不支持加入任务'} aria-label={`添加 ${item.name} 到工作任务`} disabled={busy !== null || (item.kind === 'file' && !isTextLibraryItem(item))} onClick={() => void addToTask(item)}><MessageSquarePlus aria-hidden="true" className="size-3.5" /></button> : null}
+                                  {view === 'team' && item.kind === 'folder' && (identity.role === 'admin' || identity.role === 'platform-admin') ? (
+                                    <button type="button" className="btn btn-ghost btn-sm min-h-6" title="目录成员权限（向下继承）" aria-label={`目录权限 ${item.name}`} disabled={busy !== null} onClick={() => void openFolderMembersDialog(item)}><Users aria-hidden="true" className="size-3.5" /></button>
+                                  ) : null}
                                   {item.canEdit ? <button type="button" className="btn btn-ghost btn-sm min-h-6" title="重命名、移动或修改密级" aria-label={`编辑 ${item.name}`} disabled={busy !== null} onClick={() => openRename(item)}><Pencil aria-hidden="true" className="size-3.5" /></button> : null}
                                   {item.canManage ? <button type="button" className="btn btn-ghost btn-sm min-h-6 text-destructive hover:text-destructive" title="移入回收站" aria-label={`移入回收站 ${item.name}`} disabled={busy !== null} onClick={() => { setActionError(null); setDeleteTarget(item); }}><Trash2 aria-hidden="true" className="size-3.5" /></button> : null}
                                 </>
@@ -981,16 +1098,38 @@ export function LibraryPage({
               ) : null}
               {selected.kind === 'file' && compareVersion !== null ? (
                 <div className="border-border rounded-lg border p-3">
-                  <div className="mb-2 flex items-center justify-between gap-2">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-medium">版本对比（v{compareVersion} → 当前 v{selected.version ?? 1}）</span>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm min-h-6"
-                      aria-label="关闭版本对比"
-                      onClick={() => { setCompareVersion(null); setCompareOldText(null); setCompareError(null); }}
-                    >
-                      关闭对比
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Select
+                        className="h-7 w-40 text-xs"
+                        aria-label="三方对比基准版本"
+                        value={compareBaseVersion !== null ? String(compareBaseVersion) : ''}
+                        onChange={(event) => void selectCompareBase(selected, event.target.value)}
+                      >
+                        <option value="">三方对比：选择基准版本</option>
+                        {versions
+                          .filter((version) => version.version !== compareVersion && version.version !== (selected.version ?? 1))
+                          .map((version) => (
+                            <option key={version.version} value={version.version}>基准 v{version.version}</option>
+                          ))}
+                      </Select>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm min-h-6"
+                        aria-label="关闭版本对比"
+                        onClick={() => {
+                          setCompareVersion(null);
+                          setCompareOldText(null);
+                          setCompareError(null);
+                          setCompareBaseVersion(null);
+                          setCompareBaseText(null);
+                          setCompareBaseError(null);
+                        }}
+                      >
+                        关闭对比
+                      </button>
+                    </div>
                   </div>
                   {compareLoading ? (
                     <span className="text-muted-foreground text-xs">历史版本加载中…</span>
@@ -1014,6 +1153,55 @@ export function LibraryPage({
                       ))}
                     </div>
                   ) : null}
+                  {compareBaseVersion !== null ? (
+                    <div className="border-border mt-3 border-t pt-3">
+                      <div className="mb-2 text-xs font-medium">
+                        三方对比（基准 v{compareBaseVersion} → 旧版 v{compareVersion} / 当前 v{selected.version ?? 1}）
+                      </div>
+                      {compareBaseLoading ? (
+                        <span className="text-muted-foreground text-xs">基准版本加载中…</span>
+                      ) : compareBaseError ? (
+                        <span className="text-destructive text-xs">{compareBaseError}</span>
+                      ) : compareBaseText !== null ? (
+                        <div className="grid gap-2 sm:grid-cols-2" aria-label="三方对比结果">
+                          <div className="border-border max-h-56 overflow-auto rounded-md border p-2">
+                            <div className="text-muted-foreground mb-1 text-xs">旧版 v{compareVersion} 相对基准</div>
+                            {diffLines(compareBaseText, compareOldText ?? '').map((row, index) => (
+                              <pre
+                                key={`left-${index}-${row.type}`}
+                                className={
+                                  row.type === 'added'
+                                    ? 'bg-success-surface text-success rounded px-1 py-0.5 text-xs whitespace-pre-wrap break-words'
+                                    : row.type === 'removed'
+                                      ? 'bg-destructive-surface text-destructive rounded px-1 py-0.5 text-xs whitespace-pre-wrap break-words'
+                                      : 'text-muted-foreground px-1 py-0.5 text-xs whitespace-pre-wrap break-words'
+                                }
+                              >
+                                {row.type === 'added' ? '+ ' : row.type === 'removed' ? '- ' : '  '}{row.text || ' '}
+                              </pre>
+                            ))}
+                          </div>
+                          <div className="border-border max-h-56 overflow-auto rounded-md border p-2">
+                            <div className="text-muted-foreground mb-1 text-xs">当前 v{selected.version ?? 1} 相对基准</div>
+                            {diffLines(compareBaseText, detailText).map((row, index) => (
+                              <pre
+                                key={`right-${index}-${row.type}`}
+                                className={
+                                  row.type === 'added'
+                                    ? 'bg-success-surface text-success rounded px-1 py-0.5 text-xs whitespace-pre-wrap break-words'
+                                    : row.type === 'removed'
+                                      ? 'bg-destructive-surface text-destructive rounded px-1 py-0.5 text-xs whitespace-pre-wrap break-words'
+                                      : 'text-muted-foreground px-1 py-0.5 text-xs whitespace-pre-wrap break-words'
+                                }
+                              >
+                                {row.type === 'added' ? '+ ' : row.type === 'removed' ? '- ' : '  '}{row.text || ' '}
+                              </pre>
+                            ))}
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
               <DialogFooter>
@@ -1027,11 +1215,15 @@ export function LibraryPage({
       </Dialog>
 
       <Dialog open={membersOpen} onOpenChange={(open) => { if (memberBusy === null) setMembersOpen(open); }}>
-        <DialogContent showCloseButton={memberBusy === null}>
+        <DialogContent showCloseButton={memberBusy === null} className="max-h-[90vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle>团队空间成员权限（{teamSpaceId}）</DialogTitle>
+            <DialogTitle>
+              {memberTarget.kind === 'folder' ? `目录权限（${memberTarget.name}）` : `团队空间成员权限（${memberTarget.spaceId}）`}
+            </DialogTitle>
             <DialogDescription>
-              显式成员与部门共享并存：viewer 只读、editor 可写（改名/上传/替换内容）、owner 可管理（含删除与密级）。个人空间不适用成员授权。
+              {memberTarget.kind === 'folder'
+                ? '目录权限会向下继承给该文件夹的全部子孙项，并与空间角色/部门共享取最高角色：viewer 只读、editor 可写、owner 可管理。仅管理员可维护。'
+                : '显式成员与部门共享并存：viewer 只读、editor 可写（改名/上传/替换内容）、owner 可管理（含删除与密级）。个人空间不适用成员授权。'}
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-wrap items-end gap-2">
@@ -1133,6 +1325,29 @@ export function LibraryPage({
               ))}
             </ul>
           )}
+          <div className="border-border rounded-lg border p-3">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <span className="text-xs font-medium">最近权限变更</span>
+              <span className="text-muted-foreground text-xs">最近 500 条审计内最新 10 条</span>
+            </div>
+            {historyLoading ? (
+              <span className="text-muted-foreground text-xs">变更历史加载中…</span>
+            ) : historyError ? (
+              <span className="text-destructive text-xs">{historyError}</span>
+            ) : memberHistory.length === 0 ? (
+              <span className="text-muted-foreground text-xs">暂无权限变更记录</span>
+            ) : (
+              <ul className="flex flex-col gap-1">
+                {memberHistory.slice(0, 10).map((event) => (
+                  <li key={event.id} className="flex flex-wrap items-center gap-2 text-xs">
+                    <span className="text-muted-foreground tabular-nums">{formatDateTime(event.ts)}</span>
+                    <Badge tone="neutral">{ACL_REASON_LABEL[event.reason] ?? event.reason}</Badge>
+                    <span>{aclEventSummary(event)}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
           <DialogFooter>
             <button type="button" className="btn btn-ghost" disabled={memberBusy !== null} onClick={() => setMembersOpen(false)}>关闭</button>
           </DialogFooter>

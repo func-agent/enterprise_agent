@@ -11,10 +11,12 @@ import {
   downloadAuditCsv,
   errorMessage,
   fetchAuditPage,
+  fetchStorageMaintenance,
   fetchStorageOrphans,
   fetchTraces,
   purgeStorageOrphans,
   type AuditQuery,
+  type MaintenanceStatusSnapshot,
   type StorageOrphanPurgeResult,
   type StorageOrphanScan,
 } from '../api';
@@ -165,6 +167,8 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
   const [userId, setUserId] = useState('');
   const [tool, setTool] = useState('');
   const [model, setModel] = useState('');
+  const [appId, setAppId] = useState('');
+  const [reason, setReason] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
 
@@ -190,12 +194,22 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
   const [orphanResult, setOrphanResult] = useState<StorageOrphanPurgeResult | null>(null);
   const [orphanError, setOrphanError] = useState<string | null>(null);
   const [orphanBusy, setOrphanBusy] = useState<'scan' | 'preview' | 'purge' | null>(null);
+  const [maintenance, setMaintenance] = useState<MaintenanceStatusSnapshot | null>(null);
   const userNames = useUserNames([
     ...events.map((event) => event.userId),
     ...traces.map((trace) => trace.userId),
   ]);
 
   const cursor = cursors[pageIndex] ?? null;
+
+  useEffect(() => {
+    if (identity.role !== 'platform-admin') return;
+    let cancelled = false;
+    void fetchStorageMaintenance()
+      .then((result) => { if (!cancelled) setMaintenance(result); })
+      .catch(() => { /* 维护状态是可选观测，不阻塞审计主流程 */ });
+    return () => { cancelled = true; };
+  }, [identity.role]);
 
   useEffect(() => {
     setExportError(null);
@@ -209,10 +223,12 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
       userId: userId.trim() || undefined,
       tool: tool.trim() || undefined,
       model: model.trim() || undefined,
+      appId: appId.trim() || undefined,
+      reason: reason.trim() || undefined,
       from: toIso(from),
       to: toIso(to),
     }),
-    [kind, status, userId, tool, model, from, to],
+    [kind, status, userId, tool, model, appId, reason, from, to],
   );
 
   /**
@@ -306,6 +322,8 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
     setUserId('');
     setTool('');
     setModel('');
+    setAppId('');
+    setReason('');
     setFrom('');
     setTo('');
     resetPage();
@@ -339,6 +357,8 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
     userId.trim() !== '' ||
     tool.trim() !== '' ||
     model.trim() !== '' ||
+    appId.trim() !== '' ||
+    reason.trim() !== '' ||
     from !== '' ||
     to !== '';
 
@@ -461,6 +481,26 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
               }}
               placeholder="按模型过滤"
               aria-label="按模型过滤"
+            />
+            <Input
+              className="sm:w-40"
+              value={appId}
+              onChange={(e) => {
+                setAppId(e.target.value);
+                resetPage();
+              }}
+              placeholder="按应用 ID 过滤"
+              aria-label="按应用过滤"
+            />
+            <Input
+              className="sm:w-48"
+              value={reason}
+              onChange={(e) => {
+                setReason(e.target.value);
+                resetPage();
+              }}
+              placeholder="按原因 / 动作过滤（如 library.item_member.upsert）"
+              aria-label="按原因过滤"
             />
             <Input
               type="text"
@@ -714,6 +754,25 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
             删除前重新核对引用；<code>audit/</code> 归档对象由审计保留期管理，不在范围内。
             自动 GC：<code>STORAGE_ORPHAN_GC_MODE=observe</code> 只记录日志；<code>apply</code> 按白名单（默认 <code>library/,knowledge/</code>）+ 最小年龄（默认 24h，缺失修改时间的对象跳过）+ 单轮上限（默认 50）自动清理，删除前重新核对引用。
           </p>
+          {maintenance ? (
+            <div className="border-border bg-muted/20 mb-3 grid gap-1 rounded-md border p-2 text-xs sm:grid-cols-2" aria-label="后台维护状态">
+              <div>
+                回收站保留期：<strong>{maintenance.trash.retentionDays > 0 ? `${maintenance.trash.retentionDays} 天` : '未开启（0）'}</strong>
+                {maintenance.trash.lastRun
+                  ? `｜最近清理 ${formatDateTime(maintenance.trash.lastRun.at)}：清理 ${maintenance.trash.lastRun.purged} 条，删对象 ${maintenance.trash.lastRun.objectsDeleted} 个`
+                  : '｜暂无清理记录'}
+              </div>
+              <div>
+                孤儿 GC 模式：<strong>{maintenance.orphanGc.mode}</strong>
+                {maintenance.orphanGc.lastRun
+                  ? `｜最近运行 ${formatDateTime(maintenance.orphanGc.lastRun.at)}：孤儿 ${maintenance.orphanGc.lastRun.orphanCount}，删除 ${maintenance.orphanGc.lastRun.deletedCount}${maintenance.orphanGc.lastRun.alert ? '（已告警）' : ''}`
+                  : '｜尚未运行'}
+              </div>
+              <div className="text-muted-foreground sm:col-span-2">
+                白名单 {maintenance.orphanGc.allowPrefixes.join(', ') || '（空）'} · 最小年龄 {Math.round(maintenance.orphanGc.minAgeMs / 3_600_000)}h · 单轮上限 {maintenance.orphanGc.maxDeletePerRun} · 每租户上限 {maintenance.orphanGc.maxDeletePerTenant} · 租户白名单 {maintenance.orphanGc.tenantAllowlist.length > 0 ? maintenance.orphanGc.tenantAllowlist.join(', ') : '不限'} · 告警阈值 {maintenance.orphanGc.alertThreshold}
+              </div>
+            </div>
+          ) : null}
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <button
               type="button"

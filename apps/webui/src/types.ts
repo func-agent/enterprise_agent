@@ -14,7 +14,7 @@ import {
   type SensitivityLevel,
 } from '@eap/platform-core/types';
 
-export type { LibraryItem, LibraryItemVersion, LibraryItemView, LibraryMemberSubjectType, LibrarySpace, LibrarySpaceMember, LibrarySpaceRole, LibrarySpaceUsage, LibraryTaskContext, LibraryUsage } from '@eap/platform-core/types';
+export type { LibraryItem, LibraryItemMember, LibraryItemVersion, LibraryItemView, LibraryMemberSubjectType, LibrarySpace, LibrarySpaceMember, LibrarySpaceRole, LibrarySpaceUsage, LibraryTaskContext, LibraryUsage } from '@eap/platform-core/types';
 
 /**
  * 平台角色 —— 取自 `@eap/platform-core`（三端共用的唯一来源）。
