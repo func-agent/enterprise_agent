@@ -1363,8 +1363,11 @@ openssl rand -base64 48
 |---|---:|---|
 | `LIBRARY_TRASH_RETENTION_DAYS` | 0 | 回收站保留天数：>0 时网关后台维护任务（每日一次，启动时先跑一轮）分批彻底清理 `deleted_at` 超过该天数的回收站条目；先删元数据与容量计数、再删当前/历史版本对象，对象删除失败只记日志留给孤儿巡检兜底；按租户写审计 `library.trash.purged`（只记数量，不记文件名） |
 | `LIBRARY_VERSION_RETENTION` | 3 | 文件版本历史保留总版本数（含当前版，1–20）：内容替换时旧当前版进入 `library_item_versions`，超出保留数的最旧版本与对象被清理；历史版本占用计入空间/租户配额 |
-| `STORAGE_ORPHAN_GC_OBSERVE` | false | 对象孤儿**自动 GC 观察模式**：开启后按周期扫描孤儿对象，只记录日志（数量 + 前 10 个 key 样例），**绝不删除**；用于自动删除前观察误报率 |
-| `STORAGE_ORPHAN_GC_INTERVAL_MS` | 21600000（6h） | 观察模式扫描周期（最小 60s） |
+| `STORAGE_ORPHAN_GC_MODE` | off | 对象孤儿自动 GC 模式：`off`（默认）/ `observe`（只扫描记录日志/样例，**绝不删除**）/ `apply`（自动删除，受白名单 + 最小年龄 + 重算引用 + 单轮上限保护）；兼容旧开关：未设置本项时 `STORAGE_ORPHAN_GC_OBSERVE=true` 等价 `observe` |
+| `STORAGE_ORPHAN_GC_INTERVAL_MS` | 21600000（6h） | 自动 GC 巡检周期（最小 60s） |
+| `STORAGE_ORPHAN_GC_ALLOW_PREFIXES` | `library/,knowledge/` | apply 模式允许删除的前缀白名单（逗号分隔）；`audit/` 托管前缀始终排除 |
+| `STORAGE_ORPHAN_GC_MIN_AGE_MS` | 86400000（24h） | apply 模式最小对象年龄：需要对象存储提供 `lastModified`（Fs/MinIO 均实现 `listWithMeta`），缺失时间**一律跳过**（fail-closed） |
+| `STORAGE_ORPHAN_GC_MAX_DELETE_PER_RUN` | 50 | apply 模式单轮最多删除对象数（1–200）；删除前会重新读取 DB 引用集，仍无引用才删 |
 
 - 控制台入口：审计与 Trace 页底部「对象存储孤儿巡检」（仅平台管理员）：扫描 → 清理预演 → 确认清理（单次最多 200，删除前重新核对引用，`audit/` 由审计归档保留期管理）。
 - 回收站 UI：开启保留期后回收站列表会显示「剩余 N 天自动清理」；`GET /v1/library/trash` 返回 `retentionDays`。

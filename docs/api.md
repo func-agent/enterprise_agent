@@ -384,6 +384,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 | GET | `/v1/library/trash?q=&limit=&offset=` | 回收站：调用者可见范围内的已删除资料，服务端分页并返回 `total` 与 `retentionDays`（回收站保留期，0 = 未开启；控制台据此展示「剩余 N 天自动清理」） |
 | GET | `/v1/library/spaces` | 当前身份的团队空间显式角色 `{ roles: { spaceId: role }, spaces: [{ spaceId, role }] }`（上传目标选择器据此列出跨部门被授权空间） |
 | GET / POST / DELETE | `/v1/library/spaces/:spaceId/members`（POST body `{ subjectType, subjectId, role }`）与 `/v1/library/spaces/:spaceId/members/:subjectType/:subjectId` | 团队空间成员 ACL 查询 / 授予（新增 201、更新 200）/ 撤销（不存在 404 `library_member_not_found`）；`spaceId` 不能是 `all`；非法主体/角色 400；仅 admin / platform-admin 且身份属性已确认，审计 `library.space_member.upsert` / `delete` |
+| POST | `/v1/library/spaces/:spaceId/members/batch` | 批量授予/更新成员：body `{ members: [{ subjectType, subjectId, role }] }`（1–100 条，同主体重复取最后一条）；**先整批校验再写入**（任一条非法 400 且不落库）；保留已有成员的 `createdBy/createdAt`；审计 `library.space_member.batch_upsert`（`count` + 前 20 条 `subjectType:subjectId:role`）；返回 `{ spaceId, upserted, members }` |
 | GET | `/v1/library/items/:id` | 资料元数据；不可见统一返回 404 |
 | POST | `/v1/library/items` | 新建文件夹或 HTTPS 链接；同级名称冲突返回 409 |
 | PUT | `/v1/library/items/:id` | 重命名、移动目录、修改密级或链接；禁止目录成环 |
@@ -393,6 +394,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 | POST | `/v1/library/files?...` | `application/octet-stream` 上传文件，查询参数携带名称、空间、父目录、密级和 MIME |
 | PUT | `/v1/library/files/:id/content` | 以新对象替换文件内容；旧当前版进入历史版本表（对象保留，受 `LIBRARY_VERSION_RETENTION` 保留策略裁剪；默认保留总 3 版 = 当前 + 2 历史），响应 `version` 递增；审计 `library.file.update` 含前后版本号与裁剪数 |
 | GET | `/v1/library/items/:id/versions` | 文件版本列表 `{ currentVersion, versions: [{ version, current, sizeBytes, mimeType, createdBy, createdAt, sha256 }] }`（不返回 `objectKey`） |
+| POST | `/v1/library/files/:id/versions/:version/restore` | 回滚到历史版本（需要 `canEdit` 且身份属性已确认）：把目标版本内容**复制**为新的当前版（`version+1`，不重写历史；原当前版进入历史表），受 `LIBRARY_VERSION_RETENTION` 裁剪与配额校验；写审计 `library.file.version.restore`（`fromVersion` / `toVersion` / `version` / `prunedVersions`）；目标版本是当前版或非正整数 400 `invalid_library_version`，不存在/对象缺失 404 `library_version_not_found` |
 | GET | `/v1/library/files/:id/content?download=&version=` | 鉴权读取/下载文件；`version=N` 可下载历史版本（非正整数 400 `invalid_library_version`，已裁剪/不存在 404 `library_version_not_found`）；HTML 强制下载，响应带 `nosniff` |
 | GET | `/v1/library/items/:id/task-context` | 返回可加入工作任务的文本或链接内容；单份最多 `LIBRARY_TASK_CONTEXT_CHARS` 字符 |
 
@@ -407,7 +409,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 | GET | `/v1/admin/storage/orphans?prefix=` | 平台管理员扫描「数据库无引用、对象还在」的孤儿对象（忽略 `audit/` 归档前缀），返回 `{ prefix, objectTotal, referencedObjectCount, orphanCount, orphans, truncated, ignoredPrefixes }`，列表最多 500 条并带 `truncated` |
 | POST | `/v1/admin/storage/orphans/purge` | 默认 **dry-run** 只算不删；body `{ confirm: true, keys?: string[], prefix?: string }` 才删除；删除前重新计算引用，单次最多 200 个，返回 `{ dryRun, matchedCount, deleted, remaining, deletedKeys, skipped }`；写审计 `storage.orphans.purged` |
 
-控制台入口在「审计与 Trace」页底部「对象存储孤儿巡检」面板（仅 platform-admin 可见）：扫描 → 清理预演 → 确认清理；自动 GC 观察模式由 `STORAGE_ORPHAN_GC_OBSERVE=true` 开启（按 `STORAGE_ORPHAN_GC_INTERVAL_MS` 周期扫描并记录日志/样例，绝不删除）。
+控制台入口在「审计与 Trace」页底部「对象存储孤儿巡检」面板（仅 platform-admin 可见）：扫描 → 清理预演 → 确认清理。自动 GC 由 `STORAGE_ORPHAN_GC_MODE` 控制：`off`（默认）/ `observe`（周期扫描只记日志与样例，绝不删除）/ `apply`（周期删除，需同时满足：key 命中 `STORAGE_ORPHAN_GC_ALLOW_PREFIXES` 白名单（默认 `library/,knowledge/`）、对象有 `lastModified` 且年龄 ≥ `STORAGE_ORPHAN_GC_MIN_AGE_MS`（默认 24h，缺失时间 fail-closed 跳过）、删除前重新读取 DB 引用集仍无引用、单轮最多 `STORAGE_ORPHAN_GC_MAX_DELETE_PER_RUN`（默认 50，硬上限 200）；`audit/` 托管前缀始终排除）。
 
 ### 1.10 技能接口（控制台「技能」页 + 运行面）
 

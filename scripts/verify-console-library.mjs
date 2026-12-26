@@ -153,6 +153,15 @@ try {
   // 保存内容 = 版本替换：当前版升为 v2，v1 进入历史并可下载
   await detail.getByText('当前 v2', { exact: false }).waitFor({ timeout: 10000 });
   assert((await detail.innerText()).includes('下载 v1'), '保存后版本历史应出现可下载的 v1');
+  // 版本对比：v1 → 当前 v2 的行级 diff 展示增删行
+  await detail.getByRole('button', { name: `对比 ${documentName} v1`, exact: true }).click();
+  const comparison = detail.getByLabel('版本对比结果');
+  await comparison.waitFor({ timeout: 10000 });
+  const diffText = await comparison.innerText();
+  assert(diffText.includes(`- ${marker}-第一版`), '版本对比应标出被删除的旧内容行');
+  assert(diffText.includes(`+ ${marker}-第二版`), '版本对比应标出新增的当前内容行');
+  await detail.getByRole('button', { name: '关闭版本对比', exact: true }).click();
+  console.log('通过：版本对比（v1 → 当前 v2）展示增删行');
   const downloadEvent = demo.waitForEvent('download');
   await detail.getByRole('button', { name: '下载', exact: true }).click();
   const downloaded = await downloadEvent;
@@ -172,6 +181,25 @@ try {
   assert.equal(aguiRequests.length, 0, '添加资料不得自动调用模型');
   await composer.fill('');
   console.log('通过：个人目录、新建文档、预览编辑与加入任务草稿');
+  // 回滚到 v1：生成新当前版 v3（历史保留 v2/v1），内容恢复第一版
+  await gotoLibrary(demo);
+  await demo.locator('tbody button').filter({ hasText: documentName }).first().click();
+  const detail2 = demo.getByRole('dialog');
+  await detail2.getByText('版本历史', { exact: true }).waitFor({ timeout: 10000 });
+  await detail2.getByRole('button', { name: `回滚到 ${documentName} v1`, exact: true }).click();
+  const restoreDialog = demo.getByRole('dialog', { name: '回滚到 v1' });
+  await restoreDialog.waitFor();
+  await restoreDialog.getByRole('button', { name: '确认回滚到 v1', exact: true }).click();
+  await restoreDialog.waitFor({ state: 'detached', timeout: 15000 });
+  await detail2.waitFor({ state: 'detached', timeout: 15000 });
+  await demo.locator('tbody button').filter({ hasText: documentName }).first().click();
+  const detail3 = demo.getByRole('dialog');
+  await detail3.getByText('当前 v3', { exact: false }).waitFor({ timeout: 10000 });
+  await detail3.getByText(`${marker}-第一版`, { exact: false }).waitFor({ timeout: 10000 });
+  assert((await detail3.innerText()).includes('下载 v2'), '回滚后版本历史应保留 v2 可下载');
+  console.log('通过：版本回滚（v1 复制为新当前版 v3，历史保留 v2/v1）');
+  await demo.keyboard.press('Escape');
+  await detail3.waitFor({ state: 'detached', timeout: 10000 });
 
   await gotoLibrary(demo);
   await demo.keyboard.press('Escape');
@@ -258,9 +286,22 @@ try {
   await membersDialog.getByText(tempMemberId, { exact: true }).waitFor({ timeout: 10000 });
   await membersDialog.getByRole('button', { name: `移除成员 user:${tempMemberId}` }).click();
   await membersDialog.getByText(tempMemberId, { exact: true }).waitFor({ state: 'detached', timeout: 10000 });
+  // 批量授权：整批解析 + 保存后出现在成员列表，再逐条移除
+  const batch1 = `u-b1-${marker}`;
+  const batch2 = `u-b2-${marker}`;
+  await membersDialog.locator('#library-member-batch').fill(
+    `# 批量验收\nuser:${batch1}:viewer\ndepartment:${batch2}:editor`,
+  );
+  await membersDialog.getByRole('button', { name: '批量保存', exact: true }).click();
+  await membersDialog.getByText(batch1, { exact: true }).waitFor({ timeout: 10000 });
+  await membersDialog.getByText(batch2, { exact: true }).waitFor({ timeout: 10000 });
+  await membersDialog.getByRole('button', { name: `移除成员 user:${batch1}` }).click();
+  await membersDialog.getByText(batch1, { exact: true }).waitFor({ state: 'detached', timeout: 10000 });
+  await membersDialog.getByRole('button', { name: `移除成员 department:${batch2}` }).click();
+  await membersDialog.getByText(batch2, { exact: true }).waitFor({ state: 'detached', timeout: 10000 });
   await membersDialog.getByRole('button', { name: '关闭', exact: true }).click();
   await membersDialog.waitFor({ state: 'detached' });
-  console.log('通过：团队空间成员权限对话框可添加/移除成员');
+  console.log('通过：团队空间成员权限对话框可添加/移除/批量授权成员');
   await selectSpace(admin, '我的资料');
   await search(admin, documentName);
   await admin.getByText('没有找到匹配的资料', { exact: true }).waitFor();
