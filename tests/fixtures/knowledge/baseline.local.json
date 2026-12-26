@@ -3,11 +3,11 @@
   "mode": "online",
   "engine": "infinity",
   "topK": 5,
-  "cases": 10,
-  "hits": 10,
+  "cases": 163,
+  "hits": 163,
   "hitAtK": 1,
   "recallAtK": 1,
-  "pageHits": 0,
-  "pageTotal": 0,
-  "pageAccuracy": null
+  "pageHits": 46,
+  "pageTotal": 46,
+  "pageAccuracy": 1
 }
