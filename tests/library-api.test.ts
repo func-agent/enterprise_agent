@@ -323,6 +323,22 @@ describe('资料空间接口', () => {
     const html = await createFile('页面.html', '<script>alert(1)</script>', { mimeType: 'text/html' });
     const htmlResponse = await call(`/v1/library/files/${html.id}/content`);
     expect(htmlResponse.headers.get('content-disposition')).toContain('attachment');
+
+    // PDF 允许内嵌预览（inline + application/pdf），显式 download=1 时仍强制 attachment
+    const pdf = await createFile('制度.pdf', Buffer.from('%PDF-1.4\n%%EOF'), { mimeType: 'application/pdf' });
+    const pdfInline = await call(`/v1/library/files/${pdf.id}/content`);
+    expect(pdfInline.headers.get('content-disposition')).toContain('inline');
+    expect(pdfInline.headers.get('content-type')).toContain('application/pdf');
+    const pdfDownload = await call(`/v1/library/files/${pdf.id}/content?download=1`);
+    expect(pdfDownload.headers.get('content-disposition')).toContain('attachment');
+    // 未声明 MIME 的 .pdf（octet-stream）按扩展名兜底为 application/pdf 内联
+    const pdfOctet = await createFile('扫描件.pdf', Buffer.from('%PDF-1.4\n%%EOF'), { mimeType: 'application/octet-stream' });
+    const octetInline = await call(`/v1/library/files/${pdfOctet.id}/content`);
+    expect(octetInline.headers.get('content-disposition')).toContain('inline');
+    expect(octetInline.headers.get('content-type')).toContain('application/pdf');
+    // 声明为 text/html 的同名 .pdf 不得进入 PDF 内联分支
+    const fakePdf = await createFile('伪装.pdf', '<script>alert(1)</script>', { mimeType: 'text/html' });
+    expect((await call(`/v1/library/files/${fakePdf.id}/content`)).headers.get('content-disposition')).toContain('attachment');
     const long = await createFile('长文档.md', 'x'.repeat(20_100));
     const task = await (await call(`/v1/library/items/${long.id}/task-context`)).json();
     expect(task.data.truncated).toBe(true);

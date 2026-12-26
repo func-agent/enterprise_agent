@@ -641,6 +641,18 @@ export interface LibraryTaskContext {
   truncated: boolean;
 }
 
+/**
+ * 外部 IdP 登录快捷入口（经 Keycloak Identity Broker）。
+ * 由网关 `GET /v1/auth/config` 下发；点击后仍在 Keycloak 授权端点附加
+ * `kc_idp_hint=<alias>`，令牌仍由 Keycloak 签发，平台不直接信任外部 IdP 令牌。
+ */
+export interface ExternalIdpEntry {
+  /** Keycloak realm 的 identityProvider alias（用于 kc_idp_hint） */
+  alias: string;
+  /** 登录页按钮显示名（如 飞书 / 钉钉 / 企业微信） */
+  label: string;
+}
+
 const LIBRARY_TEXT_EXTENSIONS = new Set([
   'md', 'markdown', 'csv', 'html', 'htm', 'txt', 'json', 'log', 'xml', 'yaml', 'yml',
   'css', 'js', 'jsx', 'ts', 'tsx',
@@ -651,4 +663,16 @@ export function isTextLibraryItem(item: Pick<LibraryItem, 'name' | 'mimeType'>):
   if (mime.startsWith('text/') || ['application/json', 'application/xml', 'application/x-yaml'].includes(mime)) return true;
   const extension = item.name.toLowerCase().split('.').pop() ?? '';
   return LIBRARY_TEXT_EXTENSIONS.has(extension);
+}
+
+/**
+ * 是否按 PDF 处理（资料空间详情内嵌预览 / 下载响应 inline 判定）。
+ * 明确声明为其它非 PDF MIME（如 text/html）时不因文件名 .pdf 误判为 PDF。
+ */
+export function isPdfLibraryItem(item: Pick<LibraryItem, 'name' | 'mimeType'>): boolean {
+  const mime = item.mimeType?.toLowerCase().split(';')[0]?.trim() ?? '';
+  if (mime === 'application/pdf' || mime === 'application/x-pdf') return true;
+  if (mime && mime !== 'application/octet-stream' && mime !== 'binary/octet-stream') return false;
+  const extension = item.name.toLowerCase().split('.').pop() ?? '';
+  return extension === 'pdf';
 }

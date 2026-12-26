@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isTextLibraryItem } from '@eap/platform-core/types';
+import { isPdfLibraryItem, isTextLibraryItem } from '@eap/platform-core/types';
 import { restoreLibraryItemVersionsBatch, updateLibraryItem, uploadLibraryFile } from '../apps/webui/src/api/library';
 import { canAccessTab } from '../apps/webui/src/components/AppSidebar';
 import { formatBytes } from '../apps/webui/src/format';
@@ -257,5 +257,15 @@ describe('资料空间批量回滚（前端契约）', () => {
         { id: 'f2', version: 1 },
       ],
     });
+  });
+});
+
+describe('资料空间 PDF 识别', () => {
+  it('按 MIME 或 .pdf 扩展名识别，声明为其它类型的同名文件不误判', () => {
+    expect(isPdfLibraryItem({ name: '制度.pdf', mimeType: 'application/pdf' })).toBe(true);
+    expect(isPdfLibraryItem({ name: '制度.pdf', mimeType: 'application/x-pdf' })).toBe(true);
+    expect(isPdfLibraryItem({ name: '扫描件.pdf', mimeType: 'application/octet-stream' })).toBe(true);
+    expect(isPdfLibraryItem({ name: '页面.pdf', mimeType: 'text/html' })).toBe(false);
+    expect(isPdfLibraryItem({ name: '说明.md', mimeType: 'text/markdown' })).toBe(false);
   });
 });

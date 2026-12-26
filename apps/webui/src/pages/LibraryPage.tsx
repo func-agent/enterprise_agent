@@ -16,7 +16,7 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
-import { isTextLibraryItem } from '@eap/platform-core/types';
+import { isPdfLibraryItem, isTextLibraryItem } from '@eap/platform-core/types';
 import { ApiError, errorMessage } from '../api';
 import {
   createLibraryItem,
@@ -458,7 +458,8 @@ export function LibraryPage({
     } else {
       setVersionsLoading(false);
     }
-    if (item.kind === 'link' || (item.kind === 'file' && !isTextLibraryItem(item) && !IMAGE_MIME_TYPES.has(item.mimeType?.toLowerCase() ?? ''))) {
+    const pdfFile = item.kind === 'file' && isPdfLibraryItem(item);
+    if (item.kind === 'link' || (item.kind === 'file' && !isTextLibraryItem(item) && !pdfFile && !IMAGE_MIME_TYPES.has(item.mimeType?.toLowerCase() ?? ''))) {
       setDetailLoading(false);
       return;
     }
@@ -466,7 +467,7 @@ export function LibraryPage({
     try {
       const blob = await downloadLibraryFile(item.id);
       if (detailRequest.current !== requestId) return;
-      if (IMAGE_MIME_TYPES.has(item.mimeType?.toLowerCase() ?? '')) setPreviewUrl(URL.createObjectURL(blob));
+      if (IMAGE_MIME_TYPES.has(item.mimeType?.toLowerCase() ?? '') || pdfFile) setPreviewUrl(URL.createObjectURL(blob));
       else setDetailText(await blob.text());
     } catch (err) {
       if (detailRequest.current === requestId) setDetailError(errorMessage(err));
@@ -1106,7 +1107,7 @@ export function LibraryPage({
                               ) : (
                                 <>
                                   {item.kind === 'file' ? <button type="button" className="btn btn-ghost btn-sm min-h-6" title="下载文件" aria-label={`下载 ${item.name}`} disabled={busy !== null} onClick={() => void download(item)}><Download aria-hidden="true" className="size-3.5" /></button> : null}
-                                  {item.kind !== 'folder' ? <button type="button" className="btn btn-ghost btn-sm min-h-6" title={item.kind === 'link' || isTextLibraryItem(item) ? '添加到工作任务' : '当前文件格式暂不支持加入任务'} aria-label={`添加 ${item.name} 到工作任务`} disabled={busy !== null || (item.kind === 'file' && !isTextLibraryItem(item))} onClick={() => void addToTask(item)}><MessageSquarePlus aria-hidden="true" className="size-3.5" /></button> : null}
+                                  {item.kind !== 'folder' ? <button type="button" className="btn btn-ghost btn-sm min-h-6" title={item.kind === 'link' || isTextLibraryItem(item) ? '添加到工作任务' : isPdfLibraryItem(item) ? 'PDF 请先上传到知识库解析后在检索/任务中使用' : '当前文件格式暂不支持加入任务'} aria-label={`添加 ${item.name} 到工作任务`} disabled={busy !== null || (item.kind === 'file' && !isTextLibraryItem(item))} onClick={() => void addToTask(item)}><MessageSquarePlus aria-hidden="true" className="size-3.5" /></button> : null}
                                   {view === 'team' && item.kind === 'folder' && (identity.role === 'admin' || identity.role === 'platform-admin') ? (
                                     <button type="button" className="btn btn-ghost btn-sm min-h-6" title="目录成员权限（向下继承）" aria-label={`目录权限 ${item.name}`} disabled={busy !== null} onClick={() => void openFolderMembersDialog(item)}><Users aria-hidden="true" className="size-3.5" /></button>
                                   ) : null}
@@ -1145,7 +1146,7 @@ export function LibraryPage({
 
       <Dialog open={uploadOpen} onOpenChange={(open) => { if (busy === null) setUploadOpen(open); }}>
         <DialogContent showCloseButton={busy === null}>
-          <DialogHeader><DialogTitle>上传文件</DialogTitle><DialogDescription>支持办公文档、Markdown、CSV、HTML、图片、音视频和压缩包；超出空间或租户容量上限时会被拒绝。</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>上传文件</DialogTitle><DialogDescription>支持 PDF、Office 文档、Markdown、CSV、HTML、图片、音视频和压缩包（其他格式也可上传）；超出空间或租户容量上限时会被拒绝。</DialogDescription></DialogHeader>
           <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-upload-file"><span>选择文件</span><Input id="library-upload-file" className="h-auto py-2" type="file" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} /></label>
           {files.length > 0 ? <p className="text-muted-foreground text-xs">已选择 {files.length} 个文件：{files.map((file) => file.name).join('、')}</p> : null}
           <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-upload-sensitivity"><span>密级</span><Select id="library-upload-sensitivity" aria-label="密级" value={sensitivity} onChange={(event) => setSensitivity(event.target.value as Sensitivity)}>{sensitivityOptions.map((level) => <option key={level} value={level}>{sensitivityLabel(level)}</option>)}</Select></label>
@@ -1167,8 +1168,15 @@ export function LibraryPage({
               {!detailLoading && selected.kind === 'file' && isTextLibraryItem(selected) ? (
                 editingContent ? <Textarea className="h-96 resize-y font-mono leading-6" value={editDraft} onChange={(event) => setEditDraft(event.target.value)} aria-label="文件正文编辑" /> : <pre className="border-border bg-muted/30 max-h-96 overflow-y-auto rounded-lg border p-3 text-sm leading-6 whitespace-pre-wrap break-words">{detailText || '（空文件）'}</pre>
               ) : null}
-              {!detailLoading && previewUrl ? <img className="mx-auto max-h-96 max-w-full object-contain" src={previewUrl} alt={selected.name} /> : null}
-              {!detailLoading && selected.kind === 'file' && !isTextLibraryItem(selected) && !previewUrl && !detailError ? <EmptyState compact text="该文件类型暂不支持预览" hint="可下载文件后查看；文本文件可加入工作任务。" /> : null}
+              {!detailLoading && previewUrl && selected.kind === 'file' && isPdfLibraryItem(selected) ? (
+                <iframe
+                  className="border-border h-96 w-full rounded-lg border"
+                  title={`PDF 预览 ${selected.name}`}
+                  src={previewUrl}
+                />
+              ) : null}
+              {!detailLoading && previewUrl && !(selected.kind === 'file' && isPdfLibraryItem(selected)) ? <img className="mx-auto max-h-96 max-w-full object-contain" src={previewUrl} alt={selected.name} /> : null}
+              {!detailLoading && selected.kind === 'file' && !isTextLibraryItem(selected) && !isPdfLibraryItem(selected) && !previewUrl && !detailError ? <EmptyState compact text="该文件类型暂不支持预览" hint="可下载文件后查看；文本文件可加入工作任务。" /> : null}
               {selected.kind === 'file' ? (
                 <div className="border-border rounded-lg border p-3">
                   <div className="mb-2 flex items-center justify-between gap-2">
