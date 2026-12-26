@@ -170,6 +170,24 @@ spec:
               value: {{ .Values.library.tenantQuotaBytes | quote }}
             - name: LIBRARY_TASK_CONTEXT_CHARS
               value: {{ .Values.library.taskContextChars | quote }}
+            - name: LIBRARY_TRASH_RETENTION_DAYS
+              value: {{ .Values.library.trashRetentionDays | quote }}
+            - name: STORAGE_ORPHAN_GC_MODE
+              value: {{ .Values.library.orphanGc.mode | quote }}
+            - name: STORAGE_ORPHAN_GC_INTERVAL_MS
+              value: {{ .Values.library.orphanGc.intervalMs | quote }}
+            - name: STORAGE_ORPHAN_GC_ALLOW_PREFIXES
+              value: {{ .Values.library.orphanGc.allowPrefixes | quote }}
+            - name: STORAGE_ORPHAN_GC_MIN_AGE_MS
+              value: {{ .Values.library.orphanGc.minAgeMs | quote }}
+            - name: STORAGE_ORPHAN_GC_MAX_DELETE_PER_RUN
+              value: {{ .Values.library.orphanGc.maxDeletePerRun | quote }}
+            - name: STORAGE_ORPHAN_GC_MAX_DELETE_PER_TENANT
+              value: {{ .Values.library.orphanGc.maxDeletePerTenant | quote }}
+            - name: STORAGE_ORPHAN_GC_TENANT_ALLOWLIST
+              value: {{ .Values.library.orphanGc.tenantAllowlist | quote }}
+            - name: STORAGE_ORPHAN_GC_ALERT_THRESHOLD
+              value: {{ .Values.library.orphanGc.alertThreshold | quote }}
             # —— MCP 注册表（全部经网关收口，见 2.1 单一网关）
             - name: MCP_SERVERS
               value: {{ printf "knowledge=http://%s-mcp-hub.%s.svc:%v/mcp,chatbi=http://%s-mcp-hub.%s.svc:%v/mcp,business=http://%s-mcp-hub.%s.svc:%v/mcp" (include "eap.fullname" .) (include "eap.ns.app" .) .Values.gatewayLayer.mcpHub.service.knowledgePort (include "eap.fullname" .) (include "eap.ns.app" .) .Values.gatewayLayer.mcpHub.service.chatbiPort (include "eap.fullname" .) (include "eap.ns.app" .) .Values.gatewayLayer.mcpHub.service.businessPort | quote }}

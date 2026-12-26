@@ -297,6 +297,18 @@ library:
   spaceQuotaBytes: 104857600
   tenantQuotaBytes: 2147483648
   taskContextChars: 20000
+  # 回收站保留天数（0 = 关闭；控制台可覆盖并持久化到 runtime_settings）
+  trashRetentionDays: 0
+  # 对象存储孤儿 GC（off / observe / apply；控制台可覆盖并持久化）
+  orphanGc:
+    mode: off
+    intervalMs: 21600000
+    allowPrefixes: "library/,knowledge/"
+    minAgeMs: 86400000
+    maxDeletePerRun: 50
+    maxDeletePerTenant: 20
+    tenantAllowlist: ""
+    alertThreshold: 10
 
 gatewayLayer:
   gateway:

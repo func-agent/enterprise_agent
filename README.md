@@ -13,11 +13,11 @@
 | AI 工作流 | Temporal 持久执行、React Flow 编辑器、定时与 Webhook 触发、失败恢复、循环/子流程、并行、版本管理和模板市场 |
 | 模型与厂商 | OpenAI / Anthropic 兼容厂商接入、账号池、虚拟模型、权重分流、故障转移和缺省模型保护 |
 | 知识库 | 纯文本与 **PDF 上传解析**（结构感知父子分块、表格转 Markdown、页眉页脚/目录/水印清洗、按页/章节引用、原页图片内嵌预览、文档版本与生效日期）、Infinity 块级混合检索、TEI 嵌入与可选重排（bge-reranker-v2-m3）、可选 Contextual Retrieval（审批后**后台**生成，复用平台模型凭据）、租户/部门/密级与生效日期过滤、文档写删审批和行内详情 |
-| 资料空间 | 个人/团队目录树、文件上传与新建、链接、预览编辑、下载与回收站、分页与容量统计，文本资料可加入工作任务 |
+| 资料空间 | 个人/团队目录树、文件上传与新建、链接、预览编辑、下载与回收站、分页与容量统计，文本资料可加入工作任务、目录级 ACL 继承、版本三方对比与批量回滚 |
 | ChatBI | Text2SQL、指标字典、只读 SQL 沙箱、图表和 DB-GPT MCP 适配 |
 | 用户与权限 | Keycloak OIDC、用户增删改查、启停、重置密码、角色与租户隔离 |
 | 审批 | 跨用户审批、防自审、防重放、写工具二次校验和审批恢复 |
-| 治理与运维 | 预算、限流、审计、Trace、成本统计、PII 脱敏、MinIO 归档和 Envoy 出网代理 |
+| 治理与运维 | 预算、限流、审计、Trace、成本统计、PII 脱敏、MinIO 归档和 Envoy 出网代理；存储维护控制台开关（回收站保留期 / 孤儿 GC 模式，二次确认 + 审计）、`/metrics` 维护指标、可选浏览器轻栈 CI |
 
 ## 技术选型
 
@@ -82,6 +82,15 @@ curl -s http://127.0.0.1:8080/v1/chat/completions \
 ```bash
 ./scripts/start-all.sh stop
 ```
+
+浏览器端验收（可选，不需要真实模型）：先 `npm run build`，再用轻栈脚本起临时环境（Keycloak 容器 + 网关/MCP Hub/agent-core + 控制台预览，临时 SQLite/文件对象存储）并运行无模型子集；CI 里对应 `.github/workflows/browser.yml`（手动 `smoke`/`full`，或在 PR 上打 `browser-smoke` 标签）。
+
+```bash
+bash scripts/ci-browser-stack.sh start   # 停：bash scripts/ci-browser-stack.sh stop
+bash scripts/ci-browser-smoke.sh smoke   # 5 个脚本；full 为 13 个（资料批量回滚/知识库 PDF/维护开关/触控目标等）
+```
+
+`verify-console-knowledge.mjs` 断言检索引擎必须是 `infinity`（需要完整重型栈 Infinity + TEI），不纳入轻栈 `full`；真实模型套件（stream / skill-model / skill-paths / auto-skills）仍需配置 Provider 凭据后在完整栈上运行。
 
 未配置 Infinity / TEI 时，知识检索使用本地 BM25 降级实现。修改后端代码后，重新构建并重启：
 
@@ -241,6 +250,8 @@ RAGFlow 与平台只统一了登录，不会自动同步文档或权限。SSO �
 
 ![资料空间](docs/screenshots/11-library.png)
 
+个人/团队目录树、目录级 ACL 继承、版本历史与三方对比；列表可多选可编辑文件批量回滚到各自的历史版本（逐文件选版本、无历史自动跳过、二次确认）。
+
 ### 技能
 
 ![技能](docs/screenshots/12-skills.png)
@@ -264,6 +275,8 @@ RAGFlow 与平台只统一了登录，不会自动同步文档或权限。SSO �
 ### 审计与 Trace
 
 ![审计与 Trace](docs/screenshots/09-audit.png)
+
+底部「对象存储孤儿巡检」展示回收站保留期与孤儿 GC 状态，并提供存储维护开关：切换 GC 模式（off / observe / apply）、修改回收站保留期、恢复配置默认与立即运行孤儿 GC，均带二次确认并持久化到运行时设置。
 
 ### 用户与权限
 
@@ -342,6 +355,8 @@ node scripts/verify-console-skills.mjs
 node scripts/verify-console-skill-paths.mjs
 node scripts/verify-console-auto-skills.mjs
 node scripts/verify-console-library.mjs
+node scripts/verify-console-library-batch.mjs
+node scripts/verify-console-maintenance.mjs
 node scripts/verify-console-layout-baseline.mjs
 ```
 
