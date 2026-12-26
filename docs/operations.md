@@ -1368,8 +1368,11 @@ openssl rand -base64 48
 | `STORAGE_ORPHAN_GC_ALLOW_PREFIXES` | `library/,knowledge/` | apply 模式允许删除的前缀白名单（逗号分隔）；`audit/` 托管前缀始终排除 |
 | `STORAGE_ORPHAN_GC_MIN_AGE_MS` | 86400000（24h） | apply 模式最小对象年龄：需要对象存储提供 `lastModified`（Fs/MinIO 均实现 `listWithMeta`），缺失时间**一律跳过**（fail-closed） |
 | `STORAGE_ORPHAN_GC_MAX_DELETE_PER_RUN` | 50 | apply 模式单轮最多删除对象数（1–200）；删除前会重新读取 DB 引用集，仍无引用才删 |
+| `STORAGE_ORPHAN_GC_TENANT_ALLOWLIST` | （空=不限） | apply 模式分租户白名单（逗号分隔租户 ID）：非空时只清理 key 形如 `library/<tenant>/...` / `knowledge/<tenant>/...` 且租户命中的孤儿（无法解析租户的一律跳过） |
+| `STORAGE_ORPHAN_GC_MAX_DELETE_PER_TENANT` | 20 | apply 模式每个租户单轮最多删除数（1–200） |
+| `STORAGE_ORPHAN_GC_ALERT_THRESHOLD` | 10 | 孤儿数量 ≥ 该阈值（或 apply 有删除）时记 WARN 告警日志，并在 `/healthz` 的 `maintenance.orphanGc.lastRun.alert` / `/v1/admin/storage/maintenance` 标记 `alert:true` |
 
-- 控制台入口：审计与 Trace 页底部「对象存储孤儿巡检」（仅平台管理员）：扫描 → 清理预演 → 确认清理（单次最多 200，删除前重新核对引用，`audit/` 由审计归档保留期管理）。
+- 控制台入口：审计与 Trace 页底部「对象存储孤儿巡检」（仅平台管理员）：展示回收站保留期与孤儿 GC 配置/最近运行（来自 `GET /v1/admin/storage/maintenance`）→ 扫描 → 清理预演 → 确认清理（单次最多 200，删除前重新核对引用，`audit/` 由审计归档保留期管理）；`/healthz` 的 `eap.maintenance` 提供脱敏运行摘要（不含白名单配置）。
 - 回收站 UI：开启保留期后回收站列表会显示「剩余 N 天自动清理」；`GET /v1/library/trash` 返回 `retentionDays`。
 
 ---
@@ -2334,6 +2337,12 @@ node scripts/eval-knowledge-pdf.mjs --offline --baseline tests/fixtures/knowledg
 node scripts/eval-knowledge-pdf.mjs --offline --json
 node scripts/eval-knowledge-pdf.mjs --offline --baseline tests/fixtures/knowledge/baseline.offline.json --fail-on-regression  # 可选的显式回归门
 ```
+
+在线黄金集 `tests/fixtures/knowledge/golden.local.json` 为本机演示库（eap-demo 可见的 12 篇文本制度 + 2 份 PDF 夹具）的 **163 条真实条款**（含 46 条 PDF 页码期望；已剔除 7 条过于泛化的失败短子句），基线在 `tests/fixtures/knowledge/baseline.local.json`；需要全栈 + Keycloak：
+```bash
+node scripts/eval-knowledge-pdf.mjs --golden tests/fixtures/knowledge/golden.local.json --baseline tests/fixtures/knowledge/baseline.local.json
+```
+> 在线基线依赖本机演示库里已上传的两份 PDF 夹具（`差旅与报销管理制度（PDF夹具）` / `员工年假与考勤管理制度（PDF夹具）`，dept-finance，internal）；换环境重跑前先按 `docs/knowledge-pdf-design.md` 上传并审批，否则 PDF 用例会失败。
 
 PDF 夹具（产物入库，CI 不重跑生成器）：`scripts/make-chinese-pdf-fixture.mjs`（`chinese-policy.pdf` /
 `chinese-leave.pdf`，支持 `--only policy|leave`）与 `scripts/make-pdf-layout-fixtures.mjs`

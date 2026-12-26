@@ -215,7 +215,7 @@ POST /v1/mcp/call
 | POST | `/v1/admin/users/:id/reset-password` | 返回一次性随机密码并尝试注销现有会话，审计不记录密码 | **仅 platform-admin** |
 | DELETE | `/v1/admin/users/:id` | 删除人员账号；**删除前注销会话、删除后写撤权 epoch 与 `!deleted` 墓碑**（旧令牌失效；对账后续不重复撤权）；撤权存储写入失败时返回 502 `user_delete_revocation_incomplete`（**账号已删但撤权未完成**，不可当作完整成功）；禁止删除自己或最后一个启用中的平台管理员（已停用的管理员不受此限） | **仅 platform-admin** |
 | GET | `/v1/admin/budget` | 预算看板（平台 + 租户 + **应用级用量 `apps: [{ tenantId, appId, name, enabled, qpsLimit, perRequestTokenLimit, budgetUsd, usedUsd, usedTokens, requests, ratio }]`**） | admin 看本租户；platform-admin 看全部 |
-| GET | `/v1/admin/audit?kind=&status=&user_id=&tool=&model=&trace_id=&tenant_id=&from=&to=&limit=&cursor=` | 审计事件（服务端过滤 + 游标翻页），响应 `{ data, nextCursor }` | admin 看本租户；platform-admin 看全部 |
+| GET | `/v1/admin/audit?kind=&status=&user_id=&tool=&model=&app_id=&reason=&trace_id=&tenant_id=&from=&to=&limit=&cursor=` | 审计事件（服务端过滤 + 游标翻页；新增 `app_id` 应用过滤与 `reason` 动作精确过滤），响应 `{ data, nextCursor }` | admin 看本租户；platform-admin 看全部 |
 | GET | `/v1/admin/audit/export` | 按同一套过滤条件导出 CSV（带 UTF-8 BOM，Excel 直接打开不乱码；上限 20000 行） | 同上 |
 | GET | `/v1/admin/audit/:traceId` | 按 trace 还原完整调用链 | 同上，存储查询时强制租户过滤 |
 | GET | `/v1/admin/policies` | 策略列表（内置默认 + 自定义） | admin / platform-admin |
@@ -375,7 +375,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 
 资料空间保存个人与团队工作文件，与用于 RAG 检索的 `knowledge_docs` 分库分表。目录、文件和链接统一存放在 `library_items`，文件正文进入既有对象存储，接口不返回 `objectKey`。个人空间仅本人可见（管理员也不能读取他人个人空间）；团队空间按部门与密级过滤，管理员可跨部门但仍受自身密级限制。受限身份只能读取全员可见的非涉密团队资料，禁止写入。
 
-**团队空间成员级 ACL（迁移 0013 `library_space_members`）**：除部门共享外，还可对指定团队空间显式授予 `user` / `department` 主体 `viewer`（只读）/ `editor`（可写）/ `owner`（可管理，含删除与密级）角色；成员与部门共享取并集，受限身份不享用显式 ACL。授予/撤销即时生效（下次请求即按新角色判定）。
+**团队空间成员级 ACL（迁移 0013 `library_space_members` + 迁移 0014 `library_item_members`）**：除部门共享外，还可对指定团队空间显式授予 `user` / `department` 主体 `viewer`（只读）/ `editor`（可写）/ `owner`（可管理，含删除与密级）角色；**也可把角色授予某个团队空间文件夹，并向下继承给全部子孙项**（与空间角色/部门共享取最高角色；把条目移出授权目录后继承立即失效；撤销即时生效）。成员与部门共享取并集，受限身份不享用显式 ACL。权限变更写审计 `library.space_member.*` / `library.item_member.*`，控制台成员对话框展示最近 500 条审计内最新 10 条变更历史。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
@@ -386,6 +386,8 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 | GET / POST / DELETE | `/v1/library/spaces/:spaceId/members`（POST body `{ subjectType, subjectId, role }`）与 `/v1/library/spaces/:spaceId/members/:subjectType/:subjectId` | 团队空间成员 ACL 查询 / 授予（新增 201、更新 200）/ 撤销（不存在 404 `library_member_not_found`）；`spaceId` 不能是 `all`；非法主体/角色 400；仅 admin / platform-admin 且身份属性已确认，审计 `library.space_member.upsert` / `delete` |
 | POST | `/v1/library/spaces/:spaceId/members/batch` | 批量授予/更新成员：body `{ members: [{ subjectType, subjectId, role }] }`（1–100 条，同主体重复取最后一条）；**先整批校验再写入**（任一条非法 400 且不落库）；保留已有成员的 `createdBy/createdAt`；审计 `library.space_member.batch_upsert`（`count` + 前 20 条 `subjectType:subjectId:role`）；返回 `{ spaceId, upserted, members }` |
 | GET | `/v1/library/items/:id` | 资料元数据；不可见统一返回 404 |
+| GET / POST / DELETE | `/v1/library/items/:id/members`、`/members/batch`、`/members/:subjectType/:subjectId` | **目录级 ACL**（只允许团队空间文件夹）：授予后向下继承给全部子孙项；规则同空间成员（1–100 条批量整批校验、保留 `createdBy/createdAt`、`viewer/editor/owner`）；审计 `library.item_member.upsert` / `batch_upsert` / `delete`；文件/个人空间目标 400 `invalid_library_acl_target` |
+| GET | `/v1/library/spaces/:spaceId/members/history`、`/v1/library/items/:id/members/history` | 权限变更历史（仅 admin / platform-admin）：取最近 500 条 `kind=library` 审计并按空间/目录过滤，返回 `{ data: [{ id, ts, userId, role, reason, detail }], limit: 500 }` |
 | POST | `/v1/library/items` | 新建文件夹或 HTTPS 链接；同级名称冲突返回 409 |
 | PUT | `/v1/library/items/:id` | 重命名、移动目录、修改密级或链接；禁止目录成环 |
 | DELETE | `/v1/library/items/:id` | **移入回收站**（软删除）：对象保留、可还原；非空目录返回 409 |
@@ -395,6 +397,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 | PUT | `/v1/library/files/:id/content` | 以新对象替换文件内容；旧当前版进入历史版本表（对象保留，受 `LIBRARY_VERSION_RETENTION` 保留策略裁剪；默认保留总 3 版 = 当前 + 2 历史），响应 `version` 递增；审计 `library.file.update` 含前后版本号与裁剪数 |
 | GET | `/v1/library/items/:id/versions` | 文件版本列表 `{ currentVersion, versions: [{ version, current, sizeBytes, mimeType, createdBy, createdAt, sha256 }] }`（不返回 `objectKey`） |
 | POST | `/v1/library/files/:id/versions/:version/restore` | 回滚到历史版本（需要 `canEdit` 且身份属性已确认）：把目标版本内容**复制**为新的当前版（`version+1`，不重写历史；原当前版进入历史表），受 `LIBRARY_VERSION_RETENTION` 裁剪与配额校验；写审计 `library.file.version.restore`（`fromVersion` / `toVersion` / `version` / `prunedVersions`）；目标版本是当前版或非正整数 400 `invalid_library_version`，不存在/对象缺失 404 `library_version_not_found` |
+| POST | `/v1/library/files/versions/batch-restore` | 批量回滚：body `{ items: [{ id, version }] }`（1–50 条，同 id 去重取最后一条）；逐项返回 `{ data: { restored, failed, restoredCount, failedCount } }`（单项失败含 `status/error/message`，不阻断其它项）；逐项写 `library.file.version.restore`，另写汇总审计 `library.file.version.batch_restore`；非法批次 400 `invalid_library_version_batch` |
 | GET | `/v1/library/files/:id/content?download=&version=` | 鉴权读取/下载文件；`version=N` 可下载历史版本（非正整数 400 `invalid_library_version`，已裁剪/不存在 404 `library_version_not_found`）；HTML 强制下载，响应带 `nosniff` |
 | GET | `/v1/library/items/:id/task-context` | 返回可加入工作任务的文本或链接内容；单份最多 `LIBRARY_TASK_CONTEXT_CHARS` 字符 |
 
@@ -408,8 +411,9 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 |---|---|---|
 | GET | `/v1/admin/storage/orphans?prefix=` | 平台管理员扫描「数据库无引用、对象还在」的孤儿对象（忽略 `audit/` 归档前缀），返回 `{ prefix, objectTotal, referencedObjectCount, orphanCount, orphans, truncated, ignoredPrefixes }`，列表最多 500 条并带 `truncated` |
 | POST | `/v1/admin/storage/orphans/purge` | 默认 **dry-run** 只算不删；body `{ confirm: true, keys?: string[], prefix?: string }` 才删除；删除前重新计算引用，单次最多 200 个，返回 `{ dryRun, matchedCount, deleted, remaining, deletedKeys, skipped }`；写审计 `storage.orphans.purged` |
+| GET | `/v1/admin/storage/maintenance` | 平台管理员查看后台维护状态：回收站保留期配置与最近清理结果（`trash`）、孤儿 GC 模式/白名单/最小年龄/单轮与每租户上限/租户白名单/告警阈值/最近运行（`orphanGc.lastRun`，仅内存最近一次）；`/healthz` 的 `eap.maintenance` 暴露不含配置细节的脱敏摘要（模式、时间、计数、告警标记） |
 
-控制台入口在「审计与 Trace」页底部「对象存储孤儿巡检」面板（仅 platform-admin 可见）：扫描 → 清理预演 → 确认清理。自动 GC 由 `STORAGE_ORPHAN_GC_MODE` 控制：`off`（默认）/ `observe`（周期扫描只记日志与样例，绝不删除）/ `apply`（周期删除，需同时满足：key 命中 `STORAGE_ORPHAN_GC_ALLOW_PREFIXES` 白名单（默认 `library/,knowledge/`）、对象有 `lastModified` 且年龄 ≥ `STORAGE_ORPHAN_GC_MIN_AGE_MS`（默认 24h，缺失时间 fail-closed 跳过）、删除前重新读取 DB 引用集仍无引用、单轮最多 `STORAGE_ORPHAN_GC_MAX_DELETE_PER_RUN`（默认 50，硬上限 200）；`audit/` 托管前缀始终排除）。
+控制台入口在「审计与 Trace」页底部「对象存储孤儿巡检」面板（仅 platform-admin 可见）：展示回收站保留期与孤儿 GC 模式/最近运行/白名单/上限/告警阈值 → 扫描 → 清理预演 → 确认清理。自动 GC 由 `STORAGE_ORPHAN_GC_MODE` 控制：`off`（默认）/ `observe`（周期扫描只记日志与样例，绝不删除）/ `apply`（周期删除，需同时满足：key 命中 `STORAGE_ORPHAN_GC_ALLOW_PREFIXES` 白名单（默认 `library/,knowledge/`）、若配置 `STORAGE_ORPHAN_GC_TENANT_ALLOWLIST` 则 key 中租户命中白名单、对象有 `lastModified` 且年龄 ≥ `STORAGE_ORPHAN_GC_MIN_AGE_MS`（默认 24h，缺失时间 fail-closed 跳过）、删除前重新读取 DB 引用集仍无引用、单轮最多 `STORAGE_ORPHAN_GC_MAX_DELETE_PER_RUN`（默认 50，硬上限 200）且每租户不超过 `STORAGE_ORPHAN_GC_MAX_DELETE_PER_TENANT`（默认 20）；孤儿数达到 `STORAGE_ORPHAN_GC_ALERT_THRESHOLD`（默认 10）或 apply 有删除时记 WARN 告警并在状态中标记 `alert`；`audit/` 托管前缀始终排除）。
 
 ### 1.10 技能接口（控制台「技能」页 + 运行面）
 
