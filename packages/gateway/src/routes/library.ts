@@ -436,6 +436,78 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.status(existing ? 200 : 201).json({ data: member });
   }));
 
+  router.post('/v1/library/spaces/:spaceId/members/batch', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    assertMemberAdmin(identity);
+    const spaceId = memberSpaceId(req.params.spaceId);
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const rawMembers = body.members;
+    if (!Array.isArray(rawMembers) || rawMembers.length === 0) {
+      throw new LibraryHttpError(400, 'invalid_library_member_batch', 'members 必须是非空数组');
+    }
+    if (rawMembers.length > 100) {
+      throw new LibraryHttpError(400, 'invalid_library_member_batch', '单次批量授权最多 100 条');
+    }
+    // 先整批校验，再一次性写入：任一条非法 => 400 且一条都不落库（避免半成功）
+    const deduped = new Map<string, { subjectType: LibraryMemberSubjectType; subjectId: string; role: LibrarySpaceMember['role'] }>();
+    for (const rawItem of rawMembers) {
+      const item = rawItem && typeof rawItem === 'object' && !Array.isArray(rawItem)
+        ? rawItem as Record<string, unknown>
+        : {};
+      const subjectType = text(item.subjectType) as LibraryMemberSubjectType;
+      const subjectId = text(item.subjectId);
+      const role = text(item.role);
+      if (!LIBRARY_MEMBER_SUBJECT_TYPES.includes(subjectType)) {
+        throw new LibraryHttpError(400, 'invalid_library_member_subject', 'subjectType 必须是 user 或 department');
+      }
+      if (!MEMBER_SUBJECT_PATTERN.test(subjectId)) {
+        throw new LibraryHttpError(400, 'invalid_library_member_subject', `subjectId 格式无效：${subjectId.slice(0, 40)}`);
+      }
+      if (!LIBRARY_SPACE_ROLES.includes(role as (typeof LIBRARY_SPACE_ROLES)[number])) {
+        throw new LibraryHttpError(400, 'invalid_library_member_role', 'role 必须是 viewer / editor / owner');
+      }
+      deduped.set(`${subjectType}:${subjectId}`, {
+        subjectType,
+        subjectId,
+        role: role as LibrarySpaceMember['role'],
+      });
+    }
+    const existingMap = new Map(
+      (await ctx.store.listLibrarySpaceMembers(identity.tenantId, spaceId)).map((member) => [
+        `${member.subjectType}:${member.subjectId}`,
+        member,
+      ]),
+    );
+    const now = new Date().toISOString();
+    const prepared: LibrarySpaceMember[] = [...deduped.entries()].map(([key, input]) => {
+      const existing = existingMap.get(key);
+      return {
+        tenantId: identity.tenantId,
+        spaceId,
+        subjectType: input.subjectType,
+        subjectId: input.subjectId,
+        role: input.role,
+        createdBy: existing?.createdBy ?? identity.userId,
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      };
+    });
+    for (const member of prepared) await ctx.store.upsertLibrarySpaceMember(member);
+    await ctx.audit.record({
+      kind: 'library',
+      identity,
+      traceId: `library-${uuid()}`,
+      status: 'ok',
+      reason: 'library.space_member.batch_upsert',
+      detail: {
+        spaceId,
+        count: prepared.length,
+        subjects: prepared.slice(0, 20).map((member) => `${member.subjectType}:${member.subjectId}:${member.role}`),
+      },
+    });
+    res.json({ data: { spaceId, upserted: prepared.length, members: prepared } });
+  }));
+
   router.delete('/v1/library/spaces/:spaceId/members/:subjectType/:subjectId', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     assertMemberAdmin(identity);
@@ -660,6 +732,89 @@ export function libraryRoutes(ctx: AppContext): Router {
       })),
     ].sort((a, b) => b.version - a.version);
     res.json({ data: { currentVersion, versions: entries } });
+  }));
+
+  router.post('/v1/library/files/:id/versions/:version/restore', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertConfirmed(req, res)) return;
+    const identity = requireIdentity(req);
+    const roles = await loadRoles(identity);
+    const current = await getVisible(identity, String(req.params.id), roles);
+    if (current.kind !== 'file' || !current.objectKey) {
+      throw new LibraryHttpError(404, 'library_item_not_found', '文件不存在或不可访问');
+    }
+    if (!canModifyLibraryItem(identity, current, roles)) {
+      throw new LibraryHttpError(403, 'library_edit_forbidden', '只能修改本人资料或本人所在团队空间的资料');
+    }
+    const targetVersionNo = Number(req.params.version);
+    if (!Number.isInteger(targetVersionNo) || targetVersionNo <= 0) {
+      throw new LibraryHttpError(400, 'invalid_library_version', '版本号必须是正整数');
+    }
+    const currentVersion = Number(current.version ?? 1);
+    if (targetVersionNo === currentVersion) {
+      throw new LibraryHttpError(400, 'invalid_library_version', '目标版本已是当前版本，无需回滚');
+    }
+    const target = await ctx.store.getLibraryItemVersion(identity.tenantId, current.id, targetVersionNo);
+    if (!target) throw new LibraryHttpError(404, 'library_version_not_found', '历史版本不存在或已清理');
+    let body: Buffer;
+    try {
+      body = await ctx.objects.get(target.objectKey);
+    } catch {
+      throw new LibraryHttpError(404, 'library_version_not_found', '历史版本对象不存在或不可读');
+    }
+    // 回滚不重写历史：复制目标版本内容成新的当前版（version+1），原当前版进入历史表
+    const newObjectKey = `library/${encodeURIComponent(identity.tenantId)}/${uuid()}`;
+    const updated: LibraryItem = {
+      ...current,
+      mimeType: target.mimeType ?? current.mimeType,
+      sizeBytes: body.length,
+      objectKey: newObjectKey,
+      updatedBy: identity.userId,
+      updatedAt: new Date().toISOString(),
+    };
+    let previousSha256: string | undefined;
+    try {
+      const oldBody = await ctx.objects.get(current.objectKey);
+      previousSha256 = createHash('sha256').update(oldBody).digest('hex');
+    } catch {
+      // 当前对象缺失不阻塞回滚（历史指针仍记录旧 key）
+    }
+    const previousVersion: LibraryItemVersion = {
+      tenantId: identity.tenantId,
+      itemId: current.id,
+      version: currentVersion,
+      objectKey: current.objectKey,
+      sizeBytes: current.sizeBytes,
+      sha256: previousSha256,
+      mimeType: current.mimeType,
+      createdBy: current.updatedBy,
+      createdAt: current.updatedAt,
+    };
+    await ctx.objects.put(newObjectKey, body, updated.mimeType);
+    let saved: LibraryItem;
+    let prunedObjectKeys: string[];
+    try {
+      const replaced = await ctx.store.replaceLibraryItemContent(
+        updated,
+        previousVersion,
+        quotas(),
+        config.library.versionRetention,
+      );
+      saved = replaced.item;
+      prunedObjectKeys = replaced.prunedObjectKeys;
+    } catch (err) {
+      await ctx.objects.delete(newObjectKey).catch((cleanupError) => log.warn('版本回滚失败，新对象清理失败', { error: String(cleanupError) }));
+      throw err;
+    }
+    for (const key of prunedObjectKeys) {
+      await ctx.objects.delete(key).catch((err) => log.warn('历史版本对象清理失败', { itemId: current.id, error: String(err) }));
+    }
+    await audit(identity, 'library.file.version.restore', saved, {
+      fromVersion: currentVersion,
+      toVersion: targetVersionNo,
+      version: saved.version,
+      prunedVersions: prunedObjectKeys.length,
+    });
+    res.json({ data: libraryItemView(identity, saved, roles) });
   }));
 
   router.delete('/v1/library/items/:id', asyncHandler(async (req: Request, res: Response) => {

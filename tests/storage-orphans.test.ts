@@ -9,9 +9,12 @@
  */
 import express from 'express';
 import type { AddressInfo } from 'node:net';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { MinioObjectStore, SqliteMetadataStore, type Identity } from '@eap/platform-core';
-import { observeOrphansOnce, storageRoutes } from '../packages/gateway/src/routes/storage.js';
+import { FsObjectStore, MinioObjectStore, SqliteMetadataStore, type Identity } from '@eap/platform-core';
+import { observeOrphansOnce, runOrphanGcOnce, scanOrphanObjects, storageRoutes } from '../packages/gateway/src/routes/storage.js';
 
 const PLATFORM: Identity = {
   tenantId: 't-1', userId: 'u-platform', role: 'platform-admin', deptId: 'dept-general',
@@ -147,6 +150,87 @@ describe('对象存储孤儿巡检与清理', () => {
     expect(observed.sample).not.toContain('audit/2026/12/event.json');
   });
 
+  it('自动 GC 应用模式（apply）：白名单 + 最小年龄 + 缺失时间 fail-closed + 删除前重算引用 + 单轮上限', async () => {
+    const now = new Date('2026-12-25T12:00:00.000Z');
+    const old = new Date('2026-12-24T00:00:00.000Z'); // 36h 前
+    const fresh = new Date('2026-12-25T11:50:00.000Z'); // 10 分钟前
+    const refKey = 'library/t-1/referenced.bin';
+    let refCalls = 0;
+    const store = {
+      listReferencedObjectKeys: async () => {
+        refCalls += 1;
+        // 第一次扫描无引用；删除前重算时才出现「新引用」⇒ late-ref 必须被跳过
+        return refCalls === 1 ? [] : ['library/t-1/late-ref.bin'];
+      },
+    } as never;
+    const deleted: string[] = [];
+    const objects = {
+      listWithMeta: async () => [
+        { key: 'library/t-1/old-a.bin', lastModified: old },
+        { key: 'library/t-1/old-b.bin', lastModified: old },
+        { key: 'library/t-1/late-ref.bin', lastModified: old },
+        { key: 'library/t-1/new.bin', lastModified: fresh },
+        { key: 'library/t-1/no-mtime.bin' },
+        { key: 'ops/other-old.bin', lastModified: old },
+        { key: 'audit/2026/event.json', lastModified: old },
+      ],
+      list: async () => ['library/t-1/old-a.bin'],
+      delete: async (key: string) => { deleted.push(key); },
+    } as never;
+    const result = await runOrphanGcOnce({ store, objects }, {
+      mode: 'apply',
+      now,
+      minAgeMs: 60 * 60 * 1000,
+      allowPrefixes: ['library/'],
+      maxDeletePerRun: 1,
+    });
+    expect(result.enabled).toBe(true);
+    expect(result.mode).toBe('apply');
+    // 孤儿扫描阶段：audit/ 被忽略，其余 6 个都是候选（含 ops/ 与无时间/新对象）
+    expect(result.orphanCount).toBe(6);
+    expect(result.skipped).toMatchObject({
+      prefix: 1, // ops/other-old.bin
+      missingAge: 1, // no-mtime.bin
+      tooNew: 1, // new.bin
+      referenced: 1, // late-ref.bin（删除前重算引用）
+      limit: 1, // 第二个符合条件的 old-b 受单轮上限 1 限制
+    });
+    expect(result.eligibleCount).toBe(3); // old-a / old-b / late-ref
+    expect(result.deletedCount).toBe(1);
+    expect(result.deletedKeys).toEqual(['library/t-1/old-a.bin']);
+    expect(deleted).toEqual(['library/t-1/old-a.bin']);
+    expect(deleted).not.toContain('library/t-1/late-ref.bin');
+    expect(refCalls).toBe(2);
+
+    // observe 模式不删除；off 模式直接返回
+    deleted.length = 0;
+    const observe = await runOrphanGcOnce({ store, objects }, { mode: 'observe' });
+    expect(observe.deletedCount).toBe(0);
+    expect(deleted).toEqual([]);
+    const off = await runOrphanGcOnce({ store, objects }, { mode: 'off' });
+    expect(off).toMatchObject({ enabled: false, mode: 'off', orphanCount: 0, deletedCount: 0 });
+    // 默认配置（未开）时 runOrphanGcOnce() 也应是 off（测试环境默认）
+    expect((await runOrphanGcOnce({ store, objects })).mode).toBe('off');
+  });
+
+  it('本地文件系统对象存储 listWithMeta：返回对象最后修改时间（供自动 GC 最小年龄门槛）', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'eap-object-meta-'));
+    try {
+      const store = new FsObjectStore(dir, 90);
+      await store.init();
+      await store.put('library/t-1/a.bin', 'a');
+      await store.put('audit/2026/x.json', 'x');
+      const metas = await store.listWithMeta('library/');
+      expect(metas).toHaveLength(1);
+      expect(metas[0]?.key).toBe('library/t-1/a.bin');
+      expect(metas[0]?.lastModified).toBeInstanceOf(Date);
+      expect(Number.isNaN(metas[0]!.lastModified!.getTime())).toBe(false);
+      expect(await store.list('library/')).toEqual(['library/t-1/a.bin']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('真实 MinIO 对象存储：put/get/list/delete 与孤儿前缀隔离（不可达时跳过）', async () => {
     const endpoint = process.env.MINIO_ENDPOINT || '127.0.0.1';
     const port = Number(process.env.MINIO_PORT || 9000);
@@ -175,6 +259,28 @@ describe('对象存储孤儿巡检与清理', () => {
       expect((await store.get(key)).toString('utf8')).toBe('hello-minio');
       expect(await store.list(prefix)).toContain(key);
       expect(await store.list(`${prefix}/missing`)).toEqual([]);
+      // listWithMeta 带 lastModified，供自动 GC 最小年龄门槛使用
+      const metas = await store.listWithMeta(prefix);
+      expect(metas).toHaveLength(1);
+      expect(metas[0]?.key).toBe(key);
+      expect(metas[0]?.lastModified).toBeInstanceOf(Date);
+      expect(Number.isNaN(metas[0]!.lastModified!.getTime())).toBe(false);
+      // 真实 MinIO 上跑孤儿扫描：同一前缀下未被引用的对象会被识别，被引用的不会
+      const orphanKey = `${prefix}/orphan.tmp`;
+      await store.put(orphanKey, 'orphan-minio');
+      try {
+        const scan = await scanOrphanObjects(
+          {
+            store: { listReferencedObjectKeys: async () => [key] },
+            objects: store,
+          } as never,
+          prefix,
+        );
+        expect(scan.orphans).toEqual([orphanKey]);
+      } finally {
+        await store.delete(orphanKey);
+      }
+      expect(await store.exists(orphanKey)).toBe(false);
     } finally {
       await store.delete(key);
     }

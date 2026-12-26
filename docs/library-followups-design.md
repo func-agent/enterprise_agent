@@ -15,10 +15,16 @@
   `POST /v1/admin/storage/orphans/purge`：默认 dry-run，`confirm:true` 才删，删除前**重新计算引用**，
   单次最多 200，写审计 `storage.orphans.purged`。
 - 控制台入口：「审计与 Trace」页底部「对象存储孤儿巡检」面板（仅 platform-admin）：扫描 → 清理预演 → 确认清理。
-- **自动 GC 观察模式**：`STORAGE_ORPHAN_GC_OBSERVE=true`（默认 false）时按 `STORAGE_ORPHAN_GC_INTERVAL_MS`
-  （默认 6h，最小 60s）周期扫描并在启动时跑一次，记录 `objectTotal / referenced / orphanCount / 前 10 个 key 样例`，
-  **不删除任何对象**；用于自动删除上线前观察误报率。
-- 刻意仍未做：观察模式之外的自动删除（仍需先观察误报率为 0 并补「上传/审批回放白名单」）。
+- **自动 GC（off / observe / apply）**：`STORAGE_ORPHAN_GC_MODE` 默认 `off`；`observe` 只记录
+  `objectTotal / referenced / orphanCount / 前 10 个 key 样例`；`apply` 启用后按 `STORAGE_ORPHAN_GC_INTERVAL_MS`
+  （默认 6h，最小 60s）周期扫描并在启动时跑一次，删除前必须同时满足：
+  ① key 命中 `STORAGE_ORPHAN_GC_ALLOW_PREFIXES`（默认 `library/,knowledge/`）；
+  ② 对象有 `lastModified` 且年龄 ≥ `STORAGE_ORPHAN_GC_MIN_AGE_MS`（默认 24h，缺失时间 fail-closed 跳过）；
+  ③ 删除前**重新读取 DB 引用集**仍无引用；
+  ④ 单轮最多 `STORAGE_ORPHAN_GC_MAX_DELETE_PER_RUN`（默认 50，硬上限 200）。
+  为此 `ObjectStore` 增加可选 `listWithMeta(prefix)`（Fs 用 mtime，MinIO 用 listObjectsV2.lastModified）。
+  兼容旧开关 `STORAGE_ORPHAN_GC_OBSERVE=true`（等价 observe）。`audit/` 始终排除。
+- 刻意仍未做：按 prefix/租户细分的多策略 GC、删除前人工确认链路（apply 是全局运维开关，需谨慎开启）。
 
 ## 2. 回收站保留期清理（已实现）
 
@@ -61,10 +67,14 @@
   升级当前版时净增量 = 新版本大小（旧版仍占空间）；还原也把该条目的历史版本字节计入校验。
 - 联动清理：彻底删除（`DELETE .../purge`）与回收站保留期清理都会删除版本行与当前/全部历史对象。
 - 前端：详情弹窗展示「版本历史」区块（版本号、大小、时间、下载历史版本按钮）与当前版 `vN` 徽标。
-- 刻意未做（后续）：版本对比 UI、历史版本恢复为当前版（目前只能下载）、OCR/检索索引多版本（检索只针对当前版）。
+- **回滚与对比（已实现）**：`POST /v1/library/files/:id/versions/:version/restore` 需要 `canEdit`，
+  把目标版本内容复制为新当前版（`version+1`，不重写历史；原当前版进历史表，受保留策略裁剪与配额校验），写审计
+  `library.file.version.restore`；前端详情对文本文件提供「对比 vN」行级 diff（LCS，`diffLines` 纯函数，超长退化）
+  与「回滚」二次确认。
+- 刻意未做（后续）：字符级/三方 diff、OCR/检索索引多版本（检索只针对当前版）。
 
 ## 5. 后续可做
 
-1. 版本对比 UI（diff）与「回滚到历史版本」；
-2. 自动 GC 观察期结束后，按 prefix + 最小年龄的自动删除（带白名单）；
-3. ACL 批量导入/按目录继承，以及成员权限变更审计的 UI 历史查看。
+1. ACL 按目录继承与成员权限变更审计的 UI 历史查看；
+2. 自动 GC 的分租户策略与告警（当前是全局白名单 + 最小年龄 + 单轮上限）；
+3. 历史版本的三方对比与批量回滚。

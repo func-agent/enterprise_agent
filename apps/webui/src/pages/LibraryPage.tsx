@@ -31,9 +31,11 @@ import {
   listLibraryTrash,
   purgeLibraryItem,
   restoreLibraryItem,
+  restoreLibraryItemVersion,
   updateLibraryFile,
   updateLibraryItem,
   upsertLibrarySpaceMember,
+  upsertLibrarySpaceMembersBatch,
   uploadLibraryFile,
   type LibraryItemView,
   type LibrarySpaceUsage,
@@ -51,7 +53,7 @@ import type {
   TaskContextRequest,
 } from '../types';
 import { formatBytes, formatDateTime, sensitivityLabel, sensitivityTone } from '../format';
-import { availableSensitivities, buildLibraryTree, libraryDescendantIds, libraryItemPath, trashRemainingDays } from '../library';
+import { availableSensitivities, buildLibraryTree, diffLines, libraryDescendantIds, libraryItemPath, parseMemberBatch, trashRemainingDays } from '../library';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { displayUserName, useUserNames } from '../useUserNames';
 import { useToast } from '../components/Toast';
@@ -135,6 +137,14 @@ export function LibraryPage({
   const [memberSubjectType, setMemberSubjectType] = useState<LibraryMemberSubjectType>('user');
   const [memberSubjectId, setMemberSubjectId] = useState('');
   const [memberRole, setMemberRole] = useState<LibrarySpaceRole>('viewer');
+  const [memberBatchText, setMemberBatchText] = useState('');
+  const [memberBatchErrors, setMemberBatchErrors] = useState<string[]>([]);
+  const [compareVersion, setCompareVersion] = useState<number | null>(null);
+  const [compareOldText, setCompareOldText] = useState<string | null>(null);
+  const [compareLoading, setCompareLoading] = useState(false);
+  const [compareError, setCompareError] = useState<string | null>(null);
+  const [restoreTarget, setRestoreTarget] = useState<LibraryVersionEntry | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
   const [total, setTotal] = useState(0);
   const [usage, setUsage] = useState<{ personal: LibraryUsage; team: LibraryUsage & { spaces: LibrarySpaceUsage[] } }>({
     personal: EMPTY_USAGE,
@@ -363,6 +373,10 @@ export function LibraryPage({
     setEditingContent(false);
     setVersions([]);
     setVersionsError(null);
+    setCompareVersion(null);
+    setCompareOldText(null);
+    setCompareError(null);
+    setCompareLoading(false);
     if (item.kind === 'file') {
       setVersionsLoading(true);
       void listLibraryItemVersions(item.id)
@@ -401,6 +415,12 @@ export function LibraryPage({
     setSelected(null);
     setPreviewUrl(null);
     setEditingContent(false);
+    setCompareVersion(null);
+    setCompareOldText(null);
+    setCompareError(null);
+    setCompareLoading(false);
+    setRestoreTarget(null);
+    setRestoreError(null);
   }, []);
 
   const download = async (item: LibraryItemView, version?: number): Promise<void> => {
@@ -473,6 +493,71 @@ export function LibraryPage({
     }
   };
 
+  const addMembersBatch = async (): Promise<void> => {
+    const parsed = parseMemberBatch(memberBatchText);
+    if (parsed.errors.length > 0) {
+      setMemberBatchErrors(parsed.errors);
+      return;
+    }
+    if (parsed.members.length === 0) {
+      setMemberBatchErrors(['请至少填写一条「主体类型:主体ID:角色」']);
+      return;
+    }
+    setMemberBatchErrors([]);
+    setMemberBusy('batch');
+    setMemberError(null);
+    try {
+      const result = await upsertLibrarySpaceMembersBatch(teamSpaceId, parsed.members);
+      toast.push(`已批量保存 ${result.upserted} 条成员权限`, 'success');
+      setMemberBatchText('');
+      await loadMembers();
+    } catch (err) {
+      setMemberError(errorMessage(err));
+      handleError(err);
+    } finally {
+      setMemberBusy(null);
+    }
+  };
+
+  const compareWithVersion = async (item: LibraryItemView, version: number): Promise<void> => {
+    const requestId = detailRequest.current;
+    setCompareVersion(version);
+    setCompareOldText(null);
+    setCompareError(null);
+    setCompareLoading(true);
+    try {
+      const blob = await downloadLibraryFile(item.id, false, version);
+      const text = await blob.text();
+      if (detailRequest.current !== requestId) return;
+      setCompareOldText(text);
+    } catch (err) {
+      if (detailRequest.current === requestId) {
+        setCompareError(errorMessage(err));
+        handleError(err);
+      }
+    } finally {
+      if (detailRequest.current === requestId) setCompareLoading(false);
+    }
+  };
+
+  const restoreVersion = async (): Promise<void> => {
+    if (!selected || !restoreTarget) return;
+    setBusy('restore');
+    setRestoreError(null);
+    try {
+      const updated = await restoreLibraryItemVersion(selected.id, restoreTarget.version);
+      toast.push(`已回滚到 v${restoreTarget.version}（新当前版 v${updated.version ?? '?'}）`, 'success');
+      setRestoreTarget(null);
+      closeDetail();
+      await load();
+    } catch (err) {
+      setRestoreError(errorMessage(err));
+      handleError(err);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const saveContent = async (): Promise<void> => {
     if (!selected) return;
     setBusy('content');
@@ -482,6 +567,8 @@ export function LibraryPage({
       setSelected(updated);
       setDetailText(editDraft);
       setEditingContent(false);
+      setCompareVersion(null);
+      setCompareOldText(null);
       // 内容替换会产生新版本：同步刷新版本历史区块（旧当前版已进入历史表）
       try {
         const versionResult = await listLibraryItemVersions(updated.id);
@@ -852,20 +939,81 @@ export function LibraryPage({
                             {version.current ? '（当前）' : ''} · {formatBytes(version.sizeBytes)} · {formatDateTime(version.createdAt)}
                           </span>
                           {!version.current ? (
-                            <button
-                              type="button"
-                              className="btn btn-ghost btn-sm min-h-6"
-                              disabled={busy !== null}
-                              aria-label={`下载 ${selected.name} v${version.version}`}
-                              onClick={() => void download(selected, version.version)}
-                            >
-                              下载 v{version.version}
-                            </button>
+                            <span className="flex flex-wrap items-center gap-1">
+                              {isTextLibraryItem(selected) ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm min-h-6"
+                                  disabled={busy !== null}
+                                  aria-label={`对比 ${selected.name} v${version.version}`}
+                                  onClick={() => void compareWithVersion(selected, version.version)}
+                                >
+                                  对比 v{version.version}
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm min-h-6"
+                                disabled={busy !== null}
+                                aria-label={`下载 ${selected.name} v${version.version}`}
+                                onClick={() => void download(selected, version.version)}
+                              >
+                                下载 v{version.version}
+                              </button>
+                              {selected.canEdit ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm min-h-6"
+                                  disabled={busy !== null}
+                                  aria-label={`回滚到 ${selected.name} v${version.version}`}
+                                  onClick={() => { setRestoreError(null); setRestoreTarget(version); }}
+                                >
+                                  回滚
+                                </button>
+                              ) : null}
+                            </span>
                           ) : null}
                         </li>
                       ))}
                     </ul>
                   )}
+                </div>
+              ) : null}
+              {selected.kind === 'file' && compareVersion !== null ? (
+                <div className="border-border rounded-lg border p-3">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium">版本对比（v{compareVersion} → 当前 v{selected.version ?? 1}）</span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm min-h-6"
+                      aria-label="关闭版本对比"
+                      onClick={() => { setCompareVersion(null); setCompareOldText(null); setCompareError(null); }}
+                    >
+                      关闭对比
+                    </button>
+                  </div>
+                  {compareLoading ? (
+                    <span className="text-muted-foreground text-xs">历史版本加载中…</span>
+                  ) : compareError ? (
+                    <span className="text-destructive text-xs">{compareError}</span>
+                  ) : compareOldText !== null ? (
+                    <div className="max-h-72 overflow-auto text-xs" aria-label="版本对比结果">
+                      {diffLines(compareOldText, detailText).map((row, index) => (
+                        <pre
+                          key={`${index}-${row.type}`}
+                          className={
+                            row.type === 'added'
+                              ? 'bg-success-surface text-success rounded px-2 py-0.5 whitespace-pre-wrap break-words'
+                              : row.type === 'removed'
+                                ? 'bg-destructive-surface text-destructive rounded px-2 py-0.5 whitespace-pre-wrap break-words'
+                                : 'text-muted-foreground px-2 py-0.5 whitespace-pre-wrap break-words'
+                          }
+                        >
+                          {row.type === 'added' ? '+ ' : row.type === 'removed' ? '- ' : '  '}{row.text || ' '}
+                        </pre>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
               <DialogFooter>
@@ -931,6 +1079,33 @@ export function LibraryPage({
               {memberBusy === 'add' ? '保存中…' : '添加成员'}
             </button>
           </div>
+          <div className="border-border rounded-lg border p-3">
+            <p className="text-xs font-medium">批量授权（每行：主体类型:主体ID:角色）</p>
+            <p className="text-muted-foreground mt-1 text-xs">
+              例如 user:u-2:viewer、department:dept-east:editor；支持中英文冒号/逗号/空白分隔，# 开头为注释；最多 100 条，整批校验失败不会落库。
+            </p>
+            <Textarea
+              id="library-member-batch"
+              className="mt-2 h-20 resize-y font-mono text-xs"
+              aria-label="批量成员授权"
+              placeholder="user:u-2:viewer"
+              value={memberBatchText}
+              onChange={(event) => { setMemberBatchText(event.target.value); setMemberBatchErrors([]); }}
+            />
+            {memberBatchErrors.length > 0 ? (
+              <div className="inline-error mt-2 mb-0" role="alert">{memberBatchErrors.join('；')}</div>
+            ) : null}
+            <div className="mt-2 flex justify-end">
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                disabled={memberBusy !== null || !memberBatchText.trim()}
+                onClick={() => void addMembersBatch()}
+              >
+                {memberBusy === 'batch' ? '批量保存中…' : '批量保存'}
+              </button>
+            </div>
+          </div>
           {memberError ? <div className="inline-error mb-0" role="alert">{memberError}</div> : null}
           {membersLoading ? (
             <Loading text="成员权限加载中…" />
@@ -960,6 +1135,23 @@ export function LibraryPage({
           )}
           <DialogFooter>
             <button type="button" className="btn btn-ghost" disabled={memberBusy !== null} onClick={() => setMembersOpen(false)}>关闭</button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={restoreTarget !== null} onOpenChange={(open) => { if (!open && busy === null) { setRestoreTarget(null); setRestoreError(null); } }}>
+        <DialogContent showCloseButton={busy === null}>
+          <DialogHeader>
+            <DialogTitle>回滚到 v{restoreTarget?.version}</DialogTitle>
+            <DialogDescription>
+              回滚不会改写历史：系统会把 v{restoreTarget?.version} 的内容复制成新的当前版（版本号递增），
+              当前版仍保留在版本历史中；历史版本占用配额，超出保留策略的最旧版本会被清理。
+            </DialogDescription>
+          </DialogHeader>
+          {restoreError ? <div className="inline-error mb-0" role="alert">{restoreError}</div> : null}
+          <DialogFooter>
+            <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => { setRestoreTarget(null); setRestoreError(null); }}>取消</button>
+            <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => void restoreVersion()}>{busy === 'restore' ? '回滚中…' : `确认回滚到 v${restoreTarget?.version}`}</button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

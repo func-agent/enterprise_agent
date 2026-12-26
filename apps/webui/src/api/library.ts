@@ -178,6 +178,15 @@ export async function listLibraryItemVersions(id: string): Promise<{ currentVers
   );
 }
 
+/** 回滚到历史版本：服务端把目标版本内容复制为新的当前版（version+1），不改写历史。 */
+export async function restoreLibraryItemVersion(id: string, version: number): Promise<LibraryItemView> {
+  return unwrap<LibraryItemView>(await request(
+    GATEWAY_URL,
+    `/v1/library/files/${encodeURIComponent(id)}/versions/${version}/restore`,
+    { method: 'POST', body: {} },
+  ));
+}
+
 export function fetchLibrarySpaceRoles(): Promise<{ roles: Record<string, LibrarySpaceRole>; spaces: Array<{ spaceId: string; role: LibrarySpaceRole }> }> {
   return request<{ data: { roles: Record<string, LibrarySpaceRole>; spaces: Array<{ spaceId: string; role: LibrarySpaceRole }> } }>(
     GATEWAY_URL,
@@ -201,6 +210,18 @@ export async function upsertLibrarySpaceMember(
     GATEWAY_URL,
     `/v1/library/spaces/${encodeURIComponent(spaceId)}/members`,
     { method: 'POST', body: input },
+  );
+  return payload.data;
+}
+
+export async function upsertLibrarySpaceMembersBatch(
+  spaceId: string,
+  members: Array<{ subjectType: LibraryMemberSubjectType; subjectId: string; role: LibrarySpaceRole }>,
+): Promise<{ spaceId: string; upserted: number; members: LibrarySpaceMember[] }> {
+  const payload = await request<{ data: { spaceId: string; upserted: number; members: LibrarySpaceMember[] } }>(
+    GATEWAY_URL,
+    `/v1/library/spaces/${encodeURIComponent(spaceId)}/members/batch`,
+    { method: 'POST', body: { members } },
   );
   return payload.data;
 }

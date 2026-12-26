@@ -4,7 +4,7 @@
  * 单独抽出来是为了能脱离 React 断言（见 `tests/library-ui.test.ts`）：
  * 这些规则一旦写错，前端表现是「树乱了」或「目录成环」，很难靠肉眼发现。
  */
-import type { LibraryItemView, Sensitivity } from './types';
+import type { LibraryItemView, LibraryMemberSubjectType, LibrarySpaceRole, Sensitivity } from './types';
 
 /** 目录树的一个节点。 */
 export interface LibraryTreeNode {
@@ -107,4 +107,105 @@ export function trashRemainingDays(
   if (!Number.isFinite(deletedMs)) return null;
   const remainingMs = deletedMs + retentionDays * 86_400_000 - now;
   return Math.max(0, Math.ceil(remainingMs / 86_400_000));
+}
+
+
+/** 文本对比的一行（简单行级 LCS；用于资料版本对比展示）。 */
+export interface LineDiffRow {
+  type: 'same' | 'added' | 'removed';
+  text: string;
+}
+
+/**
+ * 行级文本对比（LCS）。
+ *
+ * 为了避免超长文件把页面卡死：行数乘积超过上限时退化为「旧全文删除 + 新全文新增」。
+ * 不做字符级 diff —— 版本对比只需要看出增删了哪些行。
+ */
+export function diffLines(oldText: string, newText: string): LineDiffRow[] {
+  const oldLines = oldText === '' ? [] : oldText.split('\n');
+  const newLines = newText === '' ? [] : newText.split('\n');
+  const m = oldLines.length;
+  const n = newLines.length;
+  if (m === 0 && n === 0) return [];
+  if (m * n > 1_000_000) {
+    return [
+      ...oldLines.map((text) => ({ type: 'removed' as const, text })),
+      ...newLines.map((text) => ({ type: 'added' as const, text })),
+    ];
+  }
+  // dp[i][j] = oldLines[i..] 与 newLines[j..] 的 LCS 长度
+  const dp: Uint32Array[] = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+  for (let i = m - 1; i >= 0; i -= 1) {
+    for (let j = n - 1; j >= 0; j -= 1) {
+      dp[i]![j] = oldLines[i] === newLines[j]
+        ? dp[i + 1]![j + 1]! + 1
+        : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+    }
+  }
+  const rows: LineDiffRow[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (oldLines[i] === newLines[j]) {
+      rows.push({ type: 'same', text: oldLines[i]! });
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
+      rows.push({ type: 'removed', text: oldLines[i]! });
+      i += 1;
+    } else {
+      rows.push({ type: 'added', text: newLines[j]! });
+      j += 1;
+    }
+  }
+  while (i < m) rows.push({ type: 'removed', text: oldLines[i++]! });
+  while (j < n) rows.push({ type: 'added', text: newLines[j++]! });
+  return rows;
+}
+
+export interface ParsedMemberBatch {
+  members: Array<{ subjectType: LibraryMemberSubjectType; subjectId: string; role: LibrarySpaceRole }>;
+  errors: string[];
+}
+
+/**
+ * 解析成员批量粘贴文本：每行 `subjectType:subjectId:role`（支持中英文冒号/逗号/空白分隔），
+ * 空行与 `#` 开头的注释忽略；任一行非法会把原因收集进 `errors`（调用方应整批拒绝）。
+ */
+export function parseMemberBatch(input: string): ParsedMemberBatch {
+  const members: ParsedMemberBatch['members'] = [];
+  const errors: string[] = [];
+  const types = new Set(['user', 'department']);
+  const roles = new Set(['viewer', 'editor', 'owner']);
+  const subjectPattern = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$/;
+  const lines = input.split(/\r?\n/);
+  lines.forEach((raw, index) => {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) return;
+    const parts = line.split(/[:：,，\s]+/).filter(Boolean);
+    if (parts.length !== 3) {
+      errors.push(`第 ${index + 1} 行应为「主体类型:主体ID:角色」`);
+      return;
+    }
+    const [subjectType, subjectId, role] = parts as [string, string, string];
+    if (!types.has(subjectType)) {
+      errors.push(`第 ${index + 1} 行主体类型必须是 user 或 department`);
+      return;
+    }
+    if (!subjectPattern.test(subjectId)) {
+      errors.push(`第 ${index + 1} 行主体 ID 格式无效`);
+      return;
+    }
+    if (!roles.has(role)) {
+      errors.push(`第 ${index + 1} 行角色必须是 viewer / editor / owner`);
+      return;
+    }
+    members.push({
+      subjectType: subjectType as LibraryMemberSubjectType,
+      subjectId,
+      role: role as LibrarySpaceRole,
+    });
+  });
+  return { members, errors };
 }

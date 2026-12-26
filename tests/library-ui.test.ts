@@ -6,8 +6,10 @@ import { formatBytes } from '../apps/webui/src/format';
 import {
   availableSensitivities,
   buildLibraryTree,
+  diffLines,
   libraryDescendantIds,
   libraryItemPath,
+  parseMemberBatch,
   trashRemainingDays,
 } from '../apps/webui/src/library';
 import type { Identity, LibraryItemView } from '../apps/webui/src/types';
@@ -152,5 +154,56 @@ describe('回收站保留期倒计时（纯函数）', () => {
     expect(trashRemainingDays('2026-12-15T12:00:00.000Z', 0, now)).toBeNull();
     expect(trashRemainingDays(undefined, 30, now)).toBeNull();
     expect(trashRemainingDays('not-a-date', 30, now)).toBeNull();
+  });
+});
+
+describe('版本对比行级 diff 与成员批量解析（纯函数）', () => {
+  it('diffLines 输出 same/removed/added 且保持顺序', () => {
+    const rows = diffLines('a\nb\nc', 'a\nB\nc\nd');
+    expect(rows).toEqual([
+      { type: 'same', text: 'a' },
+      { type: 'removed', text: 'b' },
+      { type: 'added', text: 'B' },
+      { type: 'same', text: 'c' },
+      { type: 'added', text: 'd' },
+    ]);
+    expect(diffLines('', '')).toEqual([]);
+    expect(diffLines('', 'new')).toEqual([{ type: 'added', text: 'new' }]);
+    expect(diffLines('old', '')).toEqual([{ type: 'removed', text: 'old' }]);
+    expect(diffLines('same', 'same')).toEqual([{ type: 'same', text: 'same' }]);
+  });
+
+  it('diffLines 超长文本退化为「全部删除 + 全部新增」，不卡死', () => {
+    const oldLines = Array.from({ length: 1001 }, (_, i) => `old-${i}`);
+    const newLines = Array.from({ length: 1001 }, (_, i) => `new-${i}`);
+    const rows = diffLines(oldLines.join('\n'), newLines.join('\n'));
+    expect(rows).toHaveLength(2002);
+    expect(rows[0]).toEqual({ type: 'removed', text: 'old-0' });
+    expect(rows[1001]).toEqual({ type: 'added', text: 'new-0' });
+  });
+
+  it('parseMemberBatch 解析合法行并忽略空行/注释，收集非法行错误', () => {
+    const parsed = parseMemberBatch([
+      '# 团队空间批量授权',
+      '',
+      'user:u-2:viewer',
+      'department：dept-east：editor',
+      'user,u-9,owner',
+      'user u-8 viewer',
+    ].join('\n'));
+    expect(parsed.errors).toEqual([]);
+    expect(parsed.members).toEqual([
+      { subjectType: 'user', subjectId: 'u-2', role: 'viewer' },
+      { subjectType: 'department', subjectId: 'dept-east', role: 'editor' },
+      { subjectType: 'user', subjectId: 'u-9', role: 'owner' },
+      { subjectType: 'user', subjectId: 'u-8', role: 'viewer' },
+    ]);
+
+    const bad = parseMemberBatch('user u-2 viewer extra\nrole:u-3:viewer\nuser:u-4:god\nuser:bad id:viewer\nuser::viewer');
+    expect(bad.members).toEqual([]);
+    expect(bad.errors).toHaveLength(5);
+    expect(bad.errors[0]).toContain('第 1 行');
+    expect(bad.errors[1]).toContain('主体类型');
+    expect(bad.errors[2]).toContain('角色');
   });
 });

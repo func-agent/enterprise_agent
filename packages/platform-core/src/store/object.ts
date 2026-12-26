@@ -6,6 +6,12 @@ import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, unlinkSync, rmdirSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
+export interface ObjectMeta {
+  key: string;
+  /** 对象最后修改时间；旧实现/测试替身可不提供（自动 GC 对缺失时间按 fail-closed 跳过）。 */
+  lastModified?: Date;
+}
+
 export interface ObjectStore {
   readonly kind: string;
   init(): Promise<void>;
@@ -13,6 +19,8 @@ export interface ObjectStore {
   get(key: string): Promise<Buffer>;
   exists(key: string): Promise<boolean>;
   list(prefix: string): Promise<string[]>;
+  /** 可选：带最后修改时间的列表，供孤儿自动 GC 的最小年龄门槛使用。 */
+  listWithMeta?(prefix: string): Promise<ObjectMeta[]>;
   /** 删除对象；不存在时静默成功（幂等）。 */
   delete(key: string): Promise<void>;
   /** 归档保留期（天） */
@@ -54,15 +62,27 @@ export class FsObjectStore implements ObjectStore {
   }
 
   async list(prefix: string): Promise<string[]> {
+    return (await this.listWithMeta(prefix)).map((item) => item.key);
+  }
+
+  async listWithMeta(prefix: string): Promise<ObjectMeta[]> {
     const base = resolve(this.root);
     const target = resolve(base, prefix);
     if (!target.startsWith(base) || !existsSync(target)) return [];
-    const out: string[] = [];
+    const out: ObjectMeta[] = [];
     const walk = (dir: string) => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const full = join(dir, entry.name);
         if (entry.isDirectory()) walk(full);
-        else out.push(relative(base, full));
+        else {
+          let lastModified: Date | undefined;
+          try {
+            lastModified = statSync(full).mtime;
+          } catch {
+            lastModified = undefined;
+          }
+          out.push({ key: relative(base, full), lastModified });
+        }
       }
     };
     walk(target);
@@ -146,9 +166,22 @@ export class MinioObjectStore implements ObjectStore {
   }
 
   async list(prefix: string): Promise<string[]> {
-    const out: string[] = [];
+    return (await this.listWithMeta(prefix)).map((item) => item.key);
+  }
+
+  async listWithMeta(prefix: string): Promise<ObjectMeta[]> {
+    const out: ObjectMeta[] = [];
     const stream = this.client.listObjectsV2(this.opts.bucket, prefix, true);
-    for await (const obj of stream) out.push(obj.name);
+    for await (const obj of stream) {
+      const raw = obj.lastModified;
+      const lastModified = raw instanceof Date && !Number.isNaN(raw.getTime())
+        ? raw
+        : raw ? new Date(raw) : undefined;
+      out.push({
+        key: obj.name,
+        lastModified: lastModified && !Number.isNaN(lastModified.getTime()) ? lastModified : undefined,
+      });
+    }
     return out;
   }
 

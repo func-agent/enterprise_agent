@@ -26,19 +26,43 @@ export interface OrphanScanResult {
   referenced: number;
 }
 
-/** 计算「DB 没有引用、对象还在」的孤儿对象（忽略审计归档前缀）；巡检接口与自动 GC 观察模式共用。 */
+interface OrphanCandidate {
+  key: string;
+  lastModified?: Date;
+}
+
+async function listObjectsWithMeta(
+  ctx: Pick<AppContext, 'store' | 'objects'>,
+  prefix = '',
+): Promise<OrphanCandidate[]> {
+  const objects = ctx.objects;
+  if (typeof objects.listWithMeta === 'function') {
+    return objects.listWithMeta(prefix);
+  }
+  return (await objects.list(prefix)).map((key) => ({ key }));
+}
+
+async function scanOrphanCandidates(
+  ctx: Pick<AppContext, 'store' | 'objects'>,
+  prefix = '',
+): Promise<{ candidates: OrphanCandidate[]; objectTotal: number; referenced: number }> {
+  const referencedKeys = await ctx.store.listReferencedObjectKeys();
+  const referenced = new Set(referencedKeys);
+  const objects = await listObjectsWithMeta(ctx, prefix);
+  const candidates = objects
+    .filter((item) => !MANAGED_PREFIXES.some((managed) => item.key.startsWith(managed)))
+    .filter((item) => !referenced.has(item.key))
+    .sort((a, b) => a.key.localeCompare(b.key));
+  return { candidates, objectTotal: objects.length, referenced: referenced.size };
+}
+
+/** 计算「DB 没有引用、对象还在」的孤儿对象（忽略审计归档前缀）；巡检接口与自动 GC 共用。 */
 export async function scanOrphanObjects(
   ctx: Pick<AppContext, 'store' | 'objects'>,
   prefix = '',
 ): Promise<OrphanScanResult> {
-  const referencedKeys = await ctx.store.listReferencedObjectKeys();
-  const referenced = new Set(referencedKeys);
-  const objects = await ctx.objects.list(prefix);
-  const orphans = objects
-    .filter((key) => !MANAGED_PREFIXES.some((managed) => key.startsWith(managed)))
-    .filter((key) => !referenced.has(key))
-    .sort();
-  return { orphans, objectTotal: objects.length, referenced: referenced.size };
+  const { candidates, objectTotal, referenced } = await scanOrphanCandidates(ctx, prefix);
+  return { orphans: candidates.map((item) => item.key), objectTotal, referenced };
 }
 
 export interface OrphanObservationResult {
@@ -49,26 +73,158 @@ export interface OrphanObservationResult {
   sample: string[];
 }
 
+export type OrphanGcMode = 'off' | 'observe' | 'apply';
+
+export interface OrphanGcResult extends OrphanObservationResult {
+  mode: OrphanGcMode;
+  eligibleCount: number;
+  deletedCount: number;
+  deletedKeys: string[];
+  skipped: {
+    prefix: number;
+    missingAge: number;
+    tooNew: number;
+    referenced: number;
+    limit: number;
+  };
+}
+
 /**
- * **自动 GC 观察模式**（`STORAGE_ORPHAN_GC_OBSERVE=true`）：
- * 周期扫描孤儿对象并记录数量与少量 key 样例，**不删除任何对象**。
- * 用于自动删除上线前观察误报率（例如对象存储与 DB 短暂不一致）。
+ * 孤儿对象自动 GC（供后台周期任务调用）。
+ *
+ *   - `off`：直接返回；
+ *   - `observe`：只扫描并记录数量 + 前 10 个 key 样例，**绝不删除**；
+ *   - `apply`：只删同时满足下列条件的孤儿（fail-closed）：
+ *       1) key 命中 `allowPrefixes` 白名单（默认 `library/,knowledge/`）；
+ *       2) 对象有 `lastModified` 且年龄 ≥ `minAgeMs`（缺失时间一律跳过）；
+ *       3) 删除前**重新读取一次 DB 引用集**，仍无引用；
+ *       4) 单轮最多删 `maxDeletePerRun` 个（默认 50，硬上限 200）。
+ *     `audit/` 托管前缀始终排除，不在此逻辑内。
+ */
+export async function runOrphanGcOnce(
+  ctx: Pick<AppContext, 'store' | 'objects'>,
+  options: {
+    mode?: OrphanGcMode;
+    now?: Date;
+    minAgeMs?: number;
+    allowPrefixes?: string[];
+    maxDeletePerRun?: number;
+  } = {},
+): Promise<OrphanGcResult> {
+  const mode = options.mode ?? config.objectStore.orphanGcMode;
+  const emptySkipped = { prefix: 0, missingAge: 0, tooNew: 0, referenced: 0, limit: 0 };
+  if (mode === 'off') {
+    return {
+      enabled: false, mode, objectTotal: 0, referenced: 0, orphanCount: 0, eligibleCount: 0,
+      deletedCount: 0, deletedKeys: [], skipped: emptySkipped, sample: [],
+    };
+  }
+  const { candidates, objectTotal, referenced } = await scanOrphanCandidates(ctx);
+  const sample = candidates.slice(0, 10).map((item) => item.key);
+  if (mode === 'observe') {
+    log.info('对象存储孤儿巡检（观察模式，不删除）', {
+      objectTotal,
+      referenced,
+      orphanCount: candidates.length,
+      sample,
+    });
+    return {
+      enabled: true, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: 0,
+      deletedCount: 0, deletedKeys: [], skipped: emptySkipped, sample,
+    };
+  }
+
+  const now = options.now ?? new Date();
+  const minAgeMs = options.minAgeMs ?? config.objectStore.orphanGcMinAgeMs;
+  const allowPrefixes = options.allowPrefixes ?? config.objectStore.orphanGcAllowPrefixes;
+  const maxDeletePerRun = Math.min(
+    200,
+    Math.max(1, Math.floor(options.maxDeletePerRun ?? config.objectStore.orphanGcMaxDeletePerRun)),
+  );
+  const skipped = { ...emptySkipped };
+  const eligible: OrphanCandidate[] = [];
+  for (const item of candidates) {
+    if (allowPrefixes.length === 0 || !allowPrefixes.some((prefix) => item.key.startsWith(prefix))) {
+      skipped.prefix += 1;
+      continue;
+    }
+    if (!item.lastModified || Number.isNaN(item.lastModified.getTime())) {
+      skipped.missingAge += 1;
+      continue;
+    }
+    if (now.getTime() - item.lastModified.getTime() < minAgeMs) {
+      skipped.tooNew += 1;
+      continue;
+    }
+    eligible.push(item);
+  }
+
+  // 删除前重新核对引用：防止扫描与删除之间出现新的引用（并发写入）
+  let latestReferenced: Set<string> | null = null;
+  try {
+    latestReferenced = new Set(await ctx.store.listReferencedObjectKeys());
+  } catch (err) {
+    log.warn('孤儿自动清理前重算引用失败，本轮放弃删除', { error: String(err) });
+    skipped.referenced += eligible.length;
+    return {
+      enabled: true, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: 0,
+      deletedCount: 0, deletedKeys: [], skipped, sample,
+    };
+  }
+  const deletedKeys: string[] = [];
+  for (const item of eligible) {
+    if (latestReferenced.has(item.key) || MANAGED_PREFIXES.some((managed) => item.key.startsWith(managed))) {
+      skipped.referenced += 1;
+      continue;
+    }
+    if (deletedKeys.length >= maxDeletePerRun) {
+      skipped.limit += 1;
+      continue;
+    }
+    try {
+      await ctx.objects.delete(item.key);
+      deletedKeys.push(item.key);
+    } catch (err) {
+      log.warn('孤儿自动清理删除失败，跳过', { key: item.key, error: String(err) });
+      skipped.referenced += 1;
+    }
+  }
+  if (deletedKeys.length > 0) {
+    log.info('对象存储孤儿自动清理（apply 模式）', {
+      objectTotal,
+      referenced,
+      orphanCount: candidates.length,
+      eligibleCount: eligible.length,
+      deletedCount: deletedKeys.length,
+      skipped,
+      deletedSample: deletedKeys.slice(0, 10),
+    });
+  }
+  return {
+    enabled: true, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: eligible.length,
+    deletedCount: deletedKeys.length, deletedKeys, skipped, sample,
+  };
+}
+
+/**
+ * 兼容旧调用：观察模式（`enabled` 可选覆盖；`false` 直接跳过，`true`/缺省按 `STORAGE_ORPHAN_GC_MODE`）。
+ * **不会删除任何对象** —— 即使配置是 apply，本函数也只按 observe 扫描，真正的删除走 `runOrphanGcOnce`。
  */
 export async function observeOrphansOnce(
   ctx: Pick<AppContext, 'store' | 'objects'>,
   options: { enabled?: boolean } = {},
 ): Promise<OrphanObservationResult> {
-  const enabled = options.enabled ?? config.objectStore.orphanGcObserve;
+  const mode = config.objectStore.orphanGcMode;
+  const enabled = options.enabled ?? (mode !== 'off');
   if (!enabled) return { enabled: false, objectTotal: 0, referenced: 0, orphanCount: 0, sample: [] };
-  const { orphans, objectTotal, referenced } = await scanOrphanObjects(ctx);
-  const sample = orphans.slice(0, 10);
-  log.info('对象存储孤儿巡检（观察模式，不删除）', {
-    objectTotal,
-    referenced,
-    orphanCount: orphans.length,
-    sample,
-  });
-  return { enabled: true, objectTotal, referenced, orphanCount: orphans.length, sample };
+  const result = await runOrphanGcOnce(ctx, { mode: 'observe' });
+  return {
+    enabled: true,
+    objectTotal: result.objectTotal,
+    referenced: result.referenced,
+    orphanCount: result.orphanCount,
+    sample: result.sample,
+  };
 }
 
 export function storageRoutes(ctx: AppContext) {

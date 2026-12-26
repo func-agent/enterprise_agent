@@ -499,11 +499,36 @@ export const config = {
     minioSecretKey: env('MINIO_SECRET_KEY', ''),
     minioBucket: env('MINIO_BUCKET', 'eap-audit'),
     /**
-     * 孤儿对象自动 GC **观察模式**：开启后按 `orphanGcIntervalMs` 周期扫描「DB 无引用、对象还在」
-     * 的对象并记录日志（数量 + 前 10 个 key 样例），**绝不删除**。用于自动删除上线前观察误报率。
+     * 孤儿对象自动 GC 模式：
+     *   - `off`（默认）：不扫描；
+     *   - `observe`：周期扫描并记录日志（数量 + 前 10 个 key 样例），**绝不删除**；
+     *   - `apply`：按 `orphanGcAllowPrefixes` 白名单 + `orphanGcMinAgeMs` 最小年龄（需对象存储提供
+     *     lastModified，缺失则 fail-closed 跳过）自动删除，单轮上限 `orphanGcMaxDeletePerRun`，
+     *     删除前重新计算引用并忽略 `audit/` 托管前缀。
+     * 兼容旧开关：未设置 `STORAGE_ORPHAN_GC_MODE` 时，`STORAGE_ORPHAN_GC_OBSERVE=true` 等价 observe。
      */
-    orphanGcObserve: bool('STORAGE_ORPHAN_GC_OBSERVE', false),
+    orphanGcMode: (() => {
+      const raw = env('STORAGE_ORPHAN_GC_MODE', '').trim().toLowerCase();
+      if (raw === 'apply' || raw === 'observe' || raw === 'off') return raw as 'off' | 'observe' | 'apply';
+      return bool('STORAGE_ORPHAN_GC_OBSERVE', false) ? ('observe' as const) : ('off' as const);
+    })(),
+    /** @deprecated 兼容旧字段：等价于 orphanGcMode !== 'off' */
+    orphanGcObserve: (() => {
+      const raw = env('STORAGE_ORPHAN_GC_MODE', '').trim().toLowerCase();
+      if (raw === 'apply' || raw === 'observe') return true;
+      if (raw === 'off') return false;
+      return bool('STORAGE_ORPHAN_GC_OBSERVE', false);
+    })(),
     orphanGcIntervalMs: Math.max(60_000, num('STORAGE_ORPHAN_GC_INTERVAL_MS', 6 * 60 * 60 * 1000)),
+    /** apply 模式只清理这些前缀的孤儿（避免误删审计归档等其它托管对象）。 */
+    orphanGcAllowPrefixes: env('STORAGE_ORPHAN_GC_ALLOW_PREFIXES', 'library/,knowledge/')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean),
+    /** apply 模式的最小对象年龄（毫秒）；对象缺少 lastModified 时一律跳过。 */
+    orphanGcMinAgeMs: Math.max(0, num('STORAGE_ORPHAN_GC_MIN_AGE_MS', 24 * 60 * 60 * 1000)),
+    /** apply 模式单轮最多删除的对象数（1–200）。 */
+    orphanGcMaxDeletePerRun: Math.min(200, Math.max(1, Math.floor(num('STORAGE_ORPHAN_GC_MAX_DELETE_PER_RUN', 50)))),
     /** 版本化（见 3.1 存储组件说明） */
     versioning: bool('OBJECT_STORE_VERSIONING', true),
   },
