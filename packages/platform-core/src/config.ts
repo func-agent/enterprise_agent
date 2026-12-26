@@ -529,6 +529,15 @@ export const config = {
     orphanGcMinAgeMs: Math.max(0, num('STORAGE_ORPHAN_GC_MIN_AGE_MS', 24 * 60 * 60 * 1000)),
     /** apply 模式单轮最多删除的对象数（1–200）。 */
     orphanGcMaxDeletePerRun: Math.min(200, Math.max(1, Math.floor(num('STORAGE_ORPHAN_GC_MAX_DELETE_PER_RUN', 50)))),
+    /** apply 模式分租户策略：租户白名单（空 = 不限）；非空时只清理 key 中租户命中的孤儿。 */
+    orphanGcTenantAllowlist: env('STORAGE_ORPHAN_GC_TENANT_ALLOWLIST', '')
+      .split(',')
+      .map((entry) => entry.trim())
+      .filter(Boolean),
+    /** apply 模式每个租户单轮最多删除数（1–200）。 */
+    orphanGcMaxDeletePerTenant: Math.min(200, Math.max(1, Math.floor(num('STORAGE_ORPHAN_GC_MAX_DELETE_PER_TENANT', 20)))),
+    /** 孤儿数量达到该阈值时发出告警日志（并在状态中标记 alert）。 */
+    orphanGcAlertThreshold: Math.max(1, Math.floor(num('STORAGE_ORPHAN_GC_ALERT_THRESHOLD', 10))),
     /** 版本化（见 3.1 存储组件说明） */
     versioning: bool('OBJECT_STORE_VERSIONING', true),
   },

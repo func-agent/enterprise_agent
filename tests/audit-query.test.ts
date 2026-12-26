@@ -69,6 +69,13 @@ describe('审计检索维度与游标分页', () => {
     expect((await store.listAudit({ status: 'blocked' })).map((e) => e.id)).toEqual(['c']);
     expect((await store.listAudit({ tool: 'chatbi.list_metrics' })).map((e) => e.id).sort()).toEqual(['a', 'c']);
     expect((await store.listAudit({ model: 'minimax' })).map((e) => e.id).sort()).toEqual(['b', 'c']);
+
+    await store.appendAudit(event({ id: 'd', appId: 'app-finance', reason: 'library.item_member.upsert' }));
+    await store.appendAudit(event({ id: 'e', appId: 'app-hr', reason: 'library.item_member.delete' }));
+    expect((await store.listAudit({ appId: 'app-finance' })).map((e) => e.id)).toEqual(['d']);
+    expect((await store.listAudit({ reason: 'library.item_member.delete' })).map((e) => e.id)).toEqual(['e']);
+    expect((await store.listAudit({ appId: 'app-finance', reason: 'library.item_member.upsert' })).map((e) => e.id)).toEqual(['d']);
+    expect((await store.listAudit({ appId: 'app-finance', reason: 'library.item_member.delete' }))).toEqual([]);
   });
 
   it('按时间区间与 Trace 过滤', async () => {

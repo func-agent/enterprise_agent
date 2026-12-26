@@ -6,6 +6,7 @@ import {
   SqliteMetadataStore,
   type LibraryAccessScope,
   type LibraryItem,
+  type LibraryItemMember,
   type LibraryItemVersion,
   type LibraryQuotas,
   type LibrarySpaceMember,
@@ -277,6 +278,39 @@ describe('资料空间存储（SQLite）', () => {
     expect(await store.listLibraryItemVersions('t-1', 'version-item')).toEqual([]);
   });
 
+
+  it('目录级 ACL：文件夹角色聚合、父链/子树查询与 scope 过滤', async () => {
+    await seedAccess(store);
+    await store.createLibraryItem(item('acl-root', { space: 'team', spaceId: 'team-x', kind: 'folder', objectKey: undefined, mimeType: undefined, sizeBytes: 0 }), QUOTAS);
+    await store.createLibraryItem(item('acl-child', { space: 'team', spaceId: 'team-x', kind: 'folder', parentId: 'acl-root', objectKey: undefined, mimeType: undefined, sizeBytes: 0 }), QUOTAS);
+    await store.createLibraryItem(item('acl-file', { space: 'team', spaceId: 'team-x', kind: 'file', parentId: 'acl-child' }), QUOTAS);
+    await store.createLibraryItem(item('acl-other', { space: 'team', spaceId: 'team-x', kind: 'file' }), QUOTAS);
+    const now = '2026-12-26T00:00:00.000Z';
+    const member = (patch: Partial<LibraryItemMember>): LibraryItemMember => ({
+      tenantId: 't-1', itemId: 'acl-root', subjectType: 'user', subjectId: 'u-x', role: 'viewer',
+      createdBy: 'admin', createdAt: now, updatedAt: now, ...patch,
+    });
+    await store.upsertLibraryItemMember(member({}));
+    await store.upsertLibraryItemMember(member({ subjectType: 'department', subjectId: 'dept-east', role: 'editor' }));
+    expect(await store.listLibraryFolderAclRoles('t-1', 'u-x', ['dept-east'])).toEqual({ 'acl-root': 'editor' });
+    expect(await store.listLibraryFolderAclRoles('t-1', 'u-x', [])).toEqual({ 'acl-root': 'viewer' });
+    expect((await store.listLibraryItemMembers('t-1', 'acl-root')).map((row) => row.subjectType).sort())
+      .toEqual(['department', 'user']);
+    expect(await store.listLibraryFolderParents('t-1')).toMatchObject({ 'acl-root': undefined, 'acl-child': 'acl-root' });
+    const subtree = await store.listLibraryFolderSubtreeIds('t-1', ['acl-root']);
+    expect(subtree).toEqual(expect.arrayContaining(['acl-root', 'acl-child', 'acl-file']));
+    expect(subtree).not.toContain('acl-other');
+    // scope.memberItemIds：非本部门用户只有子树内可见（space=team）
+    const filtered = await store.listLibraryItems(scope({ space: 'team', userId: 'u-x', deptIds: [], memberItemIds: subtree }));
+    expect(filtered.items.map((row) => row.id)).toEqual(expect.arrayContaining(['acl-root', 'acl-child', 'acl-file']));
+    expect(filtered.items.map((row) => row.id)).not.toContain('acl-other');
+    await store.upsertLibraryItemMember(member({ role: 'owner' }));
+    expect(await store.listLibraryFolderAclRoles('t-1', 'u-x', ['dept-east'])).toEqual({ 'acl-root': 'owner' });
+    expect(await store.deleteLibraryItemMember('t-1', 'acl-root', 'user', 'u-x')).toBe(true);
+    expect(await store.deleteLibraryItemMember('t-1', 'acl-root', 'user', 'u-x')).toBe(false);
+    expect(await store.listLibraryFolderAclRoles('t-1', 'u-x', ['dept-east'])).toEqual({ 'acl-root': 'editor' });
+  });
+
   it('个人与团队用量分开统计，并可按空间细分', async () => {
     await store.createLibraryItem(item('personal', { sizeBytes: 20 }), QUOTAS);
     await store.createLibraryItem(item('team', { space: 'team', spaceId: 'dept-general', sizeBytes: 30 }), QUOTAS);
@@ -431,5 +465,37 @@ describe('资料空间存储（PostgreSQL 契约）', () => {
     expect(await store!.purgeLibraryItem('version-item', 't-1')).toBeTruthy();
     expect(await store!.listLibraryItemVersions('t-1', 'version-item')).toEqual([]);
   }, 60_000);
+
+  pgIt('目录级 ACL：文件夹角色聚合、父链/子树查询与 scope 过滤', async () => {
+    await seedAccess(store!);
+    await store!.createLibraryItem(item('acl-root', { space: 'team', spaceId: 'team-x', kind: 'folder', objectKey: undefined, mimeType: undefined, sizeBytes: 0 }), PG_QUOTAS);
+    await store!.createLibraryItem(item('acl-child', { space: 'team', spaceId: 'team-x', kind: 'folder', parentId: 'acl-root', objectKey: undefined, mimeType: undefined, sizeBytes: 0 }), PG_QUOTAS);
+    await store!.createLibraryItem(item('acl-file', { space: 'team', spaceId: 'team-x', kind: 'file', parentId: 'acl-child' }), PG_QUOTAS);
+    await store!.createLibraryItem(item('acl-other', { space: 'team', spaceId: 'team-x', kind: 'file' }), PG_QUOTAS);
+    const now = '2026-12-26T00:00:00.000Z';
+    const member = (patch: Partial<LibraryItemMember>): LibraryItemMember => ({
+      tenantId: 't-1', itemId: 'acl-root', subjectType: 'user', subjectId: 'u-x', role: 'viewer',
+      createdBy: 'admin', createdAt: now, updatedAt: now, ...patch,
+    });
+    await store!.upsertLibraryItemMember(member({}));
+    await store!.upsertLibraryItemMember(member({ subjectType: 'department', subjectId: 'dept-east', role: 'editor' }));
+    expect(await store!.listLibraryFolderAclRoles('t-1', 'u-x', ['dept-east'])).toEqual({ 'acl-root': 'editor' });
+    expect(await store!.listLibraryFolderAclRoles('t-1', 'u-x', [])).toEqual({ 'acl-root': 'viewer' });
+    expect((await store!.listLibraryItemMembers('t-1', 'acl-root')).map((row) => row.subjectType).sort())
+      .toEqual(['department', 'user']);
+    expect(await store!.listLibraryFolderParents('t-1')).toMatchObject({ 'acl-root': undefined, 'acl-child': 'acl-root' });
+    const subtree = await store!.listLibraryFolderSubtreeIds('t-1', ['acl-root']);
+    expect(subtree).toEqual(expect.arrayContaining(['acl-root', 'acl-child', 'acl-file']));
+    expect(subtree).not.toContain('acl-other');
+    const filtered = await store!.listLibraryItems(scope({ space: 'team', userId: 'u-x', deptIds: [], memberItemIds: subtree }));
+    expect(filtered.items.map((row) => row.id)).toEqual(expect.arrayContaining(['acl-root', 'acl-child', 'acl-file']));
+    expect(filtered.items.map((row) => row.id)).not.toContain('acl-other');
+    await store!.upsertLibraryItemMember(member({ role: 'owner' }));
+    expect(await store!.listLibraryFolderAclRoles('t-1', 'u-x', ['dept-east'])).toEqual({ 'acl-root': 'owner' });
+    expect(await store!.deleteLibraryItemMember('t-1', 'acl-root', 'user', 'u-x')).toBe(true);
+    expect(await store!.deleteLibraryItemMember('t-1', 'acl-root', 'user', 'u-x')).toBe(false);
+    expect(await store!.listLibraryFolderAclRoles('t-1', 'u-x', ['dept-east'])).toEqual({ 'acl-root': 'editor' });
+  }, 60_000);
 });
+
 

@@ -14,6 +14,7 @@ import { Router, type Request, type Response } from 'express';
 import { asyncHandler, config, createLogger, identityIsRestricted, uuid } from '@eap/platform-core';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { AppContext } from '../context.js';
+import { getMaintenanceStatus, recordOrphanGcRun } from '../maintenance-status.js';
 
 const MANAGED_PREFIXES = ['audit/'];
 const MAX_LIST = 500;
@@ -80,13 +81,28 @@ export interface OrphanGcResult extends OrphanObservationResult {
   eligibleCount: number;
   deletedCount: number;
   deletedKeys: string[];
+  alert: boolean;
   skipped: {
     prefix: number;
     missingAge: number;
     tooNew: number;
     referenced: number;
     limit: number;
+    tenantPolicy: number;
+    perTenantLimit: number;
   };
+}
+
+/** 从对象 key 解析租户：`library/<tenant>/...` / `knowledge/<tenant>/...`。 */
+function orphanKeyTenant(key: string): string | undefined {
+  const parts = key.split('/');
+  if (parts.length < 3) return undefined;
+  if (parts[0] !== 'library' && parts[0] !== 'knowledge') return undefined;
+  try {
+    return decodeURIComponent(parts[1]!);
+  } catch {
+    return parts[1];
+  }
 }
 
 /**
@@ -109,28 +125,41 @@ export async function runOrphanGcOnce(
     minAgeMs?: number;
     allowPrefixes?: string[];
     maxDeletePerRun?: number;
+    tenantAllowlist?: string[];
+    maxDeletePerTenant?: number;
+    alertThreshold?: number;
   } = {},
 ): Promise<OrphanGcResult> {
   const mode = options.mode ?? config.objectStore.orphanGcMode;
-  const emptySkipped = { prefix: 0, missingAge: 0, tooNew: 0, referenced: 0, limit: 0 };
+  const emptySkipped = { prefix: 0, missingAge: 0, tooNew: 0, referenced: 0, limit: 0, tenantPolicy: 0, perTenantLimit: 0 };
   if (mode === 'off') {
     return {
       enabled: false, mode, objectTotal: 0, referenced: 0, orphanCount: 0, eligibleCount: 0,
-      deletedCount: 0, deletedKeys: [], skipped: emptySkipped, sample: [],
+      deletedCount: 0, deletedKeys: [], alert: false, skipped: emptySkipped, sample: [],
     };
   }
   const { candidates, objectTotal, referenced } = await scanOrphanCandidates(ctx);
   const sample = candidates.slice(0, 10).map((item) => item.key);
+  const alertThreshold = Math.max(1, Math.floor(options.alertThreshold ?? config.objectStore.orphanGcAlertThreshold));
   if (mode === 'observe') {
-    log.info('对象存储孤儿巡检（观察模式，不删除）', {
-      objectTotal,
-      referenced,
-      orphanCount: candidates.length,
-      sample,
+    const alert = candidates.length >= alertThreshold;
+    if (alert) {
+      log.warn('对象存储孤儿巡检告警（观察模式）', {
+        objectTotal, referenced, orphanCount: candidates.length, threshold: alertThreshold, sample,
+      });
+    } else {
+      log.info('对象存储孤儿巡检（观察模式，不删除）', {
+        objectTotal, referenced, orphanCount: candidates.length, sample,
+      });
+    }
+    const at = new Date().toISOString();
+    recordOrphanGcRun({
+      at, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: 0,
+      deletedCount: 0, alert, skipped: emptySkipped,
     });
     return {
       enabled: true, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: 0,
-      deletedCount: 0, deletedKeys: [], skipped: emptySkipped, sample,
+      deletedCount: 0, deletedKeys: [], alert, skipped: emptySkipped, sample,
     };
   }
 
@@ -141,12 +170,24 @@ export async function runOrphanGcOnce(
     200,
     Math.max(1, Math.floor(options.maxDeletePerRun ?? config.objectStore.orphanGcMaxDeletePerRun)),
   );
+  const tenantAllowlist = options.tenantAllowlist ?? config.objectStore.orphanGcTenantAllowlist;
+  const maxDeletePerTenant = Math.min(
+    200,
+    Math.max(1, Math.floor(options.maxDeletePerTenant ?? config.objectStore.orphanGcMaxDeletePerTenant)),
+  );
   const skipped = { ...emptySkipped };
   const eligible: OrphanCandidate[] = [];
   for (const item of candidates) {
     if (allowPrefixes.length === 0 || !allowPrefixes.some((prefix) => item.key.startsWith(prefix))) {
       skipped.prefix += 1;
       continue;
+    }
+    if (tenantAllowlist.length > 0) {
+      const tenant = orphanKeyTenant(item.key);
+      if (!tenant || !tenantAllowlist.includes(tenant)) {
+        skipped.tenantPolicy += 1;
+        continue;
+      }
     }
     if (!item.lastModified || Number.isNaN(item.lastModified.getTime())) {
       skipped.missingAge += 1;
@@ -166,12 +207,18 @@ export async function runOrphanGcOnce(
   } catch (err) {
     log.warn('孤儿自动清理前重算引用失败，本轮放弃删除', { error: String(err) });
     skipped.referenced += eligible.length;
+    const at = new Date().toISOString();
+    recordOrphanGcRun({
+      at, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: 0,
+      deletedCount: 0, alert: false, skipped,
+    });
     return {
       enabled: true, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: 0,
-      deletedCount: 0, deletedKeys: [], skipped, sample,
+      deletedCount: 0, deletedKeys: [], alert: false, skipped, sample,
     };
   }
   const deletedKeys: string[] = [];
+  const perTenantCounts = new Map<string, number>();
   for (const item of eligible) {
     if (latestReferenced.has(item.key) || MANAGED_PREFIXES.some((managed) => item.key.startsWith(managed))) {
       skipped.referenced += 1;
@@ -181,28 +228,42 @@ export async function runOrphanGcOnce(
       skipped.limit += 1;
       continue;
     }
+    const tenant = orphanKeyTenant(item.key) ?? '(unknown)';
+    const tenantCount = perTenantCounts.get(tenant) ?? 0;
+    if (tenantCount >= maxDeletePerTenant) {
+      skipped.perTenantLimit += 1;
+      continue;
+    }
     try {
       await ctx.objects.delete(item.key);
       deletedKeys.push(item.key);
+      perTenantCounts.set(tenant, tenantCount + 1);
     } catch (err) {
       log.warn('孤儿自动清理删除失败，跳过', { key: item.key, error: String(err) });
       skipped.referenced += 1;
     }
   }
-  if (deletedKeys.length > 0) {
-    log.info('对象存储孤儿自动清理（apply 模式）', {
+  const alert = candidates.length >= alertThreshold || deletedKeys.length > 0;
+  if (alert) {
+    log.warn('对象存储孤儿自动清理告警', {
       objectTotal,
       referenced,
       orphanCount: candidates.length,
       eligibleCount: eligible.length,
       deletedCount: deletedKeys.length,
+      threshold: alertThreshold,
       skipped,
       deletedSample: deletedKeys.slice(0, 10),
     });
   }
+  const at = new Date().toISOString();
+  recordOrphanGcRun({
+    at, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: eligible.length,
+    deletedCount: deletedKeys.length, alert, skipped,
+  });
   return {
     enabled: true, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: eligible.length,
-    deletedCount: deletedKeys.length, deletedKeys, skipped, sample,
+    deletedCount: deletedKeys.length, deletedKeys, alert, skipped, sample,
   };
 }
 
@@ -244,6 +305,11 @@ export function storageRoutes(ctx: AppContext) {
   };
 
   const scanOrphans = (prefix: string): Promise<OrphanScanResult> => scanOrphanObjects(ctx, prefix);
+
+  router.get('/v1/admin/storage/maintenance', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertPlatformAdmin(req, res)) return;
+    res.json({ data: getMaintenanceStatus() });
+  }));
 
   router.get('/v1/admin/storage/orphans', asyncHandler(async (req: Request, res: Response) => {
     if (!assertPlatformAdmin(req, res)) return;

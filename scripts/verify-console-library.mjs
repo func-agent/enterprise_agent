@@ -83,9 +83,13 @@ const documentName = `${marker}-周报.md`;
 const csvName = `${marker}-数据.csv`;
 const teamDocumentName = `${marker}-团队.md`;
 const linkName = `${marker}-参考链接`;
+const folderAclName = `${marker}-跨部门共享目录`;
+const childAclName = `${marker}-目录继承文件.md`;
+const otherAclName = `${marker}-目录外文件.md`;
 const browser = await chromium.launch({ headless: true, channel: 'chromium', env: BROWSER_ENV });
 const contexts = [];
 let demo;
+let admin;
 const errors = [];
 
 try {
@@ -198,6 +202,17 @@ try {
   await detail3.getByText(`${marker}-第一版`, { exact: false }).waitFor({ timeout: 10000 });
   assert((await detail3.innerText()).includes('下载 v2'), '回滚后版本历史应保留 v2 可下载');
   console.log('通过：版本回滚（v1 复制为新当前版 v3，历史保留 v2/v1）');
+  // 三方对比：以 v2 为基准，对比旧版 v1 与当前 v3 相对基准的差异
+  await detail3.getByRole('button', { name: `对比 ${documentName} v1`, exact: true }).click();
+  await detail3.getByLabel('版本对比结果').waitFor({ timeout: 10000 });
+  await detail3.getByLabel('三方对比基准版本').selectOption('2');
+  await detail3.getByLabel('三方对比结果').waitFor({ timeout: 10000 });
+  const threeWayText = await detail3.getByLabel('三方对比结果').innerText();
+  assert(threeWayText.includes(`+ ${marker}-第一版`), '三方对比应标出旧版相对基准新增的 v1 内容');
+  assert(threeWayText.includes(`- ${marker}-第二版`), '三方对比应标出旧版相对基准删除的 v2 内容');
+  await detail3.getByRole('button', { name: '关闭版本对比', exact: true }).click();
+  console.log('通过：历史版本三方对比（基准 v2 → 旧版 v1 / 当前 v3）');
+  await detail3.getByRole('button', { name: `对比 ${documentName} v1`, exact: true }).waitFor({ state: 'hidden' }).catch(() => undefined);
   await demo.keyboard.press('Escape');
   await detail3.waitFor({ state: 'detached', timeout: 10000 });
 
@@ -230,6 +245,8 @@ try {
   await demo.getByRole('dialog').getByText('彻底删除资料', { exact: true }).waitFor();
   await demo.getByRole('button', { name: '取消', exact: true }).click();
   await demo.getByRole('button', { name: `还原 ${csvName}`, exact: true }).click();
+  // 等还原请求完成且回收站列表刷新（否则紧接着切空间/搜索可能抢在还原落库前，出现竞态）
+  await demo.getByRole('button', { name: `还原 ${csvName}`, exact: true }).waitFor({ state: 'detached', timeout: 15000 });
   await selectSpace(demo, '我的资料');
   await search(demo, csvName);
   await demo.locator('tbody button').filter({ hasText: csvName }).first().waitFor();
@@ -269,7 +286,7 @@ try {
 
   const adminContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   contexts.push(adminContext);
-  const admin = await adminContext.newPage();
+  admin = await adminContext.newPage();
   await login(admin, process.env.EAP_ADMIN_USER ?? 'eap-ops');
   await gotoLibrary(admin);
   await selectSpace(admin, '团队空间');
@@ -307,6 +324,83 @@ try {
   await admin.getByText('没有找到匹配的资料', { exact: true }).waitFor();
   console.log('通过：同部门团队资料共享，管理员也不能读取他人个人空间');
 
+  // —— 目录级 ACL 跨账号回归：admin(dept-general) 在 dept-general 建目录与子孙文件，
+  //    授予 manager(eap-manager / dept-finance / 非管理员) viewer；manager 浏览器只能看到授权子树、不可编辑 ——
+  const managerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  contexts.push(managerContext);
+  const manager = await managerContext.newPage();
+  await login(manager, process.env.EAP_MGR_USER ?? 'eap-manager');
+  const managerSub = await manager.evaluate(() => {
+    const token = localStorage.getItem('eap.token') ?? '';
+    const part = token.split('.')[1] ?? '';
+    return JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/'))).sub;
+  });
+  assert(managerSub, '应能从 manager 令牌解出 sub');
+  const seededAcl = await admin.evaluate(async ({ folderName, childName, otherName }) => {
+    const token = localStorage.getItem('eap.token');
+    const authJson = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+    const folderRes = await fetch('/v1/library/items', {
+      method: 'POST',
+      headers: authJson,
+      body: JSON.stringify({ kind: 'folder', name: folderName, space: 'team', spaceId: 'dept-general', sensitivity: 'internal' }),
+    });
+    const folder = (await folderRes.json()).data;
+    const childRes = await fetch(`/v1/library/files?name=${encodeURIComponent(childName)}&space=team&spaceId=dept-general&parentId=${encodeURIComponent(folder.id)}&sensitivity=internal&mimeType=text/markdown`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
+      body: 'manager-visible-content',
+    });
+    const child = (await childRes.json()).data;
+    const otherRes = await fetch(`/v1/library/files?name=${encodeURIComponent(otherName)}&space=team&spaceId=dept-general&sensitivity=internal&mimeType=text/markdown`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/octet-stream' },
+      body: 'sibling-hidden-content',
+    });
+    const other = (await otherRes.json()).data;
+    return { folderId: folder.id, childId: child.id, otherId: other.id };
+  }, { folderName: folderAclName, childName: childAclName, otherName: otherAclName });
+
+  await admin.reload();
+  await gotoLibrary(admin);
+  await selectSpace(admin, '团队空间');
+  await search(admin, folderAclName);
+  await admin.getByRole('button', { name: `目录权限 ${folderAclName}`, exact: true }).click();
+  const folderDialog = admin.getByRole('dialog');
+  await folderDialog.getByText(`目录权限（${folderAclName}）`, { exact: true }).waitFor({ timeout: 10000 });
+  await folderDialog.locator('#library-member-subject-id').fill(managerSub);
+  await folderDialog.getByRole('button', { name: '添加成员', exact: true }).click();
+  await folderDialog.getByText(managerSub, { exact: true }).waitFor({ timeout: 10000 });
+  const dialogText = await folderDialog.innerText();
+  assert(dialogText.includes('最近权限变更'), '目录权限对话框应展示最近权限变更');
+  assert(dialogText.includes('目录授权'), '目录权限历史应出现「目录授权」记录');
+  await folderDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await folderDialog.waitFor({ state: 'detached' });
+  console.log('通过：管理员目录权限对话框可授予成员并显示权限变更历史');
+
+  await manager.reload();
+  await gotoLibrary(manager);
+  await selectSpace(manager, '团队空间');
+  await search(manager, childAclName);
+  await manager.locator('tbody button').filter({ hasText: childAclName }).first().waitFor({ timeout: 10000 });
+  assert.equal(await manager.getByRole('button', { name: `编辑 ${childAclName}`, exact: true }).count(), 0,
+    'viewer 不应看到子孙文件的编辑按钮');
+  await manager.locator('tbody button').filter({ hasText: childAclName }).first().click();
+  await manager.getByRole('dialog').getByText('manager-visible-content', { exact: false }).waitFor({ timeout: 10000 });
+  await manager.keyboard.press('Escape');
+  await clearSearch(manager);
+  await search(manager, otherAclName);
+  await manager.getByText('没有找到匹配的资料', { exact: true }).waitFor({ timeout: 10000 });
+  const deniedStatus = await manager.evaluate(async (id) => {
+    const res = await fetch(`/v1/library/items/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${localStorage.getItem('eap.token')}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: '跨账号越权改名.md' }),
+    });
+    return res.status;
+  }, seededAcl.childId);
+  assert.equal(deniedStatus, 403, 'viewer 通过接口改名子孙文件应 403');
+  console.log('通过：跨部门多账号浏览器 ACL 继承（可见授权子树 / 不可见目录外 / viewer 不可编辑）');
+
   await demo.setViewportSize({ width: 390, height: 844 });
   await demo.waitForTimeout(300);
   const mobileWidth = await demo.evaluate(() => ({ viewport: window.innerWidth, document: document.documentElement.scrollWidth }));
@@ -325,6 +419,14 @@ try {
       console.log('临时资料已清理');
     } catch (error) {
       console.error('临时资料清理失败', error);
+      process.exitCode = 1;
+    }
+  }
+  if (admin) {
+    try {
+      await cleanup(admin, marker);
+    } catch (error) {
+      console.error('管理员侧临时资料清理失败', error);
       process.exitCode = 1;
     }
   }

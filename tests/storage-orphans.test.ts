@@ -15,6 +15,11 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { FsObjectStore, MinioObjectStore, SqliteMetadataStore, type Identity } from '@eap/platform-core';
 import { observeOrphansOnce, runOrphanGcOnce, scanOrphanObjects, storageRoutes } from '../packages/gateway/src/routes/storage.js';
+import {
+  getMaintenanceHealthSummary,
+  getMaintenanceStatus,
+  resetMaintenanceStatus,
+} from '../packages/gateway/src/maintenance-status.js';
 
 const PLATFORM: Identity = {
   tenantId: 't-1', userId: 'u-platform', role: 'platform-admin', deptId: 'dept-general',
@@ -91,6 +96,11 @@ describe('对象存储孤儿巡检与清理', () => {
     try {
       // 非平台管理员 403
       expect((await call('/v1/admin/storage/orphans', 'employee')).status).toBe(403);
+      expect((await call('/v1/admin/storage/maintenance', 'employee')).status).toBe(403);
+      const maintenanceRes = await call('/v1/admin/storage/maintenance', 'platform');
+      expect(maintenanceRes.status).toBe(200);
+      const maintenanceBody = ((await maintenanceRes.json()) as { data: { orphanGc: { mode: string } } }).data;
+      expect(['off', 'observe', 'apply']).toContain(maintenanceBody.orphanGc.mode);
 
       // 孤儿清单：只列 library/t-1/orphan.bin（audit/ 被忽略，受引用对象不算孤儿）
       const scanRes = await call('/v1/admin/storage/orphans', 'platform');
@@ -231,6 +241,65 @@ describe('对象存储孤儿巡检与清理', () => {
     }
   });
 
+  it('自动 GC apply：租户白名单 + 每租户上限 + 告警标记 + 维护状态/healthz 摘要', async () => {
+    resetMaintenanceStatus();
+    const now = new Date('2026-12-26T12:00:00.000Z');
+    const old = new Date('2026-12-24T00:00:00.000Z');
+    const deleted: string[] = [];
+    const store = { listReferencedObjectKeys: async () => [] } as never;
+    const objects = {
+      listWithMeta: async () => [
+        { key: 'knowledge/t-allow/doc/old3.bin', lastModified: old },
+        { key: 'library/t-allow/old1.bin', lastModified: old },
+        { key: 'library/t-allow/old2.bin', lastModified: old },
+        { key: 'library/t-deny/old4.bin', lastModified: old },
+        { key: 'ops/other.bin', lastModified: old },
+      ],
+      list: async () => [],
+      delete: async (key: string) => { deleted.push(key); },
+    } as never;
+    const result = await runOrphanGcOnce({ store, objects }, {
+      mode: 'apply',
+      now,
+      minAgeMs: 0,
+      allowPrefixes: ['library/', 'knowledge/'],
+      tenantAllowlist: ['t-allow'],
+      maxDeletePerRun: 10,
+      maxDeletePerTenant: 1,
+      alertThreshold: 3,
+    });
+    expect(result.alert).toBe(true);
+    expect(result.orphanCount).toBe(5);
+    expect(result.eligibleCount).toBe(3);
+    expect(result.deletedCount).toBe(1);
+    expect(result.deletedKeys).toEqual(['knowledge/t-allow/doc/old3.bin']);
+    expect(deleted).toEqual(['knowledge/t-allow/doc/old3.bin']);
+    expect(result.skipped).toMatchObject({ prefix: 1, tenantPolicy: 1, perTenantLimit: 2 });
+
+    const status = getMaintenanceStatus();
+    expect(status.orphanGc.lastRun).toMatchObject({
+      mode: 'apply', orphanCount: 5, deletedCount: 1, alert: true,
+    });
+    expect(status.orphanGc.maxDeletePerTenant).toBeGreaterThanOrEqual(1);
+    expect(status.orphanGc.tenantAllowlist).toBeDefined();
+    const health = getMaintenanceHealthSummary();
+    expect(health).toMatchObject({
+      orphanGc: {
+        mode: expect.any(String),
+        lastRun: { orphanCount: 5, deletedCount: 1, alert: true },
+      },
+    });
+    // /healthz 摘要不得泄露租户白名单配置
+    expect(JSON.stringify(health)).not.toContain('t-allow');
+
+    // 低于告警阈值且无删除 → alert=false
+    const quiet = await runOrphanGcOnce({ store, objects }, {
+      mode: 'observe', alertThreshold: 10,
+    });
+    expect(quiet.alert).toBe(false);
+    resetMaintenanceStatus();
+  });
+
   it('真实 MinIO 对象存储：put/get/list/delete 与孤儿前缀隔离（不可达时跳过）', async () => {
     const endpoint = process.env.MINIO_ENDPOINT || '127.0.0.1';
     const port = Number(process.env.MINIO_PORT || 9000);
@@ -286,5 +355,62 @@ describe('对象存储孤儿巡检与清理', () => {
     }
     expect(await store.exists(key)).toBe(false);
     expect(await store.list(prefix)).not.toContain(key);
+  });
+  it('真实 MinIO apply：白名单+最小年龄下只删除孤儿对象、保留被引用对象（不可达时跳过）', async () => {
+    const endpoint = process.env.MINIO_ENDPOINT || '127.0.0.1';
+    const port = Number(process.env.MINIO_PORT || 9000);
+    const healthy = await fetch(`http://${endpoint}:${port}/minio/health/live`).then((r) => r.ok).catch(() => false);
+    if (!healthy) {
+      console.warn('[tests] MinIO 未运行，跳过真实 MinIO apply 契约');
+      return;
+    }
+    const minio = new MinioObjectStore(
+      {
+        endPoint: endpoint,
+        port,
+        accessKey: process.env.MINIO_ACCESS_KEY || 'eapadmin',
+        secretKey: process.env.MINIO_SECRET_KEY || 'eap-local-password',
+        bucket: process.env.MINIO_BUCKET || 'eap-audit',
+      },
+      90,
+    );
+    await minio.init();
+    const tenant = `opsapply-${Date.now().toString(36)}`;
+    const prefix = `library/${tenant}/apply-check`;
+    const orphanKey = `${prefix}/orphan.bin`;
+    const referencedKey = `${prefix}/referenced.bin`;
+    await minio.put(orphanKey, 'orphan-real-minio');
+    await minio.put(referencedKey, 'ref-real-minio');
+    resetMaintenanceStatus();
+    try {
+      const wrapper = {
+        kind: minio.kind,
+        listWithMeta: async () => (await minio.listWithMeta(`library/${tenant}/`)).filter((item) => item.key.startsWith(prefix)),
+        list: async () => (await minio.list(`library/${tenant}/`)).filter((key) => key.startsWith(prefix)),
+        delete: async (key: string) => minio.delete(key),
+      } as never;
+      const result = await runOrphanGcOnce(
+        {
+          store: { listReferencedObjectKeys: async () => [referencedKey] },
+          objects: wrapper,
+        } as never,
+        {
+          mode: 'apply',
+          now: new Date(Date.now() + 60_000),
+          minAgeMs: 0,
+          allowPrefixes: [`library/${tenant}/`],
+          tenantAllowlist: [tenant],
+          maxDeletePerRun: 10,
+          maxDeletePerTenant: 5,
+        },
+      );
+      expect(result.deletedKeys).toEqual([orphanKey]);
+      expect(await minio.exists(orphanKey)).toBe(false);
+      expect(await minio.exists(referencedKey)).toBe(true);
+    } finally {
+      await minio.delete(orphanKey).catch(() => undefined);
+      await minio.delete(referencedKey).catch(() => undefined);
+      resetMaintenanceStatus();
+    }
   });
 });

@@ -332,6 +332,8 @@ export function adminRoutes(ctx: AppContext): Router {
     status?: string;
     tool?: string;
     model?: string;
+    appId?: string;
+    reason?: string;
     traceId?: string;
     from?: string;
     to?: string;
@@ -428,6 +430,8 @@ export function adminRoutes(ctx: AppContext): Router {
       status: queryText(req.query.status),
       tool: queryText(req.query.tool),
       model: queryText(req.query.model),
+      appId: queryText(req.query.app_id),
+      reason: queryText(req.query.reason),
       traceId: queryText(req.query.trace_id),
       from,
       to,

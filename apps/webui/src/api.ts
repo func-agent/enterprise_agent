@@ -743,6 +743,8 @@ export interface AuditQuery {
   userId?: string;
   tool?: string;
   model?: string;
+  appId?: string;
+  reason?: string;
   /** 时间下界（含），ISO 字符串 */
   from?: string;
   /** 时间上界（含），ISO 字符串 */
@@ -776,6 +778,8 @@ function auditQueryString(query: AuditQuery): string {
   if (query.userId) params.set('user_id', query.userId);
   if (query.tool) params.set('tool', query.tool);
   if (query.model) params.set('model', query.model);
+  if (query.appId) params.set('app_id', query.appId);
+  if (query.reason) params.set('reason', query.reason);
   if (query.from) params.set('from', query.from);
   if (query.to) params.set('to', query.to);
   if (query.tenantId) params.set('tenant_id', query.tenantId);
@@ -1256,6 +1260,43 @@ export async function purgeStorageOrphans(
     GATEWAY_URL,
     '/v1/admin/storage/orphans/purge',
     { method: 'POST', body: input },
+  );
+  return payload.data;
+}
+
+
+/* ===== 后台维护状态（回收站保留期 / 孤儿自动 GC） ===== */
+
+export interface MaintenanceStatusSnapshot {
+  trash: {
+    retentionDays: number;
+    lastRun?: {
+      at: string; retentionDays: number; purged: number; objectsDeleted: number;
+      skipped: number; batches: number; cutoff?: string;
+    };
+  };
+  orphanGc: {
+    mode: 'off' | 'observe' | 'apply';
+    intervalMs: number;
+    allowPrefixes: string[];
+    minAgeMs: number;
+    maxDeletePerRun: number;
+    maxDeletePerTenant: number;
+    tenantAllowlist: string[];
+    alertThreshold: number;
+    lastRun?: {
+      at: string; mode: 'off' | 'observe' | 'apply'; objectTotal: number; referenced: number;
+      orphanCount: number; eligibleCount: number; deletedCount: number; alert: boolean;
+      skipped: Record<string, number>;
+    };
+  };
+}
+
+export async function fetchStorageMaintenance(signal?: AbortSignal): Promise<MaintenanceStatusSnapshot> {
+  const payload = await request<{ data: MaintenanceStatusSnapshot }>(
+    GATEWAY_URL,
+    '/v1/admin/storage/maintenance',
+    { signal },
   );
   return payload.data;
 }

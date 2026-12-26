@@ -61,7 +61,22 @@ describe('资料空间接口', () => {
     app.use(libraryRoutes({
       store,
       objects,
-      audit: { record: async (event: { reason: string; kind?: string; detail?: Record<string, unknown> }) => { audits.push(event); } },
+      audit: {
+        record: async (event: { reason: string; kind?: string; detail?: Record<string, unknown> }) => {
+          audits.push(event);
+          await store.appendAudit({
+            id: `audit-${audits.length}`,
+            ts: new Date(Date.now() + audits.length).toISOString(),
+            kind: event.kind ?? 'library',
+            tenantId: 't-1',
+            userId: 'u-audit',
+            traceId: 'tr-audit',
+            status: 'ok',
+            reason: event.reason,
+            detail: event.detail,
+          } as never);
+        },
+      },
     } as never));
     server = app.listen(0, '127.0.0.1');
     await new Promise<void>((resolve) => server.once('listening', resolve));
@@ -686,5 +701,151 @@ describe('资料空间接口', () => {
     expect(audit?.detail).toMatchObject({ fromVersion: 3, toVersion: 1, version: 4 });
     // 历史版仍可下载
     expect(await (await call(`/v1/library/files/${created.id}/content?version=2`)).text()).toBe('version-two');
+  });
+
+  it('目录级 ACL 继承：授予文件夹后子孙可见并可按角色写、移出目录失去继承、撤销即时生效、变更历史可查', async () => {
+    const folder = await createFolder('跨部门共享目录', 'team', 'dept-general');
+    const subResp = await call('/v1/library/items', 'employee', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'folder', name: '子目录', space: 'team', spaceId: 'dept-general', parentId: folder.id, sensitivity: 'internal' }),
+    });
+    expect(subResp.status).toBe(201);
+    const sub = (await json(subResp)).data;
+    const child = await createFile('目录继承文件.txt', 'inherited', { parentId: sub.id, space: 'team', spaceId: 'dept-general' });
+    const sibling = await createFile('同级未授权.txt', 'sibling', { space: 'team', spaceId: 'dept-general' });
+    const privateFolder = await createFolder('未授权目录', 'team', 'dept-general');
+    const personalFolder = await createFolder('个人目录');
+
+    // 初始跨部门用户看不到，非管理员不能管理目录 ACL
+    expect((await call(`/v1/library/items/${child.id}`, 'east')).status).toBe(404);
+    expect((await call(`/v1/library/items/${folder.id}/members`, 'employee')).status).toBe(403);
+    expect((await call(`/v1/library/items/${folder.id}/members/history`, 'employee')).status).toBe(403);
+    // 目标必须是团队空间文件夹（文件 / 个人目录拒绝）
+    expect((await call(`/v1/library/items/${child.id}/members`, 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'user', subjectId: 'u-2', role: 'viewer' }),
+    })).status).toBe(400);
+    expect((await call(`/v1/library/items/${personalFolder.id}/members`, 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'user', subjectId: 'u-2', role: 'viewer' }),
+    })).status).toBe(400);
+    expect((await call('/v1/library/items/missing/members', 'admin')).status).toBe(404);
+
+    // 授予 u-3（east）viewer：可见 folder/sub/child，同级 sibling 与未授权目录不可见
+    const grant = await call(`/v1/library/items/${folder.id}/members`, 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'user', subjectId: 'u-3', role: 'viewer' }),
+    });
+    expect(grant.status).toBe(201);
+    const list = (await (await call('/v1/library/items?space=team', 'east')).json()) as { data: LibraryItemView[] };
+    const ids = list.data.map((row) => row.id);
+    expect(ids).toEqual(expect.arrayContaining([folder.id, sub.id, child.id]));
+    expect(ids).not.toContain(sibling.id);
+    expect(ids).not.toContain(privateFolder.id);
+    expect((await call(`/v1/library/items/${child.id}`, 'east')).status).toBe(200);
+    expect((await call(`/v1/library/items/${sibling.id}`, 'east')).status).toBe(404);
+    // viewer 不能写子孙项
+    expect((await call(`/v1/library/items/${child.id}`, 'east', {
+      method: 'PUT', body: JSON.stringify({ name: 'viewer-rename.txt' }),
+    })).status).toBe(403);
+
+    // 升级 editor：可改名子孙项、可在授权目录内上传；未授权目录仍 403
+    expect((await call(`/v1/library/items/${folder.id}/members`, 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'user', subjectId: 'u-3', role: 'editor' }),
+    })).status).toBe(200);
+    expect((await call(`/v1/library/items/${child.id}`, 'east', {
+      method: 'PUT', body: JSON.stringify({ name: '目录继承-已改名.txt' }),
+    })).status).toBe(200);
+    expect((await call(`/v1/library/files?name=继承上传.md&space=team&spaceId=dept-general&parentId=${sub.id}`, 'east', {
+      method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: 'uploaded',
+    })).status).toBe(201);
+    expect((await call(`/v1/library/files?name=越权.md&space=team&spaceId=dept-general&parentId=${privateFolder.id}`, 'east', {
+      method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: 'denied',
+    })).status).toBe(403);
+
+    // 批量授予（含部门主体与非法项整批拒绝）
+    expect((await call(`/v1/library/items/${folder.id}/members/batch`, 'admin', {
+      method: 'POST',
+      body: JSON.stringify({
+        members: [
+          { subjectType: 'user', subjectId: 'u-2', role: 'viewer' },
+          { subjectType: 'department', subjectId: 'dept-north', role: 'viewer' },
+        ],
+      }),
+    })).status).toBe(200);
+    expect((await call(`/v1/library/items/${folder.id}/members/batch`, 'admin', {
+      method: 'POST',
+      body: JSON.stringify({ members: [{ subjectType: 'user', subjectId: 'u-4', role: 'god' }] }),
+    })).status).toBe(400);
+    expect(await store.listLibraryItemMembers('t-1', folder.id)).toHaveLength(3);
+
+    // 移出授权目录（移动到未授权目录）→ 继承立即失效
+    expect((await call(`/v1/library/items/${child.id}`, 'employee', {
+      method: 'PUT', body: JSON.stringify({ parentId: privateFolder.id }),
+    })).status).toBe(200);
+    expect((await call(`/v1/library/items/${child.id}`, 'east')).status).toBe(404);
+    // 撤权后 folder/sub 立即不可见；历史可查
+    expect((await call(`/v1/library/items/${folder.id}/members/user/u-3`, 'admin', { method: 'DELETE' })).status).toBe(200);
+    expect((await call(`/v1/library/items/${folder.id}`, 'east')).status).toBe(404);
+    const history = (await (await call(`/v1/library/items/${folder.id}/members/history`, 'admin')).json()) as {
+      data: Array<{ reason: string; detail: Record<string, unknown> }>;
+    };
+    const reasons = history.data.map((row) => row.reason);
+    expect(reasons).toEqual(expect.arrayContaining([
+      'library.item_member.upsert', 'library.item_member.batch_upsert', 'library.item_member.delete',
+    ]));
+    expect(reasons.filter((reason) => reason === 'library.item_member.upsert').length).toBeGreaterThanOrEqual(2);
+    const spaceHistory = (await (await call('/v1/library/spaces/dept-general/members/history', 'admin')).json()) as {
+      data: Array<{ detail: Record<string, unknown> }>;
+    };
+    expect(spaceHistory.data.some((row) => row.detail.itemId === folder.id)).toBe(true);
+  });
+
+  it('版本批量回滚：逐项返回成功/失败并写审计；非法批次 400', async () => {
+    const fileA = await createFile('批量回滚-A.txt', 'a-v1');
+    const fileB = await createFile('批量回滚-B.txt', 'b-v1');
+    for (const [file, body] of [[fileA, 'a-v2'], [fileB, 'b-v2']] as const) {
+      expect((await call(`/v1/library/files/${file.id}/content`, 'employee', {
+        method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body,
+      })).status).toBe(200);
+    }
+    // 非法批次：空数组 / 超 50 条 / 非正整数版本号 / 缺 id
+    expect((await call('/v1/library/files/versions/batch-restore', 'employee', {
+      method: 'POST', body: JSON.stringify({ items: [] }),
+    })).status).toBe(400);
+    expect((await call('/v1/library/files/versions/batch-restore', 'employee', {
+      method: 'POST', body: JSON.stringify({ items: Array.from({ length: 51 }, (_, i) => ({ id: `x-${i}`, version: 1 })) }),
+    })).status).toBe(400);
+    expect((await call('/v1/library/files/versions/batch-restore', 'employee', {
+      method: 'POST', body: JSON.stringify({ items: [{ id: fileA.id, version: 0 }] }),
+    })).status).toBe(400);
+    expect((await call('/v1/library/files/versions/batch-restore', 'employee', {
+      method: 'POST', body: JSON.stringify({ items: [{ version: 1 }] }),
+    })).status).toBe(400);
+
+    const batch = await call('/v1/library/files/versions/batch-restore', 'employee', {
+      method: 'POST',
+      body: JSON.stringify({
+        items: [
+          { id: fileA.id, version: 1 },
+          { id: fileB.id, version: 99 },
+          { id: 'missing-file', version: 1 },
+        ],
+      }),
+    });
+    expect(batch.status).toBe(200);
+    const body = (await batch.json()) as {
+      data: {
+        restoredCount: number;
+        failedCount: number;
+        restored: Array<{ id: string; version: number; newVersion: number }>;
+        failed: Array<{ id: string; version: number; status: number; error: string }>;
+      };
+    };
+    expect(body.data.restoredCount).toBe(1);
+    expect(body.data.failedCount).toBe(2);
+    expect(body.data.restored[0]).toEqual({ id: fileA.id, version: 1, newVersion: 3 });
+    expect(body.data.failed.map((row) => row.status).sort()).toEqual([404, 404]);
+    expect(await (await call(`/v1/library/files/${fileA.id}/content`)).text()).toBe('a-v1');
+    expect(await (await call(`/v1/library/files/${fileB.id}/content`)).text()).toBe('b-v2');
+    const audit = audits.find((event) => event.reason === 'library.file.version.batch_restore');
+    expect(audit?.detail).toMatchObject({ requested: 3, restored: [expect.objectContaining({ id: fileA.id })], failed: expect.any(Array) });
   });
 });

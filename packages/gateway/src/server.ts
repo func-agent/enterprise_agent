@@ -1,5 +1,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { config, corsMiddleware, createLogger } from '@eap/platform-core';
+import { getMaintenanceHealthSummary } from './maintenance-status.js';
+import { collectMcpJwks } from './jwks.js';
 import { authMiddleware } from '@eap/auth-middleware';
 import type { AppContext } from './context.js';
 import { chatRoutes } from './routes/chat.js';
@@ -64,6 +66,8 @@ export function createServer(ctx: AppContext) {
         // 刻意用可选链：存活探针**不能因为一个可选观测字段缺失就 500**。
         // 探针 500 = 编排系统判定进程已死并重启它，比它本来要报的问题严重得多。
         unhandledRejections: ctx.rejections?.stats?.() ?? { total: 0, logged: 0, suppressed: 0, lastAt: null },
+        // 后台维护（回收站保留期清理 / 孤儿 GC）最近运行摘要：只给数字与模式，不含租户/前缀等配置细节
+        maintenance: getMaintenanceHealthSummary(),
       },
     });
   });
@@ -86,6 +90,15 @@ export function createServer(ctx: AppContext) {
         cache: cache.status,
       },
     });
+  });
+
+  // 公开的 ES256 公钥集（JWKS）：外部 MCP 可用它校验网关签发的断言；只含公钥，绝不导出 HS256 密钥
+  app.get('/.well-known/jwks.json', async (_req, res) => {
+    try {
+      res.json(await collectMcpJwks());
+    } catch {
+      res.status(500).json({ error: 'jwks_unavailable' });
+    }
   });
 
   // 其余全部走鉴权中间件（见 4.1 自研鉴权中间件）

@@ -13,6 +13,7 @@
  */
 import { config, createLogger, uuid, type Identity } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
+import { recordTrashRun } from '../maintenance-status.js';
 
 const log = createLogger('gateway:library:maintenance');
 export const TRASH_PURGE_BATCH = 200;
@@ -108,6 +109,15 @@ export async function purgeExpiredLibraryTrash(
       .catch((err) => log.warn('回收站保留期清理审计写入失败', { tenantId, error: String(err) }));
   }
 
+  recordTrashRun({
+    at: now.toISOString(),
+    retentionDays,
+    purged,
+    objectsDeleted,
+    skipped,
+    batches,
+    cutoff,
+  });
   if (purged > 0) {
     log.info('已清理超过保留期的回收站资料', {
       purged,

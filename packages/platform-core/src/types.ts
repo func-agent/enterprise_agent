@@ -581,6 +581,26 @@ export interface LibrarySpaceMember {
   updatedAt: string;
 }
 
+/** 目录级 ACL 成员（授予文件夹后向下继承给所有子孙项）。 */
+export interface LibraryItemMember {
+  tenantId: string;
+  itemId: string;
+  subjectType: LibraryMemberSubjectType;
+  subjectId: string;
+  role: LibrarySpaceRole;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 请求级资料 ACL 上下文（空间角色 + 目录继承角色 + 文件夹父链 + 可见项集合）。 */
+export interface LibraryAclContext {
+  spaceRoles: LibrarySpaceRoleMap;
+  folderRoles: LibrarySpaceRoleMap;
+  folderParents: Record<string, string | undefined>;
+  memberItemIds: string[];
+}
+
 /** 文件历史版本（当前版本仍在 library_items 上；这里只存历史指针）。 */
 export interface LibraryItemVersion {
   tenantId: string;

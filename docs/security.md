@@ -149,7 +149,10 @@ agent-core 只按码映射**公开安全**的提示文案（如「机密数据�
 - **ES256 已实现但仍有验证边界**：密码学与参考服务端端到端在仓库测试内覆盖（`tests/mcp-external-identity.test.ts`），
   真实第三方外部 MCP 是否按 `verifyMcpAssertion`/公钥流程校验由对方决定；未实测真实外部 MCP 服务与真实网络下的 DNS / TLS / 重定向。
 - **HS256 的残余边界仍在**：选择 HS256 时外部 MCP 自身仍持有能签发断言的共享密钥；需要关闭该边界时改用 ES256。
-- **未实测**：多网关副本共用同一把外部密钥时的密钥轮换（HS256 数组与 ES256 多公钥逻辑均有单测，部署侧滚动重启流程仍是运维边界）。
+- **内部 MCP 也支持 ES256**：`MCP_INTERNAL_ASSERTION_KEYS_FILE` 的条目同样可写成 `{ "alg": "ES256", "privateKey": "...", "kid": "..." }`（网关与 MCP Hub 共用同一份密钥文件，既有信任域内验证侧由私钥派生公钥；`resolveInternalAssertionSecret` 返回 `algorithm/privateKey/kid/publicKeys`，签名方用私钥、验证方用派生的公钥）。HS256 字符串/数组格式逐字兼容。
+- **JWKS 公钥发布**：网关提供公开端点 `GET /.well-known/jwks.json`（免鉴权），把已配置的**内部/外部 ES256 密钥条目**导出为只含公钥的标准 JWKS（HS256 共享密钥永不导出，读取失败返回空集）；`verifyMcpAssertion` 支持静态 `jwks: { keys }`，按 JWT header 的 `alg`/`kid` 匹配 EC P-256 公钥验签（仍只允许 ES256/HS256，算法隔离不变）。
+- **第三方验签示例与轮换演练**：`docs/examples/mcp-verify-js.mjs`（jose）与 `docs/examples/mcp_verify.py`（PyJWT）给出第三方验签最小实现；`scripts/verify-mcp-es256-rotation.mjs` 演练两把 P-256 密钥的轮换窗口、JWKS 收档、参考 MCP 服务端只信任新公钥后的滚动重启收尾，以及 JS/Python 示例正反验签。
+- **仍属运维边界**：多网关副本的滚动重启流程本身（先让验证方同时信任 old+new、再切换签发密钥、最后收档）；演练脚本覆盖密钥与验证行为，但真实多副本编排仍需部署侧执行。
 - `MCP_EXTERNAL_SERVERS` 与 `MCP_SERVERS` 同名会**启动失败**（身份契约会冲突）。
 
 

@@ -24,7 +24,8 @@
   ④ 单轮最多 `STORAGE_ORPHAN_GC_MAX_DELETE_PER_RUN`（默认 50，硬上限 200）。
   为此 `ObjectStore` 增加可选 `listWithMeta(prefix)`（Fs 用 mtime，MinIO 用 listObjectsV2.lastModified）。
   兼容旧开关 `STORAGE_ORPHAN_GC_OBSERVE=true`（等价 observe）。`audit/` 始终排除。
-- 刻意仍未做：按 prefix/租户细分的多策略 GC、删除前人工确认链路（apply 是全局运维开关，需谨慎开启）。
+- **分租户策略/告警/可观测（2026-12-26 补充）**：apply 支持 `STORAGE_ORPHAN_GC_TENANT_ALLOWLIST`（从 key 解析租户，未命中或无法解析跳过）、`STORAGE_ORPHAN_GC_MAX_DELETE_PER_TENANT`；孤儿数达到 `STORAGE_ORPHAN_GC_ALERT_THRESHOLD` 或 apply 有删除时写 WARN 告警并标记 `alert`；`GET /v1/admin/storage/maintenance` 返回完整配置与最近一次运行，`/healthz.eap.maintenance` 返回脱敏摘要；审计页「对象存储孤儿巡检」面板展示回收站保留期与 GC 模式/配置/最近运行。真实 MinIO 上已用隔离 prefix 验证 apply 只删孤儿、保留被引用对象。
+- 刻意仍未做：按租户自定义不同阈值/白名单文件（当前为全局 env + 租户白名单）、删除前人工确认链路（apply 是全局运维开关，需谨慎开启）。
 
 ## 2. 回收站保留期清理（已实现）
 
@@ -53,6 +54,7 @@
   仅 admin/platform-admin 且身份属性已确认；拒绝 `spaceId='all'`；审计 `library.space_member.upsert` / `delete`；
   前端「资料空间 → 团队空间 → 管理成员」对话框增删成员；上传目标选择器会合并自身被授权的团队空间。
 - 授予/撤销即时生效（每次请求重新读取角色，不缓存在令牌里）；不可见仍统一 404。
+- **目录级继承（迁移 0014 `library_item_members`，2026-12-26 补充）**：ACL 可授予团队空间文件夹并向下继承给全部子孙项（`listLibraryFolderAclRoles` + `listLibraryFolderParents` + 递归 `listLibraryFolderSubtreeIds` 进入列表可见性 SQL；权限判断沿父链取最高角色；移出目录/撤销即时失效）；接口 `GET/POST/DELETE /v1/library/items/:id/members` 与 `/members/batch`；权限变更历史 `GET /v1/library/spaces/:spaceId/members/history`（或 `/items/:id/members/history`）返回最近 500 条审计过滤；前端成员对话框展示最近权限变更并支持目录 ACL；已做真实多账号（eap-ops dept-general 授权 eap-manager dept-finance）浏览器验证。
 
 ## 4. 文件版本历史（已实现，迁移 0013）
 
@@ -71,10 +73,11 @@
   把目标版本内容复制为新当前版（`version+1`，不重写历史；原当前版进历史表，受保留策略裁剪与配额校验），写审计
   `library.file.version.restore`；前端详情对文本文件提供「对比 vN」行级 diff（LCS，`diffLines` 纯函数，超长退化）
   与「回滚」二次确认。
-- 刻意未做（后续）：字符级/三方 diff、OCR/检索索引多版本（检索只针对当前版）。
+- **三方对比与批量回滚（2026-12-26 补充）**：控制台版本对比面板可选任意第三版本作为**基准版本**，并排展示「旧版 vs 基准 / 当前 vs 基准」行级 diff（`diffLines`）；新增 `POST /v1/library/files/versions/batch-restore`（1–50 条，逐项成功/失败，汇总审计 `library.file.version.batch_restore`）。资料文件本身不在 RAG 检索索引中（检索索引只覆盖知识库 `knowledge_docs`），因此**历史文件版本不建检索索引**（知识库文档的 `docVersion`/生效日期过滤已在检索面提供）。
+- 刻意未做（后续）：字符级 diff、历史文件版本进入检索索引（无此检索面）。
 
 ## 5. 后续可做
 
-1. ACL 按目录继承与成员权限变更审计的 UI 历史查看；
-2. 自动 GC 的分租户策略与告警（当前是全局白名单 + 最小年龄 + 单轮上限）；
-3. 历史版本的三方对比与批量回滚。
+1. ACL 按目录继承/批量导入 UI 已落地；后续可做目录继承的可视化（当前成员对话框只显示当前目标的历史，不在列表行内联展示继承来源）；
+2. 自动 GC 分租户白名单/每租户上限/告警已落地；后续可做按租户自定义不同策略文件与外部告警通道；
+3. 三方对比与批量回滚已落地；后续可做字符级 diff 与批量回滚的前端多选入口（接口已提供）。

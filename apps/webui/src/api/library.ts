@@ -1,5 +1,6 @@
 import { GATEWAY_URL, request, requestRaw, unwrap } from '../api';
 import type {
+  LibraryItemMember,
   LibraryItemView,
   LibraryMemberSubjectType,
   LibrarySpace,
@@ -224,6 +225,73 @@ export async function upsertLibrarySpaceMembersBatch(
     { method: 'POST', body: { members } },
   );
   return payload.data;
+}
+
+export interface LibraryAclHistoryEvent {
+  id: string;
+  ts: string;
+  userId: string;
+  role?: string;
+  reason: string;
+  detail?: Record<string, unknown>;
+}
+
+export function listLibrarySpaceAclHistory(spaceId: string): Promise<LibraryAclHistoryEvent[]> {
+  return request<{ data: LibraryAclHistoryEvent[] }>(
+    GATEWAY_URL,
+    `/v1/library/spaces/${encodeURIComponent(spaceId)}/members/history`,
+  ).then((payload) => payload.data);
+}
+
+export function listLibraryItemAclHistory(itemId: string): Promise<LibraryAclHistoryEvent[]> {
+  return request<{ data: LibraryAclHistoryEvent[] }>(
+    GATEWAY_URL,
+    `/v1/library/items/${encodeURIComponent(itemId)}/members/history`,
+  ).then((payload) => payload.data);
+}
+
+export async function listLibraryItemMembers(itemId: string): Promise<LibraryItemMember[]> {
+  const payload = await request<{ data: LibraryItemMember[] }>(
+    GATEWAY_URL,
+    `/v1/library/items/${encodeURIComponent(itemId)}/members`,
+  );
+  return payload.data;
+}
+
+export async function upsertLibraryItemMember(
+  itemId: string,
+  input: { subjectType: LibraryMemberSubjectType; subjectId: string; role: LibrarySpaceRole },
+): Promise<LibraryItemMember> {
+  const payload = await request<{ data: LibraryItemMember }>(
+    GATEWAY_URL,
+    `/v1/library/items/${encodeURIComponent(itemId)}/members`,
+    { method: 'POST', body: input },
+  );
+  return payload.data;
+}
+
+export async function upsertLibraryItemMembersBatch(
+  itemId: string,
+  members: Array<{ subjectType: LibraryMemberSubjectType; subjectId: string; role: LibrarySpaceRole }>,
+): Promise<{ spaceId: string; itemId: string; upserted: number; members: LibraryItemMember[] }> {
+  const payload = await request<{ data: { spaceId: string; itemId: string; upserted: number; members: LibraryItemMember[] } }>(
+    GATEWAY_URL,
+    `/v1/library/items/${encodeURIComponent(itemId)}/members/batch`,
+    { method: 'POST', body: { members } },
+  );
+  return payload.data;
+}
+
+export async function deleteLibraryItemMember(
+  itemId: string,
+  subjectType: LibraryMemberSubjectType,
+  subjectId: string,
+): Promise<void> {
+  await request(
+    GATEWAY_URL,
+    `/v1/library/items/${encodeURIComponent(itemId)}/members/${encodeURIComponent(subjectType)}/${encodeURIComponent(subjectId)}`,
+    { method: 'DELETE' },
+  );
 }
 
 export async function deleteLibrarySpaceMember(

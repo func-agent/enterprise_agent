@@ -3,6 +3,7 @@ import { SQL as LIBRARY_MIGRATION_SQL } from './migrations/0002_library_space/po
 import { LIBRARY_TRASH_INDEX_SQL } from './migrations/0003_library_trash/postgres.js';
 import type {
   LibraryItem,
+  LibraryItemMember,
   LibraryItemVersion,
   LibraryMemberSubjectType,
   LibrarySpace,
@@ -17,6 +18,7 @@ import {
   LIBRARY_ROLE_RANK,
   LibraryStoreError,
   mapLibraryItemRow,
+  mapLibraryItemMemberRow,
   mapLibraryItemVersionRow,
   mapLibrarySpaceMemberRow,
   type LibraryAccessScope,
@@ -325,6 +327,7 @@ export class PgLibraryStore implements LibraryStore {
         if (child.rowCount) throw new LibraryStoreError('folder_not_empty');
       }
       await client.query('DELETE FROM library_item_versions WHERE tenant_id=$1 AND item_id=$2', [tenantId, id]);
+      await client.query('DELETE FROM library_item_members WHERE tenant_id=$1 AND item_id=$2', [tenantId, id]);
       await client.query('DELETE FROM library_items WHERE id=$1 AND tenant_id=$2', [id, tenantId]);
       return mapLibraryItemRow(current.rows[0]);
     });
@@ -416,6 +419,88 @@ export class PgLibraryStore implements LibraryStore {
       [tenantId, spaceId, subjectType, subjectId],
     );
     return result.rowCount === 1;
+  }
+
+  // ===== 目录级 ACL（按文件夹向下继承）=====
+
+  async listLibraryItemMembers(tenantId: string, itemId: string): Promise<LibraryItemMember[]> {
+    const rows = await this.pool.query(
+      'SELECT * FROM library_item_members WHERE tenant_id=$1 AND item_id=$2 ORDER BY subject_type ASC, subject_id ASC',
+      [tenantId, itemId],
+    );
+    return rows.rows.map(mapLibraryItemMemberRow);
+  }
+
+  async upsertLibraryItemMember(member: LibraryItemMember): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO library_item_members
+        (tenant_id, item_id, subject_type, subject_id, role, created_by, created_at, updated_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT(tenant_id, item_id, subject_type, subject_id)
+       DO UPDATE SET role=EXCLUDED.role, updated_at=EXCLUDED.updated_at`,
+      [
+        member.tenantId, member.itemId, member.subjectType, member.subjectId, member.role,
+        member.createdBy, member.createdAt, member.updatedAt,
+      ],
+    );
+  }
+
+  async deleteLibraryItemMember(
+    tenantId: string,
+    itemId: string,
+    subjectType: LibraryMemberSubjectType,
+    subjectId: string,
+  ): Promise<boolean> {
+    const result = await this.pool.query(
+      'DELETE FROM library_item_members WHERE tenant_id=$1 AND item_id=$2 AND subject_type=$3 AND subject_id=$4',
+      [tenantId, itemId, subjectType, subjectId],
+    );
+    return result.rowCount === 1;
+  }
+
+  async listLibraryFolderAclRoles(tenantId: string, userId: string, deptIds: string[]): Promise<LibrarySpaceRoleMap> {
+    const uniqueDepts = [...new Set(deptIds)];
+    const deptClause = uniqueDepts.length
+      ? ` OR (subject_type='department' AND subject_id IN (${uniqueDepts.map((_, index) => `$${index + 3}`).join(',')}))`
+      : '';
+    const rows = await this.pool.query(
+      `SELECT item_id, role FROM library_item_members
+       WHERE tenant_id=$1 AND ((subject_type='user' AND subject_id=$2)${deptClause})`,
+      [tenantId, userId, ...uniqueDepts],
+    );
+    const roles: LibrarySpaceRoleMap = {};
+    for (const row of rows.rows as Array<{ item_id: string; role: LibrarySpaceRole }>) {
+      const current = roles[row.item_id];
+      if (!current || LIBRARY_ROLE_RANK[row.role] > LIBRARY_ROLE_RANK[current]) roles[row.item_id] = row.role;
+    }
+    return roles;
+  }
+
+  async listLibraryFolderParents(tenantId: string): Promise<Record<string, string | undefined>> {
+    const rows = await this.pool.query(
+      `SELECT id, parent_id FROM library_items
+       WHERE tenant_id=$1 AND kind='folder' AND deleted_at IS NULL`,
+      [tenantId],
+    );
+    const map: Record<string, string | undefined> = {};
+    for (const row of rows.rows as Array<{ id: string; parent_id: string | null }>) {
+      map[row.id] = row.parent_id ?? undefined;
+    }
+    return map;
+  }
+
+  async listLibraryFolderSubtreeIds(tenantId: string, rootIds: string[]): Promise<string[]> {
+    const roots = [...new Set(rootIds.filter(Boolean))];
+    if (roots.length === 0) return [];
+    const rows = await this.pool.query(
+      `WITH RECURSIVE sub(id) AS (
+         SELECT id FROM library_items WHERE tenant_id=$1 AND id IN (${roots.map((_, index) => `$${index + 2}`).join(',')})
+         UNION
+         SELECT i.id FROM library_items i JOIN sub ON i.parent_id = sub.id
+       ) SELECT id FROM sub`,
+      [tenantId, ...roots],
+    );
+    return (rows.rows as Array<{ id: string }>).map((row) => row.id);
   }
 
   // ===== 文件版本历史 =====
