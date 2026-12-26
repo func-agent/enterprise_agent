@@ -69,7 +69,9 @@ export async function callGateway(opts: {
     if (resolved.ok) {
       headers['x-eap-actor-assertion'] = await signMcpAssertion(opts.actor, {
         audience: GATEWAY_ACTOR_ASSERTION_AUDIENCE,
-        secret: resolved.secrets[0]!,
+        ...(resolved.algorithm === 'ES256'
+          ? { privateKey: resolved.privateKey!, ...(resolved.kid ? { kid: resolved.kid } : {}) }
+          : { secret: resolved.secrets[0]! }),
         ttlSeconds: 60,
       });
     } else if ((process.env.EAP_ENVIRONMENT ?? 'local') !== 'production') {

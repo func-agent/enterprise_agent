@@ -49,7 +49,7 @@
  *
  * **不保存用户 bearer token**（路线图要求）：这里只签发平台自己的短时效断言。
  */
-import { SignJWT, jwtVerify, errors, decodeProtectedHeader, importPKCS8, importSPKI } from 'jose';
+import { SignJWT, jwtVerify, errors, decodeProtectedHeader, exportJWK, importJWK, importPKCS8, importSPKI, type JWK } from 'jose';
 import { createPrivateKey, createPublicKey, randomUUID } from 'node:crypto';
 import { readPermittedFile, validateMasterKey } from './keys.js';
 import { config } from './config.js';
@@ -320,6 +320,8 @@ export interface VerifyMcpAssertionOptions {
   publicKey?: string;
   /** ES256 验证公钥（**多把**）—— 轮换窗口内任一把验过即可。 */
   publicKeys?: string[];
+  /** ES256 公钥集（JWKS，静态传入或由 `/.well-known/jwks.json` 拉取）；按 header `kid`/alg 匹配。 */
+  jwks?: { keys?: unknown[] };
   /** 期望的签发方，默认 `eap-gateway`。 */
   issuer?: string;
   /** 当前时刻（毫秒）—— 可注入，便于测试过期。 */
@@ -346,7 +348,8 @@ export async function verifyMcpAssertion(
   }
   const secrets = [...(options.secrets ?? []), ...(options.secret ? [options.secret] : [])];
   const publicKeys = [...(options.publicKeys ?? []), ...(options.publicKey ? [options.publicKey] : [])];
-  if (secrets.length === 0 && publicKeys.length === 0) {
+  const hasJwksKeys = Array.isArray(options.jwks?.keys) && options.jwks!.keys.length > 0;
+  if (secrets.length === 0 && publicKeys.length === 0 && !hasJwksKeys) {
     throw new McpAssertionError(
       'bad_signature',
       'MCP 断言校验失败：未配置共享密钥（HS256）或公钥（ES256）',
@@ -366,8 +369,11 @@ export async function verifyMcpAssertion(
   // —— 按 token header 的 alg 走唯一匹配分支（**不做算法协商/混淆**）：
   //    HS256 只能用共享密钥验、ES256 只能用公钥验，其它 alg 直接拒绝。
   let headerAlg: string;
+  let headerKid: string | undefined;
   try {
-    headerAlg = String(decodeProtectedHeader(token).alg ?? '');
+    const header = decodeProtectedHeader(token);
+    headerAlg = String(header.alg ?? '');
+    headerKid = typeof header.kid === 'string' && header.kid.length > 0 ? header.kid : undefined;
   } catch {
     throw new McpAssertionError('malformed', 'MCP 断言格式不对');
   }
@@ -392,7 +398,8 @@ export async function verifyMcpAssertion(
       }
     }
   } else if (headerAlg === MCP_ASSERTION_ALG_ES256) {
-    if (publicKeys.length === 0) {
+    const jwksKeys = Array.isArray(options.jwks?.keys) ? options.jwks!.keys : [];
+    if (publicKeys.length === 0 && jwksKeys.length === 0) {
       throw new McpAssertionError('bad_signature', 'MCP 断言校验失败：未配置 ES256 公钥');
     }
     for (const pem of publicKeys) {
@@ -410,6 +417,32 @@ export async function verifyMcpAssertion(
       } catch (err) {
         lastError = err;
       }
+    }
+    if (!payload) {
+      for (const raw of jwksKeys) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        const jwk = raw as Record<string, unknown>;
+        if (jwk.kty !== 'EC') continue;
+        if (typeof jwk.alg === 'string' && jwk.alg !== MCP_ASSERTION_ALG_ES256) continue;
+        if (headerKid && jwk.kid !== headerKid) continue;
+        try {
+          const key = await importJWK(jwk as unknown as JWK, MCP_ASSERTION_ALG_ES256);
+          const verified = await jwtVerify(token, key, {
+            algorithms: [MCP_ASSERTION_ALG_ES256],
+            issuer: options.issuer ?? MCP_ASSERTION_ISSUER,
+            audience: options.audience,
+            currentDate: new Date(now),
+          });
+          payload = verified.payload as Record<string, unknown>;
+          lastError = undefined;
+          break;
+        } catch (err) {
+          lastError = err;
+        }
+      }
+    }
+    if (!payload && !lastError) {
+      throw new McpAssertionError('bad_signature', 'MCP 断言校验失败：JWKS 未提供匹配的 ES256 公钥');
     }
   } else {
     throw new McpAssertionError(
@@ -608,6 +641,29 @@ export function publicKeyFromPrivateKey(privateKeyPem: string): string {
     throw new Error('ES256 私钥必须是 EC（P-256）密钥');
   }
   return createPublicKey(privateKey).export({ type: 'spki', format: 'pem' }).toString();
+}
+
+/**
+ * 把若干 ES256 断言密钥条目构建成标准 JWKS（只导出公钥 JWK；HS256 条目跳过）。
+ * 默认 `kid` 用条目 id；显式配置了 `kid` 则优先用它（与 JWT header 的 kid 对应）。
+ */
+export async function buildAssertionJwks(
+  entries: ReadonlyArray<{ id: string; entry: AssertionKeyEntry }>,
+): Promise<{ keys: Array<Record<string, unknown>> }> {
+  const keys: Array<Record<string, unknown>> = [];
+  for (const { id, entry } of entries) {
+    if (entry.algorithm !== 'ES256' || !entry.privateKey) continue;
+    const publicPem = publicKeyFromPrivateKey(entry.privateKey);
+    const publicKey = await importSPKI(publicPem, MCP_ASSERTION_ALG_ES256);
+    const jwk = await exportJWK(publicKey);
+    keys.push({
+      ...jwk,
+      use: 'sig',
+      alg: MCP_ASSERTION_ALG_ES256,
+      kid: entry.kid ?? id,
+    });
+  }
+  return { keys };
 }
 
 /** 外部 MCP 装配失败的原因类别。 */
@@ -815,8 +871,19 @@ export function readAssertionKeys(
  *
  * @param path 密钥文件路径（JSON：`{ "<audience>": "<密钥>" }`，权限 0600）。
  */
-export function resolveInternalAssertionSecret(path: string):
-  | { ok: true; secrets: string[]; audience: string }
+export function resolveInternalAssertionSecret(
+  path: string,
+  audience: string = MCP_INTERNAL_ASSERTION_AUDIENCE,
+):
+  | {
+    ok: true;
+    secrets: string[];
+    audience: string;
+    algorithm: McpAssertionAlgorithm;
+    privateKey?: string;
+    kid?: string;
+    publicKeys: string[];
+  }
   | { ok: false; message: string } {
   const trimmed = path.trim();
   if (!trimmed) {
@@ -824,14 +891,38 @@ export function resolveInternalAssertionSecret(path: string):
   }
   const keys = readAssertionKeys(trimmed, '内部 MCP');
   if (!keys.ok) return { ok: false, message: keys.message };
-  const secrets = keys.keys.get(MCP_INTERNAL_ASSERTION_AUDIENCE);
-  if (!secrets || secrets.length === 0) {
+  const entry = keys.entries.get(audience);
+  if (!entry || (entry.secrets.length === 0 && !entry.privateKey)) {
     return {
       ok: false,
-      message: `内部 MCP 断言密钥文件缺少条目「${MCP_INTERNAL_ASSERTION_AUDIENCE}」：${trimmed}`,
+      message: `内部 MCP 断言密钥文件缺少条目「${audience}」：${trimmed}`,
     };
   }
-  return { ok: true, secrets, audience: MCP_INTERNAL_ASSERTION_AUDIENCE };
+  if (entry.algorithm === 'ES256') {
+    let publicKey: string;
+    try {
+      publicKey = publicKeyFromPrivateKey(entry.privateKey!);
+    } catch {
+      return { ok: false, message: `内部 MCP 断言密钥条目「${audience}」的 ES256 私钥不可用` };
+    }
+    return {
+      ok: true,
+      secrets: [],
+      audience,
+      algorithm: 'ES256',
+      privateKey: entry.privateKey,
+      ...(entry.kid ? { kid: entry.kid } : {}),
+      // 内部网关与 MCP Hub 共用同一份密钥文件（既有信任域）；验证侧由私钥派生公钥。
+      publicKeys: [publicKey],
+    };
+  }
+  return {
+    ok: true,
+    secrets: entry.secrets,
+    audience,
+    algorithm: 'HS256',
+    publicKeys: [],
+  };
 }
 
 /**

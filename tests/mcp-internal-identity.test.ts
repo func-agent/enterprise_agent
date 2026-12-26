@@ -25,6 +25,7 @@
  */
 import type { AddressInfo } from 'node:net';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -328,5 +329,40 @@ describe('内部 MCP 的密钥文件读取（**配了却读不了 → 明确失�
     expect(resolved.ok).toBe(false);
     if (resolved.ok) throw new Error('应当失败');
     expect(resolved.message).toMatch(/未配置/);
+  });
+
+  it('内部断言支持 ES256：对象条目解析为 algorithm/privateKey/kid，并从私钥派生验证公钥', async () => {
+    const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const privateKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    const path = writeKeys('internal-es256.json', JSON.stringify({
+      [MCP_INTERNAL_ASSERTION_AUDIENCE]: { alg: 'ES256', privateKey: privateKeyPem, kid: 'int-k1' },
+    }));
+    const resolved = resolveInternalAssertionSecret(path);
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) throw new Error('应当成功');
+    expect(resolved).toMatchObject({
+      algorithm: 'ES256', secrets: [], privateKey: privateKeyPem, kid: 'int-k1',
+    });
+    expect(resolved.publicKeys).toHaveLength(1);
+    expect(resolved.publicKeys[0]!.trim()).toBe(publicKeyPem.trim());
+
+    // HS256 条目保持原行为并显式带 algorithm=HS256
+    const hsPath = writeKeys('internal-hs.json', JSON.stringify({ [MCP_INTERNAL_ASSERTION_AUDIENCE]: SECRET }));
+    const hs = resolveInternalAssertionSecret(hsPath);
+    expect(hs.ok).toBe(true);
+    if (!hs.ok) throw new Error('应当成功');
+    expect(hs).toMatchObject({ algorithm: 'HS256', secrets: [SECRET], publicKeys: [] });
+
+    // 生产装配 resolveInternalAssertion 透传派生公钥（只验证不签发的参考服务端可用）
+    const replayGuard = { claim: async () => true };
+    const built = resolveInternalAssertion(replayGuard, path);
+    expect(built).toMatchObject({
+      audience: MCP_INTERNAL_ASSERTION_AUDIENCE,
+      secrets: [],
+      publicKey: expect.stringContaining('BEGIN PUBLIC KEY'),
+      replayGuard,
+    });
+    expect(built?.publicKeys).toHaveLength(1);
   });
 });

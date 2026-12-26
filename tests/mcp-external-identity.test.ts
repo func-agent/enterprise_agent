@@ -32,6 +32,7 @@ import { Client as PgClient } from 'pg';
 import { decodeProtectedHeader } from 'jose';
 import {
   assertExternalMcpTargetAllowed,
+  buildAssertionJwks,
   ctxFromAssertionIdentity,
   ExternalMcpTargetError,
   isExternalMcpHostAllowed,
@@ -53,6 +54,7 @@ import { buildMcpCallArguments, McpClientManager } from '../packages/mcp-hub/src
 import { startMcpHttpServer } from '../packages/mcp-hub/src/server-base.js';
 import { PolicyEngine } from '../packages/gateway/src/policy/engine.js';
 import { resolveExternalMcpServersFromConfig } from '../packages/gateway/src/mcp/external.js';
+import { collectMcpJwks } from '../packages/gateway/src/jwks.js';
 import { mutableConfig } from './helpers/mutable-config.js';
 import { McpRegistry } from '../packages/gateway/src/mcp/registry.js';
 
@@ -1214,6 +1216,81 @@ describe('C4#3 MCP 断言可选 ES256（非对称签名）', () => {
     }
   });
 
+
+  it('JWKS：buildAssertionJwks 只导出 ES256 公钥（跳过 HS256），verifyMcpAssertion 支持按 kid/alg 从 JWKS 验签', async () => {
+    const jwks = await buildAssertionJwks([
+      { id: 'partner-es-old', entry: { algorithm: 'ES256', secrets: [], privateKey: ES_KEYS.privateKeyPem, kid: 'old-k1' } },
+      { id: 'partner-es-new', entry: { algorithm: 'ES256', secrets: [], privateKey: ES_OTHER.privateKeyPem, kid: 'new-k2' } },
+      { id: 'partner-hs', entry: { algorithm: 'HS256', secrets: [SECRET] } },
+    ]);
+    expect(jwks.keys).toHaveLength(2);
+    for (const key of jwks.keys) {
+      expect(key).toMatchObject({ kty: 'EC', crv: 'P-256', use: 'sig', alg: 'ES256' });
+      expect(key).not.toHaveProperty('d');
+      expect(key).not.toHaveProperty('oct');
+    }
+    expect(jwks.keys.map((key) => key.kid)).toEqual(['old-k1', 'new-k2']);
+    expect(JSON.stringify(jwks)).not.toContain(SECRET);
+
+    const oldToken = await signMcpAssertion(IDENTITY, {
+      audience: AUDIENCE, privateKey: ES_KEYS.privateKeyPem, kid: 'old-k1',
+    });
+    const newToken = await signMcpAssertion(IDENTITY, {
+      audience: AUDIENCE, privateKey: ES_OTHER.privateKeyPem, kid: 'new-k2',
+    });
+    expect(await verifyMcpAssertion(oldToken, { audience: AUDIENCE, jwks })).toEqual(IDENTITY);
+    expect(await verifyMcpAssertion(newToken, { audience: AUDIENCE, jwks })).toEqual(IDENTITY);
+    // kid 不匹配 / 篡改 → bad_signature；错误受众 → wrong_audience
+    const unknownKid = await signMcpAssertion(IDENTITY, {
+      audience: AUDIENCE, privateKey: ES_KEYS.privateKeyPem, kid: 'ghost-k9',
+    });
+    await expect(verifyMcpAssertion(unknownKid, { audience: AUDIENCE, jwks }))
+      .rejects.toMatchObject({ problem: 'bad_signature' });
+    await expect(verifyMcpAssertion(oldToken, { audience: 'partner-b', jwks }))
+      .rejects.toMatchObject({ problem: 'wrong_audience' });
+    // JWKS 里没有可用 EC key → bad_signature（不会退回到其它算法）
+    await expect(verifyMcpAssertion(oldToken, { audience: AUDIENCE, jwks: { keys: [{ kty: 'RSA' }] } }))
+      .rejects.toMatchObject({ problem: 'bad_signature' });
+    // 响应头算法 HS256 的 token 不会用 JWKS 验
+    const hsToken = await signMcpAssertion(IDENTITY, { audience: AUDIENCE, secret: SECRET });
+    await expect(verifyMcpAssertion(hsToken, { audience: AUDIENCE, jwks }))
+      .rejects.toMatchObject({ problem: 'bad_signature' });
+  });
+
+  it('网关 JWKS 数据源 collectMcpJwks：从内部/外部 ES256 密钥文件导出公钥且不含私钥', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'eap-jwks-'));
+    const internalPath = join(dir, 'internal.json');
+    const externalPath = join(dir, 'external.json');
+    writeFileSync(internalPath, JSON.stringify({
+      'eap-internal-mcp': { alg: 'ES256', privateKey: ES_KEYS.privateKeyPem, kid: 'int-k1' },
+    }), 'utf8');
+    chmodSync(internalPath, 0o600);
+    writeFileSync(externalPath, JSON.stringify({
+      'partner-es': { alg: 'ES256', privateKey: ES_OTHER.privateKeyPem, kid: 'ext-k2' },
+      'partner-hs': SECRET,
+    }), 'utf8');
+    chmodSync(externalPath, 0o600);
+    const cfg = mutableConfig(config);
+    const previous = {
+      internalFile: config.mcp.internalAssertionKeysFile,
+      externalFile: config.mcp.externalAssertionKeysFile,
+      externalServers: config.mcp.externalServers,
+    };
+    try {
+      cfg.mcp.internalAssertionKeysFile = internalPath;
+      cfg.mcp.externalAssertionKeysFile = externalPath;
+      cfg.mcp.externalServers = ['partner-es=https://mcp.example.com/mcp'];
+      const jwks = await collectMcpJwks();
+      expect(jwks.keys.map((key) => key.kid).sort()).toEqual(['ext-k2', 'int-k1']);
+      expect(jwks.keys.every((key) => key.kty === 'EC' && key.alg === 'ES256')).toBe(true);
+      expect(JSON.stringify(jwks)).not.toContain('PRIVATE KEY');
+    } finally {
+      cfg.mcp.internalAssertionKeysFile = previous.internalFile;
+      cfg.mcp.externalAssertionKeysFile = previous.externalFile;
+      cfg.mcp.externalServers = previous.externalServers;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
   it('端到端：参考 MCP 服务端只配公钥也能验 ES256 断言并覆盖 __ctx', async () => {
     const store = new SqliteMetadataStore(':memory:');
     await store.init();

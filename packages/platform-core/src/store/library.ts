@@ -4,6 +4,7 @@ import { LIBRARY_TRASH_INDEX_SQL } from './migrations/0003_library_trash/sqlite.
 import { sensitivitiesUpTo } from '../knowledge.js';
 import type {
   LibraryItem,
+  LibraryItemMember,
   LibraryItemVersion,
   LibraryMemberSubjectType,
   LibrarySpace,
@@ -27,6 +28,8 @@ export interface LibraryAccessScope {
   space?: LibrarySpace;
   /** 显式成员 ACL 授予可见的团队 spaceId（角色判定另走能力函数；受限身份不享用）。 */
   memberSpaceIds?: string[];
+  /** 目录级 ACL（授予文件夹向下继承）命中的可见 team item id（含文件夹自身与全部子孙）。 */
+  memberItemIds?: string[];
 }
 
 /**
@@ -86,6 +89,14 @@ export interface LibraryStore {
   upsertLibrarySpaceMember(member: LibrarySpaceMember): Promise<void>;
   deleteLibrarySpaceMember(tenantId: string, spaceId: string, subjectType: LibraryMemberSubjectType, subjectId: string): Promise<boolean>;
 
+  // —— 目录级 ACL（按文件夹向下继承）——
+  listLibraryItemMembers(tenantId: string, itemId: string): Promise<LibraryItemMember[]>;
+  upsertLibraryItemMember(member: LibraryItemMember): Promise<void>;
+  deleteLibraryItemMember(tenantId: string, itemId: string, subjectType: LibraryMemberSubjectType, subjectId: string): Promise<boolean>;
+  listLibraryFolderAclRoles(tenantId: string, userId: string, deptIds: string[]): Promise<LibrarySpaceRoleMap>;
+  listLibraryFolderParents(tenantId: string): Promise<Record<string, string | undefined>>;
+  listLibraryFolderSubtreeIds(tenantId: string, rootIds: string[]): Promise<string[]>;
+
   // —— 文件版本历史 ——
   listLibraryItemVersions(tenantId: string, itemId: string): Promise<LibraryItemVersion[]>;
   getLibraryItemVersion(tenantId: string, itemId: string, version: number): Promise<LibraryItemVersion | undefined>;
@@ -135,6 +146,10 @@ export function libraryAccessWhere(
       // 部门共享（兼容现有）+ 显式成员 ACL（user/department 命中即可见）
       const deptIds = [...new Set([...scope.deptIds, 'all', ...(scope.memberSpaceIds ?? [])])];
       spaces.push(`(space='team' AND space_id IN (${deptIds.map(add).join(',')}))`);
+      // 目录继承 ACL：授予文件夹后其子孙项对本用户可见（与空间角色取并集）
+      if (scope.memberItemIds && scope.memberItemIds.length > 0) {
+        spaces.push(`(space='team' AND id IN (${scope.memberItemIds.map(add).join(',')}))`);
+      }
     }
   }
 
@@ -180,6 +195,19 @@ export function mapLibrarySpaceMemberRow(row: Record<string, unknown>): LibraryS
   return {
     tenantId: String(row.tenant_id),
     spaceId: String(row.space_id),
+    subjectType: String(row.subject_type) as LibraryMemberSubjectType,
+    subjectId: String(row.subject_id),
+    role: String(row.role) as LibrarySpaceRole,
+    createdBy: String(row.created_by),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+export function mapLibraryItemMemberRow(row: Record<string, unknown>): LibraryItemMember {
+  return {
+    tenantId: String(row.tenant_id),
+    itemId: String(row.item_id),
     subjectType: String(row.subject_type) as LibraryMemberSubjectType,
     subjectId: String(row.subject_id),
     role: String(row.role) as LibrarySpaceRole,
@@ -461,6 +489,7 @@ export class SqliteLibraryStore implements LibraryStore {
         if (child) throw new LibraryStoreError('folder_not_empty');
       }
       this.db.prepare('DELETE FROM library_item_versions WHERE tenant_id=? AND item_id=?').run(tenantId, id);
+      this.db.prepare('DELETE FROM library_item_members WHERE tenant_id=? AND item_id=?').run(tenantId, id);
       this.db.prepare('DELETE FROM library_items WHERE id=? AND tenant_id=?').run(id, tenantId);
       return current;
     })();
@@ -543,6 +572,80 @@ export class SqliteLibraryStore implements LibraryStore {
     return this.db.prepare(
       'DELETE FROM library_space_members WHERE tenant_id=? AND space_id=? AND subject_type=? AND subject_id=?',
     ).run(tenantId, spaceId, subjectType, subjectId).changes === 1;
+  }
+
+  // ===== 目录级 ACL（按文件夹向下继承）=====
+
+  async listLibraryItemMembers(tenantId: string, itemId: string): Promise<LibraryItemMember[]> {
+    const rows = this.db.prepare(
+      'SELECT * FROM library_item_members WHERE tenant_id=? AND item_id=? ORDER BY subject_type ASC, subject_id ASC',
+    ).all(tenantId, itemId) as Record<string, unknown>[];
+    return rows.map(mapLibraryItemMemberRow);
+  }
+
+  async upsertLibraryItemMember(member: LibraryItemMember): Promise<void> {
+    this.db.prepare(
+      `INSERT INTO library_item_members
+        (tenant_id, item_id, subject_type, subject_id, role, created_by, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?)
+       ON CONFLICT(tenant_id, item_id, subject_type, subject_id)
+       DO UPDATE SET role=excluded.role, updated_at=excluded.updated_at`,
+    ).run(
+      member.tenantId, member.itemId, member.subjectType, member.subjectId, member.role,
+      member.createdBy, member.createdAt, member.updatedAt,
+    );
+  }
+
+  async deleteLibraryItemMember(
+    tenantId: string,
+    itemId: string,
+    subjectType: LibraryMemberSubjectType,
+    subjectId: string,
+  ): Promise<boolean> {
+    return this.db.prepare(
+      'DELETE FROM library_item_members WHERE tenant_id=? AND item_id=? AND subject_type=? AND subject_id=?',
+    ).run(tenantId, itemId, subjectType, subjectId).changes === 1;
+  }
+
+  async listLibraryFolderAclRoles(tenantId: string, userId: string, deptIds: string[]): Promise<LibrarySpaceRoleMap> {
+    const uniqueDepts = [...new Set(deptIds)];
+    const params: unknown[] = [tenantId, userId, ...uniqueDepts];
+    const deptClause = uniqueDepts.length
+      ? ` OR (subject_type='department' AND subject_id IN (${uniqueDepts.map(() => '?').join(',')}))`
+      : '';
+    const rows = this.db.prepare(
+      `SELECT item_id, role FROM library_item_members
+       WHERE tenant_id=? AND ((subject_type='user' AND subject_id=?)${deptClause})`,
+    ).all(...params) as Array<{ item_id: string; role: LibrarySpaceRole }>;
+    const roles: LibrarySpaceRoleMap = {};
+    for (const row of rows) {
+      const current = roles[row.item_id];
+      if (!current || LIBRARY_ROLE_RANK[row.role] > LIBRARY_ROLE_RANK[current]) roles[row.item_id] = row.role;
+    }
+    return roles;
+  }
+
+  async listLibraryFolderParents(tenantId: string): Promise<Record<string, string | undefined>> {
+    const rows = this.db.prepare(
+      `SELECT id, parent_id FROM library_items
+       WHERE tenant_id=? AND kind='folder' AND deleted_at IS NULL`,
+    ).all(tenantId) as Array<{ id: string; parent_id: string | null }>;
+    const map: Record<string, string | undefined> = {};
+    for (const row of rows) map[row.id] = row.parent_id ?? undefined;
+    return map;
+  }
+
+  async listLibraryFolderSubtreeIds(tenantId: string, rootIds: string[]): Promise<string[]> {
+    const roots = [...new Set(rootIds.filter(Boolean))];
+    if (roots.length === 0) return [];
+    const rows = this.db.prepare(
+      `WITH RECURSIVE sub(id) AS (
+         SELECT id FROM library_items WHERE tenant_id=? AND id IN (${roots.map(() => '?').join(',')})
+         UNION
+         SELECT i.id FROM library_items i JOIN sub ON i.parent_id = sub.id
+       ) SELECT id FROM sub`,
+    ).all(tenantId, ...roots) as Array<{ id: string }>;
+    return rows.map((row) => row.id);
   }
 
   // ===== 文件版本历史 =====

@@ -11,6 +11,7 @@ import type {
   Application,
   ApplicationReferenceCounts,
   ApprovalRequest,
+  LibraryItemMember,
   LibraryItemVersion,
   LibraryMemberSubjectType,
   LibrarySpaceMember,
@@ -1044,6 +1045,8 @@ export class PgMetadataStore implements MetadataStore {
     if (filter.status) { where.push(`status=$${args.length + 1}`); args.push(filter.status); }
     if (filter.tool) { where.push(`tool=$${args.length + 1}`); args.push(filter.tool); }
     if (filter.model) { where.push(`model=$${args.length + 1}`); args.push(filter.model); }
+    if (filter.appId) { where.push(`app_id=$${args.length + 1}`); args.push(filter.appId); }
+    if (filter.reason) { where.push(`reason=$${args.length + 1}`); args.push(filter.reason); }
     // 时间区间按 ts 过滤（闭区间）。显式转 timestamptz，避免依赖会话时区。
     if (filter.from) { where.push(`ts >= $${args.length + 1}::timestamptz`); args.push(filter.from); }
     if (filter.to) { where.push(`ts <= $${args.length + 1}::timestamptz`); args.push(filter.to); }
@@ -2688,6 +2691,35 @@ export class PgMetadataStore implements MetadataStore {
     subjectId: string,
   ): Promise<boolean> {
     return this.library.deleteLibrarySpaceMember(tenantId, spaceId, subjectType, subjectId);
+  }
+
+  async listLibraryItemMembers(tenantId: string, itemId: string): Promise<LibraryItemMember[]> {
+    return this.library.listLibraryItemMembers(tenantId, itemId);
+  }
+
+  async upsertLibraryItemMember(member: LibraryItemMember): Promise<void> {
+    return this.library.upsertLibraryItemMember(member);
+  }
+
+  async deleteLibraryItemMember(
+    tenantId: string,
+    itemId: string,
+    subjectType: LibraryMemberSubjectType,
+    subjectId: string,
+  ): Promise<boolean> {
+    return this.library.deleteLibraryItemMember(tenantId, itemId, subjectType, subjectId);
+  }
+
+  async listLibraryFolderAclRoles(tenantId: string, userId: string, deptIds: string[]): Promise<LibrarySpaceRoleMap> {
+    return this.library.listLibraryFolderAclRoles(tenantId, userId, deptIds);
+  }
+
+  async listLibraryFolderParents(tenantId: string): Promise<Record<string, string | undefined>> {
+    return this.library.listLibraryFolderParents(tenantId);
+  }
+
+  async listLibraryFolderSubtreeIds(tenantId: string, rootIds: string[]): Promise<string[]> {
+    return this.library.listLibraryFolderSubtreeIds(tenantId, rootIds);
   }
 
   async listLibraryItemVersions(tenantId: string, itemId: string): Promise<LibraryItemVersion[]> {

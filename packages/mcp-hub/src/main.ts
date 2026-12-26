@@ -136,7 +136,14 @@ export function seedChatbiDatabase(dbPath: string): void {
 export function resolveInternalAssertion(
   replayGuard: McpAssertionReplayGuard,
   configuredPath: string = config.mcp.internalAssertionKeysFile,
-): { secret: string; secrets: string[]; audience: string; replayGuard: McpAssertionReplayGuard } | undefined {
+): {
+  secret?: string;
+  secrets: string[];
+  publicKey?: string;
+  publicKeys?: string[];
+  audience: string;
+  replayGuard: McpAssertionReplayGuard;
+} | undefined {
   // —— 生产环境**必须**有断言密钥，否则拒绝启动（fail closed）。
   assertInternalMcpAssertionConfigured();
 
@@ -152,8 +159,15 @@ export function resolveInternalAssertion(
     // 配了却读不了 → **拒绝启动**（不静默回落到明文）。
     throw new Error(resolved.message);
   }
-  // —— **全部**密钥（第一把是当前签发用的，其余是轮换窗口内的旧把）。
-  return { secret: resolved.secrets[0]!, secrets: resolved.secrets, audience: resolved.audience, replayGuard };
+  // —— HS256：全部共享密钥（第一把签发、其余轮换验签）；ES256：只用派生公钥验签。
+  return {
+    ...(resolved.secrets.length > 0 ? { secret: resolved.secrets[0]!, secrets: resolved.secrets } : { secrets: [] }),
+    ...(resolved.publicKeys.length > 0
+      ? { publicKey: resolved.publicKeys[0], publicKeys: resolved.publicKeys }
+      : {}),
+    audience: resolved.audience,
+    replayGuard,
+  };
 }
 
 async function main() {

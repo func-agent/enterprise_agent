@@ -12,6 +12,7 @@ import type {
   Application,
   ApplicationReferenceCounts,
   AuditEvent,
+  LibraryItemMember,
   LibraryItemVersion,
   LibraryMemberSubjectType,
   LibrarySpaceMember,
@@ -261,6 +262,10 @@ export interface AuditListFilter {
   tool?: string;
   /** 模型名 */
   model?: string;
+  /** 应用 ID（审计事件上的 app_id） */
+  appId?: string;
+  /** 事件原因 / 动作（reason 精确匹配，如 library.item_member.upsert） */
+  reason?: string;
   /** 时间下界（含），ISO 字符串 */
   from?: string;
   /** 时间上界（含），ISO 字符串 */
@@ -600,6 +605,12 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   listLibrarySpaceMembers(tenantId: string, spaceId: string): Promise<LibrarySpaceMember[]>;
   upsertLibrarySpaceMember(member: LibrarySpaceMember): Promise<void>;
   deleteLibrarySpaceMember(tenantId: string, spaceId: string, subjectType: LibraryMemberSubjectType, subjectId: string): Promise<boolean>;
+  listLibraryItemMembers(tenantId: string, itemId: string): Promise<LibraryItemMember[]>;
+  upsertLibraryItemMember(member: LibraryItemMember): Promise<void>;
+  deleteLibraryItemMember(tenantId: string, itemId: string, subjectType: LibraryMemberSubjectType, subjectId: string): Promise<boolean>;
+  listLibraryFolderAclRoles(tenantId: string, userId: string, deptIds: string[]): Promise<LibrarySpaceRoleMap>;
+  listLibraryFolderParents(tenantId: string): Promise<Record<string, string | undefined>>;
+  listLibraryFolderSubtreeIds(tenantId: string, rootIds: string[]): Promise<string[]>;
   listLibraryItemVersions(tenantId: string, itemId: string): Promise<LibraryItemVersion[]>;
   getLibraryItemVersion(tenantId: string, itemId: string, version: number): Promise<LibraryItemVersion | undefined>;
   replaceLibraryItemContent(
@@ -1454,6 +1465,8 @@ export class SqliteMetadataStore implements MetadataStore {
     if (filter.status) { where.push('status=?'); args.push(filter.status); }
     if (filter.tool) { where.push('tool=?'); args.push(filter.tool); }
     if (filter.model) { where.push('model=?'); args.push(filter.model); }
+    if (filter.appId) { where.push('app_id=?'); args.push(filter.appId); }
+    if (filter.reason) { where.push('reason=?'); args.push(filter.reason); }
     // 时间区间按 ts 过滤（闭区间）。ts 存的是 ISO 字符串，字典序即时间序。
     if (filter.from) { where.push('ts>=?'); args.push(filter.from); }
     if (filter.to) { where.push('ts<=?'); args.push(filter.to); }
@@ -2962,6 +2975,35 @@ export class SqliteMetadataStore implements MetadataStore {
     subjectId: string,
   ): Promise<boolean> {
     return this.library.deleteLibrarySpaceMember(tenantId, spaceId, subjectType, subjectId);
+  }
+
+  async listLibraryItemMembers(tenantId: string, itemId: string): Promise<LibraryItemMember[]> {
+    return this.library.listLibraryItemMembers(tenantId, itemId);
+  }
+
+  async upsertLibraryItemMember(member: LibraryItemMember): Promise<void> {
+    return this.library.upsertLibraryItemMember(member);
+  }
+
+  async deleteLibraryItemMember(
+    tenantId: string,
+    itemId: string,
+    subjectType: LibraryMemberSubjectType,
+    subjectId: string,
+  ): Promise<boolean> {
+    return this.library.deleteLibraryItemMember(tenantId, itemId, subjectType, subjectId);
+  }
+
+  async listLibraryFolderAclRoles(tenantId: string, userId: string, deptIds: string[]): Promise<LibrarySpaceRoleMap> {
+    return this.library.listLibraryFolderAclRoles(tenantId, userId, deptIds);
+  }
+
+  async listLibraryFolderParents(tenantId: string): Promise<Record<string, string | undefined>> {
+    return this.library.listLibraryFolderParents(tenantId);
+  }
+
+  async listLibraryFolderSubtreeIds(tenantId: string, rootIds: string[]): Promise<string[]> {
+    return this.library.listLibraryFolderSubtreeIds(tenantId, rootIds);
   }
 
   async listLibraryItemVersions(tenantId: string, itemId: string): Promise<LibraryItemVersion[]> {

@@ -84,6 +84,7 @@ export async function resolveRequestIdentity(
       const actor = await verifyMcpAssertion(assertion.trim(), {
         audience: GATEWAY_ACTOR_ASSERTION_AUDIENCE,
         secrets: resolved.secrets,
+        publicKeys: resolved.publicKeys,
         replayGuard: storeReplayGuard(ctx.store),
       });
       return { identity: identityFromActorAssertion(actor) };
