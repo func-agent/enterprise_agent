@@ -123,6 +123,7 @@ import {
 import {
   LIBRARY_FOLLOWUPS_POSTGRES_DDL,
 } from './library-followups.js';
+import { RUNTIME_SETTINGS_POSTGRES_DDL } from './runtime-settings.js';
 import {
   KNOWLEDGE_PDF_POSTGRES_DDL,
   knowledgeChunkFromRow,
@@ -278,6 +279,7 @@ ${SKILL_POSTGRES_DDL}
 ${SKILL_TRIGGER_POSTGRES_DDL}
 ${KNOWLEDGE_PDF_POSTGRES_DDL}
 ${LIBRARY_FOLLOWUPS_POSTGRES_DDL}
+${RUNTIME_SETTINGS_POSTGRES_DDL}
 `;
 
 export class PgMetadataStore implements MetadataStore {
@@ -2579,6 +2581,33 @@ export class PgMetadataStore implements MetadataStore {
        UNION SELECT object_key FROM knowledge_page_images WHERE object_key IS NOT NULL AND object_key <> ''`,
     );
     return result.rows.map((row: { k: string }) => String(row.k));
+  }
+
+  // 运行时设置（平台级键值，迁移 0015）
+  async getRuntimeSetting(key: string): Promise<string | undefined> {
+    const result = await this.pool.query('SELECT value FROM runtime_settings WHERE setting_key=$1', [key]);
+    return result.rows[0]?.value === undefined ? undefined : String(result.rows[0].value);
+  }
+
+  async listRuntimeSettings(): Promise<Record<string, string>> {
+    const result = await this.pool.query('SELECT setting_key, value FROM runtime_settings');
+    return Object.fromEntries(
+      result.rows.map((row: { setting_key: string; value: string }) => [String(row.setting_key), String(row.value)]),
+    );
+  }
+
+  async setRuntimeSetting(key: string, value: string, updatedBy: string): Promise<void> {
+    await this.pool.query(
+      `INSERT INTO runtime_settings (setting_key, value, updated_by, updated_at) VALUES ($1,$2,$3,$4)
+       ON CONFLICT(setting_key) DO UPDATE SET
+         value=EXCLUDED.value, updated_by=EXCLUDED.updated_by, updated_at=EXCLUDED.updated_at`,
+      [key, value, updatedBy, new Date().toISOString()],
+    );
+  }
+
+  async deleteRuntimeSetting(key: string): Promise<boolean> {
+    const result = await this.pool.query('DELETE FROM runtime_settings WHERE setting_key=$1', [key]);
+    return result.rowCount === 1;
   }
 
   async getKnowledgeStaging(tenantId: string, id: string): Promise<KnowledgeDocStaging | undefined> {

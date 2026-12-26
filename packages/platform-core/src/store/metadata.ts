@@ -52,6 +52,7 @@ import {
 import {
   LIBRARY_FOLLOWUPS_SQLITE_DDL,
 } from './library-followups.js';
+import { RUNTIME_SETTINGS_SQLITE_DDL } from './runtime-settings.js';
 import {
   KNOWLEDGE_PDF_SQLITE_DDL,
   knowledgeChunkFromRow,
@@ -588,6 +589,12 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
    */
   listReferencedObjectKeys(): Promise<string[]>;
 
+  // 运行时设置（平台级键值，见迁移 0015）
+  getRuntimeSetting(key: string): Promise<string | undefined>;
+  listRuntimeSettings(): Promise<Record<string, string>>;
+  setRuntimeSetting(key: string, value: string, updatedBy: string): Promise<void>;
+  deleteRuntimeSetting(key: string): Promise<boolean>;
+
   // 资料空间
   listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage>;
   listLibraryFolders(scope: LibraryAccessScope): Promise<LibraryItem[]>;
@@ -853,6 +860,7 @@ ${SKILL_SQLITE_DDL}
 ${SKILL_TRIGGER_SQLITE_DDL}
 ${KNOWLEDGE_PDF_SQLITE_DDL}
 ${LIBRARY_FOLLOWUPS_SQLITE_DDL}
+${RUNTIME_SETTINGS_SQLITE_DDL}
 `;
 
 export class SqliteMetadataStore implements MetadataStore {
@@ -2872,6 +2880,35 @@ export class SqliteMetadataStore implements MetadataStore {
       )
       .all() as Array<{ k: string }>;
     return rows.map((row) => String(row.k));
+  }
+
+  // 运行时设置（平台级键值，迁移 0015）
+  async getRuntimeSetting(key: string): Promise<string | undefined> {
+    const row = this.db
+      .prepare('SELECT value FROM runtime_settings WHERE setting_key=?')
+      .get(key) as { value?: string } | undefined;
+    return row?.value;
+  }
+
+  async listRuntimeSettings(): Promise<Record<string, string>> {
+    const rows = this.db
+      .prepare('SELECT setting_key, value FROM runtime_settings')
+      .all() as Array<{ setting_key: string; value: string }>;
+    return Object.fromEntries(rows.map((row) => [String(row.setting_key), String(row.value)]));
+  }
+
+  async setRuntimeSetting(key: string, value: string, updatedBy: string): Promise<void> {
+    this.db
+      .prepare(
+        `INSERT INTO runtime_settings (setting_key, value, updated_by, updated_at) VALUES (?,?,?,?)
+         ON CONFLICT(setting_key) DO UPDATE SET
+           value=excluded.value, updated_by=excluded.updated_by, updated_at=excluded.updated_at`,
+      )
+      .run(key, value, updatedBy, new Date().toISOString());
+  }
+
+  async deleteRuntimeSetting(key: string): Promise<boolean> {
+    return this.db.prepare('DELETE FROM runtime_settings WHERE setting_key=?').run(key).changes > 0;
   }
 
   async getKnowledgeStaging(tenantId: string, id: string): Promise<KnowledgeDocStaging | undefined> {

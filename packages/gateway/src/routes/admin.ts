@@ -35,6 +35,7 @@ import {
 import { buildReadinessReport } from '../production/collect.js';
 import type { Policy } from '../policy/engine.js';
 import { DEFAULT_POLICIES } from '../policy/engine.js';
+import { getMaintenanceCounters, getMaintenanceStatus } from '../maintenance-status.js';
 
 const log = createLogger('gateway:route:admin');
 
@@ -1464,25 +1465,84 @@ export function adminRoutes(ctx: AppContext): Router {
     if (!assertAdmin(req, res)) return;
     const month = new Date().toISOString().slice(0, 7);
     const platform = await ctx.store.getUsage('platform', config.platformId, month);
-    res.type('text/plain').send(
-      [
-        '# HELP eap_requests_total 本月平台请求总数',
-        `# TYPE eap_requests_total counter`,
-        `eap_requests_total ${platform.requests}`,
-        '# HELP eap_prompt_tokens_total 本月输入 token 总数',
-        `# TYPE eap_prompt_tokens_total counter`,
-        `eap_prompt_tokens_total ${platform.promptTokens}`,
-        '# HELP eap_completion_tokens_total 本月输出 token 总数',
-        `# TYPE eap_completion_tokens_total counter`,
-        `eap_completion_tokens_total ${platform.completionTokens}`,
-        '# HELP eap_cost_usd_total 本月成本（USD）',
-        `# TYPE eap_cost_usd_total counter`,
-        `eap_cost_usd_total ${platform.costUsd}`,
-        '# HELP eap_unhandled_rejections_total 本进程未处理的 Promise rejection 累计次数',
-        `# TYPE eap_unhandled_rejections_total counter`,
-        `eap_unhandled_rejections_total ${ctx.rejections.stats().total}`,
-      ].join('\n'),
-    );
+    const maintenance = getMaintenanceStatus();
+    const counters = getMaintenanceCounters();
+    const timestampSeconds = (at?: string): number => {
+      if (!at) return 0;
+      const ms = Date.parse(at);
+      return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+    };
+    const trashLastRun = maintenance.trash.lastRun;
+    const orphanLastRun = maintenance.orphanGc.lastRun;
+    const metrics: string[] = [
+      '# HELP eap_requests_total 本月平台请求总数',
+      `# TYPE eap_requests_total counter`,
+      `eap_requests_total ${platform.requests}`,
+      '# HELP eap_prompt_tokens_total 本月输入 token 总数',
+      `# TYPE eap_prompt_tokens_total counter`,
+      `eap_prompt_tokens_total ${platform.promptTokens}`,
+      '# HELP eap_completion_tokens_total 本月输出 token 总数',
+      `# TYPE eap_completion_tokens_total counter`,
+      `eap_completion_tokens_total ${platform.completionTokens}`,
+      '# HELP eap_cost_usd_total 本月成本（USD）',
+      `# TYPE eap_cost_usd_total counter`,
+      `eap_cost_usd_total ${platform.costUsd}`,
+      '# HELP eap_unhandled_rejections_total 本进程未处理的 Promise rejection 累计次数',
+      `# TYPE eap_unhandled_rejections_total counter`,
+      `eap_unhandled_rejections_total ${ctx.rejections.stats().total}`,
+      '# HELP eap_storage_trash_retention_days 回收站保留期（天，0=关闭；控制台覆盖后可不同于环境配置）',
+      '# TYPE eap_storage_trash_retention_days gauge',
+      `eap_storage_trash_retention_days ${maintenance.trash.retentionDays}`,
+      '# HELP eap_storage_trash_config_retention_days 环境变量配置的回收站保留期（天）',
+      '# TYPE eap_storage_trash_config_retention_days gauge',
+      `eap_storage_trash_config_retention_days ${maintenance.trash.configRetentionDays}`,
+      '# HELP eap_storage_trash_last_run_timestamp_seconds 回收站清理最近一次运行时间（Unix 秒，0=尚未运行）',
+      '# TYPE eap_storage_trash_last_run_timestamp_seconds gauge',
+      `eap_storage_trash_last_run_timestamp_seconds ${timestampSeconds(trashLastRun?.at)}`,
+      '# HELP eap_storage_trash_last_run_purged 回收站清理最近一次彻底删除的条目数',
+      '# TYPE eap_storage_trash_last_run_purged gauge',
+      `eap_storage_trash_last_run_purged ${trashLastRun?.purged ?? 0}`,
+      '# HELP eap_storage_trash_last_run_objects_deleted 回收站清理最近一次删除的对象数',
+      '# TYPE eap_storage_trash_last_run_objects_deleted gauge',
+      `eap_storage_trash_last_run_objects_deleted ${trashLastRun?.objectsDeleted ?? 0}`,
+      '# HELP eap_storage_trash_runs_total 本进程回收站清理运行次数',
+      '# TYPE eap_storage_trash_runs_total counter',
+      `eap_storage_trash_runs_total ${counters.trash.runsTotal}`,
+      '# HELP eap_storage_trash_purged_total 本进程回收站清理彻底删除的条目总数',
+      '# TYPE eap_storage_trash_purged_total counter',
+      `eap_storage_trash_purged_total ${counters.trash.purgedTotal}`,
+      '# HELP eap_storage_trash_objects_deleted_total 本进程回收站清理删除的对象总数',
+      '# TYPE eap_storage_trash_objects_deleted_total counter',
+      `eap_storage_trash_objects_deleted_total ${counters.trash.objectsDeletedTotal}`,
+      '# HELP eap_storage_orphan_gc_mode 孤儿 GC 当前生效模式（1=当前生效）',
+      '# TYPE eap_storage_orphan_gc_mode gauge',
+      ...(['off', 'observe', 'apply'] as const).map((mode) =>
+        `eap_storage_orphan_gc_mode{mode="${mode}"} ${maintenance.orphanGc.mode === mode ? 1 : 0}`),
+      '# HELP eap_storage_orphan_gc_config_mode 环境变量配置的孤儿 GC 模式（1=配置值）',
+      '# TYPE eap_storage_orphan_gc_config_mode gauge',
+      ...(['off', 'observe', 'apply'] as const).map((mode) =>
+        `eap_storage_orphan_gc_config_mode{mode="${mode}"} ${maintenance.orphanGc.configMode === mode ? 1 : 0}`),
+      '# HELP eap_storage_orphan_gc_last_run_timestamp_seconds 孤儿 GC 最近一次运行时间（Unix 秒，0=尚未运行）',
+      '# TYPE eap_storage_orphan_gc_last_run_timestamp_seconds gauge',
+      `eap_storage_orphan_gc_last_run_timestamp_seconds ${timestampSeconds(orphanLastRun?.at)}`,
+      '# HELP eap_storage_orphan_gc_last_run_orphan_count 孤儿 GC 最近一次扫描到的孤儿对象数',
+      '# TYPE eap_storage_orphan_gc_last_run_orphan_count gauge',
+      `eap_storage_orphan_gc_last_run_orphan_count ${orphanLastRun?.orphanCount ?? 0}`,
+      '# HELP eap_storage_orphan_gc_last_run_deleted_count 孤儿 GC 最近一次删除的对象数',
+      '# TYPE eap_storage_orphan_gc_last_run_deleted_count gauge',
+      `eap_storage_orphan_gc_last_run_deleted_count ${orphanLastRun?.deletedCount ?? 0}`,
+      '# HELP eap_storage_orphan_gc_last_run_alert 孤儿 GC 最近一次运行是否触发告警（1=是）',
+      '# TYPE eap_storage_orphan_gc_last_run_alert gauge',
+      `eap_storage_orphan_gc_last_run_alert ${orphanLastRun?.alert ? 1 : 0}`,
+      '# HELP eap_storage_orphan_gc_runs_total 本进程孤儿 GC 按模式累计运行次数',
+      '# TYPE eap_storage_orphan_gc_runs_total counter',
+      ...(['off', 'observe', 'apply'] as const).map((mode) =>
+        `eap_storage_orphan_gc_runs_total{mode="${mode}"} ${counters.orphanGc.runsByMode[mode]}`),
+      '# HELP eap_storage_orphan_gc_deleted_total 本进程孤儿 GC 删除的对象总数',
+      '# TYPE eap_storage_orphan_gc_deleted_total counter',
+      `eap_storage_orphan_gc_deleted_total ${counters.orphanGc.deletedTotal}`,
+    ];
+    res.type('text/plain').send(metrics.join('\n'));
   }));
 
   // —— 生产准入 / readiness 报告（B7）

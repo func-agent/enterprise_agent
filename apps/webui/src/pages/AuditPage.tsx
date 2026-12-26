@@ -15,8 +15,13 @@ import {
   fetchStorageOrphans,
   fetchTraces,
   purgeStorageOrphans,
+  resetStorageMaintenanceSettings,
+  runStorageOrphanGc,
+  updateStorageMaintenanceSettings,
   type AuditQuery,
   type MaintenanceStatusSnapshot,
+  type OrphanGcMode,
+  type OrphanGcRunResult,
   type StorageOrphanPurgeResult,
   type StorageOrphanScan,
 } from '../api';
@@ -36,6 +41,8 @@ import {
   WarningNotice,
 } from '../components/ui';
 import { TraceChainDialog } from '../components/ApprovalCard';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
+import { useToast } from '../components/Toast';
 import { displayUserName, useUserNames } from '../useUserNames';
 import { Input } from '../components/ui/input';
 import { Select } from '../components/ui/select';
@@ -195,6 +202,13 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
   const [orphanError, setOrphanError] = useState<string | null>(null);
   const [orphanBusy, setOrphanBusy] = useState<'scan' | 'preview' | 'purge' | null>(null);
   const [maintenance, setMaintenance] = useState<MaintenanceStatusSnapshot | null>(null);
+  const [settingsMode, setSettingsMode] = useState<OrphanGcMode>('off');
+  const [settingsDays, setSettingsDays] = useState('0');
+  const [settingsBusy, setSettingsBusy] = useState<'save' | 'reset' | 'run' | null>(null);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
+  const [settingsConfirm, setSettingsConfirm] = useState<null | { kind: 'save'; mode: OrphanGcMode; days: number } | { kind: 'reset' } | { kind: 'run'; mode: OrphanGcMode }>(null);
+  const [gcRunResult, setGcRunResult] = useState<OrphanGcRunResult | null>(null);
+  const toast = useToast();
   const userNames = useUserNames([
     ...events.map((event) => event.userId),
     ...traces.map((trace) => trace.userId),
@@ -214,6 +228,70 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
   useEffect(() => {
     setExportError(null);
   }, [from, to]);
+
+  useEffect(() => {
+    if (!maintenance) return;
+    setSettingsMode(maintenance.orphanGc.mode);
+    setSettingsDays(String(maintenance.trash.retentionDays));
+  }, [maintenance]);
+
+  /** 校验保留期输入并打开保存确认对话框。 */
+  const openSettingsSave = (): void => {
+    setSettingsError(null);
+    const trimmed = settingsDays.trim();
+    if (!/^\d+$/.test(trimmed)) {
+      setSettingsError('回收站保留期必须是非负整数（0–3650 天）');
+      return;
+    }
+    const days = Number(trimmed);
+    if (!Number.isInteger(days) || days < 0 || days > 3650) {
+      setSettingsError('回收站保留期必须在 0–3650 天之间');
+      return;
+    }
+    setSettingsConfirm({ kind: 'save', mode: settingsMode, days });
+  };
+
+  const openGcRunConfirm = (): void => {
+    if (!maintenance) return;
+    setSettingsError(null);
+    setSettingsConfirm({ kind: 'run', mode: maintenance.orphanGc.mode });
+  };
+
+  const openResetConfirm = (): void => {
+    setSettingsError(null);
+    setSettingsConfirm({ kind: 'reset' });
+  };
+
+  const confirmSettingsAction = async (): Promise<void> => {
+    const action = settingsConfirm;
+    if (!action) return;
+    setSettingsBusy(action.kind);
+    setSettingsError(null);
+    try {
+      if (action.kind === 'save') {
+        const result = await updateStorageMaintenanceSettings({
+          orphanGcMode: action.mode,
+          trashRetentionDays: action.days,
+        });
+        setMaintenance(result);
+        toast.push('存储维护开关已保存', 'success');
+      } else if (action.kind === 'reset') {
+        const result = await resetStorageMaintenanceSettings();
+        setMaintenance(result);
+        toast.push('已恢复配置默认', 'success');
+      } else {
+        const result = await runStorageOrphanGc(true);
+        setGcRunResult(result);
+        toast.push(`孤儿 GC 已运行（${result.mode}）：孤儿 ${result.orphanCount} 个，删除 ${result.deletedCount} 个`, 'success');
+        setMaintenance(await fetchStorageMaintenance());
+      }
+      setSettingsConfirm(null);
+    } catch (err) {
+      setSettingsError(errorMessage(err));
+    } finally {
+      setSettingsBusy(null);
+    }
+  };
 
   /** 当前过滤条件 —— 列表与导出共用同一份，保证「看到的」与「导出的」一致 */
   const filters = useMemo<Omit<AuditQuery, 'cursor' | 'limit'>>(
@@ -755,23 +833,78 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
             自动 GC：<code>STORAGE_ORPHAN_GC_MODE=observe</code> 只记录日志；<code>apply</code> 按白名单（默认 <code>library/,knowledge/</code>）+ 最小年龄（默认 24h，缺失修改时间的对象跳过）+ 单轮上限（默认 50）自动清理，删除前重新核对引用。
           </p>
           {maintenance ? (
-            <div className="border-border bg-muted/20 mb-3 grid gap-1 rounded-md border p-2 text-xs sm:grid-cols-2" aria-label="后台维护状态">
-              <div>
-                回收站保留期：<strong>{maintenance.trash.retentionDays > 0 ? `${maintenance.trash.retentionDays} 天` : '未开启（0）'}</strong>
-                {maintenance.trash.lastRun
-                  ? `｜最近清理 ${formatDateTime(maintenance.trash.lastRun.at)}：清理 ${maintenance.trash.lastRun.purged} 条，删对象 ${maintenance.trash.lastRun.objectsDeleted} 个`
-                  : '｜暂无清理记录'}
+            <>
+              <div className="border-border bg-muted/20 mb-3 grid gap-1 rounded-md border p-2 text-xs sm:grid-cols-2" aria-label="后台维护状态">
+                <div>
+                  回收站保留期：<strong>{maintenance.trash.retentionDays > 0 ? `${maintenance.trash.retentionDays} 天` : '未开启（0）'}</strong>
+                  {maintenance.trash.overrideRetentionDays !== undefined
+                    ? `（控制台覆盖；环境配置 ${maintenance.trash.configRetentionDays} 天）`
+                    : `（来自环境配置 ${maintenance.trash.configRetentionDays} 天）`}
+                  {maintenance.trash.lastRun
+                    ? `｜最近清理 ${formatDateTime(maintenance.trash.lastRun.at)}：清理 ${maintenance.trash.lastRun.purged} 条，删对象 ${maintenance.trash.lastRun.objectsDeleted} 个`
+                    : '｜暂无清理记录'}
+                </div>
+                <div>
+                  孤儿 GC 模式：<strong>{maintenance.orphanGc.mode}</strong>
+                  {maintenance.orphanGc.overrideMode !== undefined
+                    ? `（控制台覆盖；环境配置 ${maintenance.orphanGc.configMode}）`
+                    : `（来自环境配置 ${maintenance.orphanGc.configMode}）`}
+                  {maintenance.orphanGc.lastRun
+                    ? `｜最近运行 ${formatDateTime(maintenance.orphanGc.lastRun.at)}：孤儿 ${maintenance.orphanGc.lastRun.orphanCount}，删除 ${maintenance.orphanGc.lastRun.deletedCount}${maintenance.orphanGc.lastRun.alert ? '（已告警）' : ''}`
+                    : '｜尚未运行'}
+                </div>
+                <div className="text-muted-foreground sm:col-span-2">
+                  白名单 {maintenance.orphanGc.allowPrefixes.join(', ') || '（空）'} · 最小年龄 {Math.round(maintenance.orphanGc.minAgeMs / 3_600_000)}h · 单轮上限 {maintenance.orphanGc.maxDeletePerRun} · 每租户上限 {maintenance.orphanGc.maxDeletePerTenant} · 租户白名单 {maintenance.orphanGc.tenantAllowlist.length > 0 ? maintenance.orphanGc.tenantAllowlist.join(', ') : '不限'} · 告警阈值 {maintenance.orphanGc.alertThreshold}
+                </div>
               </div>
-              <div>
-                孤儿 GC 模式：<strong>{maintenance.orphanGc.mode}</strong>
-                {maintenance.orphanGc.lastRun
-                  ? `｜最近运行 ${formatDateTime(maintenance.orphanGc.lastRun.at)}：孤儿 ${maintenance.orphanGc.lastRun.orphanCount}，删除 ${maintenance.orphanGc.lastRun.deletedCount}${maintenance.orphanGc.lastRun.alert ? '（已告警）' : ''}`
-                  : '｜尚未运行'}
+              <div className="border-border mb-3 grid gap-2 rounded-md border p-2 text-xs sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]" aria-label="存储维护开关">
+                <label className="flex flex-col gap-1">
+                  <span className="text-muted-foreground">孤儿 GC 模式（控制台覆盖）</span>
+                  <Select
+                    aria-label="孤儿 GC 模式"
+                    value={settingsMode}
+                    disabled={settingsBusy !== null}
+                    onChange={(event) => setSettingsMode(event.target.value as OrphanGcMode)}
+                  >
+                    <option value="off">off（关闭）</option>
+                    <option value="observe">observe（只扫描记录，不删除）</option>
+                    <option value="apply">apply（按策略真实删除）</option>
+                  </Select>
+                </label>
+                <label className="flex flex-col gap-1">
+                  <span className="text-muted-foreground">回收站保留期（天，0 = 关闭，上限 3650）</span>
+                  <Input
+                    aria-label="回收站保留期天数"
+                    type="number"
+                    min={0}
+                    max={3650}
+                    step={1}
+                    value={settingsDays}
+                    disabled={settingsBusy !== null}
+                    onChange={(event) => setSettingsDays(event.target.value)}
+                  />
+                </label>
+                <div className="flex flex-wrap items-center gap-2 sm:col-span-2">
+                  <button type="button" className="btn btn-primary btn-sm" disabled={settingsBusy !== null} onClick={openSettingsSave}>
+                    {settingsBusy === 'save' ? '保存中…' : '保存维护开关'}
+                  </button>
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={settingsBusy !== null || !maintenance} onClick={openGcRunConfirm}>
+                    {settingsBusy === 'run' ? '运行中…' : '立即运行孤儿 GC'}
+                  </button>
+                  {maintenance.orphanGc.overrideMode !== undefined || maintenance.trash.overrideRetentionDays !== undefined ? (
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={settingsBusy !== null} onClick={openResetConfirm}>
+                      {settingsBusy === 'reset' ? '恢复中…' : '恢复配置默认'}
+                    </button>
+                  ) : null}
+                </div>
               </div>
-              <div className="text-muted-foreground sm:col-span-2">
-                白名单 {maintenance.orphanGc.allowPrefixes.join(', ') || '（空）'} · 最小年龄 {Math.round(maintenance.orphanGc.minAgeMs / 3_600_000)}h · 单轮上限 {maintenance.orphanGc.maxDeletePerRun} · 每租户上限 {maintenance.orphanGc.maxDeletePerTenant} · 租户白名单 {maintenance.orphanGc.tenantAllowlist.length > 0 ? maintenance.orphanGc.tenantAllowlist.join(', ') : '不限'} · 告警阈值 {maintenance.orphanGc.alertThreshold}
-              </div>
-            </div>
+              {settingsError ? <WarningNotice message={settingsError} /> : null}
+              {gcRunResult ? (
+                <p className="text-muted-foreground mb-2 text-xs" role="status">
+                  最近手动运行（{gcRunResult.mode}）：对象 {gcRunResult.objectTotal} / 孤儿 {gcRunResult.orphanCount} / 合格 {gcRunResult.eligibleCount} / 已删除 {gcRunResult.deletedCount}{gcRunResult.alert ? '（已告警）' : ''}
+                </p>
+              ) : null}
+            </>
           ) : null}
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <button
@@ -835,6 +968,47 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
           ) : null}
         </Panel>
       ) : null}
+
+      <Dialog open={settingsConfirm !== null} onOpenChange={(open) => { if (!open && settingsBusy === null) setSettingsConfirm(null); }}>
+        <DialogContent className="sm:max-w-md" showCloseButton={settingsBusy === null}>
+          <DialogHeader>
+            <DialogTitle>
+              {settingsConfirm?.kind === 'save'
+                ? '确认保存存储维护开关'
+                : settingsConfirm?.kind === 'reset'
+                  ? '确认恢复配置默认'
+                  : '确认立即运行孤儿 GC'}
+            </DialogTitle>
+            <DialogDescription>
+              {settingsConfirm?.kind === 'save'
+                ? `将把孤儿 GC 模式设为 ${settingsConfirm.mode}，回收站保留期设为 ${settingsConfirm.days > 0 ? `${settingsConfirm.days} 天` : '关闭（0）'}。${settingsConfirm.mode === 'apply' ? ' apply 模式会在后续自动任务或手动运行时真实删除符合条件的孤儿对象。' : ''}${settingsConfirm.days > 0 ? ' 后台任务会按天清理超过保留期的回收站条目。' : ''}`
+                : settingsConfirm?.kind === 'reset'
+                  ? '将清除控制台覆盖值，孤儿 GC 模式与回收站保留期回落到环境变量/默认配置。'
+                  : settingsConfirm?.mode === 'apply'
+                    ? '当前为 apply 模式：运行会真实删除符合条件的孤儿对象（白名单 + 最小年龄 + 单轮/单租户上限），删除前重新核对引用。'
+                    : '当前为 observe 模式：只扫描并记录数量与样例，不会删除任何对象。'}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={settingsBusy !== null}
+              onClick={() => setSettingsConfirm(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className={`btn ${settingsConfirm?.kind === 'run' && settingsConfirm.mode === 'apply' ? 'btn-danger' : 'btn-primary'}`}
+              disabled={settingsBusy !== null}
+              onClick={() => void confirmSettingsAction()}
+            >
+              {settingsBusy !== null ? '处理中…' : '确认'}
+            </button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <TraceChainDialog
         traceId={traceId}

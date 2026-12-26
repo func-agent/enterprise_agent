@@ -42,7 +42,7 @@ describe('资料空间增量迁移', () => {
       db.exec(BASELINE_MIGRATION.scripts.sqlite);
       const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, { appliedBy: 'library-test' });
       expect(result.adopted).toEqual(['0001_baseline']);
-      expect(result.plan.pending.map((definition) => definition.id)).toEqual(['0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf', '0010_skill_app_and_trigger_stats', '0011_workflow_run_app_id', '0012_knowledge_contextual_status', '0013_library_acl_and_versions', '0014_library_item_acl']);
+      expect(result.plan.pending.map((definition) => definition.id)).toEqual(['0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf', '0010_skill_app_and_trigger_stats', '0011_workflow_run_app_id', '0012_knowledge_contextual_status', '0013_library_acl_and_versions', '0014_library_item_acl', '0015_runtime_settings']);
       expect(isEmptyDiff(diffSchemas(buildExpectedSqliteSchema(MIGRATIONS), introspectSqliteSchema(db)))).toBe(true);
     } finally {
       db.close();
@@ -56,7 +56,7 @@ describe('资料空间增量迁移', () => {
       db.exec(LIBRARY_SPACE_MIGRATION.scripts.sqlite);
       const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, { appliedBy: 'library-test' });
       expect(result.adopted).toEqual(['0001_baseline', '0002_library_space']);
-      expect(result.plan.pending.map((definition) => definition.id)).toEqual(['0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf', '0010_skill_app_and_trigger_stats', '0011_workflow_run_app_id', '0012_knowledge_contextual_status', '0013_library_acl_and_versions', '0014_library_item_acl']);
+      expect(result.plan.pending.map((definition) => definition.id)).toEqual(['0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf', '0010_skill_app_and_trigger_stats', '0011_workflow_run_app_id', '0012_knowledge_contextual_status', '0013_library_acl_and_versions', '0014_library_item_acl', '0015_runtime_settings']);
       const columns = db.prepare('PRAGMA table_info(library_items)').all() as { name: string }[];
       expect(columns.some((column) => column.name === 'deleted_at')).toBe(true);
       const index = db.prepare("SELECT sql FROM sqlite_master WHERE name='idx_library_sibling_name_active'").get() as { sql: string };
@@ -76,7 +76,7 @@ describe('资料空间增量迁移', () => {
     const db = new Database(file);
     try {
       const result = await runMigrations(new SqliteMigrationDriver(db), MIGRATIONS, { appliedBy: 'library-test' });
-      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf', '0010_skill_app_and_trigger_stats', '0011_workflow_run_app_id', '0012_knowledge_contextual_status', '0013_library_acl_and_versions', '0014_library_item_acl']);
+      expect(result.adopted).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf', '0010_skill_app_and_trigger_stats', '0011_workflow_run_app_id', '0012_knowledge_contextual_status', '0013_library_acl_and_versions', '0014_library_item_acl', '0015_runtime_settings']);
       expect(result.plan.pending).toEqual([]);
     } finally {
       db.close();
@@ -130,5 +130,21 @@ describe('资料空间增量迁移', () => {
       expect(text).toContain('CHECK (role IN (\'viewer\',\'editor\',\'owner\'))');
     }
     expect(runtime).toContain('CREATE TABLE IF NOT EXISTS library_item_members');
+  });
+
+  it('迁移 0015（运行时设置）双端自包含且与运行时 schema 同构', async () => {
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+    const sqlite = await readFile(resolve(root, 'packages/platform-core/src/store/migrations/0015_runtime_settings/sqlite.ts'), 'utf8');
+    const postgres = await readFile(resolve(root, 'packages/platform-core/src/store/migrations/0015_runtime_settings/postgres.ts'), 'utf8');
+    const runtime = await readFile(resolve(root, 'packages/platform-core/src/store/runtime-settings.ts'), 'utf8');
+    for (const text of [sqlite, postgres]) {
+      expect(text).not.toMatch(/from '\.\.\//);
+      expect(text).not.toMatch(/from '@eap\//);
+      expect(text).toContain('CREATE TABLE IF NOT EXISTS runtime_settings');
+      expect(text).toContain('setting_key TEXT PRIMARY KEY');
+    }
+    expect(runtime).toContain('RUNTIME_SETTINGS_SQLITE_DDL');
+    expect(runtime).toContain('RUNTIME_SETTINGS_POSTGRES_DDL');
+    expect(runtime).toContain('CREATE TABLE IF NOT EXISTS runtime_settings');
   });
 });
