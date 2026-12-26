@@ -103,6 +103,8 @@ export function authRoutes(): Router {
       devMode: config.auth.devMode,
       defaultTenantId: config.auth.defaultTenantId,
       singleTenantMode: config.auth.singleTenantMode,
+      /** 外部 IdP 登录快捷入口（经 Keycloak Identity Broker；未配置为空数组） */
+      externalIdps: config.auth.externalIdps,
     });
   }));
 

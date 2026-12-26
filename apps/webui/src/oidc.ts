@@ -181,11 +181,49 @@ export function isOidcCallback(): boolean {
   return params.has('code') || params.has('error');
 }
 
+/** 外部 IdP alias 的安全字符集（Keycloak alias 只允许 1–64 位字母/数字/下划线/连字符） */
+const IDP_HINT_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/**
+ * 组装 OIDC 授权请求参数（纯函数，便于单测）。
+ * 传入合法 `idpHint` 时附加 `kc_idp_hint=<alias>`，让 Keycloak 直接跳到
+ * 对应 Identity Provider；未传或非法 alias 一律忽略，保持默认 Keycloak 登录页。
+ */
+export function oidcAuthorizationParams(
+  config: Pick<OidcConfig, 'clientId' | 'scope'>,
+  input: {
+    redirectUri: string;
+    state: string;
+    nonce: string;
+    codeChallenge: string;
+    idpHint?: string;
+  },
+): URLSearchParams {
+  const params = new URLSearchParams({
+    client_id: config.clientId,
+    redirect_uri: input.redirectUri,
+    response_type: 'code',
+    scope: config.scope,
+    state: input.state,
+    nonce: input.nonce,
+    code_challenge: input.codeChallenge,
+    code_challenge_method: 'S256',
+  });
+  const alias = input.idpHint?.trim();
+  if (alias && IDP_HINT_PATTERN.test(alias)) params.set('kc_idp_hint', alias);
+  return params;
+}
+
+export interface OidcLoginOptions {
+  /** 外部 IdP 的 Keycloak alias；不传走默认 Keycloak 登录页 */
+  idpHint?: string;
+}
+
 /**
  * 发起授权跳转 —— 生成 code_verifier / state / nonce 后跳到 Keycloak。
  * PKCE 的 code_challenge 使用 S256，与 realm 中 eap-webui 的配置一致。
  */
-export async function startOidcLogin(config: OidcConfig): Promise<void> {
+export async function startOidcLogin(config: OidcConfig, options: OidcLoginOptions = {}): Promise<void> {
   const verifier = randomString(48);
   const state = randomString(16);
   const nonce = randomString(16);
@@ -200,15 +238,12 @@ export async function startOidcLogin(config: OidcConfig): Promise<void> {
     /* 隐私模式下 sessionStorage 不可用 —— 登录会失败，交给回调处报错 */
   }
 
-  const params = new URLSearchParams({
-    client_id: config.clientId,
-    redirect_uri: redirectUriOf(config),
-    response_type: 'code',
-    scope: config.scope,
+  const params = oidcAuthorizationParams(config, {
+    redirectUri: redirectUriOf(config),
     state,
     nonce,
-    code_challenge: challenge,
-    code_challenge_method: 'S256',
+    codeChallenge: challenge,
+    idpHint: options.idpHint,
   });
   window.location.assign(`${config.authorizationUrl}?${params.toString()}`);
 }

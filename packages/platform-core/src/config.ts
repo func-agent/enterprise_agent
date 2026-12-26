@@ -2,6 +2,8 @@
  * 平台配置 —— 全部来自环境变量，便于 K8s Secret / 环境变量托管（见 8.5 凭证安全）。
  * 商业模型 API Key 只在 gateway 进程内可见。
  */
+import type { ExternalIdpEntry } from './types.js';
+
 
 function env(key: string): string | undefined;
 function env(key: string, fallback: string): string;
@@ -42,6 +44,32 @@ function list(key: string, fallback: string[]): string[] {
   const v = process.env[key];
   if (!v) return fallback;
   return v.split(',').map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * 解析外部 IdP 登录快捷入口（`AUTH_EXTERNAL_IDPS`）。
+ * 格式：`alias=显示名,alias2=显示名2`；无 `=` 时显示名回落为 alias。
+ * alias 必须匹配 Keycloak 安全字符集（1–64 位字母/数字/下划线/连字符），
+ * 非法或重复项直接忽略；默认空数组（登录页只显示 Keycloak 统一登录）。
+ */
+export function parseExternalIdps(raw: string | undefined): ExternalIdpEntry[] {
+  if (!raw) return [];
+  const entries: ExternalIdpEntry[] = [];
+  const seen = new Set<string>();
+  for (const part of raw.split(',')) {
+    const item = part.trim();
+    if (!item) continue;
+    const eq = item.indexOf('=');
+    const alias = (eq >= 0 ? item.slice(0, eq) : item).trim();
+    const rawLabel = (eq >= 0 ? item.slice(eq + 1) : item).trim();
+    const label = rawLabel || alias;
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(alias)) continue;
+    if (!label || label.length > 40) continue;
+    if (seen.has(alias)) continue;
+    seen.add(alias);
+    entries.push({ alias, label });
+  }
+  return entries;
 }
 
 export const config = {
@@ -162,6 +190,12 @@ export const config = {
      */
     devMode: bool('AUTH_DEV_MODE', false),
     devSecret: env('AUTH_DEV_SECRET', 'dev-only-insecure-secret-change-me'),
+    /**
+     * 外部 IdP 登录快捷入口（经 Keycloak Identity Broker）：格式 `alias=显示名,...`。
+     * 仅控制登录页是否渲染快捷按钮并给 Keycloak 授权端点附 `kc_idp_hint`；
+     * 真正的 IdP 信任配置在 Keycloak realm（未配置时点击会被 Keycloak 拒绝），默认空。
+     */
+    externalIdps: parseExternalIdps(env('AUTH_EXTERNAL_IDPS', '')),
     /**
      * 服务账号客户端凭据 —— 组件间内部调用（agent-core / MCP Hub 回调网关）用。
      * 生产模式（AUTH_DEV_MODE=false）下必须配置，否则内部回调会被网关 401。

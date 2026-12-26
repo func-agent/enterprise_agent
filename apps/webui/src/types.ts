@@ -10,11 +10,12 @@
 import {
   PLATFORM_ROLES,
   SENSITIVITY_LEVELS,
+  type ExternalIdpEntry,
   type PlatformRole,
   type SensitivityLevel,
 } from '@eap/platform-core/types';
 
-export type { LibraryItem, LibraryItemMember, LibraryItemVersion, LibraryItemView, LibraryMemberSubjectType, LibrarySpace, LibrarySpaceMember, LibrarySpaceRole, LibrarySpaceUsage, LibraryTaskContext, LibraryUsage } from '@eap/platform-core/types';
+export type { ExternalIdpEntry, LibraryItem, LibraryItemMember, LibraryItemVersion, LibraryItemView, LibraryMemberSubjectType, LibrarySpace, LibrarySpaceMember, LibrarySpaceRole, LibrarySpaceUsage, LibraryTaskContext, LibraryUsage } from '@eap/platform-core/types';
 
 /**
  * 平台角色 —— 取自 `@eap/platform-core`（三端共用的唯一来源）。
@@ -132,6 +133,8 @@ export interface AuthConfig {
   devMode: boolean;
   defaultTenantId: string;
   singleTenantMode: boolean;
+  /** 外部 IdP 登录快捷入口（经 Keycloak Identity Broker；未配置缺省） */
+  externalIdps?: ExternalIdpEntry[];
 }
 
 /** 会话摘要 */
