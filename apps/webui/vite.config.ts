@@ -6,6 +6,10 @@ import { resolve } from 'node:path';
 /**
  * 前端构建配置 —— 产物输出到仓库根 dist/webui，由部署层统一分发。
  */
+// 本地/CI 联调时允许把反代目标指到非默认网关与 Agent 端口（默认保持 8080 / 8090）。
+const GATEWAY_PROXY_TARGET = process.env.WEBUI_PROXY_GATEWAY?.trim() || 'http://127.0.0.1:8080';
+const AGENT_PROXY_TARGET = process.env.WEBUI_PROXY_AGENT?.trim() || 'http://127.0.0.1:8090';
+
 export default defineConfig({
   root: __dirname,
   // tailwindcss() —— Tailwind 4 的 Vite 插件，负责处理 src/styles.css
@@ -40,10 +44,10 @@ export default defineConfig({
     host: true,
     proxy: {
       // 本地开发时把网关与 Agent 接口转发到 Vite 服务，避免跨域。
-      '/v1': { target: 'http://127.0.0.1:8080', changeOrigin: true, xfwd: true },
-      '/api': { target: 'http://127.0.0.1:8090', changeOrigin: true, xfwd: true },
+      '/v1': { target: GATEWAY_PROXY_TARGET, changeOrigin: true, xfwd: true },
+      '/api': { target: AGENT_PROXY_TARGET, changeOrigin: true, xfwd: true },
       // AG-UI 标准协议端点 —— agent-core 的 POST /ag-ui（SSE）。
-      '/ag-ui': { target: 'http://127.0.0.1:8090', changeOrigin: true, xfwd: true },
+      '/ag-ui': { target: AGENT_PROXY_TARGET, changeOrigin: true, xfwd: true },
     },
   },
   /**
@@ -62,10 +66,10 @@ export default defineConfig({
     port: 5173,
     host: true,
     proxy: {
-      '/v1': { target: 'http://127.0.0.1:8080', changeOrigin: true, xfwd: true },
-      '/api': { target: 'http://127.0.0.1:8090', changeOrigin: true, xfwd: true },
+      '/v1': { target: GATEWAY_PROXY_TARGET, changeOrigin: true, xfwd: true },
+      '/api': { target: AGENT_PROXY_TARGET, changeOrigin: true, xfwd: true },
       // AG-UI 标准协议端点 —— 与 server.proxy 同构，同样反代到 agent-core。
-      '/ag-ui': { target: 'http://127.0.0.1:8090', changeOrigin: true, xfwd: true },
+      '/ag-ui': { target: AGENT_PROXY_TARGET, changeOrigin: true, xfwd: true },
     },
   },
   build: {

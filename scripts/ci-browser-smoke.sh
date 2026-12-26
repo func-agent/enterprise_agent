@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# 可选浏览器 CI 验收运行器：按范围顺序跑无真实模型依赖的 verify-console-*.mjs。
+#
+# 用法：bash scripts/ci-browser-smoke.sh [smoke|full]
+#   smoke：OIDC 登录 / 管理页 / 模型选择（拦截 AG-UI）/ 输入快捷键 / 技能管理
+#   full ：smoke + 应用与用户管理 / 资料空间（含批量回滚）/ 知识库 PDF /
+#          审批分页 / 存储维护开关 / 触控目标
+# 注：verify-console-knowledge.mjs 断言检索引擎必须是 infinity（依赖重型全栈的
+#     Infinity + TEI），不纳入轻栈 CI；请在完整栈上单独运行。
+# 环境：EAP_CONSOLE_URL / EAP_GATEWAY_URL / EAP_KEYCLOAK_URL 与四个演示账号口令。
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+
+SUITE="${1:-smoke}"
+SMOKE=(
+  scripts/verify-console-login.mjs
+  scripts/verify-console-management-pages.mjs
+  scripts/verify-console-model-selector.mjs
+  scripts/verify-console-composer-shortcuts.mjs
+  scripts/verify-console-skills.mjs
+)
+FULL=(
+  "${SMOKE[@]}"
+  scripts/verify-console-app-admin.mjs
+  scripts/verify-console-user-admin.mjs
+  scripts/verify-console-library.mjs
+  scripts/verify-console-library-batch.mjs
+  scripts/verify-console-knowledge-pdf.mjs
+  scripts/verify-console-approval-pagination.mjs
+  scripts/verify-console-maintenance.mjs
+  scripts/verify-console-touch-targets.mjs
+)
+
+case "$SUITE" in
+  smoke) SCRIPTS=("${SMOKE[@]}") ;;
+  full) SCRIPTS=("${FULL[@]}") ;;
+  *) echo "未知 suite：$SUITE（可选 smoke | full）" >&2; exit 2 ;;
+esac
+
+passed=0
+failed=0
+FAILED=()
+for script in "${SCRIPTS[@]}"; do
+  if [ ! -f "$script" ]; then
+    echo "===== 跳过（脚本不存在）：$script ====="
+    continue
+  fi
+  echo "===== 运行 $script ====="
+  if node "$script"; then
+    passed=$((passed + 1))
+  else
+    failed=$((failed + 1))
+    FAILED+=("$script")
+  fi
+done
+
+echo "浏览器套件（$SUITE）：通过 $passed 个脚本 / 失败 $failed 个脚本"
+if [ "$failed" -gt 0 ]; then
+  printf '失败脚本：\n'
+  for name in "${FAILED[@]}"; do printf '  - %s\n' "$name"; done
+  exit 1
+fi
