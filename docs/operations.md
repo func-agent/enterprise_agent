@@ -1201,6 +1201,7 @@ Temporal Workflow 根据节点 `config.maxRetries` / `config.retryDelayMs` 执�
 | 变量 | 说明 |
 |---|---|
 | `AUTH_DEV_MODE` | 生产必须 `false`。为 `true` 时网关会放行本地 HS256 自签令牌，等于关闭鉴权 |
+| `AUTH_EXTERNAL_IDPS` | 可选：外部 IdP 登录快捷入口，格式 `alias=显示名,...`（如 `feishu=飞书`）。仅控制登录页按钮与 Keycloak 授权端点的 `kc_idp_hint`；realm 未配置对应 `identityProvider` 时点击会被 Keycloak 拒绝。默认留空（只显示统一登录） |
 | `KEYCLOAK_BASE_URL` / `KEYCLOAK_REALM` | 服务间（后端 → Keycloak）的 realm 地址。容器内由 compose 覆盖成 `http://keycloak:8080` |
 | `KEYCLOAK_ISSUER` | **允许的 issuer 列表（逗号分隔）**。Keycloak 按**请求 Host 头**生成 `iss`，同一 realm 在不同入口签出的 `iss` 不同：本机 `…127.0.0.1:8082…`、公网 `…<公网IP>:8082…`、容器网络内 `…keycloak:8080…`。**漏掉任何一个，对应入口的令牌都会被判 issuer 不匹配而 401** |
 | `KEYCLOAK_PUBLIC_URL` | **浏览器可达**的 Keycloak 地址。控制台 OIDC 授权跳转用它，与服务间用的 `KEYCLOAK_BASE_URL` 不同（容器内地址对浏览器不可达）。支持 `{host}` 占位 —— 运行时按用户实际访问的入口替换主机名（`x-forwarded-host` 优先），一份配置同时适配本机与公网 |

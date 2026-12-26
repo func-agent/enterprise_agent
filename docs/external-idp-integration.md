@@ -57,10 +57,23 @@ python3 scripts/keycloak-admin.py ensure-user-admin enterprise
 不能把 `userProfile` 当作 Keycloak 26 realm 顶层字段重新导入，也不能把
 `unmanagedAttributePolicy` 改回全员可写的 `ENABLED`。
 
+### 2.3 平台侧登录快捷入口（配置驱动，默认隐藏）
+
+- 网关读取 `AUTH_EXTERNAL_IDPS`（格式 `alias=显示名,...`，alias 仅允许
+  `[A-Za-z0-9_-]{1,64}`），经 `GET /v1/auth/config` 的 `externalIdps` 下发；
+  控制台登录页在「使用企业账号登录」下方按配置渲染「使用<显示名>登录」按钮。
+- 点击后仍走同一个 Keycloak 授权端点（同一 `eap-webui` 公开客户端 + PKCE），
+  仅额外附加 `kc_idp_hint=<alias>`，由 realm 里对应 `identityProvider` 完成外部认证；
+  平台不直接信任外部 IdP 令牌，令牌仍由 Keycloak 签发。
+- **未配置时为空数组，登录页不显示额外入口**。`AUTH_EXTERNAL_IDPS` 只控制
+  平台侧快捷入口与提示，**不会**创建 realm 的 `identityProviders`/Mapper，也不代表
+  阶段 C 已完成（见下节）。
+
 ## 3. 尚未实现的部分
 
 当前 realm 没有外部 `identityProviders`、专用 First Broker Login 流程和相应
-IdP Mapper，也没有真实外部测试账号的验收记录。以下工作不能由现有单测代替：
+IdP Mapper，也没有真实外部测试账号的验收记录（平台侧已提供可配置入口，但默认留空，
+没有真实 IdP alias 可跳）。以下工作不能由现有单测代替：
 
 - 外部授权端点、回调、scope、JWKS 和签名算法核验；
 - 首次建号、已有账号关联和邮箱冲突处理；
