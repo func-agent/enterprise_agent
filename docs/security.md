@@ -73,7 +73,7 @@ agent-core 只按码映射**公开安全**的提示文案（如「机密数据�
 
 | 项 | 口径 |
 |---|---|
-| 算法 | **HS256**（对称），**每个外部 MCP 一把独立密钥** |
+| 算法 | 默认 **HS256**（对称，每个外部 MCP 一把独立密钥）；可选 **ES256**（P-256，私钥只在网关、公钥分发给外部 MCP）。验证方按 token header 的 `alg` 走唯一匹配分支，禁止算法混用/none |
 | 载体 | 工具参数里的 `__assertion`（JSON-RPC 的 `params.arguments`），**不是** HTTP 头 |
 | 时效 | **短时效**，默认 60 秒（`MCP_ASSERTION_TTL_SECONDS`） |
 | claim | `iss` / `aud` / `sub` / `iat` / `exp` / `jti` + `tenant_id` / `role` / `dept_id` / `dept_ids` / `sensitivity` / `missing_attributes` |
@@ -83,13 +83,27 @@ agent-core 只按码映射**公开安全**的提示文案（如「机密数据�
 
 **为什么是签名而不是加密**：路线图原文「AES 只能加密保存密钥材料，不能代替签名算法」。
 断言要**被对方验证**，所以必须用签名算法（可公开验证）而不是加密（只有持解密密钥的人能读）。
-本仓只有 AES-GCM（对称加密），没有签名原语，因此用 `jose` 的 HS256（platform-core 已有 `jose` 依赖）。
+本仓只有 AES-GCM（对称加密），没有签名原语，因此用 `jose` 的 HS256/ES256（platform-core 已有 `jose` 依赖）。
 
-**为什么不用非对称**：HS256 是对称的 —— 签发方与验证方共享密钥。
-本方案里**每个外部 MCP 一把独立密钥**且只用于「网关 ↔ 这一个外部 MCP」，
-所以第三方拿到也伪造不出给**别的**外部 MCP 用的断言（audience + 独立密钥双重挡住）。
-**残余边界**：外部 MCP **自身**能伪造发给自己的断言 —— 但它本来就能收到真断言，无额外收益。
-ES256（私钥只在网关、公钥分发给外部 MCP）**尚未实现**，留作后续。
+**HS256 默认 / ES256 可选（C4#3 已收口）**：
+- **HS256（默认，兼容既有密钥文件）**：每个外部 MCP 一把独立密钥，第一把只用于当前签发、其余用于轮换窗口验签。
+  第三方拿到某把密钥也伪造不出给**别的**外部 MCP 用的断言（audience + 独立密钥双重挡住）；
+  残余边界是外部 MCP **自身**能伪造发给自己的断言（但它本来就能收到真断言）。
+- **ES256（可选增强，P-256）**：私钥只在网关、公钥分发给外部 MCP ⇒ 外部 MCP 不再持有可签发断言的密钥，
+  上述残余边界随之关闭。签发 `signMcpAssertion(..., { privateKey, kid? })`；验证方配 `publicKey/publicKeys`（轮换窗口任一把验过即可）；
+  `publicKeyFromPrivateKey(privateKeyPem)` 可从私钥派生 SPKI PEM 公钥给外部方。
+- **算法隔离（禁止混淆）**：`verifyMcpAssertion` 解析 token header 的 `alg` 后只走唯一匹配分支——
+  `HS256` 只认共享密钥、`ES256` 只认公钥，其它算法（包括 `alg=none` / `RS256`）直接 `unsupported_algorithm`；
+  `signMcpAssertion` 的 `secret` 与 `privateKey` 必须二选一。
+- **密钥文件格式**（0600 JSON，仍是 `{ serverId: 密钥 }`）：
+  ```json
+  {
+    "partner-a": "shared-secret-or-32+chars",
+    "partner-b": ["new-secret-for-signing", "old-secret-in-rotation-window"],
+    "partner-c": { "alg": "ES256", "privateKey": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----", "kid": "p256-2026-12" }
+  }
+  ```
+  `partner-c` 对象条目要求 `alg=ES256`、非空 PKCS8 PEM 且曲线必须是 P-256；`kid` 为可选的 1–64 位 `A-Za-z0-9._-`。
 
 **② 目标 —— 外部 MCP 必须 https + 主机白名单**
 
@@ -112,7 +126,7 @@ ES256（私钥只在网关、公钥分发给外部 MCP）**尚未实现**，留�
 | 变量 | 作用 |
 |---|---|
 | `MCP_EXTERNAL_SERVERS` | 外部 MCP 注册表，格式 `serverId=url`。**为空 = 功能关闭**，平台行为与 C4 之前完全一致 |
-| `MCP_EXTERNAL_ASSERTION_KEYS_FILE` | 断言密钥**文件**（JSON `{serverId: 密钥}`），权限必须 **0600** |
+| `MCP_EXTERNAL_ASSERTION_KEYS_FILE` | 断言密钥**文件**（JSON `{serverId: 密钥}`；值可为字符串 / 字符串数组（HS256，第一把签发其余验签）或 `{ alg: "ES256", privateKey: PEM, kid? }` 对象），权限必须 **0600** |
 | `MCP_EXTERNAL_ALLOWED_HOSTS` | 允许的主机白名单。**为空 = 拒绝一切外部 MCP** |
 | `MCP_ASSERTION_TTL_SECONDS` | 断言时效，默认 60 |
 
@@ -132,9 +146,10 @@ ES256（私钥只在网关、公钥分发给外部 MCP）**尚未实现**，留�
   内部共用一把密钥，拿到密钥的内部容器仍可冒充，部署侧隔离仍是必要边界。
 - **外部 MCP 侧不强制校验** —— 平台提供 `verifyMcpAssertion()` 与 `startMcpHttpServer({ assertion })`，
   但对方是第三方实现时，**它校验不校验是它自己的事**。平台能保证的是「不发明文 `__ctx`」。
-- **非对称签名（ES256）未实现**。
-- **未实测**：真实外部 MCP 服务、真实网络下的 DNS / TLS / 重定向、
-  多网关副本共用同一把外部密钥时的密钥轮换。
+- **ES256 已实现但仍有验证边界**：密码学与参考服务端端到端在仓库测试内覆盖（`tests/mcp-external-identity.test.ts`），
+  真实第三方外部 MCP 是否按 `verifyMcpAssertion`/公钥流程校验由对方决定；未实测真实外部 MCP 服务与真实网络下的 DNS / TLS / 重定向。
+- **HS256 的残余边界仍在**：选择 HS256 时外部 MCP 自身仍持有能签发断言的共享密钥；需要关闭该边界时改用 ES256。
+- **未实测**：多网关副本共用同一把外部密钥时的密钥轮换（HS256 数组与 ES256 多公钥逻辑均有单测，部署侧滚动重启流程仍是运维边界）。
 - `MCP_EXTERNAL_SERVERS` 与 `MCP_SERVERS` 同名会**启动失败**（身份契约会冲突）。
 
 

@@ -131,13 +131,17 @@ export function startMcpHttpServer(opts: {
    */
   assertion?: {
     /** HS256 共享密钥（单把的便捷写法）。 */
-    secret: string;
+    secret?: string;
     /**
      * HS256 共享密钥（**多把**）—— **任一把**验过即可。
      *
      * ⚠ 与 `secret` **并存**时两把都有效 ⇒ 不存在「哪个为准」的两套真相。
      */
     secrets?: string[];
+    /** ES256 验证公钥（PEM SPKI，单把便捷写法）。 */
+    publicKey?: string;
+    /** ES256 验证公钥（**多把**）—— 轮换窗口内任一把验过即可。 */
+    publicKeys?: string[];
     /** 期望的 audience。 */
     audience: string;
     /** 防重放守卫（不给就不防重放）。 */
@@ -146,6 +150,13 @@ export function startMcpHttpServer(opts: {
 }): Promise<http.Server> {
   const path = opts.path ?? '/mcp';
   const host = opts.host ?? process.env.MCP_HUB_HOST ?? '0.0.0.0';
+  const assertionSecrets = opts.assertion?.secrets
+    ?? (opts.assertion?.secret ? [opts.assertion.secret] : []);
+  const assertionPublicKeys = opts.assertion?.publicKeys
+    ?? (opts.assertion?.publicKey ? [opts.assertion.publicKey] : []);
+  if (opts.assertion && assertionSecrets.length === 0 && assertionPublicKeys.length === 0) {
+    throw new Error('MCP 服务端断言配置缺少 secret/secrets 或 publicKey/publicKeys');
+  }
 
   const app = express();
   app.use(express.json({ limit: '8mb' }));
@@ -185,8 +196,9 @@ export function startMcpHttpServer(opts: {
             {
               audience: opts.assertion.audience,
               // —— **全部**密钥逐把试（任一把验过即可）——
-              //    密钥轮换窗口内，旧的断言仍要能验过。
-              secrets: opts.assertion.secrets ?? [opts.assertion.secret],
+              //    密钥轮换窗口内，旧的断言仍要能验过；ES256 用公钥按 header alg 分支。
+              secrets: assertionSecrets,
+              publicKeys: assertionPublicKeys,
               replayGuard: opts.assertion.replayGuard,
             },
           );

@@ -69,6 +69,7 @@ export function resolveExternalMcpServersFromConfig(internalIds: readonly string
     specs,
     internalIds,
     keys: keys.keys,
+    entries: keys.entries,
     allowedHosts: config.mcp.externalAllowedHosts,
     // 环回地址允许 http —— 只为**本机实测**（外部 MCP 跑在本机时）。
     // 生产环境的外部 MCP 是真实远端，必须 https。
@@ -83,14 +84,17 @@ export function resolveExternalMcpServersFromConfig(internalIds: readonly string
     url: s.url,
     trust: 'external' as const,
     audience: s.audience,
-    // —— **全部**密钥（第一把签发用，其余是轮换窗口内的旧把）。
+    // —— **全部**密钥（第一把签发用，其余是轮换窗口内的旧把）；ES256 用私钥。
     assertionSecrets: s.secrets,
+    assertionAlgorithm: s.algorithm,
+    ...(s.privateKey ? { assertionPrivateKey: s.privateKey } : {}),
+    ...(s.kid ? { assertionKid: s.kid } : {}),
     assertionTtlSeconds: config.mcp.assertionTtlSeconds,
     allowedHosts: s.allowedHosts,
   }));
 
   log.info('外部 MCP 已装配（身份断言 + 主机白名单生效）', {
-    servers: servers.map((s) => s.id),
+    servers: servers.map((s) => `${s.id}:${s.assertionAlgorithm ?? 'HS256'}`),
     allowedHosts: config.mcp.externalAllowedHosts,
     ttlSeconds: config.mcp.assertionTtlSeconds,
   });

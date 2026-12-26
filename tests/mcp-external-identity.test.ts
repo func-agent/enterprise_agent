@@ -24,10 +24,12 @@
  */
 import { describe, expect, it, afterAll, afterEach, beforeAll, beforeEach } from 'vitest';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { generateKeyPairSync } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { Client as PgClient } from 'pg';
+import { decodeProtectedHeader } from 'jose';
 import {
   assertExternalMcpTargetAllowed,
   ctxFromAssertionIdentity,
@@ -36,6 +38,8 @@ import {
   MCP_ASSERTION_PARAM,
   McpAssertionError,
   PgMetadataStore,
+  publicKeyFromPrivateKey,
+  config,
   readExternalAssertionKeys,
   resolveExternalMcpServers,
   signMcpAssertion,
@@ -48,6 +52,8 @@ import {
 import { buildMcpCallArguments, McpClientManager } from '../packages/mcp-hub/src/client.js';
 import { startMcpHttpServer } from '../packages/mcp-hub/src/server-base.js';
 import { PolicyEngine } from '../packages/gateway/src/policy/engine.js';
+import { resolveExternalMcpServersFromConfig } from '../packages/gateway/src/mcp/external.js';
+import { mutableConfig } from './helpers/mutable-config.js';
 import { McpRegistry } from '../packages/gateway/src/mcp/registry.js';
 
 // ── 测试夹具 ────────────────────────────────────────────────
@@ -978,5 +984,290 @@ describe('工具调用的出域门控', () => {
       egress: 'external',
     });
     expect(decision.allowed).toBe(true);
+  });
+});
+
+// ── C4#3：可选非对称 ES256 ──────────────────────────────────
+
+function makeEcKeys(curve: 'P-256' | 'secp384r1') {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: curve });
+  return {
+    privateKeyPem: privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
+    publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+  };
+}
+const ES_KEYS = makeEcKeys('P-256');
+const ES_OTHER = makeEcKeys('P-256');
+const ES_P384 = makeEcKeys('secp384r1');
+
+describe('C4#3 MCP 断言可选 ES256（非对称签名）', () => {
+  it('ES256 签发 → 用公钥验签还原完整身份，支持 kid 与多公钥轮换', async () => {
+    const token = await signMcpAssertion(IDENTITY, {
+      audience: AUDIENCE,
+      privateKey: ES_KEYS.privateKeyPem,
+      kid: 'p256-2026-12',
+    });
+    const header = decodeProtectedHeader(token);
+    expect(header).toMatchObject({ alg: 'ES256', typ: 'JWT', kid: 'p256-2026-12' });
+    expect(await verifyMcpAssertion(token, { audience: AUDIENCE, publicKey: ES_KEYS.publicKeyPem })).toEqual(IDENTITY);
+    // 轮换窗口：多公钥里任一把验过即可
+    expect(await verifyMcpAssertion(token, {
+      audience: AUDIENCE,
+      publicKeys: [ES_OTHER.publicKeyPem, ES_KEYS.publicKeyPem],
+    })).toEqual(IDENTITY);
+    // 派生公钥与配置的 SPKI PEM 等价
+    expect(publicKeyFromPrivateKey(ES_KEYS.privateKeyPem).trim()).toBe(ES_KEYS.publicKeyPem.trim());
+  });
+
+  it('ES256 反例：错误公钥 / 错误受众 / 过期 / 篡改 / 重放都被拒', async () => {
+    const token = await signMcpAssertion(IDENTITY, { audience: AUDIENCE, privateKey: ES_KEYS.privateKeyPem });
+    await expect(verifyMcpAssertion(token, { audience: AUDIENCE, publicKey: ES_OTHER.publicKeyPem }))
+      .rejects.toMatchObject({ problem: 'bad_signature' });
+    await expect(verifyMcpAssertion(token, { audience: 'partner-b', publicKey: ES_KEYS.publicKeyPem }))
+      .rejects.toMatchObject({ problem: 'wrong_audience' });
+    const expired = await signMcpAssertion(IDENTITY, {
+      audience: AUDIENCE, privateKey: ES_KEYS.privateKeyPem, ttlSeconds: 10, now: Date.now() - 60_000,
+    });
+    await expect(verifyMcpAssertion(expired, { audience: AUDIENCE, publicKey: ES_KEYS.publicKeyPem }))
+      .rejects.toMatchObject({ problem: 'expired' });
+    const parts = token.split('.');
+    const payload = JSON.parse(Buffer.from(parts[1]!, 'base64url').toString('utf8'));
+    payload.tenant_id = 't-evil';
+    parts[1] = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    await expect(verifyMcpAssertion(parts.join('.'), { audience: AUDIENCE, publicKey: ES_KEYS.publicKeyPem }))
+      .rejects.toMatchObject({ problem: 'bad_signature' });
+
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    try {
+      const guard = storeReplayGuard(store);
+      await expect(verifyMcpAssertion(token, {
+        audience: AUDIENCE, publicKey: ES_KEYS.publicKeyPem, replayGuard: guard,
+      })).resolves.toMatchObject({ userId: 'u-1' });
+      await expect(verifyMcpAssertion(token, {
+        audience: AUDIENCE, publicKey: ES_KEYS.publicKeyPem, replayGuard: guard,
+      })).rejects.toMatchObject({ problem: 'replayed' });
+    } finally {
+      await store.close();
+    }
+  });
+
+  it('算法隔离：HS256 只接受共享密钥、ES256 只接受公钥，其它 alg 直接 unsupported_algorithm', async () => {
+    const esToken = await signMcpAssertion(IDENTITY, { audience: AUDIENCE, privateKey: ES_KEYS.privateKeyPem });
+    const hsToken = await signMcpAssertion(IDENTITY, { audience: AUDIENCE, secret: SECRET });
+    // ES256 断言用 HS 共享密钥验 → 拒（不会把公钥/共享密钥当同一材料混用）
+    await expect(verifyMcpAssertion(esToken, { audience: AUDIENCE, secret: SECRET }))
+      .rejects.toMatchObject({ problem: 'bad_signature' });
+    // HS256 断言用 ES 公钥验 → 拒
+    await expect(verifyMcpAssertion(hsToken, { audience: AUDIENCE, publicKey: ES_KEYS.publicKeyPem }))
+      .rejects.toMatchObject({ problem: 'bad_signature' });
+    // 配齐两套密钥时，按 header alg 各走各的分支
+    expect(await verifyMcpAssertion(esToken, {
+      audience: AUDIENCE, secret: SECRET, publicKey: ES_KEYS.publicKeyPem,
+    })).toEqual(IDENTITY);
+    expect(await verifyMcpAssertion(hsToken, {
+      audience: AUDIENCE, secret: SECRET, publicKey: ES_KEYS.publicKeyPem,
+    })).toEqual(IDENTITY);
+    // alg=none / RS256 → unsupported_algorithm
+    const noneHeader = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
+    const noneToken = `${noneHeader}.${hsToken.split('.')[1]}.`;
+    await expect(verifyMcpAssertion(noneToken, {
+      audience: AUDIENCE, secret: SECRET, publicKey: ES_KEYS.publicKeyPem,
+    })).rejects.toMatchObject({ problem: 'unsupported_algorithm' });
+    const rsHeader = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+    await expect(verifyMcpAssertion(`${rsHeader}.${hsToken.split('.')[1]}.sig`, {
+      audience: AUDIENCE, secret: SECRET, publicKey: ES_KEYS.publicKeyPem,
+    })).rejects.toMatchObject({ problem: 'unsupported_algorithm' });
+    // 签发参数：secret 与 privateKey 二选一
+    await expect(signMcpAssertion(IDENTITY, {
+      audience: AUDIENCE, secret: SECRET, privateKey: ES_KEYS.privateKeyPem,
+    })).rejects.toThrow(/二选一/);
+    await expect(signMcpAssertion(IDENTITY, { audience: AUDIENCE }))
+      .rejects.toThrow(/缺少共享密钥或 ES256 私钥/);
+  });
+
+  it('密钥文件支持 ES256 对象条目；非法 alg / 缺私钥 / 坏 PEM / P-384 / 坏 kid 明确失败', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'eap-assertion-es256-'));
+    const write = (content: unknown): string => {
+      const path = join(dir, `keys-${Math.random().toString(36).slice(2)}.json`);
+      writeFileSync(path, JSON.stringify(content), 'utf8');
+      chmodSync(path, 0o600);
+      return path;
+    };
+    try {
+      const path = write({
+        'partner-es': { alg: 'ES256', privateKey: ES_KEYS.privateKeyPem, kid: 'p256-2026-12' },
+        'partner-hs': SECRET,
+      });
+      const result = readExternalAssertionKeys(path);
+      expect(result.ok).toBe(true);
+      if (!result.ok) throw new Error('应当成功');
+      expect(result.keys.get('partner-hs')).toEqual([SECRET]);
+      expect(result.keys.get('partner-es')).toBeUndefined();
+      expect(result.entries.get('partner-es')).toMatchObject({
+        algorithm: 'ES256', secrets: [], privateKey: ES_KEYS.privateKeyPem, kid: 'p256-2026-12',
+      });
+      expect(result.entries.get('partner-hs')).toMatchObject({ algorithm: 'HS256', secrets: [SECRET] });
+
+      const resolved = resolveExternalMcpServers({
+        specs: [
+          'partner-es=https://mcp.example.com/mcp',
+          'partner-hs=https://mcp2.example.com/mcp',
+        ],
+        internalIds: [],
+        keys: result.keys,
+        entries: result.entries,
+        allowedHosts: ['example.com', 'mcp2.example.com'],
+      });
+      expect(resolved.ok).toBe(true);
+      if (!resolved.ok) throw new Error('应当成功');
+      expect(resolved.servers[0]).toMatchObject({
+        id: 'partner-es', algorithm: 'ES256', secrets: [], privateKey: ES_KEYS.privateKeyPem, kid: 'p256-2026-12',
+      });
+      expect(resolved.servers[1]).toMatchObject({ id: 'partner-hs', algorithm: 'HS256', secrets: [SECRET] });
+
+      const badContents: unknown[] = [
+        { a: { alg: 'RS256', privateKey: ES_KEYS.privateKeyPem } },
+        { a: { alg: 'ES256' } },
+        { a: { alg: 'ES256', privateKey: 'not-a-pem' } },
+        { a: { alg: 'ES256', privateKey: ES_P384.privateKeyPem } },
+        { a: { alg: 'ES256', privateKey: ES_KEYS.privateKeyPem, kid: 'bad kid' } },
+      ];
+      for (const content of badContents) {
+        const bad = readExternalAssertionKeys(write(content));
+        expect(bad.ok, JSON.stringify(content)).toBe(false);
+        if (!bad.ok) expect(bad.problem).toBe('assertion_keys_unreadable');
+      }
+      // entries 里 ES256 缺私钥 → 装配阶段 fail closed
+      const missingPrivate = resolveExternalMcpServers({
+        specs: ['partner-es=https://mcp.example.com/mcp'],
+        internalIds: [],
+        keys: new Map(),
+        entries: new Map([['partner-es', { algorithm: 'ES256' as const, secrets: [] }]]),
+        allowedHosts: ['example.com'],
+      });
+      expect(missingPrivate).toMatchObject({ ok: false, problem: 'missing_assertion_key' });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('客户端 buildMcpCallArguments：ES256 配置签出 ES256 断言且不发明文 __ctx；缺私钥 fail closed', async () => {
+    const cfg = {
+      id: AUDIENCE,
+      url: 'https://mcp.example.com/mcp',
+      trust: 'external' as const,
+      audience: AUDIENCE,
+      assertionAlgorithm: 'ES256' as const,
+      assertionPrivateKey: ES_KEYS.privateKeyPem,
+      assertionKid: 'client-k1',
+      allowedHosts: ['example.com'],
+    };
+    const out = await buildMcpCallArguments(cfg, { query: 'hi', __ctx: { tenant_id: 't-1' } }, IDENTITY);
+    expect(out.__ctx).toBeUndefined();
+    const token = out[MCP_ASSERTION_PARAM] as string;
+    expect(decodeProtectedHeader(token)).toMatchObject({ alg: 'ES256', kid: 'client-k1' });
+    await expect(verifyMcpAssertion(token, {
+      audience: AUDIENCE, publicKey: ES_KEYS.publicKeyPem,
+    })).resolves.toEqual(IDENTITY);
+    await expect(buildMcpCallArguments(
+      { ...cfg, assertionPrivateKey: undefined },
+      { query: 'hi' },
+      IDENTITY,
+    )).rejects.toThrow(/没有配断言密钥/);
+  });
+
+  it('网关装配：外部 MCP 的 ES256 密钥条目被映射为 assertionAlgorithm/assertionPrivateKey/assertionKid', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'eap-assertion-gateway-es256-'));
+    const keysPath = join(dir, 'keys.json');
+    writeFileSync(keysPath, JSON.stringify({
+      'partner-es': { alg: 'ES256', privateKey: ES_KEYS.privateKeyPem, kid: 'gw-k1' },
+    }), 'utf8');
+    chmodSync(keysPath, 0o600);
+    const cfg = mutableConfig(config);
+    const previous = {
+      servers: config.mcp.externalServers,
+      hosts: config.mcp.externalAllowedHosts,
+      keysFile: config.mcp.externalAssertionKeysFile,
+    };
+    try {
+      cfg.mcp.externalServers = ['partner-es=https://mcp.example.com/mcp'];
+      cfg.mcp.externalAllowedHosts = ['example.com'];
+      cfg.mcp.externalAssertionKeysFile = keysPath;
+      const resolved = resolveExternalMcpServersFromConfig([]);
+      expect(resolved.ok).toBe(true);
+      if (!resolved.ok) throw new Error('应当成功');
+      expect(resolved.servers[0]).toMatchObject({
+        id: 'partner-es',
+        trust: 'external',
+        assertionAlgorithm: 'ES256',
+        assertionSecrets: [],
+        assertionPrivateKey: ES_KEYS.privateKeyPem,
+        assertionKid: 'gw-k1',
+        allowedHosts: ['example.com'],
+      });
+    } finally {
+      cfg.mcp.externalServers = previous.servers;
+      cfg.mcp.externalAllowedHosts = previous.hosts;
+      cfg.mcp.externalAssertionKeysFile = previous.keysFile;
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('端到端：参考 MCP 服务端只配公钥也能验 ES256 断言并覆盖 __ctx', async () => {
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const received: Record<string, unknown>[] = [];
+    const handle = await startMcpHttpServer({
+      name: 'external-es256-test',
+      version: '1.0.0',
+      port: 0,
+      host: '127.0.0.1',
+      tools: [{
+        name: 'echo',
+        description: '回显收到的参数',
+        handler: (args: Record<string, unknown>) => {
+          received.push(args);
+          return { content: [{ type: 'text', text: JSON.stringify(args) }] };
+        },
+      }],
+      assertion: {
+        publicKeys: [ES_OTHER.publicKeyPem, ES_KEYS.publicKeyPem],
+        audience: AUDIENCE,
+        replayGuard: storeReplayGuard(store),
+      },
+    });
+    try {
+      const port = (handle.address() as AddressInfo).port;
+      const serverUrl = `http://127.0.0.1:${port}/mcp`;
+      const manager = new McpClientManager([{
+        id: AUDIENCE,
+        url: serverUrl,
+        trust: 'external',
+        audience: AUDIENCE,
+        assertionAlgorithm: 'ES256',
+        assertionPrivateKey: ES_KEYS.privateKeyPem,
+        assertionKid: 'e2e-k1',
+        allowedHosts: ['127.0.0.1'],
+      }]);
+      await manager.callTool(AUDIENCE, 'echo', {
+        query: 'hello-es256',
+        __ctx: { tenant_id: 't-1', user_id: 'u-evil', role: 'platform-admin' },
+      }, IDENTITY);
+      expect(received).toHaveLength(1);
+      expect(received[0]!.__ctx).toEqual({
+        tenant_id: 't-1',
+        user_id: 'u-1',
+        role: 'employee',
+        dept_id: 'dept-east',
+        dept_ids: ['dept-east', 'dept-north'],
+        sensitivity: 'confidential',
+        missing_attributes: [],
+      });
+      expect(received[0]![MCP_ASSERTION_PARAM]).toBeUndefined();
+    } finally {
+      await new Promise<void>((resolve) => handle.close(() => resolve()));
+      await store.close();
+    }
   });
 });
