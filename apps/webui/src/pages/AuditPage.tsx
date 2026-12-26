@@ -712,7 +712,7 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
           <p className="text-muted-foreground mb-3 text-xs">
             找出「数据库无引用、对象存储还在」的孤儿对象。清理默认只预演不删除；确认清理每次最多 200 个，
             删除前重新核对引用；<code>audit/</code> 归档对象由审计保留期管理，不在范围内。
-            自动 GC 观察模式可用 <code>STORAGE_ORPHAN_GC_OBSERVE=true</code> 开启（只记录日志，不删除）。
+            自动 GC：<code>STORAGE_ORPHAN_GC_MODE=observe</code> 只记录日志；<code>apply</code> 按白名单（默认 <code>library/,knowledge/</code>）+ 最小年龄（默认 24h，缺失修改时间的对象跳过）+ 单轮上限（默认 50）自动清理，删除前重新核对引用。
           </p>
           <div className="mb-3 flex flex-wrap items-center gap-2">
             <button
