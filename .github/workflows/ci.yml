@@ -99,6 +99,8 @@ jobs:
       # compose 是本地与演示的主路径：它的环境变量与挂载改动此前没有任何门禁
       - name: Validate compose file
         run: docker compose -f deploy/compose/docker-compose.yml config > /dev/null
+      - name: Validate Prometheus rules
+        run: docker run --rm --entrypoint promtool -v "$PWD:/work" -w /work prom/prometheus:v2.55.1 check rules docs/examples/prometheus-eap-rules.yml
       # 备份/恢复入口：计划模式只打印目标，不动数据
       - name: Backup/restore plan check
         run: bash scripts/backup.sh --plan
