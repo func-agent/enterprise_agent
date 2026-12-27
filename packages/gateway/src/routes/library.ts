@@ -17,8 +17,10 @@ import {
   sensitivityClearance,
   uuid,
   type Identity,
+  type LibraryAccessSource,
   type LibraryAclContext,
   type LibraryItem,
+  type LibraryItemAccess,
   type LibraryItemMember,
   type LibraryItemVersion,
   type LibraryItemView,
@@ -31,6 +33,8 @@ import {
 } from '@eap/platform-core';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { AppContext } from '../context.js';
+import { PdfParseError } from '../knowledge/pdf.js';
+import { parsePdfWithFallback } from '../knowledge/parsers.js';
 
 const log = createLogger('gateway:route:library');
 const NAME_PATTERN = /^[^/\\\0\r\n]+$/;
@@ -1234,6 +1238,56 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.send(body);
   }));
 
+  router.get('/v1/library/items/:id/access', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const acl = await loadAcl(identity);
+    const item = await getVisible(identity, String(req.params.id), acl);
+    const canEdit = canModifyLibraryItem(identity, item, acl);
+    const canManage = canManageLibraryItem(identity, item, acl);
+    const effectiveRole: LibraryItemAccess['effectiveRole'] = canManage ? 'owner' : canEdit ? 'editor' : 'viewer';
+    const rank = (role: LibraryAccessSource['role'] | null | undefined): number =>
+      role === 'owner' ? 3 : role === 'editor' ? 2 : role === 'viewer' ? 1 : 0;
+    const effectiveRank = effectiveRole === 'owner' ? 3 : effectiveRole === 'editor' ? 2 : 1;
+    const sources: LibraryAccessSource[] = [];
+    const folderChain: LibraryItemAccess['folderChain'] = [];
+    if (item.space === 'personal') {
+      sources.push({ kind: 'personal-owner', role: 'owner', effective: true });
+    } else {
+      if (identityIsAdmin(identity)) sources.push({ kind: 'admin', role: 'owner', effective: effectiveRank === 3 });
+      else if (item.spaceId === 'all' || identityDepartmentIds(identity).includes(item.spaceId)) {
+        sources.push({ kind: 'department', role: 'editor', spaceId: item.spaceId, effective: true });
+      }
+      if (item.ownerId === identity.userId) sources.push({ kind: 'owner', role: 'owner', effective: effectiveRank === 3 });
+      const spaceRole = acl.spaceRoles[item.spaceId];
+      if (spaceRole) sources.push({ kind: 'space-member', role: spaceRole, spaceId: item.spaceId, effective: rank(spaceRole) === effectiveRank });
+      let current = item.kind === 'folder' ? item.id : item.parentId;
+      let depth = 1;
+      const seen = new Set<string>();
+      while (current && !seen.has(current) && seen.size < 64) {
+        seen.add(current);
+        const folder = await ctx.store.getLibraryItem(current, identity.tenantId);
+        if (!folder) break;
+        const role = acl.folderRoles[current] ?? null;
+        folderChain.push({ id: folder.id, name: folder.name, role });
+        if (role) {
+          sources.push({ kind: 'folder-acl', role, folderId: folder.id, folderName: folder.name, depth, effective: rank(role) === effectiveRank });
+        }
+        current = acl.folderParents[current];
+        depth += 1;
+      }
+    }
+    res.json({
+      data: {
+        effectiveRole,
+        canView: true,
+        canEdit,
+        canManage,
+        sources,
+        folderChain,
+      } satisfies LibraryItemAccess,
+    });
+  }));
+
   router.get('/v1/library/items/:id/task-context', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const acl = await loadAcl(identity);
@@ -1243,8 +1297,38 @@ export function libraryRoutes(ctx: AppContext): Router {
       content = `资料名称：${item.name}\n网页链接：${item.url ?? ''}`;
     } else if (item.kind === 'file' && item.objectKey && isTextLibraryItem(item)) {
       content = (await ctx.objects.get(item.objectKey)).toString('utf8').replace(/^\uFEFF/, '');
+    } else if (item.kind === 'file' && item.objectKey && isPdfLibraryItem(item)) {
+      const buf = await ctx.objects.get(item.objectKey);
+      try {
+        const parsed = await parsePdfWithFallback(
+          buf,
+          {
+            maxBytes: config.knowledge.maxPdfBytes,
+            maxPages: config.knowledge.maxPdfPages,
+            maxChars: config.knowledge.maxPdfChars,
+            maxChunks: config.knowledge.maxChunks,
+          },
+          {
+            defaultParser: config.knowledge.parser,
+            doclingUrl: config.knowledge.doclingUrl,
+            mineruUrl: config.knowledge.mineruUrl,
+            timeoutMs: config.knowledge.parserTimeoutMs,
+          },
+        );
+        const text = (parsed.markdown ?? '').trim() || parsed.elements.map((el) => el.text).join('\n').trim();
+        if (!text) {
+          throw new LibraryHttpError(422, 'pdf_no_text_layer', 'PDF 未解析出文本层（可能是扫描件），请先在知识库上传审批后使用 OCR 解析');
+        }
+        content = `资料名称：${item.name}\n${text}`;
+      } catch (err) {
+        if (err instanceof LibraryHttpError) throw err;
+        if (err instanceof PdfParseError) {
+          throw new LibraryHttpError(422, err.code, `PDF 解析失败：${err.message}`);
+        }
+        throw err;
+      }
     } else {
-      throw new LibraryHttpError(409, 'unsupported_library_task_context', '当前仅支持文本文件和网页链接加入工作任务');
+      throw new LibraryHttpError(409, 'unsupported_library_task_context', '当前仅支持文本文件、PDF 文件和网页链接加入工作任务');
     }
     const truncated = content.length > config.library.taskContextChars;
     await audit(identity, item.kind === 'file' ? 'library.file.read' : 'library.item.read', item, {

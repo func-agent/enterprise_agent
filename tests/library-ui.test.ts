@@ -6,8 +6,10 @@ import { formatBytes } from '../apps/webui/src/format';
 import {
   availableSensitivities,
   buildLibraryTree,
+  diffChars,
   diffLines,
   latestHistoricalVersion,
+  libraryAccessSummary,
   libraryDescendantIds,
   libraryItemPath,
   parseMemberBatch,
@@ -267,5 +269,47 @@ describe('资料空间 PDF 识别', () => {
     expect(isPdfLibraryItem({ name: '扫描件.pdf', mimeType: 'application/octet-stream' })).toBe(true);
     expect(isPdfLibraryItem({ name: '页面.pdf', mimeType: 'text/html' })).toBe(false);
     expect(isPdfLibraryItem({ name: '说明.md', mimeType: 'text/markdown' })).toBe(false);
+  });
+});
+
+describe('资料空间权限来源摘要与字符级 diff', () => {
+  it('权限摘要优先展示达到有效等级的来源（目录继承 / 空间成员 / 个人所有者）', () => {
+    expect(libraryAccessSummary({
+      effectiveRole: 'viewer',
+      sources: [
+        { kind: 'space-member', role: 'viewer', spaceId: 'dept-a', effective: true },
+        { kind: 'folder-acl', role: 'viewer', folderName: '根目录', depth: 2, effective: true },
+      ],
+    })).toBe('只读 · 来源：空间成员（viewer） + 目录「根目录」继承（viewer，第 2 级）');
+    expect(libraryAccessSummary({
+      effectiveRole: 'editor',
+      sources: [
+        { kind: 'space-member', role: 'viewer', spaceId: 'dept-a', effective: false },
+        { kind: 'folder-acl', role: 'editor', folderName: '子目录', depth: 1, effective: true },
+      ],
+    })).toBe('可编辑 · 来源：目录「子目录」继承（editor）');
+    expect(libraryAccessSummary({
+      effectiveRole: 'owner',
+      sources: [{ kind: 'personal-owner', role: 'owner', effective: true }],
+    })).toBe('可管理 · 来源：个人资料所有者');
+  });
+
+  it('字符级 diff：保留公共前后缀、标出增删片段，超长退化为整行增删', () => {
+    const segments = diffChars('abcXYZdef', 'abc123def');
+    expect(segments).toEqual([
+      { type: 'same', text: 'abc' },
+      { type: 'removed', text: 'XYZ' },
+      { type: 'added', text: '123' },
+      { type: 'same', text: 'def' },
+    ]);
+    expect(diffChars('', '新增')).toEqual([{ type: 'added', text: '新增' }]);
+    expect(diffChars('删除', '')).toEqual([{ type: 'removed', text: '删除' }]);
+    expect(diffChars('相同', '相同')).toEqual([{ type: 'same', text: '相同' }]);
+    const longOld = 'x'.repeat(500);
+    const longNew = 'y'.repeat(500);
+    expect(diffChars(longOld, longNew)).toEqual([
+      { type: 'removed', text: longOld },
+      { type: 'added', text: longNew },
+    ]);
   });
 });

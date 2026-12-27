@@ -4,7 +4,7 @@
  * 单独抽出来是为了能脱离 React 断言（见 `tests/library-ui.test.ts`）：
  * 这些规则一旦写错，前端表现是「树乱了」或「目录成环」，很难靠肉眼发现。
  */
-import type { LibraryItemView, LibraryMemberSubjectType, LibrarySpaceRole, Sensitivity } from './types';
+import type { LibraryAccessSource, LibraryItemAccess, LibraryItemView, LibraryMemberSubjectType, LibrarySpaceRole, Sensitivity } from './types';
 
 /** 目录树的一个节点。 */
 export interface LibraryTreeNode {
@@ -120,7 +120,7 @@ export interface LineDiffRow {
  * 行级文本对比（LCS）。
  *
  * 为了避免超长文件把页面卡死：行数乘积超过上限时退化为「旧全文删除 + 新全文新增」。
- * 不做字符级 diff —— 版本对比只需要看出增删了哪些行。
+ * 行级对比保持纯文本行；相邻的「删一行 + 加一行」在 UI 侧用 `diffChars` 高亮到字符级。
  */
 export function diffLines(oldText: string, newText: string): LineDiffRow[] {
   const oldLines = oldText === '' ? [] : oldText.split('\n');
@@ -162,6 +162,80 @@ export function diffLines(oldText: string, newText: string): LineDiffRow[] {
   while (i < m) rows.push({ type: 'removed', text: oldLines[i++]! });
   while (j < n) rows.push({ type: 'added', text: newLines[j++]! });
   return rows;
+}
+
+export interface CharDiffSegment {
+  type: 'same' | 'added' | 'removed';
+  text: string;
+}
+
+/**
+ * 单行字符级 diff（LCS）。
+ * 超长行（字符乘积 > 160k）退化为整行删除 + 整行新增，避免 O(n*m) 卡顿。
+ */
+export function diffChars(oldText: string, newText: string): CharDiffSegment[] {
+  if (oldText === newText) return oldText ? [{ type: 'same', text: oldText }] : [];
+  const a = [...oldText];
+  const b = [...newText];
+  const m = a.length;
+  const n = b.length;
+  if (m === 0) return [{ type: 'added', text: newText }];
+  if (n === 0) return [{ type: 'removed', text: oldText }];
+  const push = (segments: CharDiffSegment[], type: CharDiffSegment['type'], text: string): void => {
+    if (!text) return;
+    const last = segments[segments.length - 1];
+    if (last && last.type === type) last.text += text;
+    else segments.push({ type, text });
+  };
+  if (m * n > 160_000) {
+    return [{ type: 'removed', text: oldText }, { type: 'added', text: newText }];
+  }
+  const dp: Uint32Array[] = Array.from({ length: m + 1 }, () => new Uint32Array(n + 1));
+  for (let i = m - 1; i >= 0; i -= 1) {
+    for (let j = n - 1; j >= 0; j -= 1) {
+      dp[i]![j] = a[i] === b[j] ? dp[i + 1]![j + 1]! + 1 : Math.max(dp[i + 1]![j]!, dp[i]![j + 1]!);
+    }
+  }
+  const segments: CharDiffSegment[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      push(segments, 'same', a[i]!);
+      i += 1;
+      j += 1;
+    } else if (dp[i + 1]![j]! >= dp[i]![j + 1]!) {
+      push(segments, 'removed', a[i]!);
+      i += 1;
+    } else {
+      push(segments, 'added', b[j]!);
+      j += 1;
+    }
+  }
+  while (i < m) push(segments, 'removed', a[i++]!);
+  while (j < n) push(segments, 'added', b[j++]!);
+  return segments;
+}
+
+/** 权限来源中文说明（详情/成员对话框共用）。 */
+export function libraryAccessSourceLabel(source: LibraryAccessSource): string {
+  switch (source.kind) {
+    case 'personal-owner': return '个人资料所有者';
+    case 'owner': return '资料所有者';
+    case 'admin': return '平台管理员';
+    case 'department': return `部门共享（${source.spaceId === 'all' ? '全员' : source.spaceId}）`;
+    case 'space-member': return `空间成员（${source.role}）`;
+    case 'folder-acl':
+      return `目录「${source.folderName ?? source.folderId ?? ''}」继承（${source.role}${source.depth && source.depth > 1 ? `，第 ${source.depth} 级` : ''}）`;
+  }
+}
+
+/** 我的有效权限摘要：带有效角色与达到该等级的来源。 */
+export function libraryAccessSummary(access: Pick<LibraryItemAccess, 'effectiveRole' | 'sources'>): string {
+  const role = access.effectiveRole === 'owner' ? '可管理' : access.effectiveRole === 'editor' ? '可编辑' : '只读';
+  const effective = access.sources.filter((source) => source.effective);
+  const shown = effective.length > 0 ? effective : access.sources;
+  return shown.length > 0 ? `${role} · 来源：${shown.map(libraryAccessSourceLabel).join(' + ')}` : role;
 }
 
 export interface ParsedMemberBatch {
