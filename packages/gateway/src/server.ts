@@ -1,6 +1,6 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { config, corsMiddleware, createLogger } from '@eap/platform-core';
-import { getMaintenanceHealthSummary } from './maintenance-status.js';
+import { getMaintenanceHealthSummary, refreshMaintenanceOverrides } from './maintenance-status.js';
 import { collectMcpJwks } from './jwks.js';
 import { authMiddleware } from '@eap/auth-middleware';
 import type { AppContext } from './context.js';
@@ -40,7 +40,9 @@ export function createServer(ctx: AppContext) {
   });
 
   // 健康检查不鉴权（暴露鉴权模式，便于验收脚本判定令牌来源）
-  app.get('/healthz', (_req, res) => {
+  app.get('/healthz', async (_req, res) => {
+    // 多副本一致：反映控制台最新维护开关（10s TTL）；刷新失败不能把存活探针打成 500。
+    await refreshMaintenanceOverrides(ctx.store).catch(() => undefined);
     res.json({
       ok: true,
       service: 'agentgateway',

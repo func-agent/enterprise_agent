@@ -374,6 +374,11 @@ describe('资料空间存储（PostgreSQL 契约）', () => {
     ]);
     expect((await store!.listLibraryItems(scope({ restricted: true }))).items.map((row) => row.id)).toEqual(['team-all']);
 
+    // 批量取名（GET /access 父链用）：命中同一租户的给定 id，忽略缺失/其它租户
+    expect((await store!.getLibraryItems(['personal-own', 'team-general', 'missing-id'], 't-1')).map((row) => row.id).sort())
+      .toEqual(['personal-own', 'team-general']);
+    expect(await store!.getLibraryItems([], 't-1')).toEqual([]);
+
     await store!.createLibraryItem(item('quota', { sizeBytes: 60 }), PG_QUOTAS);
     await expect(store!.createLibraryItem(item('quota-overflow', { sizeBytes: 50 }), PG_QUOTAS)).rejects.toEqual(
       new LibraryStoreError('quota_exceeded'),

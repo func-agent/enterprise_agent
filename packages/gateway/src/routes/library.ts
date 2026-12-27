@@ -34,7 +34,7 @@ import {
 import { requireIdentity } from '@eap/auth-middleware';
 import type { AppContext } from '../context.js';
 import { PdfParseError } from '../knowledge/pdf.js';
-import { parsePdfWithFallback } from '../knowledge/parsers.js';
+import { PdfTaskBusyError, PdfTaskTextError, pdfTaskTextService } from '../library/pdf-task-text.js';
 
 const log = createLogger('gateway:route:library');
 const NAME_PATTERN = /^[^/\\\0\r\n]+$/;
@@ -1255,25 +1255,70 @@ export function libraryRoutes(ctx: AppContext): Router {
     } else {
       if (identityIsAdmin(identity)) sources.push({ kind: 'admin', role: 'owner', effective: effectiveRank === 3 });
       else if (item.spaceId === 'all' || identityDepartmentIds(identity).includes(item.spaceId)) {
-        sources.push({ kind: 'department', role: 'editor', spaceId: item.spaceId, effective: true });
+        sources.push({ kind: 'department', role: 'editor', spaceId: item.spaceId, effective: rank('editor') === effectiveRank });
       }
       if (item.ownerId === identity.userId) sources.push({ kind: 'owner', role: 'owner', effective: effectiveRank === 3 });
       const spaceRole = acl.spaceRoles[item.spaceId];
       if (spaceRole) sources.push({ kind: 'space-member', role: spaceRole, spaceId: item.spaceId, effective: rank(spaceRole) === effectiveRank });
+
+      // 目录名只对调用者可见的祖先暴露：有空间级可见性（管理员/部门/全员/空间成员）时全链可见；
+      // 仅靠目录 ACL 进来时，只暴露到「最高的显式授权目录」为止（它以下的子孙因继承而可见，
+      // 它以上的父目录调用者无权访问，不能回传名称）。
+      const spaceLevelVisible = identityIsAdmin(identity)
+        || item.spaceId === 'all'
+        || identityDepartmentIds(identity).includes(item.spaceId)
+        || Boolean(spaceRole);
+      // 父链只查一次：结构走 folderParents 映射，名称用 getLibraryItems 批量取（避免每级一查）。
+      // loadAcl 在用户没有任何目录 ACL 时会短路不查 folderParents；空间级可见用户需要在这里补查。
+      const parentMap = Object.keys(acl.folderParents).length > 0
+        ? acl.folderParents
+        : spaceLevelVisible
+          ? await ctx.store.listLibraryFolderParents(identity.tenantId)
+          : {};
+      const chainIds: string[] = [];
       let current = item.kind === 'folder' ? item.id : item.parentId;
-      let depth = 1;
-      const seen = new Set<string>();
-      while (current && !seen.has(current) && seen.size < 64) {
-        seen.add(current);
-        const folder = await ctx.store.getLibraryItem(current, identity.tenantId);
-        if (!folder) break;
-        const role = acl.folderRoles[current] ?? null;
-        folderChain.push({ id: folder.id, name: folder.name, role });
-        if (role) {
-          sources.push({ kind: 'folder-acl', role, folderId: folder.id, folderName: folder.name, depth, effective: rank(role) === effectiveRank });
+      const seenIds = new Set<string>();
+      while (current && !seenIds.has(current) && chainIds.length < 64) {
+        seenIds.add(current);
+        chainIds.push(current);
+        current = parentMap[current];
+      }
+      const folderRows = chainIds.length > 0
+        ? await ctx.store.getLibraryItems(chainIds, identity.tenantId)
+        : [];
+      const folderById = new Map(folderRows.map((folder) => [folder.id, folder]));
+      const rawChain: Array<{ id: string; name: string; role: LibrarySpaceRole | null; depth: number }> = [];
+      chainIds.forEach((id, index) => {
+        const folder = folderById.get(id);
+        if (!folder) return;
+        rawChain.push({
+          id: folder.id,
+          name: folder.name,
+          role: acl.folderRoles[id] ?? null,
+          depth: index + 1,
+        });
+      });
+
+      let visibleCount = rawChain.length;
+      if (!spaceLevelVisible) {
+        let highestRoleIndex = -1;
+        rawChain.forEach((row, index) => {
+          if (row.role && index > highestRoleIndex) highestRoleIndex = index;
+        });
+        visibleCount = highestRoleIndex + 1;
+      }
+      for (const row of rawChain.slice(0, visibleCount)) {
+        folderChain.push({ id: row.id, name: row.name, role: row.role });
+        if (row.role) {
+          sources.push({
+            kind: 'folder-acl',
+            role: row.role,
+            folderId: row.id,
+            folderName: row.name,
+            depth: row.depth,
+            effective: rank(row.role) === effectiveRank,
+          });
         }
-        current = acl.folderParents[current];
-        depth += 1;
       }
     }
     res.json({
@@ -1300,28 +1345,16 @@ export function libraryRoutes(ctx: AppContext): Router {
     } else if (item.kind === 'file' && item.objectKey && isPdfLibraryItem(item)) {
       const buf = await ctx.objects.get(item.objectKey);
       try {
-        const parsed = await parsePdfWithFallback(
-          buf,
-          {
-            maxBytes: config.knowledge.maxPdfBytes,
-            maxPages: config.knowledge.maxPdfPages,
-            maxChars: config.knowledge.maxPdfChars,
-            maxChunks: config.knowledge.maxChunks,
-          },
-          {
-            defaultParser: config.knowledge.parser,
-            doclingUrl: config.knowledge.doclingUrl,
-            mineruUrl: config.knowledge.mineruUrl,
-            timeoutMs: config.knowledge.parserTimeoutMs,
-          },
-        );
-        const text = (parsed.markdown ?? '').trim() || parsed.elements.map((el) => el.text).join('\n').trim();
-        if (!text) {
-          throw new LibraryHttpError(422, 'pdf_no_text_layer', 'PDF 未解析出文本层（可能是扫描件），请先在知识库上传审批后使用 OCR 解析');
-        }
+        // 缓存按当前对象 key（内容版本唯一）命中；并发解析上限 2，排队上限 8。
+        const text = await pdfTaskTextService.extract(item.objectKey, buf);
         content = `资料名称：${item.name}\n${text}`;
       } catch (err) {
-        if (err instanceof LibraryHttpError) throw err;
+        if (err instanceof PdfTaskBusyError) {
+          throw new LibraryHttpError(429, 'pdf_parse_busy', err.message);
+        }
+        if (err instanceof PdfTaskTextError) {
+          throw new LibraryHttpError(422, err.code, err.message);
+        }
         if (err instanceof PdfParseError) {
           throw new LibraryHttpError(422, err.code, `PDF 解析失败：${err.message}`);
         }

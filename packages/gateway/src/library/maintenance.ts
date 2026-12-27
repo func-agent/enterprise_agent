@@ -13,7 +13,7 @@
  */
 import { createLogger, uuid, type Identity } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
-import { getEffectiveTrashRetentionDays, recordTrashRun } from '../maintenance-status.js';
+import { getEffectiveTrashRetentionDays, recordTrashRun, refreshMaintenanceOverrides } from '../maintenance-status.js';
 
 const log = createLogger('gateway:library:maintenance');
 export const TRASH_PURGE_BATCH = 200;
@@ -33,6 +33,8 @@ export async function purgeExpiredLibraryTrash(
   ctx: Pick<AppContext, 'store' | 'objects' | 'audit'>,
   options: { now?: Date; retentionDays?: number } = {},
 ): Promise<TrashPurgeResult> {
+  // 多副本一致：每次运行直接读 DB 覆盖值（控制台修改后无需重启）。
+  await refreshMaintenanceOverrides(ctx.store, { force: true });
   const retentionDays = options.retentionDays ?? getEffectiveTrashRetentionDays();
   if (!Number.isFinite(retentionDays) || retentionDays <= 0) {
     return { retentionDays: retentionDays > 0 ? retentionDays : 0, purged: 0, objectsDeleted: 0, skipped: 0, batches: 0 };

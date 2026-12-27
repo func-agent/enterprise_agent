@@ -112,6 +112,16 @@ export class PgLibraryStore implements LibraryStore {
     return result.rows[0] ? mapLibraryItemRow(result.rows[0]) : undefined;
   }
 
+  async getLibraryItems(ids: string[], tenantId: string): Promise<LibraryItem[]> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (unique.length === 0) return [];
+    const result = await this.pool.query(
+      'SELECT * FROM library_items WHERE tenant_id=$1 AND id = ANY($2::text[])',
+      [tenantId, unique],
+    );
+    return result.rows.map(mapLibraryItemRow);
+  }
+
   async getLibraryUsage(scope: LibraryAccessScope & { space: LibrarySpace; spaceId?: string }, quotaBytes: number): Promise<LibraryUsage> {
     const access = libraryAccessWhere(scope, (index) => `$${index + 1}`);
     const spaceId = scope.spaceId;

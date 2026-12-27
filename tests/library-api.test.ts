@@ -867,8 +867,20 @@ describe('资料空间接口', () => {
 
   });
 
-  it('权限来源接口：目录 ACL 逐级继承（近级覆盖远级）、部门/个人来源与不可见 404', async () => {
-    const root = await createFolder('根目录', 'team', 'dept-east', 'east');
+  it('权限来源接口：目录 ACL 逐级继承（近级覆盖远级）、不可见父目录脱敏、部门/个人来源与不可见 404', async () => {
+    // 最上层目录不对 peer 授权：只通过深层 ACL 进来的 peer 不能看到它的名称
+    const upperResponse = await call('/v1/library/items', 'east', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'folder', name: '无权父目录', space: 'team', spaceId: 'dept-east', sensitivity: 'internal' }),
+    });
+    expect(upperResponse.status).toBe(201);
+    const upper = (await upperResponse.json() as { data: { id: string } }).data;
+    const rootResponse = await call('/v1/library/items', 'east', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'folder', name: '根目录', space: 'team', spaceId: 'dept-east', parentId: upper.id, sensitivity: 'internal' }),
+    });
+    expect(rootResponse.status).toBe(201);
+    const root = (await rootResponse.json() as { data: { id: string } }).data;
     const subResponse = await call('/v1/library/items', 'east', {
       method: 'POST',
       body: JSON.stringify({ kind: 'folder', name: '子目录', space: 'team', spaceId: 'dept-east', parentId: root.id, sensitivity: 'internal' }),
@@ -895,6 +907,15 @@ describe('资料空间接口', () => {
       kind: 'folder-acl', role: 'viewer', folderName: '根目录', depth: 2, effective: true,
     }));
     expect(beforeBody.folderChain.map((row) => [row.name, row.role])).toEqual([['子目录', null], ['根目录', 'viewer']]);
+    expect(JSON.stringify(beforeBody)).not.toContain('无权父目录');
+    // 部门成员（east 属于 dept-east）有空间级可见性：能看到完整父链（含上层），且 owner 生效时 department 不标 effective
+    const eastBody = ((await (await call(`/v1/library/items/${inherited.id}/access`, 'east')).json()) as {
+      data: { effectiveRole: string; sources: Array<{ kind: string; effective: boolean }>; folderChain: Array<{ name: string }> };
+    }).data;
+    expect(eastBody.effectiveRole).toBe('owner');
+    expect(eastBody.folderChain.map((row) => row.name)).toEqual(['子目录', '根目录', '无权父目录']);
+    expect(eastBody.sources).toContainEqual(expect.objectContaining({ kind: 'owner', effective: true }));
+    expect(eastBody.sources).toContainEqual(expect.objectContaining({ kind: 'department', effective: false }));
     // 无关用户看不到该文件 → 404（不泄露存在性）
     expect((await call(`/v1/library/items/${inherited.id}/access`, 'employee')).status).toBe(404);
 

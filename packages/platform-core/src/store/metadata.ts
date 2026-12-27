@@ -599,6 +599,7 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   listLibraryItems(scope: LibraryAccessScope, options?: LibraryListOptions): Promise<LibraryListPage>;
   listLibraryFolders(scope: LibraryAccessScope): Promise<LibraryItem[]>;
   getLibraryItem(id: string, tenantId: string): Promise<LibraryItem | undefined>;
+  getLibraryItems(ids: string[], tenantId: string): Promise<LibraryItem[]>;
   getLibraryUsage(scope: LibraryAccessScope & { space: LibrarySpace; spaceId?: string }, quotaBytes: number): Promise<LibraryUsage>;
   listLibrarySpaceUsage(scope: LibraryAccessScope & { space: LibrarySpace }, quotaBytes: number): Promise<LibrarySpaceUsage[]>;
   createLibraryItem(item: LibraryItem, quotas: LibraryQuotas): Promise<void>;
@@ -2955,6 +2956,10 @@ export class SqliteMetadataStore implements MetadataStore {
 
   async getLibraryItem(id: string, tenantId: string): Promise<LibraryItem | undefined> {
     return this.library.getLibraryItem(id, tenantId);
+  }
+
+  async getLibraryItems(ids: string[], tenantId: string): Promise<LibraryItem[]> {
+    return this.library.getLibraryItems(ids, tenantId);
   }
 
   async getLibraryUsage(scope: LibraryAccessScope & { space: LibrarySpace; spaceId?: string }, quotaBytes: number): Promise<LibraryUsage> {

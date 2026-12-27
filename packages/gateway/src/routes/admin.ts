@@ -35,7 +35,7 @@ import {
 import { buildReadinessReport } from '../production/collect.js';
 import type { Policy } from '../policy/engine.js';
 import { DEFAULT_POLICIES } from '../policy/engine.js';
-import { getMaintenanceCounters, getMaintenanceStatus } from '../maintenance-status.js';
+import { getMaintenanceCounters, getMaintenanceStatus, refreshMaintenanceOverrides } from '../maintenance-status.js';
 
 const log = createLogger('gateway:route:admin');
 
@@ -1465,6 +1465,8 @@ export function adminRoutes(ctx: AppContext): Router {
     if (!assertAdmin(req, res)) return;
     const month = new Date().toISOString().slice(0, 7);
     const platform = await ctx.store.getUsage('platform', config.platformId, month);
+    // 多副本一致：/metrics 反映控制台最新维护开关（10s TTL，避免每次抓取都打库）。
+    await refreshMaintenanceOverrides(ctx.store).catch(() => undefined);
     const maintenance = getMaintenanceStatus();
     const counters = getMaintenanceCounters();
     const timestampSeconds = (at?: string): number => {
@@ -1522,6 +1524,21 @@ export function adminRoutes(ctx: AppContext): Router {
       '# TYPE eap_storage_orphan_gc_config_mode gauge',
       ...(['off', 'observe', 'apply'] as const).map((mode) =>
         `eap_storage_orphan_gc_config_mode{mode="${mode}"} ${maintenance.orphanGc.configMode === mode ? 1 : 0}`),
+      '# HELP eap_storage_orphan_gc_alert_threshold 孤儿 GC 告警阈值（孤儿数达到该值触发告警）',
+      '# TYPE eap_storage_orphan_gc_alert_threshold gauge',
+      `eap_storage_orphan_gc_alert_threshold ${maintenance.orphanGc.alertThreshold}`,
+      '# HELP eap_storage_orphan_gc_interval_seconds 孤儿 GC 自动巡检周期（秒）',
+      '# TYPE eap_storage_orphan_gc_interval_seconds gauge',
+      `eap_storage_orphan_gc_interval_seconds ${Math.round(maintenance.orphanGc.intervalMs / 1000)}`,
+      '# HELP eap_storage_orphan_gc_min_age_seconds 孤儿对象最小年龄阈值（秒）',
+      '# TYPE eap_storage_orphan_gc_min_age_seconds gauge',
+      `eap_storage_orphan_gc_min_age_seconds ${Math.round(maintenance.orphanGc.minAgeMs / 1000)}`,
+      '# HELP eap_storage_orphan_gc_max_delete_per_run 孤儿 GC 单轮最多删除数',
+      '# TYPE eap_storage_orphan_gc_max_delete_per_run gauge',
+      `eap_storage_orphan_gc_max_delete_per_run ${maintenance.orphanGc.maxDeletePerRun}`,
+      '# HELP eap_storage_orphan_gc_max_delete_per_tenant 孤儿 GC 每租户最多删除数',
+      '# TYPE eap_storage_orphan_gc_max_delete_per_tenant gauge',
+      `eap_storage_orphan_gc_max_delete_per_tenant ${maintenance.orphanGc.maxDeletePerTenant}`,
       '# HELP eap_storage_orphan_gc_last_run_timestamp_seconds 孤儿 GC 最近一次运行时间（Unix 秒，0=尚未运行）',
       '# TYPE eap_storage_orphan_gc_last_run_timestamp_seconds gauge',
       `eap_storage_orphan_gc_last_run_timestamp_seconds ${timestampSeconds(orphanLastRun?.at)}`,

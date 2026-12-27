@@ -8,7 +8,8 @@
  *
  * 进程内内存记录（重启归零）—— 是运维可观测性，不是持久审计；审计事件仍由各任务单独写入。
  * 管理员在控制台修改的开关（回收站保留期 / 孤儿 GC 模式）经 `runtime_settings` 持久化，
- * 启动时由 `loadMaintenanceOverrides(store)` 装载，覆盖环境变量默认值。
+ * 启动时由 `loadMaintenanceOverrides(store)` 装载，并在每次后台任务/管理读取时
+ * 通过 `refreshMaintenanceOverrides(store)` 按需刷新（多副本无需重启即可看到控制台变更）。
  */
 import { config } from '@eap/platform-core';
 
@@ -99,6 +100,7 @@ export interface MaintenanceCounters {
 let trashLastRun: TrashMaintenanceRun | undefined;
 let orphanGcLastRun: OrphanGcRun | undefined;
 let overrides: MaintenanceOverrides = {};
+let lastOverridesLoadedAt = 0;
 let trashRunsTotal = 0;
 let trashPurgedTotal = 0;
 let trashObjectsDeletedTotal = 0;
@@ -145,11 +147,33 @@ export function getMaintenanceOverrides(): MaintenanceOverrides {
 }
 
 /** 启动时从 `runtime_settings` 装载控制台覆盖值（非法值忽略，回落到环境配置）。 */
+type MaintenanceOverrideStore = {
+  getRuntimeSetting?(key: string): Promise<string | undefined>;
+  listRuntimeSettings?(): Promise<Record<string, string>>;
+};
+
+/**
+ * 供后台任务 / 管理读取使用的刷新入口（多副本一致性）：
+ * `runtime_settings` 是唯一真相；每个副本不能只在启动读一次，否则控制台修改后
+ * 其它副本仍按旧模式运行。默认 10s TTL 缓存（避免 /healthz 高频探测打库），
+ * 后台任务与显式管理操作传 `{ force: true }` 直接读库。
+ */
+export async function refreshMaintenanceOverrides(
+  store: MaintenanceOverrideStore,
+  options: { maxAgeMs?: number; force?: boolean } = {},
+): Promise<MaintenanceOverrides> {
+  if (typeof store.listRuntimeSettings !== 'function' && typeof store.getRuntimeSetting !== 'function') {
+    return { ...overrides };
+  }
+  const maxAgeMs = options.maxAgeMs ?? 10_000;
+  if (!options.force && lastOverridesLoadedAt > 0 && Date.now() - lastOverridesLoadedAt < maxAgeMs) {
+    return { ...overrides };
+  }
+  return loadMaintenanceOverrides(store);
+}
+
 export async function loadMaintenanceOverrides(
-  store: {
-    getRuntimeSetting?(key: string): Promise<string | undefined>;
-    listRuntimeSettings?(): Promise<Record<string, string>>;
-  },
+  store: MaintenanceOverrideStore,
 ): Promise<MaintenanceOverrides> {
   let values: Record<string, string> = {};
   if (typeof store.listRuntimeSettings === 'function') {
@@ -166,6 +190,7 @@ export async function loadMaintenanceOverrides(
   const days = parseTrashRetentionDays(values[RUNTIME_SETTING_TRASH_RETENTION_DAYS]);
   if (days !== undefined) next.trashRetentionDays = days;
   overrides = next;
+  lastOverridesLoadedAt = Date.now();
   return { ...overrides };
 }
 
@@ -214,6 +239,7 @@ export function resetMaintenanceStatus(): void {
   trashLastRun = undefined;
   orphanGcLastRun = undefined;
   overrides = {};
+  lastOverridesLoadedAt = 0;
   trashRunsTotal = 0;
   trashPurgedTotal = 0;
   trashObjectsDeletedTotal = 0;

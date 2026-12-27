@@ -22,6 +22,7 @@ import {
   getEffectiveTrashRetentionDays,
   getMaintenanceStatus,
   loadMaintenanceOverrides,
+  refreshMaintenanceOverrides,
   parseOrphanGcMode,
   parseTrashRetentionDays,
   recordOrphanGcRun,
@@ -142,6 +143,8 @@ export async function runOrphanGcOnce(
     alertThreshold?: number;
   } = {},
 ): Promise<OrphanGcResult> {
+  // 多副本一致：每次运行直接读 DB 覆盖值（控制台改完无需重启其它副本）。
+  await refreshMaintenanceOverrides(ctx.store, { force: true });
   const mode = options.mode ?? getEffectiveOrphanGcMode();
   const emptySkipped = { prefix: 0, missingAge: 0, tooNew: 0, referenced: 0, limit: 0, tenantPolicy: 0, perTenantLimit: 0 };
   if (mode === 'off') {
@@ -153,28 +156,9 @@ export async function runOrphanGcOnce(
   const { candidates, objectTotal, referenced } = await scanOrphanCandidates(ctx);
   const sample = candidates.slice(0, 10).map((item) => item.key);
   const alertThreshold = Math.max(1, Math.floor(options.alertThreshold ?? config.objectStore.orphanGcAlertThreshold));
-  if (mode === 'observe') {
-    const alert = candidates.length >= alertThreshold;
-    if (alert) {
-      log.warn('对象存储孤儿巡检告警（观察模式）', {
-        objectTotal, referenced, orphanCount: candidates.length, threshold: alertThreshold, sample,
-      });
-    } else {
-      log.info('对象存储孤儿巡检（观察模式，不删除）', {
-        objectTotal, referenced, orphanCount: candidates.length, sample,
-      });
-    }
-    const at = new Date().toISOString();
-    recordOrphanGcRun({
-      at, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: 0,
-      deletedCount: 0, alert, skipped: emptySkipped,
-    });
-    return {
-      enabled: true, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: 0,
-      deletedCount: 0, deletedKeys: [], alert, skipped: emptySkipped, sample,
-    };
-  }
 
+  // 策略过滤与 apply 共用：observe 也给出真实的 eligibleCount/skipped，
+  // 管理员才能用「先 observe 再 apply」正确评估影响（之前 observe 恒为 0）。
   const now = options.now ?? new Date();
   const minAgeMs = options.minAgeMs ?? config.objectStore.orphanGcMinAgeMs;
   const allowPrefixes = options.allowPrefixes ?? config.objectStore.orphanGcAllowPrefixes;
@@ -210,6 +194,29 @@ export async function runOrphanGcOnce(
       continue;
     }
     eligible.push(item);
+  }
+
+  if (mode === 'observe') {
+    const alert = candidates.length >= alertThreshold;
+    const observation = {
+      objectTotal, referenced, orphanCount: candidates.length, eligibleCount: eligible.length, skipped,
+    };
+    if (alert) {
+      log.warn('对象存储孤儿巡检告警（观察模式）', {
+        ...observation, threshold: alertThreshold, sample,
+      });
+    } else {
+      log.info('对象存储孤儿巡检（观察模式，不删除）', { ...observation, sample });
+    }
+    const at = new Date().toISOString();
+    recordOrphanGcRun({
+      at, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: eligible.length,
+      deletedCount: 0, alert, skipped: { ...skipped },
+    });
+    return {
+      enabled: true, mode, objectTotal, referenced, orphanCount: candidates.length, eligibleCount: eligible.length,
+      deletedCount: 0, deletedKeys: [], alert, skipped: { ...skipped }, sample,
+    };
   }
 
   // 删除前重新核对引用：防止扫描与删除之间出现新的引用（并发写入）
@@ -287,6 +294,7 @@ export async function observeOrphansOnce(
   ctx: Pick<AppContext, 'store' | 'objects'>,
   options: { enabled?: boolean } = {},
 ): Promise<OrphanObservationResult> {
+  await refreshMaintenanceOverrides(ctx.store, { force: true });
   const mode = getEffectiveOrphanGcMode();
   const enabled = options.enabled ?? (mode !== 'off');
   if (!enabled) return { enabled: false, objectTotal: 0, referenced: 0, orphanCount: 0, sample: [] };
@@ -320,6 +328,7 @@ export function storageRoutes(ctx: AppContext) {
 
   router.get('/v1/admin/storage/maintenance', asyncHandler(async (req: Request, res: Response) => {
     if (!assertPlatformAdmin(req, res)) return;
+    await refreshMaintenanceOverrides(ctx.store, { force: true });
     res.json({ data: getMaintenanceStatus() });
   }));
 
@@ -438,6 +447,7 @@ export function storageRoutes(ctx: AppContext) {
     if (!assertPlatformAdmin(req, res)) return;
     const identity = requireIdentity(req);
     const body = (req.body ?? {}) as { confirm?: unknown };
+    await refreshMaintenanceOverrides(ctx.store, { force: true });
     const mode = getEffectiveOrphanGcMode();
     if (mode === 'off') {
       res.status(409).json({
