@@ -1,0 +1,38 @@
+{{/* ===================================================================
+  可选：Prometheus Operator ServiceMonitor —— 抓取网关 /metrics
+  默认关闭；启用前请先创建存放 platform-admin Bearer 令牌的 Secret。
+  告警规则示例：docs/examples/prometheus-eap-rules.yml
+  =================================================================== */}}
+{{- if and .Values.monitoring.serviceMonitor.enabled .Values.gatewayLayer.gateway.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "eap.fullname" . }}-agentgateway
+  namespace: {{ include "eap.ns.app" . }}
+  labels:
+    {{- include "eap.labels" . | nindent 4 }}
+    {{- with .Values.monitoring.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - {{ include "eap.ns.app" . }}
+  selector:
+    matchLabels:
+      {{- include "eap.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: gateway
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: {{ .Values.monitoring.serviceMonitor.interval | quote }}
+      scrapeTimeout: {{ .Values.monitoring.serviceMonitor.scrapeTimeout | quote }}
+      {{- with .Values.monitoring.serviceMonitor.authorizationSecret }}
+      authorization:
+        type: Bearer
+        credentials:
+          name: {{ . | quote }}
+          key: {{ $.Values.monitoring.serviceMonitor.authorizationKey | default "token" | quote }}
+      {{- end }}
+{{- end }}

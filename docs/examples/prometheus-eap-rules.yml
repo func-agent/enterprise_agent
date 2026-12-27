@@ -1,0 +1,54 @@
+# 企业级 AI Agent 平台 —— Prometheus 告警规则示例（与 docs/examples/prometheus-eap.yml 配套）
+# 指标来自网关 `/metrics`（见 packages/gateway/src/routes/admin.ts）。
+groups:
+  - name: eap-storage-maintenance
+    rules:
+      - alert: EapOrphanGcAlert
+        expr: eap_storage_orphan_gc_last_run_alert == 1
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "EAP 孤儿对象 GC 最近一次运行触发告警"
+          description: "孤儿数达到 STORAGE_ORPHAN_GC_ALERT_THRESHOLD，或 apply 模式发生删除；核对审计 storage.orphan_gc.run 与 /v1/admin/storage/maintenance。"
+
+      - alert: EapOrphanGcApplyModeEnabled
+        expr: eap_storage_orphan_gc_mode{mode="apply"} == 1
+        for: 15m
+        labels:
+          severity: info
+          team: platform
+        annotations:
+          summary: "EAP 孤儿对象 GC 运行在 apply 模式"
+          description: "apply 会真实删除白名单前缀下的孤儿对象；确认是计划内变更，否则在控制台恢复 observe/off。"
+
+      - alert: EapStorageOrphanGcStale
+        expr: eap_storage_orphan_gc_mode{mode="off"} == 0 and eap_storage_orphan_gc_last_run_timestamp_seconds > 0 and time() - eap_storage_orphan_gc_last_run_timestamp_seconds > 48 * 3600
+        for: 30m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "EAP 孤儿对象 GC 超过 48 小时未运行"
+          description: "检查 STORAGE_ORPHAN_GC_INTERVAL_MS、网关后台任务错误日志与 /healthz.eap.maintenance。"
+
+      - alert: EapOrphanGcDeleteSpike
+        expr: increase(eap_storage_orphan_gc_deleted_total[1h]) > 0
+        for: 0m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "EAP 孤儿对象 GC 近 1 小时发生删除"
+          description: "核对审计 storage.orphan_gc.run 的 deletedKeys 与对象存储备份策略；进程重启后计数会归零。"
+
+      - alert: EapUnhandledRejections
+        expr: increase(eap_unhandled_rejections_total[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "EAP 网关出现未处理 Promise rejection"
+          description: "排查网关日志中的「未处理的 Promise rejection」并关联请求 traceId。"

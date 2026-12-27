@@ -35,6 +35,19 @@ startup:
 imageRegistry: ""
 # 例：imageRegistry: harbor.corp.example.com/eap
 
+# —— 监控接入（可选）：Prometheus Operator ServiceMonitor 抓取网关 /metrics
+# 注意：/metrics 需要 platform-admin Bearer 令牌；请预创建 Secret 并设置授权字段。
+# 告警规则示例见 docs/examples/prometheus-eap-rules.yml。
+monitoring:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    scrapeTimeout: 10s
+    labels: {}
+    # 存放 Bearer 令牌的 Secret 名（留空则不注入 authorization，仅适用于关掉鉴权的场景）
+    authorizationSecret: ""
+    authorizationKey: token
+
 # —— 按层划分的 namespace（9.2：组件按层分 namespace）
 namespaces:
   support: eap-support   # 支撑层：PG / Redis / MinIO / ClickHouse / Keycloak
@@ -322,6 +335,8 @@ gatewayLayer:
       tag: "1.0.0"
     service:
       port: 8080
+    # 追加到网关 Pod 模板的注解（如外部 Prometheus 的 prometheus.io/scrape 约定）
+    podAnnotations: {}
     pdb:
       enabled: true
       minAvailable: 1
