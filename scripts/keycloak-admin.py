@@ -34,6 +34,9 @@ Keycloak realm 管理工具 —— 宿主侧直连 Admin REST API。
                                                # 重置口令；不给口令就生成随机并打印
   keycloak-admin.py create-user <realm> <username> [--email E] [--password P] [--attr k=v ...]
   keycloak-admin.py enable-user|disable-user|delete-user <realm> <username>
+  keycloak-admin.py configure-idp <realm> <template.json> [--dry-run]
+                                               # 按模板创建/更新外部 Identity Provider 与 Mappers；
+                                               # 占位符 ${VAR}/${VAR:-default} 从环境变量展开，--dry-run 只打印
   keycloak-admin.py sync-users <realm> [username] [realm.json]
   keycloak-admin.py check-roles <realm>        # 升级自检：查只有 role 属性、尚未显式分配 realm role 的用户
                                                # 把 realm 文件里的用户定义应用到运行中的 realm
@@ -983,6 +986,114 @@ def apply_client(token: str, realm: str, spec: dict) -> None:
     print(f"    默认 scope: {', '.join(spec.get('defaultClientScopes') or []) or '（无）'}")
 
 
+# ── 外部 IdP（Keycloak Identity Broker）配置 ────────────────────────────
+
+# 只匹配全大写的环境变量占位符（`${VAR}` / `${VAR:-default}`），
+# Keycloak 自己的 mapper 模板 ${CLAIM.preferred_username} / ${CLAIM.sub} 保持原样。
+IDP_PLACEHOLDER = re.compile(r"\$\{([A-Z][A-Z0-9_]*)(?::-([^}]*))?\}")
+
+
+def render_idp_template(value, env: dict | None = None, missing: set | None = None):
+    """递归展开模板里的环境变量占位符；缺必填变量记入 missing（不改默认值）。"""
+    environ = os.environ if env is None else env
+    missing_set = set() if missing is None else missing
+    if isinstance(value, dict):
+        return {key: render_idp_template(item, environ, missing_set) for key, item in value.items()}
+    if isinstance(value, list):
+        return [render_idp_template(item, environ, missing_set) for item in value]
+    if isinstance(value, str):
+        def replace(match: re.Match) -> str:
+            name, default = match.group(1), match.group(2)
+            raw = environ.get(name)
+            if raw is not None and raw != "":
+                return raw
+            if default is not None:
+                return default
+            missing_set.add(name)
+            return match.group(0)
+        return IDP_PLACEHOLDER.sub(replace, value)
+    return value
+
+
+def load_idp_template(path: str) -> dict:
+    """读取模板并展开环境变量；有缺失必填变量时抛出 KcError 列出变量名。"""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except FileNotFoundError:
+        raise KcError(f"IdP 模板不存在: {path}") from None
+    except json.JSONDecodeError as e:
+        raise KcError(f"IdP 模板不是合法 JSON: {path}: {e}") from None
+    missing: set = set()
+    rendered = render_idp_template(raw, missing=missing)
+    if missing:
+        raise KcError("IdP 模板缺少环境变量: " + ", ".join(sorted(missing)))
+    if not isinstance(rendered, dict):
+        raise KcError("IdP 模板最外层必须是对象")
+    alias = str(rendered.get("alias") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", alias):
+        raise KcError(f"IdP 模板 alias 非法（需匹配 [A-Za-z0-9_-]{{1,64}}）: {alias!r}")
+    if not isinstance(rendered.get("config"), dict):
+        raise KcError("IdP 模板缺少 config 对象")
+    return rendered
+
+
+def configure_identity_provider(token: str, realm: str, spec: dict) -> tuple[str, int]:
+    """幂等创建/更新外部 Identity Provider 与 Mappers。"""
+    alias = str(spec["alias"])
+    config = {str(k): str(v) for k, v in (spec.get("config") or {}).items() if v is not None}
+    if "hideOnLoginPage" in spec:
+        config["hideOnLoginPage"] = "true" if spec.get("hideOnLoginPage") else "false"
+    instance = {
+        "alias": alias,
+        "displayName": str(spec.get("displayName") or alias),
+        "providerId": str(spec.get("providerId") or "oidc"),
+        "enabled": bool(spec.get("enabled", True)),
+        "trustEmail": bool(spec.get("trustEmail", False)),
+        "storeToken": bool(spec.get("storeToken", False)),
+        "linkOnly": bool(spec.get("linkOnly", False)),
+        "addReadTokenRoleOnCreate": bool(spec.get("addReadTokenRoleOnCreate", False)),
+        "config": config,
+    }
+    if spec.get("firstBrokerLoginFlowAlias"):
+        instance["firstBrokerLoginFlowAlias"] = str(spec["firstBrokerLoginFlowAlias"])
+
+    path = f"/admin/realms/{realm}/identity-provider/instances/{alias}"
+    existing = None
+    try:
+        _, existing, _ = _request("GET", path, token)
+    except KcError as e:
+        if "HTTP 404" not in str(e):
+            raise
+    if isinstance(existing, dict):
+        merged = {**existing, **instance, "config": {**(existing.get("config") or {}), **config}}
+        _request("PUT", path, token, merged)
+        action = "updated"
+    else:
+        _request("POST", f"/admin/realms/{realm}/identity-provider/instances", token, instance)
+        action = "created"
+
+    _, current_mappers, _ = _request("GET", f"{path}/mappers", token)
+    mapper_list = current_mappers if isinstance(current_mappers, list) else []
+    applied = 0
+    for mapper in spec.get("mappers") or []:
+        if not isinstance(mapper, dict) or not mapper.get("name") or not mapper.get("identityProviderMapper"):
+            raise KcError(f"IdP mapper 定义缺少 name / identityProviderMapper: {mapper!r}")
+        body = {
+            "name": str(mapper["name"]),
+            "identityProviderAlias": alias,
+            "identityProviderMapper": str(mapper["identityProviderMapper"]),
+            "config": {str(k): str(v) for k, v in (mapper.get("config") or {}).items() if v is not None},
+        }
+        matched = next((m for m in mapper_list if m.get("name") == body["name"]), None)
+        if matched and matched.get("id"):
+            _request("PUT", f"{path}/mappers/{matched['id']}", token, {**matched, **body})
+        else:
+            _request("POST", f"{path}/mappers", token, body)
+        applied += 1
+    return action, applied
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__)
@@ -1000,6 +1111,21 @@ def main(argv: list[str]) -> int:
 
     if cmd == "ensure-admin":
         ensure_permanent_admin()
+        return 0
+
+    if cmd == "configure-idp":
+        if len(argv) < 3:
+            raise KcError("用法：keycloak-admin.py configure-idp <realm> <template.json> [--dry-run]")
+        realm = argv[1]
+        template_path = argv[2]
+        dry_run = "--dry-run" in argv[3:]
+        spec = load_idp_template(template_path)
+        if dry_run:
+            print(json.dumps(spec, ensure_ascii=False, indent=2))
+            return 0
+        token = get_token()
+        action, applied = configure_identity_provider(token, realm, spec)
+        print(f"外部 IdP {spec['alias']} 已{action}（mappers={applied}）；登录页入口配合 AUTH_EXTERNAL_IDPS 配置")
         return 0
 
     token = get_token()

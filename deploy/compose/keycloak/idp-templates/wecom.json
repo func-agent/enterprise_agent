@@ -1,0 +1,71 @@
+{
+  "alias": "wecom",
+  "displayName": "企业微信",
+  "providerId": "${WECOM_PROVIDER_ID:-oidc}",
+  "enabled": true,
+  "trustEmail": true,
+  "storeToken": false,
+  "linkOnly": false,
+  "hideOnLoginPage": false,
+  "firstBrokerLoginFlowAlias": "${FIRST_BROKER_LOGIN_FLOW:-first broker login}",
+  "config": {
+    "authorizationUrl": "${WECOM_AUTHORIZATION_URL}",
+    "tokenUrl": "${WECOM_TOKEN_URL}",
+    "userInfoUrl": "${WECOM_USERINFO_URL}",
+    "jwksUrl": "${WECOM_JWKS_URL:-}",
+    "issuer": "${WECOM_ISSUER}",
+    "clientId": "${WECOM_CLIENT_ID}",
+    "clientSecret": "${WECOM_CLIENT_SECRET}",
+    "defaultScope": "${WECOM_SCOPES:-openid profile email}",
+    "validateSignature": "${WECOM_VALIDATE_SIGNATURE:-true}",
+    "pkceEnabled": "true",
+    "pkceMethod": "S256",
+    "syncMode": "IMPORT"
+  },
+  "mappers": [
+    {
+      "name": "platform-username",
+      "identityProviderMapper": "oidc-username-idp-mapper",
+      "config": {
+        "syncMode": "IMPORT",
+        "template": "${CLAIM.preferred_username}"
+      }
+    },
+    {
+      "name": "platform-tenant",
+      "identityProviderMapper": "oidc-user-attribute-idp-mapper",
+      "config": {
+        "syncMode": "IMPORT",
+        "claim": "${WECOM_TENANT_CLAIM:-tenant_id}",
+        "user.attribute": "tenant_id"
+      }
+    },
+    {
+      "name": "platform-dept",
+      "identityProviderMapper": "oidc-user-attribute-idp-mapper",
+      "config": {
+        "syncMode": "IMPORT",
+        "claim": "${WECOM_DEPT_CLAIM:-dept_id}",
+        "user.attribute": "dept_id"
+      }
+    },
+    {
+      "name": "platform-role",
+      "identityProviderMapper": "oidc-user-attribute-idp-mapper",
+      "config": {
+        "syncMode": "IMPORT",
+        "claim": "${WECOM_ROLE_CLAIM:-role}",
+        "user.attribute": "role"
+      }
+    },
+    {
+      "name": "platform-sensitivity",
+      "identityProviderMapper": "oidc-user-attribute-idp-mapper",
+      "config": {
+        "syncMode": "IMPORT",
+        "claim": "${WECOM_SENSITIVITY_CLAIM:-sensitivity}",
+        "user.attribute": "sensitivity"
+      }
+    }
+  ]
+}
