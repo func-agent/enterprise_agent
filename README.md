@@ -252,6 +252,14 @@ RAGFlow 与平台只统一了登录，不会自动同步文档或权限。SSO �
 
 个人/团队目录树、目录级 ACL 继承、版本历史与三方对比；列表可多选可编辑文件批量回滚到各自的历史版本（逐文件选版本、无历史自动跳过、二次确认）。
 
+批量版本对比（当前 vs 上一版，字符级高亮）：
+
+![批量版本对比](docs/screenshots/14-library-batch-compare.png)
+
+PDF 详情内嵌预览（含历史版本切换、我的权限来源与版本列表）：
+
+![PDF 历史版本预览与权限来源](docs/screenshots/15-library-pdf-preview.png)
+
 ### 技能
 
 ![技能](docs/screenshots/12-skills.png)
@@ -277,6 +285,10 @@ RAGFlow 与平台只统一了登录，不会自动同步文档或权限。SSO �
 ![审计与 Trace](docs/screenshots/09-audit.png)
 
 底部「对象存储孤儿巡检」展示回收站保留期与孤儿 GC 状态，并提供存储维护开关：切换 GC 模式（off / observe / apply）、修改回收站保留期、恢复配置默认与立即运行孤儿 GC，均带二次确认并持久化到运行时设置。
+
+存储维护开关二次确认：
+
+![存储维护开关二次确认](docs/screenshots/16-maintenance-confirm.png)
 
 ### 用户与权限
 

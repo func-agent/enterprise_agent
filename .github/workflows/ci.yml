@@ -83,7 +83,7 @@ jobs:
           (pg_dump --version && pg_restore --version) || \
             echo "PATH 上没有 pg_dump / pg_restore —— 演练会改用与服务端同版本的镜像客户端"
       - run: npm test
-      # 知识库 PDF 离线黄金集（14 条确定性样本，本地 BM25 + 页码期望，不依赖在线栈/模型）
+      # 知识库 PDF 离线黄金集（4 份夹具 / 19 条确定性样本 + 加密 PDF 失败断言；本地 BM25，不依赖在线栈/模型）
       - name: 知识库 PDF 离线黄金集
         run: node scripts/eval-knowledge-pdf.mjs --offline --fail-on-regression
       # 启动期故障注入：错配必须失败即退出、Redis 不可达必须降级继续。

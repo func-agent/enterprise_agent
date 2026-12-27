@@ -19,6 +19,10 @@ spec:
       app.kubernetes.io/component: gateway
   template:
     metadata:
+      {{- with .Values.gatewayLayer.gateway.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       labels:
         {{- include "eap.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: gateway

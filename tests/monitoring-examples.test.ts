@@ -1,0 +1,50 @@
+/**
+ * 监控示例与网关 /metrics 实现的一致性守卫：
+ *   - 抓取示例必须命中 /metrics 且声明鉴权方式（/metrics 需要 platform-admin Bearer）；
+ *   - 告警规则引用的每个 `eap_*` 指标名都必须在网关 admin 路由里真实存在（防止文档漂移）；
+ *   - Helm ServiceMonitor 默认关闭且带授权 Secret 占位。
+ */
+import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+const ROOT = resolve(__dirname, '..');
+const scrape = readFileSync(resolve(ROOT, 'docs/examples/prometheus-eap.yml'), 'utf8');
+const rules = readFileSync(resolve(ROOT, 'docs/examples/prometheus-eap-rules.yml'), 'utf8');
+const adminSource = readFileSync(resolve(ROOT, 'packages/gateway/src/routes/admin.ts'), 'utf8');
+
+describe('Prometheus 示例与 /metrics 契约', () => {
+  it('抓取配置指向 /metrics 并声明 Bearer 令牌文件，告警规则含关键告警', () => {
+    expect(scrape).toContain('metrics_path: /metrics');
+    expect(scrape).toContain('authorization:');
+    expect(scrape).toContain('credentials_file:');
+    expect(scrape).toContain('agentgateway.eap-app.svc:8080');
+    for (const alert of [
+      'EapOrphanGcAlert',
+      'EapOrphanGcApplyModeEnabled',
+      'EapStorageOrphanGcStale',
+      'EapOrphanGcDeleteSpike',
+      'EapUnhandledRejections',
+    ]) {
+      expect(rules).toContain(`alert: ${alert}`);
+    }
+  });
+
+  it('告警引用的 eap_* 指标名全部存在于网关 /metrics 实现中', () => {
+    const referenced = new Set<string>();
+    for (const match of rules.matchAll(/\beap_[a-z0-9_]+/g)) referenced.add(match[0]);
+    expect(referenced.size).toBeGreaterThan(3);
+    for (const metric of referenced) {
+      expect(adminSource, `告警引用的 ${metric} 在 admin.ts /metrics 中不存在`).toContain(metric);
+    }
+  });
+
+  it('Helm ServiceMonitor 默认关闭且支持令牌 Secret 授权', () => {
+    const values = readFileSync(resolve(ROOT, 'deploy/helm/values.yaml'), 'utf8');
+    const template = readFileSync(resolve(ROOT, 'deploy/helm/templates/servicemonitor.yaml'), 'utf8');
+    expect(values).toMatch(/serviceMonitor:[\s\S]*?enabled: false/);
+    expect(template).toContain('monitoring.coreos.com/v1');
+    expect(template).toContain('authorizationSecret');
+    expect(template).toContain('path: /metrics');
+  });
+});

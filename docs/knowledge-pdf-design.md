@@ -579,6 +579,6 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
   `effectiveDate` / `contextualStatus`（控制台列表徽标）；列表支持 `effectiveAfter` / `effectiveBefore` 生效日期过滤与
   `sort=updatedAt|effectiveDate|title` + `order=asc|desc` 排序；检索命中可展开父块 `context`。
 - **离线评测**：`scripts/eval-knowledge-pdf.mjs --offline`（默认黄金集 `tests/fixtures/knowledge/golden.offline.json`：
-  2 份中文制度 PDF / 14 条用例）直接解析本地夹具 + 内存 SQLite 建块级 BM25 索引评测，不依赖在线栈；
-  当前夹具 Hit@K 14/14、页码命中 14/14，基线写入 `tests/fixtures/knowledge/baseline.offline.json`；
-  支持 `--baseline` / `--write-baseline` / `--json` / `--fail-on-regression`（默认不设阈值）。
+  4 份 PDF 夹具（两份中文制度 + 真实双栏 / 书签大纲）/ 19 条用例 + 加密 PDF 失败断言）直接解析本地夹具 + 内存 SQLite 建块级 BM25 索引评测，不依赖在线栈；
+  当前夹具 Hit@K 19/19、页码命中 19/19，基线写入 `tests/fixtures/knowledge/baseline.offline.json`；默认 CI 已常驻执行 `--offline --fail-on-regression`；
+  支持 `--baseline` / `--write-baseline` / `--json` / `--fail-on-regression`。

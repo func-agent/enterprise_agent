@@ -65,6 +65,22 @@ async function offlineSearch(golden) {
   const { chunkParsedDocument, materializeChunks } = await load('packages/gateway/dist/knowledge/chunk.js');
   const { createKnowledgeTools } = await load('packages/mcp-hub/dist/servers/knowledge.js');
   const limits = { maxBytes: 20 * 1024 * 1024, maxPages: 500, maxChars: 2_000_000, maxChunks: 5000 };
+  // 失败夹具断言：加密/异常 PDF 必须归到预期错误码（而不是被当成空文档入库或报笼统错误）
+  const parseErrors = Array.isArray(golden.parseErrors) ? golden.parseErrors : [];
+  for (const entry of parseErrors) {
+    const buf = await readFile(resolve(ROOT, String(entry.fixture)));
+    let caught;
+    try {
+      await parsePdf(buf, limits);
+    } catch (err) {
+      caught = err;
+    }
+    if (!caught) throw new Error(`失败夹具未按预期报错：${entry.fixture}（期望 ${entry.code ?? '任何解析错误'}）`);
+    if (entry.code && caught.code !== entry.code) {
+      throw new Error(`失败夹具错误码不符：${entry.fixture} 期望 ${entry.code} 实际 ${caught.code ?? caught.message}`);
+    }
+  }
+  if (parseErrors.length) console.log(`离线失败夹具断言通过：${parseErrors.length} 项（${parseErrors.map((e) => e.code ?? 'error').join(' / ')}）`);
   const store = new SqliteMetadataStore(':memory:');
   await store.init();
   const documents = Array.isArray(golden.documents) ? golden.documents : [];

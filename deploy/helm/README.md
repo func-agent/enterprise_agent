@@ -256,3 +256,4 @@ chart 内所有镜像地址都由 `imageRegistry` + `repository` + `tag` 拼装�
 - [ ] `AUTH_DEV_MODE` 未开启，Keycloak issuer 与外部访问地址一致
 - [ ] MinIO 桶已开启版本化（`minio-init` Job 执行成功）
 - [ ] Langfuse 唯一观测点接入完成，未额外部署 Prometheus / Grafana（3.2 明确排除）
+- [ ] （可选，默认关闭）如需外部 Prometheus 采集：创建存放 platform-admin Bearer 令牌的 Secret 后设 `monitoring.serviceMonitor.enabled=true`（`authorizationSecret`/`authorizationKey`），或使用 `gatewayLayer.gateway.podAnnotations`；抓取与告警规则示例见 `docs/examples/prometheus-eap.yml`、`docs/examples/prometheus-eap-rules.yml` 与 `docs/operations.md` §11.1
