@@ -641,6 +641,30 @@ export interface LibraryTaskContext {
   truncated: boolean;
 }
 
+/** 我的权限来源（`GET /v1/library/items/:id/access`）：解释有效权限来自哪条空间/目录继承。 */
+export interface LibraryAccessSource {
+  kind: 'personal-owner' | 'owner' | 'admin' | 'department' | 'space-member' | 'folder-acl';
+  role?: LibrarySpaceRole | 'owner';
+  spaceId?: string;
+  folderId?: string;
+  folderName?: string;
+  /** 1 = 直接父目录，2 = 上上级…（仅 folder-acl） */
+  depth?: number;
+  /** 该来源是否达到当前有效权限等级 */
+  effective: boolean;
+}
+
+export interface LibraryItemAccess {
+  /** 综合实际能力折算的有效角色：owner（可管理）/ editor（可写）/ viewer（只读） */
+  effectiveRole: 'owner' | 'editor' | 'viewer';
+  canView: boolean;
+  canEdit: boolean;
+  canManage: boolean;
+  sources: LibraryAccessSource[];
+  /** 从直接父目录向上的目录链（role 为空表示该级没有显式 ACL） */
+  folderChain: Array<{ id: string; name: string; role: LibrarySpaceRole | null }>;
+}
+
 /**
  * 外部 IdP 登录快捷入口（经 Keycloak Identity Broker）。
  * 由网关 `GET /v1/auth/config` 下发；点击后仍在 Keycloak 授权端点附加

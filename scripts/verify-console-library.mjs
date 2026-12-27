@@ -273,16 +273,43 @@ try {
   const pdfRow = demo.locator('tbody tr').filter({ hasText: pdfName });
   await pdfRow.waitFor();
   assert((await pdfRow.innerText()).includes('PDF'), 'PDF 资料列表应显示 PDF 类型');
+  const pdfAddTask = pdfRow.getByRole('button', { name: `添加 ${pdfName} 到工作任务`, exact: true });
+  assert.equal(await pdfAddTask.isDisabled(), false, 'PDF 资料应可加入工作任务');
+  // 把 PDF 更新到 v2（不同夹具）以验证历史版本预览切换
+  const pdfChanged = await demo.evaluate(async ({ name, b64 }) => {
+    const token = localStorage.getItem('eap.token');
+    const headers = { Authorization: `Bearer ${token}` };
+    const list = await (await fetch(`/v1/library/items?q=${encodeURIComponent(name)}`, { headers })).json();
+    const item = (list.data ?? []).find((entry) => entry.name === name);
+    if (!item) return false;
+    const bytes = Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+    const res = await fetch(`/v1/library/files/${encodeURIComponent(item.id)}/content?mimeType=application/pdf`, {
+      method: 'PUT',
+      headers: { ...headers, 'Content-Type': 'application/octet-stream' },
+      body: bytes,
+    });
+    return res.ok;
+  }, { name: pdfName, b64: readFileSync(resolve(ROOT, 'tests/fixtures/knowledge/chinese-leave.pdf')).toString('base64') });
+  assert(pdfChanged, 'PDF 应能更新到 v2');
+  await demo.reload({ waitUntil: 'domcontentloaded' });
+  await gotoLibrary(demo);
+  await search(demo, pdfName);
   await demo.locator('tbody button').filter({ hasText: pdfName }).first().click();
   const pdfDetail = demo.getByRole('dialog');
-  const pdfFrame = pdfDetail.locator('iframe[title^="PDF 预览"]');
+  const pdfFrame = pdfDetail.locator(`iframe[title="PDF 预览 ${pdfName}"]`);
   await pdfFrame.waitFor({ timeout: 10000 });
   assert((await pdfFrame.getAttribute('src') ?? '').startsWith('blob:'), 'PDF 详情应以内嵌 iframe + blob URL 预览');
-  assert(!(await pdfDetail.innerText()).includes('该文件类型暂不支持预览'), 'PDF 不应显示不支持预览提示');
+  const pdfDetailText = await pdfDetail.innerText();
+  assert(!pdfDetailText.includes('该文件类型暂不支持预览'), 'PDF 不应显示不支持预览提示');
+  assert(pdfDetailText.includes('我的权限：') && pdfDetailText.includes('个人资料所有者'), '详情应展示我的权限来源');
+  await pdfDetail.getByRole('button', { name: `预览 ${pdfName} v1`, exact: true }).click();
+  await pdfDetail.locator(`iframe[title="PDF 预览 ${pdfName} v1"]`).waitFor({ timeout: 10000 });
+  await pdfDetail.getByRole('button', { name: '回到当前版', exact: true }).click();
+  await pdfDetail.locator(`iframe[title="PDF 预览 ${pdfName}"]`).waitFor({ timeout: 10000 });
   await demo.keyboard.press('Escape');
   await pdfDetail.waitFor({ state: 'detached', timeout: 10000 });
   await clearSearch(demo);
-  console.log('通过：PDF 上传、类型显示与详情内嵌预览');
+  console.log('通过：PDF 上传、类型显示、加入任务可用、详情内嵌预览与历史版本切换');
 
   await demo.getByRole('button', { name: '新建资料', exact: true }).click();
   await demo.getByLabel('类型', { exact: true }).selectOption('link');
@@ -395,6 +422,7 @@ try {
   await folderDialog.getByRole('button', { name: '添加成员', exact: true }).click();
   await folderDialog.getByText(managerSub, { exact: true }).waitFor({ timeout: 10000 });
   const dialogText = await folderDialog.innerText();
+  assert(dialogText.includes('我的有效权限'), '目录权限对话框应展示我的目录继承权限');
   assert(dialogText.includes('最近权限变更'), '目录权限对话框应展示最近权限变更');
   assert(dialogText.includes('目录授权'), '目录权限历史应出现「目录授权」记录');
   await folderDialog.getByRole('button', { name: '关闭', exact: true }).click();
@@ -410,6 +438,9 @@ try {
     'viewer 不应看到子孙文件的编辑按钮');
   await manager.locator('tbody button').filter({ hasText: childAclName }).first().click();
   await manager.getByRole('dialog').getByText('manager-visible-content', { exact: false }).waitFor({ timeout: 10000 });
+  const managerDetailText = await manager.getByRole('dialog').innerText();
+  assert(managerDetailText.includes('我的权限：'), '详情应展示我的权限来源');
+  assert(managerDetailText.includes(`目录「${folderAclName}」继承（viewer）`), '应展示目录继承来源与角色');
   await manager.keyboard.press('Escape');
   await clearSearch(manager);
   await search(manager, otherAclName);

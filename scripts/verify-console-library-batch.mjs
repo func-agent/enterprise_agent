@@ -182,8 +182,27 @@ try {
 
   // 列表刷新后仍可继续选择；勾选状态已清空
   assert.equal(await page.getByText('已选 3 个文件可批量回滚', { exact: true }).count(), 0, '成功后应清空勾选');
+
+  // —— 批量版本对比：当前 v3(v1 内容) vs 上一版 v2；无历史文件标注原因 ——
+  for (const name of [fileA, fileB, fileSkip]) {
+    await page.getByRole('checkbox', { name: `选择 ${name} 参与批量回滚`, exact: true }).check();
+  }
+  await page.getByRole('button', { name: '批量版本对比', exact: true }).click();
+  const compareDialog = page.getByRole('dialog');
+  await compareDialog.getByRole('heading', { name: '批量版本对比（当前 vs 上一版）', exact: true }).waitFor();
+  const resultA = compareDialog.getByLabel(`批量对比结果 ${fileA}`, { exact: true });
+  await resultA.waitFor({ timeout: 15000 });
+  const textA = await compareDialog.locator(`[aria-label="批量对比结果 ${fileA}"]`).innerText();
+  assert(textA.includes(`${marker}-甲-v1`) && textA.includes(`${marker}-甲-v2`), '甲应对比当前 v3 与上一版 v2');
+  assert((await compareDialog.getByLabel(`批量对比结果 ${fileB}`, { exact: true }).innerText()).includes(`${marker}-乙-v1`), '乙应对比当前与上一版');
+  assert((await compareDialog.innerText()).includes('暂无历史版本可对比'), '无历史文件应标注原因');
+  await compareDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await compareDialog.waitFor({ state: 'detached', timeout: 10000 });
+  await page.getByRole('button', { name: '清空选择', exact: true }).click();
+  console.log('通过：批量版本对比（当前 vs 上一版，字符级高亮；无历史文件标注）');
+
   assert.deepEqual(errors, [], `控制台不应有异常：${errors.join(' | ')}`);
-  console.log('批量回滚浏览器验收全部通过；未调用模型。');
+  console.log('批量回滚与版本对比浏览器验收全部通过；未调用模型。');
 } catch (error) {
   console.error('浏览器运行错误', errors);
   throw error;

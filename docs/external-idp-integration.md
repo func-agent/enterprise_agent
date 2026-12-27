@@ -69,11 +69,26 @@ python3 scripts/keycloak-admin.py ensure-user-admin enterprise
   平台侧快捷入口与提示，**不会**创建 realm 的 `identityProviders`/Mapper，也不代表
   阶段 C 已完成（见下节）。
 
+### 2.4 模板与 Admin API 配置命令（非凭据准备，2026-12-27）
+
+- 仓库提供三份模板：`deploy/compose/keycloak/idp-templates/{feishu,dingtalk,wecom}.json`，
+  含 Identity Provider 实例字段与 5 个 Mapper（username 模板 + `tenant_id` / `dept_id` /
+  `role` / `sensitivity` 属性映射），只使用 `${VAR}` / `${VAR:-默认值}` 占位符，
+  **不包含任何真实凭据**；默认 `pkceEnabled=true` + `pkceMethod=S256`。
+- 命令：`python3 scripts/keycloak-admin.py configure-idp <realm> <template.json> [--dry-run]`
+  - `--dry-run` 只展开环境变量并打印渲染结果，不连接 Keycloak、不需要管理凭据；
+    缺必填变量时非零退出并列出缺失变量名；
+  - 不带 `--dry-run` 时幂等创建/更新 Identity Provider 实例与 Mappers（按 alias / mapper name upsert）；
+  - 占位符只匹配全大写环境变量，Keycloak 自己的 `${CLAIM.preferred_username}` 等表达式原样保留。
+- 变量清单与前置决策见 `deploy/compose/keycloak/idp-templates/README.md`。
+  本轮已在本地 Keycloak 实测创建/更新/Mapper 落库/删除（临时测试 alias），但**未接真实外部 IdP 账号**。
+- 仅完成模板与命令不等于阶段 C 完成：仍需按 §4 拍板四项决策、填真实凭据与端点并做真实登录/撤权/RAGFlow 验收。
+
 ## 3. 尚未实现的部分
 
 当前 realm 没有外部 `identityProviders`、专用 First Broker Login 流程和相应
 IdP Mapper，也没有真实外部测试账号的验收记录（平台侧已提供可配置入口，但默认留空，
-没有真实 IdP alias 可跳）。以下工作不能由现有单测代替：
+没有真实 IdP alias 可跳；模板与 `configure-idp` 已就绪，仍需填真实凭据并完成 §4 决策）。以下工作不能由现有单测代替：
 
 - 外部授权端点、回调、scope、JWKS 和签名算法核验；
 - 首次建号、已有账号关联和邮箱冲突处理；

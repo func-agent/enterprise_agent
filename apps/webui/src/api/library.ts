@@ -1,5 +1,6 @@
 import { GATEWAY_URL, request, requestRaw, unwrap } from '../api';
 import type {
+  LibraryItemAccess,
   LibraryItemMember,
   LibraryItemView,
   LibraryMemberSubjectType,
@@ -12,7 +13,7 @@ import type {
   Sensitivity,
 } from '../types';
 
-export type { LibraryItemView, LibrarySpaceUsage } from '../types';
+export type { LibraryItemAccess, LibraryItemView, LibrarySpaceUsage } from '../types';
 
 export interface LibraryUsageReport {
   personal: LibraryUsage;
@@ -171,6 +172,13 @@ export interface LibraryVersionEntry {
   createdBy: string;
   createdAt: string;
   sha256: string | null;
+}
+
+export async function fetchLibraryItemAccess(id: string): Promise<LibraryItemAccess> {
+  return unwrap<LibraryItemAccess>(await request(
+    GATEWAY_URL,
+    `/v1/library/items/${encodeURIComponent(id)}/access`,
+  ));
 }
 
 export async function listLibraryItemVersions(id: string): Promise<{ currentVersion: number; versions: LibraryVersionEntry[] }> {

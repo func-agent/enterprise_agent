@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import {
@@ -863,5 +864,77 @@ describe('资料空间接口', () => {
     expect(await (await call(`/v1/library/files/${fileB.id}/content`)).text()).toBe('b-v2');
     const audit = audits.find((event) => event.reason === 'library.file.version.batch_restore');
     expect(audit?.detail).toMatchObject({ requested: 3, restored: [expect.objectContaining({ id: fileA.id })], failed: expect.any(Array) });
+
+  });
+
+  it('权限来源接口：目录 ACL 逐级继承（近级覆盖远级）、部门/个人来源与不可见 404', async () => {
+    const root = await createFolder('根目录', 'team', 'dept-east', 'east');
+    const subResponse = await call('/v1/library/items', 'east', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'folder', name: '子目录', space: 'team', spaceId: 'dept-east', parentId: root.id, sensitivity: 'internal' }),
+    });
+    expect(subResponse.status).toBe(201);
+    const sub = (await json(subResponse)).data;
+    // 只在根目录给 peer（dept-general）viewer；子目录和文件靠继承
+    expect((await call(`/v1/library/items/${root.id}/members/batch`, 'admin', {
+      method: 'POST',
+      body: JSON.stringify({ members: [{ subjectType: 'user', subjectId: 'u-2', role: 'viewer' }] }),
+    })).status).toBe(200);
+    const inherited = await createFile('继承规则.md', '继承正文', { parentId: sub.id, space: 'team', spaceId: 'dept-east', user: 'east' });
+    const before = await call(`/v1/library/items/${inherited.id}/access`, 'peer');
+    expect(before.status).toBe(200);
+    const beforeBody = ((await before.json()) as { data: {
+      effectiveRole: string; canEdit: boolean; canManage: boolean;
+      sources: Array<{ kind: string; role?: string; folderName?: string; depth?: number; effective: boolean }>;
+      folderChain: Array<{ name: string; role: string | null }>;
+    } }).data;
+    expect(beforeBody.effectiveRole).toBe('viewer');
+    expect(beforeBody.canEdit).toBe(false);
+    expect(beforeBody.canManage).toBe(false);
+    expect(beforeBody.sources).toContainEqual(expect.objectContaining({
+      kind: 'folder-acl', role: 'viewer', folderName: '根目录', depth: 2, effective: true,
+    }));
+    expect(beforeBody.folderChain.map((row) => [row.name, row.role])).toEqual([['子目录', null], ['根目录', 'viewer']]);
+    // 无关用户看不到该文件 → 404（不泄露存在性）
+    expect((await call(`/v1/library/items/${inherited.id}/access`, 'employee')).status).toBe(404);
+
+    // 再在子目录给 editor：近级 editor 生效，远级 viewer 不再 effective
+    expect((await call(`/v1/library/items/${sub.id}/members/batch`, 'admin', {
+      method: 'POST',
+      body: JSON.stringify({ members: [{ subjectType: 'user', subjectId: 'u-2', role: 'editor' }] }),
+    })).status).toBe(200);
+    const afterBody = ((await (await call(`/v1/library/items/${inherited.id}/access`, 'peer')).json()) as {
+      data: { effectiveRole: string; canEdit: boolean; sources: Array<{ kind: string; role?: string; folderName?: string; effective: boolean }> };
+    }).data;
+    expect(afterBody.effectiveRole).toBe('editor');
+    expect(afterBody.canEdit).toBe(true);
+    expect(afterBody.sources).toContainEqual(expect.objectContaining({ kind: 'folder-acl', role: 'editor', folderName: '子目录', effective: true }));
+    expect(afterBody.sources).toContainEqual(expect.objectContaining({ kind: 'folder-acl', role: 'viewer', folderName: '根目录', effective: false }));
+
+    // 个人空间：所有者来源
+    const personal = await createFile('个人笔记.md', '正文');
+    const personalBody = ((await (await call(`/v1/library/items/${personal.id}/access`, 'employee')).json()) as {
+      data: { effectiveRole: string; canManage: boolean; sources: Array<{ kind: string; effective: boolean }> };
+    }).data;
+    expect(personalBody.effectiveRole).toBe('owner');
+    expect(personalBody.canManage).toBe(true);
+    expect(personalBody.sources).toEqual([{ kind: 'personal-owner', role: 'owner', effective: true }]);
+  });
+
+  it('PDF 可加入工作任务（抽取文本），不可解析 PDF 返回 422', async () => {
+    const pdfBytes = readFileSync(new URL('./fixtures/knowledge/chinese-policy.pdf', import.meta.url));
+    const pdf = await createFile('制度.pdf', pdfBytes, { mimeType: 'application/pdf' });
+    const response = await call(`/v1/library/items/${pdf.id}/task-context`);
+    expect(response.status).toBe(200);
+    const body = ((await response.json()) as { data: { content: string; truncated: boolean } }).data;
+    expect(body.content).toContain('资料名称：制度.pdf');
+    expect(body.content).toContain('第四条');
+    expect(body.truncated).toBe(false);
+    expect(audits.some((event) => event.reason === 'library.file.read' && event.detail?.purpose === 'task-context')).toBe(true);
+
+    const broken = await createFile('坏文件.pdf', Buffer.from('%PDF-1.4 not-a-real-pdf'), { mimeType: 'application/pdf' });
+    const failed = await call(`/v1/library/items/${broken.id}/task-context`);
+    expect(failed.status).toBe(422);
+    expect(((await failed.json()) as { error: string }).error).toMatch(/pdf/i);
   });
 });

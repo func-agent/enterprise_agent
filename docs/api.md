@@ -400,8 +400,9 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 | GET | `/v1/library/items/:id/versions` | 文件版本列表 `{ currentVersion, versions: [{ version, current, sizeBytes, mimeType, createdBy, createdAt, sha256 }] }`（不返回 `objectKey`） |
 | POST | `/v1/library/files/:id/versions/:version/restore` | 回滚到历史版本（需要 `canEdit` 且身份属性已确认）：把目标版本内容**复制**为新的当前版（`version+1`，不重写历史；原当前版进入历史表），受 `LIBRARY_VERSION_RETENTION` 裁剪与配额校验；写审计 `library.file.version.restore`（`fromVersion` / `toVersion` / `version` / `prunedVersions`）；目标版本是当前版或非正整数 400 `invalid_library_version`，不存在/对象缺失 404 `library_version_not_found` |
 | POST | `/v1/library/files/versions/batch-restore` | 批量回滚：body `{ items: [{ id, version }] }`（1–50 条，同 id 去重取最后一条）；逐项返回 `{ data: { restored, failed, restoredCount, failedCount } }`（单项失败含 `status/error/message`，不阻断其它项）；逐项写 `library.file.version.restore`，另写汇总审计 `library.file.version.batch_restore`；非法批次 400 `invalid_library_version_batch` |
-| GET | `/v1/library/files/:id/content?download=&version=` | 鉴权读取/下载文件；`version=N` 可下载历史版本（非正整数 400 `invalid_library_version`，已裁剪/不存在 404 `library_version_not_found`）；HTML 强制下载，响应带 `nosniff` |
-| GET | `/v1/library/items/:id/task-context` | 返回可加入工作任务的文本或链接内容；单份最多 `LIBRARY_TASK_CONTEXT_CHARS` 字符 |
+| GET | `/v1/library/files/:id/content?download=&version=` | 鉴权读取/下载文件；`version=N` 可下载历史版本（非正整数 400 `invalid_library_version`，已裁剪/不存在 404 `library_version_not_found`）；HTML 强制下载；PDF 默认 `inline` + `application/pdf`（`download=1` 仍强制附件；octet-stream + `.pdf` 兜底归一化），响应带 `nosniff` |
+| GET | `/v1/library/items/:id/access` | 我的权限来源：返回 `{ effectiveRole（owner/editor/viewer）, canView, canEdit, canManage, sources, folderChain }`；`sources` 解释有效权限来自个人所有者/资料所有者/平台管理员/部门共享/空间成员/目录继承（含父链深度与目录名），`folderChain` 为从直接父目录向上的目录链及各级显式 ACL 角色；不可见资料仍 404 |
+| GET | `/v1/library/items/:id/task-context` | 返回可加入工作任务的文本/PDF/网页链接内容（PDF 现场解析抽取文本，损坏或无文本层返回 422 `pdf_*`）；单份最多 `LIBRARY_TASK_CONTEXT_CHARS` 字符 |
 
 资料视图带两个权限标记：`canEdit`（可改名 / 移动 / 替换正文）与 `canManage`（可改密级 / 删除 / 还原）。团队空间同空间成员可协作改名，**改密级与删除只限所有者、显式 `owner` 角色与平台管理员** —— 降级会让原本不可见的资料变得可见，删除不可逆，两者都不能由同空间普通成员发起（`403 library_sensitivity_forbidden` / `403 library_delete_forbidden`）；显式 `viewer` 不可写（`403`），`editor` 可写不可删/改密级；不可见资料一律 404，不泄露存在性。
 

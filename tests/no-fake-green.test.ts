@@ -78,4 +78,11 @@ describe('R-05 防假绿：用例体内不得用「提前 return」伪装跳过'
     expect(setup).toContain('WORKFLOW_TEST_REDIS_URL');
     expect(setup).toContain('EAP_REQUIRE_EXTERNAL_DEPS');
   });
+
+
+  it('CI 强制真实依赖（EAP_REQUIRE_EXTERNAL_DEPS）并运行离线 PDF 黄金集（G-1 收口）', () => {
+    const ci = readFileSync('.github/workflows/ci.yml', 'utf8');
+    expect(ci).toContain('EAP_REQUIRE_EXTERNAL_DEPS');
+    expect(ci).toContain('eval-knowledge-pdf.mjs --offline --fail-on-regression');
+  });
 });
