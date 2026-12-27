@@ -15,16 +15,18 @@
  *
  * ── 覆盖范围与盲区（写在这里留档，改判据时一并更新）─────────────────────────────
  *
- * 1. **只覆盖侧栏 10 个页签的「已渲染」状态**：不检查弹窗、抽屉、下拉菜单里的元素
- *    （它们要交互才出现，静态遍历量不到）；也不检查窄屏断点下的布局。
- *    窄屏另有一份 `verify-console-*.mjs` 覆盖，但那份不量尺寸。
+ * 1. **覆盖范围**：侧栏 11 个页签的已渲染状态（桌面 1440×900）；两个代表性对话框
+ *    （资料空间「上传文件」、审计页「保存维护开关」确认框）；窄屏 390×844 下的
+ *    工作任务页、侧栏抽屉与资料空间页。
+ *    **仍未覆盖**：其余弹窗/下拉菜单（如审批/用户编辑等）、其它窄屏宽度与横屏断点，
+ *    以及键盘聚焦态下的尺寸。
  * 2. **只量可见元素**：`display:none` / `visibility:hidden` / 零尺寸的元素一律跳过。
  *    因此「折叠起来的侧栏里的按钮」不在覆盖范围内。
  * 3. **侧栏导轨按 WCAG 2.5.8「等效控件」豁免，且豁免是条件式的** ——
  *    当页找不到达标的可点击等价控件时，导轨照常判失败。详见 `hasEquivalentControl`。
  * 4. **行内链接放行**：正文里的 `a` 是 inline 布局，按 WCAG 2.5.8 的行内例外放过。
- * 5. **本脚本不在 CI**：需要 Keycloak + 全栈运行。它是发布前清单，不是合入门禁
- *    （与 `docs/guards.md` §四 的其余浏览器脚本同列）。
+ * 5. **本脚本不在默认 `verify` CI**：需要 Keycloak + 全栈/轻栈运行；已纳入可选
+ *    `Browser E2E (可选)` 工作流的 `full` 轻栈套件（`scripts/ci-browser-smoke.sh`）。
  *
  * 用法：node scripts/verify-console-touch-targets.mjs
  * 退出码：0 = 全部达标；1 = 有不达标项。
@@ -106,10 +108,11 @@ async function login(page, username, password) {
   await page.waitForSelector('.app-shell', { timeout: 25000 });
 }
 
-/** 在浏览器里量一遍当前页。 */
-async function measure(page) {
+/** 在浏览器里量一遍当前页（scopeSelector 非空时只量该容器，如对话框/抽屉）。 */
+async function measure(page, scopeSelector = null) {
   return page.evaluate(
-    ({ minTarget, minFont }) => {
+    ({ minTarget, minFont, scope }) => {
+      const root = scope ? document.querySelector(scope) : document;
       const INTERACTIVE = 'button, a[href], input, select, textarea, [role="button"], [role="tab"], [role="menuitem"], [role="switch"], [role="checkbox"], [role="radio"]';
       const describe = (el) => {
         const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || '')
@@ -164,8 +167,9 @@ async function measure(page) {
         return false;
       };
 
+      if (!root) return { small: [], tiny: [], missing: true };
       const small = [];
-      for (const el of document.querySelectorAll(INTERACTIVE)) {
+      for (const el of root.querySelectorAll(INTERACTIVE)) {
         if (!isRendered(el)) continue;
         // 行内正文里的链接不是「UI 组件」，按 WCAG 2.5.8 的行内豁免放过。
         const style = getComputedStyle(el);
@@ -180,7 +184,7 @@ async function measure(page) {
       }
 
       const tiny = [];
-      for (const el of document.querySelectorAll('*')) {
+      for (const el of root.querySelectorAll('*')) {
         // 只看直接含可见文字的元素（避免把容器算进去）。
         const hasText = [...el.childNodes].some(
           (n) => n.nodeType === 3 && n.textContent.trim().length > 0,
@@ -193,9 +197,33 @@ async function measure(page) {
         }
       }
 
-      return { small, tiny };
+      return { small, tiny, missing: false };
     },
-    { minTarget: MIN_TARGET_PX, minFont: MIN_FONT_PX },
+    { minTarget: MIN_TARGET_PX, minFont: MIN_FONT_PX, scope: scopeSelector },
+  );
+}
+
+/** 对当前页面/指定容器跑两项检查并记录结果。 */
+async function measureAndCheck(label, page, scopeSelector = null) {
+  const { small, tiny, missing } = await measure(page, scopeSelector);
+  check(
+    `${label}：触控目标 ≥ ${MIN_TARGET_PX}×${MIN_TARGET_PX} px`,
+    !missing && small.length === 0,
+    missing
+      ? `未找到测量容器 ${scopeSelector}`
+      : small.length === 0
+        ? ''
+        : `${small.length} 个偏小：` +
+          small.slice(0, 5).map((s) => `${s.w}×${s.h} ${s.desc}`).join('；'),
+  );
+  check(
+    `${label}：渲染字号 ≥ ${MIN_FONT_PX}px`,
+    !missing && tiny.length === 0,
+    missing
+      ? `未找到测量容器 ${scopeSelector}`
+      : tiny.length === 0
+        ? ''
+        : `${tiny.length} 处偏小：` + tiny.slice(0, 5).map((t) => `${t.size}px ${t.desc}`).join('；'),
   );
 }
 
@@ -216,22 +244,53 @@ try {
     await button.first().click();
     await page.waitForTimeout(700);
 
-    const { small, tiny } = await measure(page);
-
-    check(
-      `${tab.label}：触控目标 ≥ ${MIN_TARGET_PX}×${MIN_TARGET_PX} px`,
-      small.length === 0,
-      small.length === 0
-        ? ''
-        : `${small.length} 个偏小：` +
-          small.slice(0, 5).map((s) => `${s.w}×${s.h} ${s.desc}`).join('；'),
-    );
-    check(
-      `${tab.label}：渲染字号 ≥ ${MIN_FONT_PX}px`,
-      tiny.length === 0,
-      tiny.length === 0 ? '' : `${tiny.length} 处偏小：` + tiny.slice(0, 5).map((t) => `${t.size}px ${t.desc}`).join('；'),
-    );
+    await measureAndCheck(tab.label, page);
   }
+
+  // —— 代表性对话框（桌面）：资料空间「上传文件」 ——
+  await user.getByRole('button', { name: '资料空间', exact: true }).click();
+  await user.getByRole('heading', { name: '资料空间', exact: true }).waitFor();
+  await user.getByRole('button', { name: '上传文件', exact: true }).click();
+  await user.locator('[role="dialog"]').waitFor({ timeout: 10000 });
+  await user.waitForTimeout(300);
+  await measureAndCheck('对话框（资料空间上传文件）', user, '[role="dialog"]');
+  await user.keyboard.press('Escape');
+  await user.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
+
+  // —— 代表性对话框（桌面）：审计与 Trace 的维护开关二次确认 ——
+  await admin.getByRole('heading', { name: '审计与 Trace', exact: true }).waitFor();
+  await admin.getByRole('button', { name: '保存维护开关', exact: true }).waitFor({ timeout: 10000 });
+  await admin.getByRole('button', { name: '保存维护开关', exact: true }).click();
+  await admin.getByRole('dialog').waitFor({ timeout: 10000 });
+  await admin.waitForTimeout(300);
+  await measureAndCheck('对话框（维护开关二次确认）', admin, '[role="dialog"]');
+  await admin.getByRole('button', { name: '取消', exact: true }).click();
+  await admin.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
+
+  // —— 窄屏 390×844：工作任务、侧栏抽屉、资料空间 ——
+  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  await login(mobile, userName, requiredPasswordFor(userName));
+  await mobile.waitForTimeout(500);
+  await measureAndCheck('窄屏 390×844 工作任务', mobile);
+  const trigger = mobile.locator('button[data-slot="sidebar-trigger"]').first();
+  if ((await trigger.count()) > 0) {
+    await trigger.click();
+    const sheet = mobile.locator('[role="dialog"]').first();
+    await sheet.waitFor({ timeout: 10000 });
+    await mobile.waitForTimeout(300);
+    await measureAndCheck('窄屏侧栏抽屉', mobile, '[role="dialog"]');
+    const libNav = sheet.getByRole('button', { name: '资料空间', exact: true });
+    if ((await libNav.count()) > 0) {
+      await libNav.click();
+      await mobile.waitForTimeout(700);
+      await measureAndCheck('窄屏 390×844 资料空间', mobile);
+    } else {
+      check('窄屏侧栏抽屉', false, '抽屉内未找到「资料空间」导航按钮');
+    }
+  } else {
+    check('窄屏侧栏抽屉', false, '未找到 sidebar-trigger 按钮');
+  }
+  await mobile.close();
 } finally {
   await browser.close();
 }

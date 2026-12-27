@@ -174,14 +174,16 @@ describe('OTLP 在代理开启时的内网 / 外网分流', () => {
     const original = cfg.gateway.egressProxyUrl;
     cfg.gateway.egressProxyUrl = `http://127.0.0.1:${proxyPort}`;
     try {
+      // 5s：全量并行跑时本机负载可能让环回请求排队超过 1s；超时被 catch 后
+      // 断言看到 proxyRequests=0 会随机变红（2026-12-26 全量跑实测踩到）。
       const internal = new TracingService({} as never, {
-        otlpEndpoint: `http://127.0.0.1:${internalPort}`, timeoutMs: 1_000,
+        otlpEndpoint: `http://127.0.0.1:${internalPort}`, timeoutMs: 5_000,
       } as never);
       await internal.exportSpan({ traceId: 'internal', name: 'n', spanId: 's1', attributes: {} } as never);
       expect({ internalTargetRequests, proxyRequests }).toEqual({ internalTargetRequests: 1, proxyRequests: 0 });
 
       const external = new TracingService({} as never, {
-        otlpEndpoint: `http://api.openai.com:${externalPort}`, timeoutMs: 1_000,
+        otlpEndpoint: `http://api.openai.com:${externalPort}`, timeoutMs: 5_000,
       } as never);
       await external.exportSpan({ traceId: 'external', name: 'n', spanId: 's2', attributes: {} } as never);
       expect({ externalTargetRequests, proxyRequests }).toEqual({ externalTargetRequests: 0, proxyRequests: 1 });
