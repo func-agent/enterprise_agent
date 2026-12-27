@@ -241,6 +241,18 @@ try {
   // 回收站：能看到被删掉的资料，可以还原
   await selectSpace(demo, '回收站');
   await demo.locator('tbody button').filter({ hasText: csvName }).first().waitFor();
+  // 回收站横幅展示保留期提示，并可导出「待清理清单」CSV（带 BOM/表头）
+  const trashExportButton = demo.getByRole('button', { name: '导出待清理清单', exact: true });
+  await trashExportButton.waitFor();
+  assert((await trashExportButton.locator('..').innerText()).includes('回收站保留'), '回收站顶部应展示保留期提示横幅');
+  const trashDownloadEvent = demo.waitForEvent('download');
+  await trashExportButton.click();
+  const trashDownload = await trashDownloadEvent;
+  assert(/^回收站待清理清单-\d{4}-\d{2}-\d{2}\.csv$/.test(trashDownload.suggestedFilename()), '待清理清单应下载带日期的 CSV');
+  const trashCsv = readFileSync(await trashDownload.path(), 'utf8');
+  assert(trashCsv.startsWith('\uFEFF名称,类型,密级,大小(字节),删除时间,剩余天数,更新人'), '待清理清单 CSV 应带 BOM 与表头');
+  assert(trashCsv.includes(csvName), '待清理清单应包含回收站中的资料');
+  console.log('通过：回收站保留期横幅与待清理清单 CSV 导出');
   await demo.getByRole('button', { name: `彻底删除 ${csvName}`, exact: true }).click();
   await demo.getByRole('dialog').getByText('彻底删除资料', { exact: true }).waitFor();
   await demo.getByRole('button', { name: '取消', exact: true }).click();
@@ -251,6 +263,20 @@ try {
   await search(demo, csvName);
   await demo.locator('tbody button').filter({ hasText: csvName }).first().waitFor();
   console.log('通过：删除进回收站并可还原');
+
+  // 资料正文搜索：在可见文本/PDF 中搜索关键词，展示命中片段与扫描统计
+  await demo.getByRole('button', { name: '搜正文', exact: true }).click();
+  const contentSearchDialog = demo.getByRole('dialog');
+  await contentSearchDialog.getByText('搜索资料正文', { exact: true }).waitFor({ timeout: 10000 });
+  await contentSearchDialog.getByLabel('搜索资料正文关键词', { exact: true }).fill(`${marker}-第一版`);
+  await contentSearchDialog.getByRole('button', { name: '开始搜索', exact: true }).click();
+  await contentSearchDialog.getByRole('button', { name: documentName, exact: true }).waitFor({ timeout: 20000 });
+  const contentSearchText = await contentSearchDialog.innerText();
+  assert(contentSearchText.includes('命中'), '正文搜索应展示扫描/命中统计');
+  assert(contentSearchText.includes(`${marker}-第一版`), '正文搜索结果应展示命中片段');
+  await contentSearchDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await contentSearchDialog.waitFor({ state: 'detached', timeout: 10000 });
+  console.log('通过：资料正文搜索（命中片段与扫描统计）');
 
   await search(demo, documentName);
   await demo.getByRole('button', { name: `编辑 ${documentName}`, exact: true }).click();
@@ -299,6 +325,7 @@ try {
   const pdfFrame = pdfDetail.locator(`iframe[title="PDF 预览 ${pdfName}"]`);
   await pdfFrame.waitFor({ timeout: 10000 });
   assert((await pdfFrame.getAttribute('src') ?? '').startsWith('blob:'), 'PDF 详情应以内嵌 iframe + blob URL 预览');
+  assert.equal(await pdfFrame.getAttribute('referrerpolicy'), 'no-referrer', 'PDF iframe 应设置 referrerpolicy=no-referrer');
   const pdfDetailText = await pdfDetail.innerText();
   assert(!pdfDetailText.includes('该文件类型暂不支持预览'), 'PDF 不应显示不支持预览提示');
   assert(pdfDetailText.includes('我的权限：') && pdfDetailText.includes('个人资料所有者'), '详情应展示我的权限来源');
@@ -306,6 +333,16 @@ try {
   await pdfDetail.locator(`iframe[title="PDF 预览 ${pdfName} v1"]`).waitFor({ timeout: 10000 });
   await pdfDetail.getByRole('button', { name: '回到当前版', exact: true }).click();
   await pdfDetail.locator(`iframe[title="PDF 预览 ${pdfName}"]`).waitFor({ timeout: 10000 });
+  // PDF 版本文本对比：抽取 v1 与当前 v2 的文本做行级 diff
+  await pdfDetail.getByRole('button', { name: `对比 ${pdfName} v1 与当前`, exact: true }).click();
+  const pdfComparePanel = pdfDetail.getByLabel('PDF 版本文本对比');
+  await pdfComparePanel.waitFor({ timeout: 20000 });
+  const pdfCompareText = await pdfComparePanel.innerText();
+  assert(pdfCompareText.includes('第四条'), 'PDF 版本文本对比应展示旧版抽取文本的差异行');
+  assert(pdfCompareText.includes('- ') && pdfCompareText.includes('+ '), 'PDF 版本文本对比应同时展示删除与新增行');
+  assert((await pdfDetail.innerText()).includes('PDF 文本对比：v1 → 当前 v2'), 'PDF 版本对比标题应标明版本方向');
+  await pdfDetail.getByRole('button', { name: '关闭对比', exact: true }).click();
+  await pdfComparePanel.waitFor({ state: 'detached', timeout: 10000 });
   await demo.keyboard.press('Escape');
   await pdfDetail.waitFor({ state: 'detached', timeout: 10000 });
   await clearSearch(demo);
@@ -433,7 +470,12 @@ try {
   await gotoLibrary(manager);
   await selectSpace(manager, '团队空间');
   await search(manager, childAclName);
-  await manager.locator('tbody button').filter({ hasText: childAclName }).first().waitFor({ timeout: 10000 });
+  const managerChildRow = manager.locator('tbody tr').filter({ hasText: childAclName }).first();
+  await managerChildRow.waitFor({ timeout: 10000 });
+  const managerChildRowText = await managerChildRow.innerText();
+  assert(managerChildRowText.includes('目录继承 · viewer'), '跨部门用户列表行应展示目录继承徽标与角色');
+  assert((await managerChildRow.locator('[title*="有效权限来自目录"]').getAttribute('title') ?? '').includes(folderAclName),
+    '目录继承徽标应说明来源目录名称');
   assert.equal(await manager.getByRole('button', { name: `编辑 ${childAclName}`, exact: true }).count(), 0,
     'viewer 不应看到子孙文件的编辑按钮');
   await manager.locator('tbody button').filter({ hasText: childAclName }).first().click();
@@ -442,6 +484,12 @@ try {
   assert(managerDetailText.includes('我的权限：'), '详情应展示我的权限来源');
   assert(managerDetailText.includes(`目录「${folderAclName}」继承（viewer）`), '应展示目录继承来源与角色');
   await manager.keyboard.press('Escape');
+  await clearSearch(manager);
+  await search(manager, folderAclName);
+  const managerFolderRow = manager.locator('tbody tr').filter({ hasText: folderAclName }).first();
+  await managerFolderRow.waitFor({ timeout: 10000 });
+  assert(!(await managerFolderRow.innerText()).includes('目录继承'),
+    '目录自身被直接授权时不应显示目录继承徽标');
   await clearSearch(manager);
   await search(manager, otherAclName);
   await manager.getByText('没有找到匹配的资料', { exact: true }).waitFor({ timeout: 10000 });

@@ -633,6 +633,8 @@ export interface LibraryItemView extends Omit<LibraryItem, 'objectKey'> {
   canEdit: boolean;
   /** 能不能改密级 / 删除 / 还原 / 彻底删除。 */
   canManage: boolean;
+  /** 有效权限来自目录 ACL 继承（空间级可见/所有者/管理员已有同等或更高权限时不返回） */
+  inheritedFromFolder?: { id: string; name: string; role: LibrarySpaceRole };
 }
 
 export interface LibraryTaskContext {

@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { PdfTaskBusyError, pdfTaskTextService } from '../packages/gateway/src/library/pdf-task-text.js';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import {
@@ -916,6 +917,30 @@ describe('资料空间接口', () => {
     expect(eastBody.folderChain.map((row) => row.name)).toEqual(['子目录', '根目录', '无权父目录']);
     expect(eastBody.sources).toContainEqual(expect.objectContaining({ kind: 'owner', effective: true }));
     expect(eastBody.sources).toContainEqual(expect.objectContaining({ kind: 'department', effective: false }));
+
+    // 仅目录自身有 ACL（其父目录都没有授权）：链只返回该目录自身，不暴露其上层
+    const selfResponse = await call('/v1/library/items', 'east', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'folder', name: '自身授权目录', space: 'team', spaceId: 'dept-east', parentId: upper.id, sensitivity: 'internal' }),
+    });
+    expect(selfResponse.status).toBe(201);
+    const selfFolder = (await selfResponse.json() as { data: { id: string } }).data;
+    expect((await call(`/v1/library/items/${selfFolder.id}/members/batch`, 'admin', {
+      method: 'POST',
+      body: JSON.stringify({ members: [{ subjectType: 'user', subjectId: 'u-2', role: 'viewer' }] }),
+    })).status).toBe(200);
+    const selfFile = await createFile('自身授权文件.md', '正文', { parentId: selfFolder.id, space: 'team', spaceId: 'dept-east', user: 'east' });
+    const selfBody = ((await (await call(`/v1/library/items/${selfFile.id}/access`, 'peer')).json()) as {
+      data: { effectiveRole: string; folderChain: Array<{ name: string; role: string | null }> };
+    }).data;
+    expect(selfBody.effectiveRole).toBe('viewer');
+    expect(selfBody.folderChain.map((row) => row.name)).toEqual(['自身授权目录']);
+    expect(JSON.stringify(selfBody)).not.toContain('无权父目录');
+    // 对目录本身调用 access 同样只暴露自身
+    const selfFolderBody = ((await (await call(`/v1/library/items/${selfFolder.id}/access`, 'peer')).json()) as {
+      data: { folderChain: Array<{ name: string }> };
+    }).data;
+    expect(selfFolderBody.folderChain.map((row) => row.name)).toEqual(['自身授权目录']);
     // 无关用户看不到该文件 → 404（不泄露存在性）
     expect((await call(`/v1/library/items/${inherited.id}/access`, 'employee')).status).toBe(404);
 
@@ -942,6 +967,158 @@ describe('资料空间接口', () => {
     expect(personalBody.sources).toEqual([{ kind: 'personal-owner', role: 'owner', effective: true }]);
   });
 
+  it('列表行目录继承徽标：文件与子目录标注来源目录与角色，目录直授自身和空间级可见不标', async () => {
+    const root = await createFolder('徽标根目录', 'team', 'dept-general');
+    const subResponse = await call('/v1/library/items', 'employee', {
+      method: 'POST',
+      body: JSON.stringify({ kind: 'folder', name: '徽标子目录', space: 'team', spaceId: 'dept-general', parentId: root.id, sensitivity: 'internal' }),
+    });
+    expect(subResponse.status).toBe(201);
+    const sub = (await json(subResponse)).data;
+    const child = await createFile('徽标继承文件.md', '继承正文', { parentId: sub.id, space: 'team', spaceId: 'dept-general' });
+    const personal = await createFile('个人徽标文件.md', '个人正文');
+
+    // 跨部门用户 east 仅通过根目录 ACL 获得 viewer
+    expect((await call(`/v1/library/items/${root.id}/members`, 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'user', subjectId: 'u-3', role: 'viewer' }),
+    })).status).toBe(201);
+
+    const listAsEast = (await (await call('/v1/library/items?space=team', 'east')).json()) as { data: LibraryItemView[] };
+    const byId = new Map(listAsEast.data.map((row) => [row.id, row]));
+    expect(byId.get(child.id)?.inheritedFromFolder).toEqual({ id: root.id, name: '徽标根目录', role: 'viewer' });
+    expect(byId.get(sub.id)?.inheritedFromFolder).toEqual({ id: root.id, name: '徽标根目录', role: 'viewer' });
+    // 目录自身被直接授权不是继承，不显示徽标
+    expect(byId.get(root.id)?.inheritedFromFolder).toBeUndefined();
+
+    // 目录列表同样带继承来源
+    const foldersAsEast = (await (await call('/v1/library/folders?space=team', 'east')).json()) as { data: LibraryItemView[] };
+    const folderById = new Map(foldersAsEast.data.map((row) => [row.id, row]));
+    expect(folderById.get(sub.id)?.inheritedFromFolder).toEqual({ id: root.id, name: '徽标根目录', role: 'viewer' });
+    expect(folderById.get(root.id)?.inheritedFromFolder).toBeUndefined();
+
+    // 同部门成员本来就有空间级 editor，不低于目录 ACL 的 viewer，不显示继承徽标
+    const listAsEmployee = (await (await call('/v1/library/items?space=team', 'employee')).json()) as { data: LibraryItemView[] };
+    expect(listAsEmployee.data.find((row) => row.id === child.id)?.inheritedFromFolder).toBeUndefined();
+    expect(listAsEmployee.data.find((row) => row.id === sub.id)?.inheritedFromFolder).toBeUndefined();
+    // 个人空间永不显示目录继承
+    const listPersonal = (await (await call('/v1/library/items?space=personal', 'employee')).json()) as { data: LibraryItemView[] };
+    expect(listPersonal.data.find((row) => row.id === personal.id)?.inheritedFromFolder).toBeUndefined();
+
+    // 升级目录角色后徽标同步更新
+    expect((await call(`/v1/library/items/${root.id}/members`, 'admin', {
+      method: 'POST', body: JSON.stringify({ subjectType: 'user', subjectId: 'u-3', role: 'editor' }),
+    })).status).toBe(200);
+    const upgraded = (await (await call('/v1/library/items?space=team', 'east')).json()) as { data: LibraryItemView[] };
+    expect(upgraded.data.find((row) => row.id === child.id)?.inheritedFromFolder).toEqual({
+      id: root.id, name: '徽标根目录', role: 'editor',
+    });
+  });
+
+  it('资料正文搜索：文本与 PDF 命中、片段、limit 截断、非法参数与可见性隔离', async () => {
+    const keyword = '资料正文关键词-K9';
+    const a = await createFile('正文搜索-A.md', `alpha ${keyword} omega`);
+    const b = await createFile('正文搜索-B.txt', `beta ${keyword} beta2`);
+    const c = await createFile('正文搜索-C.md', `${keyword} 开头`);
+    await createFile('正文搜索-D.md', '无关内容');
+    await createFile('二进制搜索.dat', keyword, { mimeType: 'application/octet-stream' });
+    const pdfBytes = readFileSync(new URL('./fixtures/knowledge/chinese-policy.pdf', import.meta.url));
+    const pdf = await createFile('正文搜索制度.pdf', pdfBytes, { mimeType: 'application/pdf' });
+
+    const pdfSpy = vi.spyOn(pdfTaskTextService, 'extract').mockImplementation(async () => `制度正文 ${keyword} 结束`);
+    try {
+      // 参数校验
+      expect((await call('/v1/library/content-search')).status).toBe(400);
+      expect(((await (await call('/v1/library/content-search')).json()) as { error: string }).error).toBe('invalid_library_query');
+      expect((await call('/v1/library/content-search?q=%20%20')).status).toBe(400);
+      expect((await call(`/v1/library/content-search?q=${'x'.repeat(101)}`)).status).toBe(400);
+      const badSpace = await call(`/v1/library/content-search?q=${encodeURIComponent(keyword)}&space=unknown`);
+      expect(badSpace.status).toBe(400);
+      expect(((await badSpace.json()) as { error: string }).error).toBe('invalid_library_space');
+
+      // 全量搜索：4 个命中（3 文本 + 1 PDF），1 个二进制跳过，1 个无关文本扫描未命中
+      const response = await call(`/v1/library/content-search?q=${encodeURIComponent(keyword)}`);
+      expect(response.status).toBe(200);
+      const data = ((await response.json()) as {
+        data: {
+          items: Array<{ item: LibraryItemView; snippet: string }>;
+          scanned: number; matched: number; skipped: number; total: number; truncated: boolean;
+        };
+      }).data;
+      expect(data.matched).toBe(4);
+      expect(data.total).toBe(6);
+      expect(data.scanned).toBe(5);
+      expect(data.skipped).toBe(1);
+      expect(data.truncated).toBe(false);
+      expect(data.items.map((row) => row.item.name).sort()).toEqual(
+        ['正文搜索-A.md', '正文搜索-B.txt', '正文搜索-C.md', '正文搜索制度.pdf'].sort(),
+      );
+      const hitA = data.items.find((row) => row.item.id === a.id)!;
+      expect(hitA.snippet).toContain(keyword);
+      expect(hitA.snippet).toContain('alpha');
+      expect(data.items.find((row) => row.item.id === b.id)?.snippet).toContain('beta');
+      expect(data.items.find((row) => row.item.id === c.id)?.snippet).toContain(keyword);
+      expect(data.items.find((row) => row.item.id === pdf.id)?.snippet).toContain('制度正文');
+      expect(pdfSpy).toHaveBeenCalled();
+
+      // limit=1：只返回 1 条并标记 truncated
+      const limited = ((await (await call(`/v1/library/content-search?q=${encodeURIComponent(keyword)}&limit=1`)).json()) as {
+        data: { items: unknown[]; matched: number; truncated: boolean };
+      }).data;
+      expect(limited.items).toHaveLength(1);
+      expect(limited.matched).toBe(1);
+      expect(limited.truncated).toBe(true);
+
+      // 空间过滤与可见性隔离：团队空间没有命中；同部门同事看不到他人个人空间文件
+      const teamScope = ((await (await call(`/v1/library/content-search?q=${encodeURIComponent(keyword)}&space=team`)).json()) as {
+        data: { items: unknown[]; total: number; matched: number };
+      }).data;
+      expect(teamScope.items).toEqual([]);
+      expect(teamScope.total).toBe(0);
+      const peerSearch = ((await (await call(`/v1/library/content-search?q=${encodeURIComponent(keyword)}`, 'peer')).json()) as {
+        data: { items: unknown[]; matched: number; scanned: number };
+      }).data;
+      expect(peerSearch.items).toEqual([]);
+      expect(peerSearch.matched).toBe(0);
+      expect(peerSearch.scanned).toBe(0);
+    } finally {
+      pdfSpy.mockRestore();
+    }
+  });
+
+  it('任务上下文支持历史版本：?version=N 返回旧版文本并写审计，非法或不存在版本报错', async () => {
+    const file = await createFile('任务上下文版本.txt', '第一版正文');
+    expect((await call(`/v1/library/files/${file.id}/content`, 'employee', {
+      method: 'PUT', headers: { 'content-type': 'application/octet-stream' }, body: '第二版正文',
+    })).status).toBe(200);
+
+    const oldVersion = await call(`/v1/library/items/${file.id}/task-context?version=1`);
+    expect(oldVersion.status).toBe(200);
+    const oldBody = ((await oldVersion.json()) as { data: { content: string; truncated: boolean } }).data;
+    expect(oldBody.content).toBe('第一版正文');
+    expect(oldBody.truncated).toBe(false);
+    expect(audits.some((event) => event.reason === 'library.file.read'
+      && event.detail?.purpose === 'task-context' && event.detail?.version === 1)).toBe(true);
+
+    const current = await call(`/v1/library/items/${file.id}/task-context?version=2`);
+    expect(current.status).toBe(200);
+    expect(((await current.json()) as { data: { content: string } }).data.content).toBe('第二版正文');
+    expect(audits.some((event) => event.detail?.purpose === 'task-context' && event.detail?.version === 2)).toBe(true);
+
+    for (const bad of ['abc', '0', '1.5', '-1']) {
+      const res = await call(`/v1/library/items/${file.id}/task-context?version=${bad}`);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe('invalid_library_version');
+    }
+    const missing = await call(`/v1/library/items/${file.id}/task-context?version=99`);
+    expect(missing.status).toBe(404);
+    expect(((await missing.json()) as { error: string }).error).toBe('library_version_not_found');
+
+    const folder = await createFolder('任务上下文目录');
+    const notFile = await call(`/v1/library/items/${folder.id}/task-context?version=1`);
+    expect(notFile.status).toBe(400);
+    expect(((await notFile.json()) as { error: string }).error).toBe('invalid_library_version');
+  });
+
   it('PDF 可加入工作任务（抽取文本），不可解析 PDF 返回 422', async () => {
     const pdfBytes = readFileSync(new URL('./fixtures/knowledge/chinese-policy.pdf', import.meta.url));
     const pdf = await createFile('制度.pdf', pdfBytes, { mimeType: 'application/pdf' });
@@ -952,6 +1129,13 @@ describe('资料空间接口', () => {
     expect(body.content).toContain('第四条');
     expect(body.truncated).toBe(false);
     expect(audits.some((event) => event.reason === 'library.file.read' && event.detail?.purpose === 'task-context')).toBe(true);
+
+    // 解析服务满队列时路由映射 429 pdf_parse_busy
+    const busySpy = vi.spyOn(pdfTaskTextService, 'extract').mockRejectedValueOnce(new PdfTaskBusyError());
+    const busy = await call(`/v1/library/items/${pdf.id}/task-context`);
+    busySpy.mockRestore();
+    expect(busy.status).toBe(429);
+    expect(((await busy.json()) as { error: string }).error).toBe('pdf_parse_busy');
 
     const broken = await createFile('坏文件.pdf', Buffer.from('%PDF-1.4 not-a-real-pdf'), { mimeType: 'application/pdf' });
     const failed = await call(`/v1/library/items/${broken.id}/task-context`);

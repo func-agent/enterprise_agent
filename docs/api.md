@@ -381,8 +381,9 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/v1/library/items?space=&parentId=&root=&q=&recent=&limit=&offset=` | 可见资料列表（**服务端分页**，返回 `total`）、个人与团队容量；`root=1` 取根目录，`parentId` 取某目录直属内容；搜索按资料名称过滤 |
-| GET | `/v1/library/folders?space=` | 目录树用：只要文件夹，不分页 |
+| GET | `/v1/library/items?space=&parentId=&root=&q=&recent=&limit=&offset=` | 可见资料列表（**服务端分页**，返回 `total`）、个人与团队容量；`root=1` 取根目录，`parentId` 取某目录直属内容；搜索按资料名称过滤；团队空间中有效权限来自祖先目录 ACL 的行附带 `inheritedFromFolder: { id, name, role }`（目录自身被直接授权、空间级可见及个人空间不返回） |
+| GET | `/v1/library/folders?space=` | 目录树用：只要文件夹，不分页；同样附带 `inheritedFromFolder`（仅祖先目录继承时） |
+| GET | `/v1/library/content-search?q=&space=&limit=` | **受限正文搜索**：`q` 必填（去空白后 1–100 字符，否则 400 `invalid_library_query`），`space` 可选（非法 400 `invalid_library_space`），`limit` 默认 10、最大 20；遍历调用者可见的非文件夹资料最多 100 个，文本 ≤2MB 直接匹配、PDF 最多读取 20 个并复用任务文本缓存（并发满/解析失败记 `skipped`，不阻断搜索），二进制跳过；返回 `{ items: [{ item, snippet }], scanned, matched, skipped, total, truncated }`（片段为关键词前后各 60 字符，命中数达 limit 或总数 >100 时 `truncated=true`）；按权限范围过滤，不泄露不可见资料 |
 | GET | `/v1/library/trash?q=&limit=&offset=` | 回收站：调用者可见范围内的已删除资料，服务端分页并返回 `total` 与 `retentionDays`（回收站保留期，0 = 未开启；控制台据此展示「剩余 N 天自动清理」） |
 | GET | `/v1/library/spaces` | 当前身份的团队空间显式角色 `{ roles: { spaceId: role }, spaces: [{ spaceId, role }] }`（上传目标选择器据此列出跨部门被授权空间） |
 | GET / POST / DELETE | `/v1/library/spaces/:spaceId/members`（POST body `{ subjectType, subjectId, role }`）与 `/v1/library/spaces/:spaceId/members/:subjectType/:subjectId` | 团队空间成员 ACL 查询 / 授予（新增 201、更新 200）/ 撤销（不存在 404 `library_member_not_found`）；`spaceId` 不能是 `all`；非法主体/角色 400；仅 admin / platform-admin 且身份属性已确认，审计 `library.space_member.upsert` / `delete` |
@@ -402,7 +403,7 @@ curl -s -X POST http://127.0.0.1:8080/v1/knowledge/docs \
 | POST | `/v1/library/files/versions/batch-restore` | 批量回滚：body `{ items: [{ id, version }] }`（1–50 条，同 id 去重取最后一条）；逐项返回 `{ data: { restored, failed, restoredCount, failedCount } }`（单项失败含 `status/error/message`，不阻断其它项）；逐项写 `library.file.version.restore`，另写汇总审计 `library.file.version.batch_restore`；非法批次 400 `invalid_library_version_batch` |
 | GET | `/v1/library/files/:id/content?download=&version=` | 鉴权读取/下载文件；`version=N` 可下载历史版本（非正整数 400 `invalid_library_version`，已裁剪/不存在 404 `library_version_not_found`）；HTML 强制下载；PDF 默认 `inline` + `application/pdf`（`download=1` 仍强制附件；octet-stream + `.pdf` 兜底归一化），响应带 `nosniff` |
 | GET | `/v1/library/items/:id/access` | 我的权限来源：返回 `{ effectiveRole（owner/editor/viewer）, canView, canEdit, canManage, sources, folderChain }`；`sources` 解释有效权限来自个人所有者/资料所有者/平台管理员/部门共享/空间成员/目录继承（含父链深度与目录名），`folderChain` 为从直接父目录向上的目录链及各级显式 ACL 角色；**目录名只回传对调用者可见的祖先**（有空间级可见性时全链；仅靠目录 ACL 进入时截断到最高显式授权目录，之上的不可见父目录不返回名称），父链结构一次查 map + 名称用批量查询（无 N+1）；不可见资料仍 404 |
-| GET | `/v1/library/items/:id/task-context` | 返回可加入工作任务的文本/PDF/网页链接内容（PDF 解析抽取文本并按对象 key 做 LRU 缓存/TTL，解析并发上限 2、排队上限 8；并发满返回 429 `pdf_parse_busy`，损坏或无文本层返回 422 `pdf_*`）；单份最多 `LIBRARY_TASK_CONTEXT_CHARS` 字符 |
+| GET | `/v1/library/items/:id/task-context?version=N` | 返回可加入工作任务的文本/PDF/网页链接内容（PDF 解析抽取文本并按对象 key 做 LRU 缓存/TTL，解析并发上限 2、排队上限 8；并发满返回 429 `pdf_parse_busy`，损坏或无文本层返回 422 `pdf_*`）；单份最多 `LIBRARY_TASK_CONTEXT_CHARS` 字符；`version=N` 可读取文件历史版本（仅文件支持，非正整数 400 `invalid_library_version`，历史版本不存在/已裁剪 404 `library_version_not_found`）；读取审计 `library.file.read` 的 `detail` 带 `purpose=task-context` 与 `version` |
 
 资料视图带两个权限标记：`canEdit`（可改名 / 移动 / 替换正文）与 `canManage`（可改密级 / 删除 / 还原）。团队空间同空间成员可协作改名，**改密级与删除只限所有者、显式 `owner` 角色与平台管理员** —— 降级会让原本不可见的资料变得可见，删除不可逆，两者都不能由同空间普通成员发起（`403 library_sensitivity_forbidden` / `403 library_delete_forbidden`）；显式 `viewer` 不可写（`403`），`editor` 可写不可删/改密级；不可见资料一律 404，不泄露存在性。
 

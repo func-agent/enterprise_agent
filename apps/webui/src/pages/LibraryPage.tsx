@@ -26,6 +26,7 @@ import {
   downloadLibraryFile,
   fetchLibrarySpaceRoles,
   getLibraryTaskContext,
+  searchLibraryContent,
   listLibraryFolders,
   listLibraryItemAclHistory,
   listLibraryItemMembers,
@@ -48,6 +49,7 @@ import {
   uploadLibraryFile,
   type LibraryAclHistoryEvent,
   type LibraryBatchRestoreResult,
+  type LibraryContentSearchResult,
   type LibraryItemAccess,
   type LibraryItemView,
   type LibrarySpaceUsage,
@@ -66,7 +68,7 @@ import type {
   TaskContextRequest,
 } from '../types';
 import { formatBytes, formatDateTime, sensitivityLabel, sensitivityTone } from '../format';
-import { availableSensitivities, buildLibraryTree, diffLines, latestHistoricalVersion, libraryAccessSummary, libraryDescendantIds, libraryItemPath, pairDiffRows, parseMemberBatch, selectableBatchRestoreIds, trashRemainingDays, type CharDiffSegment, type LineDiffRow } from '../library';
+import { availableSensitivities, buildLibraryTree, buildTrashCleanupCsv, countTrashExpiringSoon, diffLines, latestHistoricalVersion, libraryAccessSummary, libraryDescendantIds, libraryItemPath, pairDiffRows, parseMemberBatch, selectableBatchRestoreIds, trashRemainingDays, type CharDiffSegment, type LineDiffRow } from '../library';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { displayUserName, useUserNames } from '../useUserNames';
 import { useToast } from '../components/Toast';
@@ -261,6 +263,14 @@ export function LibraryPage({
   const [itemAccess, setItemAccess] = useState<LibraryItemAccess | null>(null);
   const [memberAccess, setMemberAccess] = useState<LibraryItemAccess | null>(null);
   const [previewVersion, setPreviewVersion] = useState<number | null>(null);
+  const [pdfCompare, setPdfCompare] = useState<{ version: number; oldText: string; currentText: string } | null>(null);
+  const [pdfCompareLoading, setPdfCompareLoading] = useState(false);
+  const [pdfCompareError, setPdfCompareError] = useState<string | null>(null);
+  const [contentSearchOpen, setContentSearchOpen] = useState(false);
+  const [contentSearchInput, setContentSearchInput] = useState('');
+  const [contentSearchLoading, setContentSearchLoading] = useState(false);
+  const [contentSearchError, setContentSearchError] = useState<string | null>(null);
+  const [contentSearchResult, setContentSearchResult] = useState<LibraryContentSearchResult | null>(null);
   const [total, setTotal] = useState(0);
   const [usage, setUsage] = useState<{ personal: LibraryUsage; team: LibraryUsage & { spaces: LibrarySpaceUsage[] } }>({
     personal: EMPTY_USAGE,
@@ -493,6 +503,9 @@ export function LibraryPage({
     setDetailText('');
     setPreviewUrl(null);
     setPreviewVersion(null);
+    setPdfCompare(null);
+    setPdfCompareLoading(false);
+    setPdfCompareError(null);
     setItemAccess(null);
     setEditingContent(false);
     setVersions([]);
@@ -547,6 +560,9 @@ export function LibraryPage({
     setSelected(null);
     setPreviewUrl(null);
     setPreviewVersion(null);
+    setPdfCompare(null);
+    setPdfCompareLoading(false);
+    setPdfCompareError(null);
     setItemAccess(null);
     setEditingContent(false);
     setCompareVersion(null);
@@ -761,6 +777,64 @@ export function LibraryPage({
         setDetailError(errorMessage(err));
         handleError(err);
       }
+    }
+  };
+
+  const comparePdfVersion = async (item: LibraryItemView, version: number): Promise<void> => {
+    const requestId = detailRequest.current;
+    setPdfCompareError(null);
+    setPdfCompareLoading(true);
+    try {
+      const [oldTask, currentTask] = await Promise.all([
+        getLibraryTaskContext(item.id, version),
+        getLibraryTaskContext(item.id),
+      ]);
+      if (detailRequest.current !== requestId) return;
+      setPdfCompare({ version, oldText: oldTask.content, currentText: currentTask.content });
+    } catch (err) {
+      if (detailRequest.current === requestId) {
+        setPdfCompareError(errorMessage(err));
+        handleError(err);
+      }
+    } finally {
+      if (detailRequest.current === requestId) setPdfCompareLoading(false);
+    }
+  };
+
+  const exportTrashCleanup = (): void => {
+    if (trash.length === 0) return;
+    const csv = buildTrashCleanupCsv(trash, trashRetentionDays);
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `回收站待清理清单-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+    toast.push(`已导出 ${trash.length} 条回收站待清理清单`, 'success');
+  };
+
+  const runContentSearch = async (): Promise<void> => {
+    const keyword = contentSearchInput.trim();
+    if (!keyword) {
+      setContentSearchError('请输入要搜索的正文关键词');
+      return;
+    }
+    setContentSearchLoading(true);
+    setContentSearchError(null);
+    try {
+      const result = await searchLibraryContent(keyword, {
+        ...(view === 'team' ? { space: 'team' as const } : view === 'personal' ? { space: 'personal' as const } : {}),
+        limit: 20,
+      });
+      setContentSearchResult(result);
+    } catch (err) {
+      setContentSearchError(errorMessage(err));
+      handleError(err);
+    } finally {
+      setContentSearchLoading(false);
     }
   };
 
@@ -1086,6 +1160,20 @@ export function LibraryPage({
               aria-label="搜索资料名称"
             />
             {query ? <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setSearch(''); setQuery(''); setPage(1); }}>清除</button> : null}
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              disabled={restricted}
+              title="在可见资料的文本与 PDF 正文中搜索关键词（受限扫描，不建索引）"
+              onClick={() => {
+                setContentSearchInput(query || search);
+                setContentSearchError(null);
+                setContentSearchResult(null);
+                setContentSearchOpen(true);
+              }}
+            >
+              搜正文
+            </button>
           </form>
         )}
       >
@@ -1122,10 +1210,15 @@ export function LibraryPage({
           ) : null}
         </div>
 
-        {view === 'trash' && trashRetentionDays > 0 ? (
-          <p className="text-muted-foreground mb-3 text-xs">
-            回收站保留 {trashRetentionDays} 天：到期后每天由后台任务自动清理，清理前可随时还原。
-          </p>
+        {view === 'trash' && trash.length > 0 ? (
+          <div className="border-border bg-muted/20 mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+            <p className="text-muted-foreground">
+              {trashRetentionDays > 0
+                ? `回收站保留 ${trashRetentionDays} 天：到期后每天由后台任务自动清理，清理前可随时还原。${countTrashExpiringSoon(trash, trashRetentionDays) > 0 ? ` 即将到期（≤3 天）：${countTrashExpiringSoon(trash, trashRetentionDays)} 项。` : ''}`
+                : '回收站保留期未开启（0 天）：不会自动清理，需手动彻底删除。'}
+            </p>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={exportTrashCleanup}>导出待清理清单</button>
+          </div>
         ) : null}
 
         {/* 目录树也从左侧列挪进了主面板，收成可折叠块（有选中目录时默认展开）。 */}
@@ -1213,6 +1306,13 @@ export function LibraryPage({
                               <div className="min-w-0">
                                 <button type="button" className="hover:text-primary block max-w-full min-h-6 truncate text-left text-sm font-medium" title={libraryItemPath(item, folders).join(' / ')} onClick={() => item.kind === 'folder' ? openFolder(item) : void openDetail(item)}>{item.name}</button>
                                 {query ? <div className="text-muted-foreground mt-0.5 truncate text-xs">{libraryItemPath(item, folders).join(' / ')}</div> : null}
+                                {item.inheritedFromFolder ? (
+                                  <div className="mt-0.5" title={`有效权限来自目录「${item.inheritedFromFolder.name}」继承（${item.inheritedFromFolder.role}）`}>
+                                    <Badge tone="neutral">
+                                      目录继承 · {item.inheritedFromFolder.role}
+                                    </Badge>
+                                  </div>
+                                ) : null}
                                 {view === 'trash' && (() => {
                                   const days = trashRemainingDays(item.deletedAt, trashRetentionDays);
                                   if (days === null) return null;
@@ -1329,6 +1429,19 @@ export function LibraryPage({
                   />
                 </div>
               ) : null}
+              {pdfCompareLoading ? <p className="text-muted-foreground text-xs">正在提取 PDF 版本文本…</p> : null}
+              {pdfCompareError ? <div className="inline-error mb-0" role="alert">{pdfCompareError}</div> : null}
+              {pdfCompare ? (
+                <div className="border-border rounded-lg border p-2 text-xs" aria-label="PDF 版本文本对比">
+                  <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                    <span>PDF 文本对比：v{pdfCompare.version} → 当前 v{selected.version ?? 1}（抽取文本）</span>
+                    <button type="button" className="btn btn-ghost btn-sm min-h-6" onClick={() => setPdfCompare(null)}>关闭对比</button>
+                  </div>
+                  <div className="max-h-56 overflow-auto">
+                    <DiffRowsView rows={diffLines(pdfCompare.oldText, pdfCompare.currentText)} compact />
+                  </div>
+                </div>
+              ) : null}
               {!detailLoading && previewUrl && !(selected.kind === 'file' && isPdfLibraryItem(selected)) ? <img className="mx-auto max-h-96 max-w-full object-contain" src={previewUrl} alt={selected.name} /> : null}
               {!detailLoading && selected.kind === 'file' && !isTextLibraryItem(selected) && !isPdfLibraryItem(selected) && !previewUrl && !detailError ? <EmptyState compact text="该文件类型暂不支持预览" hint="可下载文件后查看；文本文件可加入工作任务。" /> : null}
               {selected.kind === 'file' ? (
@@ -1373,6 +1486,17 @@ export function LibraryPage({
                                   onClick={() => void previewPdfVersion(selected, version.version)}
                                 >
                                   预览 v{version.version}
+                                </button>
+                              ) : null}
+                              {isPdfLibraryItem(selected) && !version.current ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm min-h-6"
+                                  disabled={busy !== null || pdfCompareLoading}
+                                  aria-label={`对比 ${selected.name} v${version.version} 与当前`}
+                                  onClick={() => void comparePdfVersion(selected, version.version)}
+                                >
+                                  对比 v{version.version} 与当前
                                 </button>
                               ) : null}
                               <button
@@ -1623,6 +1747,58 @@ export function LibraryPage({
           </div>
           <DialogFooter>
             <button type="button" className="btn btn-ghost" disabled={memberBusy !== null} onClick={() => setMembersOpen(false)}>关闭</button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={contentSearchOpen} onOpenChange={(open) => { if (!open && !contentSearchLoading) setContentSearchOpen(false); }}>
+        <DialogContent className="sm:max-w-2xl" showCloseButton={!contentSearchLoading}>
+          <DialogHeader>
+            <DialogTitle>搜索资料正文</DialogTitle>
+            <DialogDescription>
+              扫描你有权访问的资料文本与 PDF（最多 100 个候选、最多提取 20 个 PDF，结果上限 20 条）；不建立持久索引，PDF 复用任务文本缓存。
+            </DialogDescription>
+          </DialogHeader>
+          <form className="flex items-center gap-2" onSubmit={(event) => { event.preventDefault(); void runContentSearch(); }}>
+            <Input
+              aria-label="搜索资料正文关键词"
+              placeholder="输入正文关键词（如 报销标准）"
+              value={contentSearchInput}
+              disabled={contentSearchLoading}
+              onChange={(event) => setContentSearchInput(event.target.value)}
+            />
+            <button type="submit" className="btn btn-primary" disabled={contentSearchLoading}>
+              {contentSearchLoading ? '搜索中…' : '开始搜索'}
+            </button>
+          </form>
+          {contentSearchError ? <div className="inline-error mb-0" role="alert">{contentSearchError}</div> : null}
+          {contentSearchResult ? (
+            <div className="flex max-h-[50vh] flex-col gap-2 overflow-y-auto">
+              <p className="text-muted-foreground text-xs">
+                扫描 {contentSearchResult.scanned} 个文件（总候选 {contentSearchResult.total}），命中 {contentSearchResult.matched} 个，跳过 {contentSearchResult.skipped} 个
+                {contentSearchResult.truncated ? '（结果或扫描范围已截断）' : ''}。
+              </p>
+              {contentSearchResult.items.length === 0 ? (
+                <p className="text-muted-foreground text-xs">未找到包含该关键词的资料。</p>
+              ) : contentSearchResult.items.map(({ item, snippet }) => (
+                <div key={item.id} className="border-border rounded-md border p-2 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      className="hover:text-primary min-w-0 truncate text-left font-medium"
+                      onClick={() => { setContentSearchOpen(false); void openDetail(item); }}
+                    >
+                      {item.name}
+                    </button>
+                    <Badge tone={sensitivityTone(item.sensitivity)}>{sensitivityLabel(item.sensitivity)}</Badge>
+                  </div>
+                  <p className="text-muted-foreground mt-1 break-words">{snippet}</p>
+                </div>
+              ))}
+            </div>
+          ) : null}
+          <DialogFooter>
+            <button type="button" className="btn btn-ghost" disabled={contentSearchLoading} onClick={() => setContentSearchOpen(false)}>关闭</button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

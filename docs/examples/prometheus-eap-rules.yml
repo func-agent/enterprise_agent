@@ -3,6 +3,16 @@
 groups:
   - name: eap-storage-maintenance
     rules:
+      - alert: EapOrphanGcOrphanCountHigh
+        expr: (eap_storage_orphan_gc_last_run_orphan_count >= scalar(eap_storage_orphan_gc_alert_threshold)) and ignoring(mode) (eap_storage_orphan_gc_mode{mode!="off"} == 1)
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "EAP 孤儿对象数达到/超过告警阈值"
+          description: "最近一次 GC 扫描的孤儿数 >= eap_storage_orphan_gc_alert_threshold 且 GC 已启用；核对 /v1/admin/storage/maintenance 与审计 storage.orphan_gc.run。"
+
       - alert: EapOrphanGcAlert
         expr: eap_storage_orphan_gc_last_run_alert == 1
         for: 5m

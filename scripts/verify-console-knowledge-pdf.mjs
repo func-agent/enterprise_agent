@@ -231,13 +231,22 @@ async function main() {
     await page.fill('#knowledge-search-effective-after', '2027-01-01');
     await page.getByRole('button', { name: '检索', exact: true }).click();
     await page.waitForSelector('h2:has-text("检索结果")', { timeout: 20000 });
-    await page.waitForTimeout(1200);
+    await page.waitForFunction(() => {
+      const panel = [...document.querySelectorAll('div[aria-live="polite"]')]
+        .find((el) => el.querySelector('h2')?.textContent?.includes('检索结果'));
+      return Boolean(panel?.textContent?.includes('命中'));
+    }, null, { timeout: 20000 }).catch(() => {});
     const filteredText = await resultsLocator.innerText();
     check('检索按生效日期区间过滤（下界晚于生效日期 ⇒ 不命中）', !filteredText.includes(title),
       filteredText.replace(/\s+/g, ' ').slice(0, 140));
     await page.getByRole('button', { name: '清空日期', exact: true }).click();
     await page.getByRole('button', { name: '检索', exact: true }).click();
-    await page.waitForTimeout(1200);
+    // 检索耗时可能超过 1s（TEI 回退/B 线负载），等命中标题真正渲染再断言，避免读到上一次过滤后的旧结果
+    await page.waitForFunction((expectedTitle) => {
+      const panel = [...document.querySelectorAll('div[aria-live="polite"]')]
+        .find((el) => el.querySelector('h2')?.textContent?.includes('检索结果'));
+      return Boolean(panel?.textContent?.includes(expectedTitle));
+    }, title, { timeout: 20000 }).catch(() => {});
     const resultText = await resultsLocator.innerText();
     check('检索命中该 PDF 且带页码/版本/生效日期',
       resultText.includes(title) && resultText.includes('版本 v2.1') && resultText.includes('生效 2026-06-01'),

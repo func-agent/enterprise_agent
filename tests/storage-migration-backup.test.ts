@@ -896,7 +896,8 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
         await pool.end();
       }
     },
-    180_000,
+    // 真实 pg_dump/pg_restore 单条 110–124s，全量并发下会超过 180s；放宽到 300s
+    300_000,
   );
 
   skip('恢复出来的库能被迁移器**接管**：只登记不执行脚本，数据不丢', async () => {
@@ -933,7 +934,7 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     } finally {
       await pool.end();
     }
-  }, 180_000);
+  }, 300_000);
 
   skip('**反向对照**：恢复出来的库被改了结构 → 迁移器必须**拒绝**（不自动改）', async () => {
     const endpoint = parsePostgresUrl(POSTGRES_URL!);
@@ -967,7 +968,7 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     } finally {
       await pool.end();
     }
-  }, 180_000);
+  }, 300_000);
 
   skip('备份一个**已被迁移器接管过**的库 → 恢复后迁移器**什么都不做**', async () => {
     const endpoint = parsePostgresUrl(POSTGRES_URL!);
@@ -1010,5 +1011,5 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     } finally {
       await pool.end();
     }
-  }, 180_000);
+  }, 300_000);
 });

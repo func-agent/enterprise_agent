@@ -21,6 +21,7 @@ describe('Prometheus 示例与 /metrics 契约', () => {
     expect(scrape).toContain('agentgateway.eap-app.svc:8080');
     for (const alert of [
       'EapOrphanGcAlert',
+      'EapOrphanGcOrphanCountHigh',
       'EapOrphanGcApplyModeEnabled',
       'EapStorageOrphanGcNeverRan',
       'EapStorageOrphanGcStale',
@@ -52,7 +53,7 @@ describe('Prometheus 示例与 /metrics 契约', () => {
 
   it('每条告警规则结构完整（alert/expr/for/labels/annotations）', () => {
     const blocks = rules.split(/\n\s*-\s+alert:/).slice(1);
-    expect(blocks.length).toBeGreaterThanOrEqual(6);
+    expect(blocks.length).toBeGreaterThanOrEqual(7);
     for (const block of blocks) {
       expect(block).toMatch(/\n\s+expr:/);
       expect(block).toMatch(/\n\s+for:/);

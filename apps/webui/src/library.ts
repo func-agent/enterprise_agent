@@ -110,6 +110,45 @@ export function trashRemainingDays(
 }
 
 
+/** 回收站中 ≤ thresholdDays 天将自动清理的条目数（保留期未开启时返回 0）。 */
+export function countTrashExpiringSoon(
+  items: readonly Pick<LibraryItemView, 'deletedAt'>[],
+  retentionDays: number,
+  thresholdDays = 3,
+  now: number = Date.now(),
+): number {
+  let count = 0;
+  for (const item of items) {
+    const days = trashRemainingDays(item.deletedAt, retentionDays, now);
+    if (days !== null && days <= thresholdDays) count += 1;
+  }
+  return count;
+}
+
+function csvCell(value: string | number): string {
+  const text = String(value);
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+/** 生成「回收站待清理清单」CSV（带 BOM 便于 Excel 打开中文）。 */
+export function buildTrashCleanupCsv(
+  items: readonly LibraryItemView[],
+  retentionDays: number,
+  now: number = Date.now(),
+): string {
+  const header = ['名称', '类型', '密级', '大小(字节)', '删除时间', '剩余天数', '更新人'];
+  const rows = items.map((item) => [
+    item.name,
+    item.kind === 'folder' ? 'folder' : (item.mimeType ?? 'file'),
+    item.sensitivity,
+    item.kind === 'file' ? item.sizeBytes : 0,
+    item.deletedAt ?? '',
+    trashRemainingDays(item.deletedAt, retentionDays, now) ?? '',
+    item.updatedBy,
+  ]);
+  return `\uFEFF${[header, ...rows].map((cells) => cells.map(csvCell).join(',')).join('\r\n')}\r\n`;
+}
+
 /** 文本对比的一行（简单行级 LCS；用于资料版本对比展示）。 */
 export interface LineDiffRow {
   type: 'same' | 'added' | 'removed';

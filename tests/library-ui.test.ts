@@ -6,6 +6,8 @@ import { formatBytes } from '../apps/webui/src/format';
 import {
   availableSensitivities,
   buildLibraryTree,
+  buildTrashCleanupCsv,
+  countTrashExpiringSoon,
   diffChars,
   diffLines,
   latestHistoricalVersion,
@@ -338,5 +340,50 @@ describe('字符级 diff 多行配对', () => {
     // 单独的删行/加行不配对
     expect(pairDiffRows([{ type: 'removed', text: '仅删' }, { type: 'same', text: 'x' }, { type: 'added', text: '仅加' }]))
       .toEqual([{ type: 'removed', text: '仅删' }, { type: 'same', text: 'x' }, { type: 'added', text: '仅加' }]);
+  });
+});
+
+describe('回收站到期提醒与待清理清单导出', () => {
+  const now = Date.parse('2026-12-27T00:00:00.000Z');
+  const trashItems: LibraryItemView[] = [
+    {
+      ...folder('f-trash', '过期资料'),
+      kind: 'file',
+      mimeType: 'text/markdown',
+      sizeBytes: 12,
+      deletedAt: '2026-12-25T00:00:00.000Z',
+    },
+    {
+      ...folder('f-trash-2', '长期资料'),
+      kind: 'file',
+      mimeType: 'text/markdown',
+      sizeBytes: 8,
+      deletedAt: '2026-12-20T00:00:00.000Z',
+    },
+  ];
+
+  it('统计 ≤3 天将到期条目；保留期 0 关闭时返回 0', () => {
+    // 保留 5 天：12-25 删除 → 剩余 3 天；12-20 删除 → 剩余 -2→0 天（按函数为 0 天，也 ≤3）
+    expect(countTrashExpiringSoon(trashItems, 5, 3, now)).toBe(2); // 12-25→剩余 3 天；12-20→已过期夹到 0 天，二者都 ≤3
+    expect(countTrashExpiringSoon(trashItems, 0, 3, now)).toBe(0);
+  });
+
+  it('待清理清单 CSV 带 BOM、转义逗号与引号，并标注剩余天数', () => {
+    const csv = buildTrashCleanupCsv(trashItems, 5, now);
+    const lines = csv.split('\r\n');
+    expect(csv.startsWith('\uFEFF')).toBe(true);
+    expect(lines[0]).toBe('\uFEFF名称,类型,密级,大小(字节),删除时间,剩余天数,更新人');
+    expect(lines[1]).toBe('过期资料,text/markdown,internal,12,2026-12-25T00:00:00.000Z,3,u-1');
+    expect(lines[2]).toBe('长期资料,text/markdown,internal,8,2026-12-20T00:00:00.000Z,0,u-1');
+    expect(lines[3]).toBe('');
+
+    const tricky: LibraryItemView = { ...trashItems[0]!, id: 'f-tricky', name: '报表, "终版"' };
+    expect(buildTrashCleanupCsv([tricky], 5, now).split('\r\n')[1]).toBe(
+      '"报表, ""终版""",text/markdown,internal,12,2026-12-25T00:00:00.000Z,3,u-1',
+    );
+    // 保留期关闭时剩余天数列留空
+    expect(buildTrashCleanupCsv([tricky], 0, now).split('\r\n')[1]).toBe(
+      '"报表, ""终版""",text/markdown,internal,12,2026-12-25T00:00:00.000Z,,u-1',
+    );
   });
 });

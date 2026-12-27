@@ -229,6 +229,52 @@ export function libraryItemView(identity: Identity, item: LibraryItem, acl: Libr
   };
 }
 
+const FOLDER_ROLE_RANK: Record<LibrarySpaceRole, number> = { viewer: 1, editor: 2, owner: 3 };
+
+/**
+ * 列表行「目录继承」徽标判定：只有当前用户在空间级（管理员/部门/全员/所有者/空间成员）
+ * 拿不到同等或更高角色、而父链上的目录 ACL 给了更高角色时才返回来源目录。
+ * 只读内存里的 acl.folderRoles/folderParents，不额外查库。
+ */
+export function inheritedFolderFor(
+  identity: Identity,
+  item: LibraryItem,
+  acl: LibraryAclContext,
+  folderNames: Map<string, string>,
+): { id: string; name: string; role: LibrarySpaceRole } | undefined {
+  if (item.space === 'personal') return undefined;
+  const deptIds = identityDepartmentIds(identity);
+  const spaceWideRole: LibrarySpaceRole | 'owner' | undefined = identityIsAdmin(identity)
+    ? 'owner'
+    : item.spaceId === 'all' || deptIds.includes(item.spaceId)
+      ? 'editor'
+      : item.ownerId === identity.userId
+        ? 'owner'
+        : acl.spaceRoles[item.spaceId];
+  let baseRank = spaceWideRole === 'owner' ? 3 : spaceWideRole ? FOLDER_ROLE_RANK[spaceWideRole] : 0;
+  if (item.kind === 'folder') {
+    // 目录自身被直接授权不是「继承」，只作为基线；祖先目录给出更高角色时才算继承。
+    const directRole = acl.folderRoles[item.id];
+    if (directRole) baseRank = Math.max(baseRank, FOLDER_ROLE_RANK[directRole]);
+  }
+  if (baseRank >= 3) return undefined;
+  let current = item.kind === 'folder' ? acl.folderParents[item.id] : item.parentId;
+  const seen = new Set<string>();
+  let best: { id: string; role: LibrarySpaceRole } | undefined;
+  while (current && !seen.has(current) && seen.size < 64) {
+    seen.add(current);
+    const role = acl.folderRoles[current];
+    if (role && (!best || FOLDER_ROLE_RANK[role] > FOLDER_ROLE_RANK[best.role])) {
+      best = { id: current, role };
+    }
+    current = acl.folderParents[current];
+  }
+  if (!best || FOLDER_ROLE_RANK[best.role] <= baseRank) return undefined;
+  const name = folderNames.get(best.id);
+  if (!name) return undefined;
+  return { id: best.id, name, role: best.role };
+}
+
 export function libraryRoutes(ctx: AppContext): Router {
   const router = Router();
   const rawFile = express.raw({ type: 'application/octet-stream', limit: config.library.maxFileBytes });
@@ -247,6 +293,24 @@ export function libraryRoutes(ctx: AppContext): Router {
       ctx.store.listLibraryFolderSubtreeIds(identity.tenantId, folderIds),
     ]);
     return { spaceRoles, folderRoles, folderParents, memberItemIds };
+  };
+
+  const folderNamesForAcl = async (identity: Identity, acl: LibraryAclContext): Promise<Map<string, string>> => {
+    const ids = Object.keys(acl.folderRoles);
+    if (ids.length === 0) return new Map();
+    const rows = await ctx.store.getLibraryItems(ids, identity.tenantId);
+    return new Map(rows.map((folder) => [folder.id, folder.name]));
+  };
+
+  const viewWithInheritance = (
+    identity: Identity,
+    item: LibraryItem,
+    acl: LibraryAclContext,
+    folderNames: Map<string, string>,
+  ): LibraryItemView => {
+    const view = libraryItemView(identity, item, acl);
+    const inherited = inheritedFolderFor(identity, item, acl, folderNames);
+    return inherited ? { ...view, inheritedFromFolder: inherited } : view;
   };
 
   const getVisible = async (
@@ -364,6 +428,7 @@ export function libraryRoutes(ctx: AppContext): Router {
       offset,
     });
     const items = page.items;
+    const folderNames = await folderNamesForAcl(identity, acl);
 
     const [personal, teamSpaces] = await Promise.all([
       ctx.store.getLibraryUsage({ ...scopeFor(identity, undefined, acl), space: 'personal' }, config.library.spaceQuotaBytes),
@@ -375,11 +440,88 @@ export function libraryRoutes(ctx: AppContext): Router {
       spaces: teamSpaces,
     };
     res.json({
-      data: items.map((item) => libraryItemView(identity, item, acl)),
+      data: items.map((item) => viewWithInheritance(identity, item, acl, folderNames)),
       total: page.total,
       usage: {
         personal: { ...personal, quotaBytes: config.library.spaceQuotaBytes },
         team,
+      },
+    });
+  }));
+
+  // 受限的「资料正文搜索」：只遍历调用者可见文件（≤100 个候选、最多提取 20 个 PDF），
+  // 文本直接匹配 / PDF 复用任务文本缓存与并发闸门；返回片段与扫描统计，不建持久索引。
+  router.get('/v1/library/content-search', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const query = text(req.query.q).trim();
+    if (!query) throw new LibraryHttpError(400, 'invalid_library_query', '请输入要搜索的正文关键词');
+    if ([...query].length > 100) throw new LibraryHttpError(400, 'invalid_library_query', '关键词不能超过 100 个字符');
+    const spaceText = text(req.query.space);
+    if (spaceText && spaceText !== 'personal' && spaceText !== 'team') {
+      throw new LibraryHttpError(400, 'invalid_library_space', '空间类型必须是 personal 或 team');
+    }
+    const space = spaceText ? spaceText as LibrarySpace : undefined;
+    const limit = Math.min(positiveInt(req.query.limit, 10), 20);
+    const acl = await loadAcl(identity);
+    const MAX_SCAN = 100;
+    const page = await ctx.store.listLibraryItems(scopeFor(identity, space, acl), {
+      excludeFolders: true,
+      limit: MAX_SCAN,
+      offset: 0,
+    });
+    const needle = query.toLowerCase();
+    const results: Array<{ item: LibraryItemView; snippet: string }> = [];
+    let scanned = 0;
+    let skipped = 0;
+    let matched = 0;
+    let pdfReads = 0;
+    for (const item of page.items) {
+      if (results.length >= limit) break;
+      if (item.kind !== 'file' || !item.objectKey) continue;
+      const textFile = isTextLibraryItem(item);
+      const pdfFile = isPdfLibraryItem(item);
+      if (!textFile && !pdfFile) {
+        skipped += 1;
+        continue;
+      }
+      if (pdfFile && pdfReads >= 20) {
+        skipped += 1;
+        continue;
+      }
+      scanned += 1;
+      let contentText: string;
+      try {
+        const buf = await ctx.objects.get(item.objectKey);
+        if (pdfFile) {
+          pdfReads += 1;
+          contentText = await pdfTaskTextService.extract(item.objectKey, buf);
+        } else {
+          if (buf.length > 2_000_000) {
+            skipped += 1;
+            continue;
+          }
+          contentText = buf.toString('utf8');
+        }
+      } catch {
+        skipped += 1;
+        continue;
+      }
+      const index = contentText.toLowerCase().indexOf(needle);
+      if (index < 0) continue;
+      matched += 1;
+      const start = Math.max(0, index - 60);
+      const end = Math.min(contentText.length, index + query.length + 60);
+      const snippet = `${start > 0 ? '…' : ''}${contentText.slice(start, end).replace(/\s+/g, ' ').trim()}${end < contentText.length ? '…' : ''}`;
+      results.push({ item: libraryItemView(identity, item, acl), snippet });
+    }
+    res.json({
+      data: {
+        items: results,
+        scanned,
+        matched,
+        skipped,
+        total: page.total,
+        truncated: page.total > MAX_SCAN || results.length >= limit,
       },
     });
   }));
@@ -393,7 +535,8 @@ export function libraryRoutes(ctx: AppContext): Router {
     }
     const space = spaceText ? spaceText as LibrarySpace : undefined;
     const folders = await ctx.store.listLibraryFolders(scopeFor(identity, space, acl));
-    res.json({ data: folders.map((item) => libraryItemView(identity, item, acl)) });
+    const folderNames = await folderNamesForAcl(identity, acl);
+    res.json({ data: folders.map((item) => viewWithInheritance(identity, item, acl, folderNames)) });
   }));
 
   router.get('/v1/library/trash', asyncHandler(async (req: Request, res: Response) => {
@@ -1337,16 +1480,37 @@ export function libraryRoutes(ctx: AppContext): Router {
     const identity = requireIdentity(req);
     const acl = await loadAcl(identity);
     const item = await getVisible(identity, String(req.params.id), acl);
+    const rawVersion = text(req.query.version);
+    let versionNo: number | undefined;
+    if (rawVersion) {
+      versionNo = Number(rawVersion);
+      if (!Number.isInteger(versionNo) || versionNo <= 0) {
+        throw new LibraryHttpError(400, 'invalid_library_version', '版本号必须是正整数');
+      }
+      if (item.kind !== 'file') {
+        throw new LibraryHttpError(400, 'invalid_library_version', '只有文件资料支持指定版本');
+      }
+    }
+    let objectKey = item.objectKey;
+    let effectiveMime = item.mimeType ?? 'application/octet-stream';
+    const currentVersion = Number(item.version ?? 1);
+    if (versionNo !== undefined && versionNo !== currentVersion) {
+      const version = await ctx.store.getLibraryItemVersion(identity.tenantId, item.id, versionNo);
+      if (!version) throw new LibraryHttpError(404, 'library_version_not_found', '历史版本不存在或已清理');
+      objectKey = version.objectKey;
+      effectiveMime = version.mimeType ?? effectiveMime;
+    }
+    const effectiveItem = { name: item.name, mimeType: effectiveMime };
     let content: string;
     if (item.kind === 'link') {
       content = `资料名称：${item.name}\n网页链接：${item.url ?? ''}`;
-    } else if (item.kind === 'file' && item.objectKey && isTextLibraryItem(item)) {
-      content = (await ctx.objects.get(item.objectKey)).toString('utf8').replace(/^\uFEFF/, '');
-    } else if (item.kind === 'file' && item.objectKey && isPdfLibraryItem(item)) {
-      const buf = await ctx.objects.get(item.objectKey);
+    } else if (item.kind === 'file' && objectKey && isTextLibraryItem(effectiveItem)) {
+      content = (await ctx.objects.get(objectKey)).toString('utf8').replace(/^\uFEFF/, '');
+    } else if (item.kind === 'file' && objectKey && isPdfLibraryItem(effectiveItem)) {
+      const buf = await ctx.objects.get(objectKey);
       try {
-        // 缓存按当前对象 key（内容版本唯一）命中；并发解析上限 2，排队上限 8。
-        const text = await pdfTaskTextService.extract(item.objectKey, buf);
+        // 缓存按对象 key（内容版本唯一）命中；并发解析上限 2，排队上限 8。
+        const text = await pdfTaskTextService.extract(objectKey, buf);
         content = `资料名称：${item.name}\n${text}`;
       } catch (err) {
         if (err instanceof PdfTaskBusyError) {
@@ -1367,6 +1531,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     await audit(identity, item.kind === 'file' ? 'library.file.read' : 'library.item.read', item, {
       attachment: false,
       purpose: 'task-context',
+      ...(versionNo !== undefined ? { version: versionNo } : {}),
     });
     res.json({
       data: {
