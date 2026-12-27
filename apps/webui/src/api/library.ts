@@ -349,6 +349,30 @@ export async function deleteLibrarySpaceMember(
   );
 }
 
-export async function getLibraryTaskContext(id: string): Promise<LibraryTaskContext> {
-  return unwrap<LibraryTaskContext>(await request(GATEWAY_URL, `/v1/library/items/${encodeURIComponent(id)}/task-context`));
+export async function getLibraryTaskContext(id: string, version?: number): Promise<LibraryTaskContext> {
+  const query = version !== undefined ? `?version=${version}` : '';
+  return unwrap<LibraryTaskContext>(await request(GATEWAY_URL, `/v1/library/items/${encodeURIComponent(id)}/task-context${query}`));
+}
+
+export interface LibraryContentSearchResult {
+  items: Array<{ item: LibraryItemView; snippet: string }>;
+  scanned: number;
+  matched: number;
+  skipped: number;
+  total: number;
+  truncated: boolean;
+}
+
+export async function searchLibraryContent(
+  q: string,
+  options: { space?: 'personal' | 'team'; limit?: number; signal?: AbortSignal } = {},
+): Promise<LibraryContentSearchResult> {
+  const params = new URLSearchParams({ q });
+  if (options.space) params.set('space', options.space);
+  if (options.limit !== undefined) params.set('limit', String(options.limit));
+  return unwrap<LibraryContentSearchResult>(await request(
+    GATEWAY_URL,
+    `/v1/library/content-search?${params.toString()}`,
+    { signal: options.signal },
+  ));
 }
