@@ -72,13 +72,15 @@ python3 scripts/keycloak-admin.py ensure-user-admin enterprise
 ### 2.4 模板与 Admin API 配置命令（非凭据准备，2026-12-27）
 
 - 仓库提供三份模板：`deploy/compose/keycloak/idp-templates/{feishu,dingtalk,wecom}.json`，
-  含 Identity Provider 实例字段与 5 个 Mapper（username 模板 + `tenant_id` / `dept_id` /
-  `role` / `sensitivity` 属性映射），只使用 `${VAR}` / `${VAR:-默认值}` 占位符，
-  **不包含任何真实凭据**；默认 `pkceEnabled=true` + `pkceMethod=S256`。
-- 命令：`python3 scripts/keycloak-admin.py configure-idp <realm> <template.json> [--dry-run]`
+  含 Identity Provider 实例字段与 **默认 3 个 Mapper**（username 模板 + `tenant_id` / `dept_id`
+  属性映射）以及独立的 `privilegedMappers`（`role` / `sensitivity` 属性映射，默认不写入），
+  只使用 `${VAR}` / `${VAR:-默认值}` 占位符，**不包含任何真实凭据**；
+  默认 `pkceEnabled=true` + `pkceMethod=S256`。
+- 命令：`python3 scripts/keycloak-admin.py configure-idp <realm> <template.json> [--dry-run] [--with-privileged-mappers]`
   - `--dry-run` 只展开环境变量并打印渲染结果，不连接 Keycloak、不需要管理凭据；
     缺必填变量时非零退出并列出缺失变量名；
-  - 不带 `--dry-run` 时幂等创建/更新 Identity Provider 实例与 Mappers（按 alias / mapper name upsert）；
+  - 不带 `--dry-run` 时幂等创建/更新 Identity Provider 实例与默认 3 个 Mapper（按 alias / mapper name upsert）；
+  - **默认不写 `platform-role` / `platform-sensitivity`**；仅当 §4 决策完成且外部 IdP 的对应 claim 受控时，显式追加 `--with-privileged-mappers`；
   - 占位符只匹配全大写环境变量，Keycloak 自己的 `${CLAIM.preferred_username}` 等表达式原样保留。
 - 变量清单与前置决策见 `deploy/compose/keycloak/idp-templates/README.md`。
   本轮已在本地 Keycloak 实测创建/更新/Mapper 落库/删除（临时测试 alias），但**未接真实外部 IdP 账号**。
