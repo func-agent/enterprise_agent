@@ -1512,6 +1512,9 @@ bash scripts/ci-browser-stack.sh start    # 停：bash scripts/ci-browser-stack.
 bash scripts/ci-browser-smoke.sh smoke    # 5 个脚本；full 为 13 个（含资料批量回滚/知识库 PDF/维护开关/触控目标）
 # 注：verify-console-knowledge.mjs 断言检索引擎为 infinity（需完整重型栈），不在轻栈 full 内
 
+# 离线 PDF 黄金集（14 条确定性样本；默认 CI 已常驻执行，--fail-on-regression 防回退）
+node scripts/eval-knowledge-pdf.mjs --offline --fail-on-regression
+
 # 控制台登录端到端（真实浏览器跑完整 OIDC 授权码 + PKCE）
 npx playwright install chromium          # 首次
 node scripts/verify-console-login.mjs
