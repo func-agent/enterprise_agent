@@ -38,6 +38,7 @@ describe('外部 IdP 模板与 keycloak-admin configure-idp', () => {
         providerId: string;
         config: Record<string, string>;
         mappers: Array<{ name: string; identityProviderMapper: string; config: Record<string, string> }>;
+        privilegedMappers: Array<{ name: string; identityProviderMapper: string; config: Record<string, string> }>;
       };
       expect(raw.alias).toBe(alias);
       expect(raw.providerId).toContain(`\${${prefix}_PROVIDER_ID:-`);
@@ -50,6 +51,8 @@ describe('外部 IdP 模板与 keycloak-admin configure-idp', () => {
         'platform-username',
         'platform-tenant',
         'platform-dept',
+      ]);
+      expect(raw.privilegedMappers.map((mapper) => mapper.name)).toEqual([
         'platform-role',
         'platform-sensitivity',
       ]);
@@ -57,7 +60,10 @@ describe('外部 IdP 模板与 keycloak-admin configure-idp', () => {
       expect(username.identityProviderMapper).toBe('oidc-username-idp-mapper');
       expect(username.config.template).toBe('${CLAIM.preferred_username}');
       expect(raw.mappers.slice(1).map((mapper) => mapper.config['user.attribute'])).toEqual([
-        'tenant_id', 'dept_id', 'role', 'sensitivity',
+        'tenant_id', 'dept_id',
+      ]);
+      expect(raw.privilegedMappers.map((mapper) => mapper.config['user.attribute'])).toEqual([
+        'role', 'sensitivity',
       ]);
     }
   });
@@ -74,16 +80,40 @@ describe('外部 IdP 模板与 keycloak-admin configure-idp', () => {
         alias: string;
         providerId: string;
         config: Record<string, string>;
-        mappers: Array<{ config: Record<string, string> }>;
+        mappers: Array<{ name: string; config: Record<string, string> }>;
       };
       expect(rendered.alias).toBe(alias);
       expect(rendered.providerId).toBe('oidc');
       expect(rendered.config.clientSecret).toBe('test-client-secret');
       expect(rendered.config.authorizationUrl).toContain(`/${prefix}/authorize`);
       expect(rendered.config.defaultScope).toBe('openid profile email');
+      expect(rendered.mappers.map((mapper) => mapper.name)).toEqual([
+        'platform-username', 'platform-tenant', 'platform-dept',
+      ]);
       expect(rendered.mappers[0]!.config.template).toBe('${CLAIM.preferred_username}');
       expect(rendered.mappers[1]!.config.claim).toBe('tenant_id');
+      expect('privilegedMappers' in rendered).toBe(false);
     }
+  });
+
+  it('默认不写 role/sensitivity 高权限 Mapper；显式 --with-privileged-mappers 才加入', () => {
+    const prefix = 'FEISHU';
+    const args = ['scripts/keycloak-admin.py', 'configure-idp', 'enterprise', TEMPLATES[0].file, '--dry-run'];
+    const without = spawnSync('python3', args, { cwd: ROOT, env: templateEnv(prefix), encoding: 'utf8' });
+    expect(without.status, without.stderr).toBe(0);
+    const plain = JSON.parse(without.stdout) as { mappers: Array<{ name: string }> };
+    expect(plain.mappers.map((mapper) => mapper.name)).not.toContain('platform-role');
+    expect(plain.mappers.map((mapper) => mapper.name)).not.toContain('platform-sensitivity');
+
+    const withPriv = spawnSync('python3', [...args, '--with-privileged-mappers'], {
+      cwd: ROOT, env: templateEnv(prefix), encoding: 'utf8',
+    });
+    expect(withPriv.status, withPriv.stderr).toBe(0);
+    const privileged = JSON.parse(withPriv.stdout) as { mappers: Array<{ name: string; config: Record<string, string> }> };
+    expect(privileged.mappers.map((mapper) => mapper.name)).toEqual([
+      'platform-username', 'platform-tenant', 'platform-dept', 'platform-role', 'platform-sensitivity',
+    ]);
+    expect(privileged.mappers[3]!.config.claim).toBe('role');
   });
 
   it('缺失必填环境变量时非零退出并列出变量名', () => {
