@@ -22,6 +22,8 @@ export interface AgentChatResponse {
   promptTokens: number;
   completionTokens: number;
   traceId?: string;
+  /** 推理模型与正文分离的思考内容（如有） */
+  thinking?: string;
 }
 
 /** 给 URL 拼上 `appId` 查询参数（空值不拼，避免 `?appId=` 这种脏参数）。 */
@@ -259,6 +261,10 @@ export class GatewayClient {
     }
     const json = (await res.json()) as any;
     const msg = json.choices?.[0]?.message ?? {};
+    const reasoning =
+      typeof msg.reasoning_content === 'string' ? msg.reasoning_content
+        : typeof msg.reasoning === 'string' ? msg.reasoning
+          : '';
     return {
       content: msg.content ?? '',
       toolCalls: (msg.tool_calls ?? []).map((tc: any) => ({
@@ -269,6 +275,7 @@ export class GatewayClient {
       promptTokens: json.usage?.prompt_tokens ?? 0,
       completionTokens: json.usage?.completion_tokens ?? 0,
       traceId: json.eap?.trace_id,
+      ...(reasoning.trim() ? { thinking: reasoning.trim() } : {}),
     };
   }
 
@@ -378,6 +385,7 @@ export class GatewayClient {
     const decoder = new TextDecoder();
     let buffer = '';
     let content = '';
+    let thinking = '';
     let promptTokens = 0;
     let completionTokens = 0;
     let traceId: string | undefined;
@@ -393,6 +401,14 @@ export class GatewayClient {
       }
       const choice = payload?.choices?.[0];
       const delta = choice?.delta;
+      const reasoning =
+        typeof delta?.reasoning_content === 'string' ? delta.reasoning_content
+          : typeof delta?.reasoning === 'string' ? delta.reasoning
+            : '';
+      if (reasoning) {
+        thinking += reasoning;
+        await onDelta({ reasoningDelta: reasoning });
+      }
       if (typeof delta?.content === 'string' && delta.content) {
         content += delta.content;
         await onDelta({ contentDelta: delta.content });
@@ -455,6 +471,7 @@ export class GatewayClient {
       promptTokens,
       completionTokens,
       traceId,
+      ...(thinking.trim() ? { thinking: thinking.trim() } : {}),
     };
   }
 }
@@ -463,6 +480,8 @@ export class GatewayClient {
 export interface AgentStreamDelta {
   /** 正文增量 */
   contentDelta?: string;
+  /** 推理模型的思考内容增量（与正文分离） */
+  reasoningDelta?: string;
   /** 工具调用增量（按 index 累积） */
   toolCallDelta?: {
     index: number;

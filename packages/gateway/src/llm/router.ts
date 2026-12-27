@@ -133,6 +133,8 @@ export interface ChatResult {
   provider: string;
   realModel: string;
   account?: string;
+  /** 推理模型的思考内容（与正文分离；流式路径同时逐段回调 reasoningDelta） */
+  thinking?: string;
   /** Failover 链上实际经历的跳转变量 */
   failover: { from: string; to: string; reason: string }[];
   traceId: string;
@@ -558,18 +560,30 @@ export class LlmRouter {
                 emitted = true;
                 onContentDelta({ contentDelta: text });
               });
+              const reasoningMasker = this.guardrails.createStreamMasker((text) => {
+                emitted = true;
+                onContentDelta({ reasoningDelta: text });
+              });
               const r = await adapter.chatStream(args, (d) => {
+                if (d.reasoningDelta) reasoningMasker.push(d.reasoningDelta);
                 if (d.contentDelta) masker.push(d.contentDelta);
                 if (d.toolCallDelta) {
                   masker.flush();
+                  reasoningMasker.flush();
                   emitted = true;
                   onContentDelta({ toolCallDelta: d.toolCallDelta });
                 }
               });
               masker.flush();
+              reasoningMasker.flush();
               return r;
             }
             const r = await adapter.chat(args);
+            if (onContentDelta && r.thinking) {
+              const thinking = this.guardrails.maskOutput(r.thinking).text;
+              emitted = true;
+              onContentDelta({ reasoningDelta: thinking });
+            }
             if (onContentDelta && r.content) {
               const text = this.guardrails.maskOutput(r.content).text;
               emitted = true;
@@ -687,6 +701,7 @@ export class LlmRouter {
           provider: target.provider,
           realModel: target.model,
           account: target.account,
+          ...(result.thinking ? { thinking: result.thinking } : {}),
           failover,
           traceId,
         };

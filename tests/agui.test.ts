@@ -145,6 +145,252 @@ describe('AG-UI 事件映射', () => {
 
 // —— 运行输入解析
 
+describe('AG-UI 推理 / 用量 / 状态快照 / 子 Agent 映射', () => {
+  it('reasoning_delta 映射为 REASONING_MESSAGE_*，并在正文或下一轮前收口', () => {
+    const m = new AguiEventMapper('r1');
+    m.map({ type: 'iteration', iteration: 1 });
+    const first = m.map({ type: 'reasoning_delta', delta: '先查制度' });
+    expect(first).toEqual([
+      { type: 'REASONING_MESSAGE_START', messageId: 'r1-reason1' },
+      { type: 'REASONING_MESSAGE_CONTENT', messageId: 'r1-reason1', delta: '先查制度' },
+    ]);
+    const second = m.map({ type: 'reasoning_delta', delta: '再核对' });
+    expect(second).toEqual([
+      { type: 'REASONING_MESSAGE_CONTENT', messageId: 'r1-reason1', delta: '再核对' },
+    ]);
+    const text = m.map({ type: 'text_delta', delta: '答案' });
+    expect(text).toEqual([
+      { type: 'REASONING_MESSAGE_END', messageId: 'r1-reason1' },
+      { type: 'TEXT_MESSAGE_CONTENT', messageId: 'r1-msg1', delta: '答案' },
+    ]);
+    expect(m.finish()).toEqual([{ type: 'TEXT_MESSAGE_END', messageId: 'r1-msg1' }]);
+  });
+
+  it('token_usage 映射为 CUSTOM eap.token_usage 并累计 prompt/completion', () => {
+    const m = new AguiEventMapper('r1');
+    m.map({ type: 'iteration', iteration: 1 });
+    m.map({ type: 'iteration', iteration: 2 });
+    const one = m.map({
+      type: 'token_usage', iteration: 1, model: 'deepseek-chat',
+      promptTokens: 10, completionTokens: 5, durationMs: 120,
+    });
+    expect(one).toEqual([
+      {
+        type: 'CUSTOM',
+        name: 'eap.token_usage',
+        value: {
+          iteration: 1, final: false, model: 'deepseek-chat',
+          promptTokens: 10, completionTokens: 5, totalTokens: 15, durationMs: 120,
+          cumulative: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+        },
+      },
+    ]);
+    const two = m.map({
+      type: 'token_usage', iteration: 2, model: 'deepseek-chat',
+      promptTokens: 20, completionTokens: 7, durationMs: 80, final: true,
+    });
+    expect((two[0] as Extract<AguiEvent, { type: 'CUSTOM' }>).value).toMatchObject({
+      final: true,
+      totalTokens: 27,
+      cumulative: { promptTokens: 30, completionTokens: 12, totalTokens: 42 },
+    });
+  });
+
+  it('STATE_SNAPSHOT 覆盖阶段流转、工具步骤、审批、用量与最终收口（可注入时钟）', () => {
+    let clock = 1_000;
+    const m = new AguiEventMapper('run-state', { emitState: true, now: () => clock });
+    const initial = m.initialEvents();
+    expect(initial).toEqual([
+      {
+        type: 'STATE_SNAPSHOT',
+        snapshot: {
+          runId: 'run-state', phase: 'starting', iteration: 0,
+          startedAt: 1_000, updatedAt: 1_000, elapsedMs: 0,
+          steps: [], tokens: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+          tools: { total: 0, running: 0, succeeded: 0, failed: 0 },
+          subagents: [],
+        },
+      },
+    ]);
+    clock = 1_100;
+    const iter = m.map({ type: 'iteration', iteration: 1 });
+    expect(iter.filter((e) => e.type === 'STATE_SNAPSHOT')).toEqual([
+      expect.objectContaining({
+        snapshot: expect.objectContaining({ phase: 'thinking', iteration: 1, elapsedMs: 100 }),
+      }),
+    ]);
+    clock = 1_200;
+    const reasoning = m.map({ type: 'reasoning_delta', delta: '思考' });
+    expect(reasoning.map((e) => e.type)).toEqual([
+      'REASONING_MESSAGE_START', 'REASONING_MESSAGE_CONTENT', 'STATE_SNAPSHOT',
+    ]);
+    expect((reasoning[2] as Extract<AguiEvent, { type: 'STATE_SNAPSHOT' }>).snapshot).toMatchObject({
+      phase: 'reasoning',
+      steps: [{ id: 'reasoning-1-1', kind: 'reasoning', status: 'running', startedAt: 1_200 }],
+    });
+    clock = 1_300;
+    const text = m.map({ type: 'text_delta', delta: '答' });
+    expect(text.map((e) => e.type)).toEqual([
+      'REASONING_MESSAGE_END', 'TEXT_MESSAGE_CONTENT', 'STATE_SNAPSHOT',
+    ]);
+    expect((text[2] as Extract<AguiEvent, { type: 'STATE_SNAPSHOT' }>).snapshot.steps[0]).toMatchObject({
+      status: 'succeeded', endedAt: 1_300,
+    });
+    clock = 1_400;
+    const toolStart = m.map({ type: 'tool_call_start', toolCallId: 'c1', name: 'knowledge_search', args: {} });
+    expect((toolStart.at(-1) as Extract<AguiEvent, { type: 'STATE_SNAPSHOT' }>).snapshot).toMatchObject({
+      phase: 'tool', tools: { total: 1, running: 1, succeeded: 0, failed: 0 },
+    });
+    clock = 1_450;
+    const argChunk = m.map({ type: 'tool_call_args', toolCallId: 'c1', delta: '{"q":"年假"}' });
+    expect(argChunk).toEqual([{ type: 'TOOL_CALL_ARGS', toolCallId: 'c1', delta: '{"q":"年假"}' }]);
+    clock = 1_500;
+    const result = m.map({ type: 'tool_result', toolCallId: 'c1', ok: true, output: 'ok' });
+    expect((result.at(-1) as Extract<AguiEvent, { type: 'STATE_SNAPSHOT' }>).snapshot).toMatchObject({
+      phase: 'thinking', tools: { total: 1, running: 0, succeeded: 1, failed: 0 },
+    });
+    clock = 1_550;
+    const approval = m.map({
+      type: 'approval_pending', toolCallId: 'c2', approvalId: 'ap1', tool: 'oa.submit', args: { days: 3 },
+    });
+    expect(approval[0]).toMatchObject({ type: 'CUSTOM', name: 'eap.approval_pending' });
+    expect((approval.at(-1) as Extract<AguiEvent, { type: 'STATE_SNAPSHOT' }>).snapshot).toMatchObject({
+      phase: 'approval',
+      steps: expect.arrayContaining([
+        expect.objectContaining({ id: 'ap1', kind: 'approval', status: 'pending' }),
+      ]),
+    });
+    clock = 1_650;
+    const decided = m.map({ type: 'approval_decided', toolCallId: 'c2', decision: 'approved' });
+    expect((decided.at(-1) as Extract<AguiEvent, { type: 'STATE_SNAPSHOT' }>).snapshot).toMatchObject({
+      phase: 'thinking',
+      steps: expect.arrayContaining([
+        expect.objectContaining({ id: 'ap1', status: 'approved', endedAt: 1_650 }),
+      ]),
+    });
+    clock = 1_700;
+    const usage = m.map({
+      type: 'token_usage', iteration: 1, model: 'deepseek-chat',
+      promptTokens: 11, completionTokens: 4, durationMs: 90,
+    });
+    expect(usage[0]).toMatchObject({
+      type: 'CUSTOM', name: 'eap.token_usage',
+      value: { cumulative: { promptTokens: 11, completionTokens: 4, totalTokens: 15 } },
+    });
+    expect((usage.at(-1) as Extract<AguiEvent, { type: 'STATE_SNAPSHOT' }>).snapshot).toMatchObject({
+      model: 'deepseek-chat',
+      tokens: { promptTokens: 11, completionTokens: 4, totalTokens: 15 },
+    });
+    clock = 1_800;
+    const done = m.finish();
+    expect(done.at(-1)).toMatchObject({
+      type: 'STATE_SNAPSHOT',
+      snapshot: { phase: 'done', elapsedMs: 800, updatedAt: 1_800 },
+    });
+  });
+
+  it('子 Agent 事件映射为 CUSTOM eap.subagent 并进入状态快照；失败收尾标记未完成步骤', () => {
+    let clock = 2_000;
+    const m = new AguiEventMapper('run-sub', { emitState: true, now: () => clock });
+    clock = 2_100;
+    const start = m.map({ type: 'subagent_start', subagentId: 's1', name: '检索子任务', task: '查制度' });
+    expect(start[0]).toEqual({
+      type: 'CUSTOM', name: 'eap.subagent',
+      value: { kind: 'start', subagentId: 's1', name: '检索子任务', task: '查制度' },
+    });
+    expect((start.at(-1) as Extract<AguiEvent, { type: 'STATE_SNAPSHOT' }>).snapshot.subagents).toEqual([
+      expect.objectContaining({ id: 's1', name: '检索子任务', status: 'running' }),
+    ]);
+    const delta = m.map({ type: 'subagent_delta', subagentId: 's1', delta: '片段' });
+    expect(delta).toEqual([
+      { type: 'CUSTOM', name: 'eap.subagent', value: { kind: 'delta', subagentId: 's1', delta: '片段' } },
+    ]);
+    clock = 2_200;
+    const end = m.map({ type: 'subagent_end', subagentId: 's1', status: 'succeeded', summary: '找到 3 篇' });
+    expect((end.at(-1) as Extract<AguiEvent, { type: 'STATE_SNAPSHOT' }>).snapshot.subagents[0]).toMatchObject({
+      status: 'succeeded', endedAt: 2_200, summary: '找到 3 篇',
+    });
+
+    const failed = new AguiEventMapper('run-err', { emitState: true, now: () => clock });
+    failed.map({ type: 'subagent_start', subagentId: 's2', name: '子任务' });
+    failed.map({ type: 'tool_call_start', toolCallId: 'c9', name: 'knowledge_search', args: {} });
+    const errEvents = failed.finish('error');
+    expect(errEvents.at(-1)).toMatchObject({
+      type: 'STATE_SNAPSHOT',
+      snapshot: {
+        phase: 'error',
+        steps: expect.arrayContaining([expect.objectContaining({ id: 'c9', status: 'failed' })]),
+        subagents: [expect.objectContaining({ id: 's2', status: 'failed' })],
+      },
+    });
+  });
+
+  it('POST /ag-ui 输出推理、用量与状态快照帧（运行时事件端到端）', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      const auth = req.headers.authorization;
+      if (auth?.startsWith('Bearer ')) {
+        req.identity = {
+          tenantId: 't-1', userId: 'u-1', role: 'employee', deptId: 'dept-general',
+          sensitivity: 'internal', scopes: [], claims: {},
+        } as never;
+        req.rawToken = auth.slice(7).trim();
+      }
+      next();
+    });
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const runtime = {
+      loadTools: async () => [],
+      loadSkillCatalog: async () => ({ data: [], prompt: '' }),
+      runStream: async (_opts: unknown, emit: (ev: AgentRunEvent) => unknown) => {
+        await emit({ type: 'iteration', iteration: 1 });
+        await emit({ type: 'reasoning_delta', delta: '先检索' });
+        await emit({ type: 'text_delta', delta: '最终答案' });
+        await emit({
+          type: 'token_usage', iteration: 1, model: 'smart-model',
+          promptTokens: 8, completionTokens: 3, durationMs: 25,
+        });
+        return { content: '最终答案', iterations: 1, toolCalls: [], traceId: 'tr1' };
+      },
+    };
+    app.post('/ag-ui', createAguiHandler({ runtime: runtime as never, store, lifecycle: new SessionLifecycle() }));
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((r) => server.once('listening', () => r()));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const res = await fetch(`http://127.0.0.1:${port}/ag-ui`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer t' },
+        body: JSON.stringify({ threadId: 'th-aug', messages: [{ role: 'user', content: '你好' }] }),
+      });
+      expect(res.status).toBe(200);
+      const events = (await res.text())
+        .split('\n\n')
+        .filter((chunk) => chunk.startsWith('data: '))
+        .map((chunk) => JSON.parse(chunk.slice(6)) as AguiEvent);
+      expect(events.map((e) => e.type)).toEqual(expect.arrayContaining([
+        'STATE_SNAPSHOT', 'REASONING_MESSAGE_START', 'REASONING_MESSAGE_CONTENT',
+        'REASONING_MESSAGE_END', 'TEXT_MESSAGE_CONTENT', 'CUSTOM',
+      ]));
+      expect(events.some((e) => e.type === 'CUSTOM' && e.name === 'eap.token_usage')).toBe(true);
+      const snapshots = events.filter(
+        (e): e is Extract<AguiEvent, { type: 'STATE_SNAPSHOT' }> => e.type === 'STATE_SNAPSHOT',
+      );
+      expect(snapshots[0]?.snapshot.phase).toBe('starting');
+      expect(snapshots.at(-1)?.snapshot).toMatchObject({
+        phase: 'done',
+        tokens: { promptTokens: 8, completionTokens: 3, totalTokens: 11 },
+      });
+      expect(['STATE_SNAPSHOT', 'CUSTOM', 'RUN_FINISHED']).toContain(events.at(-1)?.type);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      await store.close();
+    }
+  });
+});
+
 describe('RunAgentInput 解析', () => {
   it('缺字段时给出安全默认值', () => {
     const input = parseRunInput(undefined);
