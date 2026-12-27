@@ -10,6 +10,7 @@ import {
   diffLines,
   latestHistoricalVersion,
   libraryAccessSummary,
+  pairDiffRows,
   libraryDescendantIds,
   libraryItemPath,
   parseMemberBatch,
@@ -311,5 +312,31 @@ describe('资料空间权限来源摘要与字符级 diff', () => {
       { type: 'removed', text: longOld },
       { type: 'added', text: longNew },
     ]);
+  });
+});
+
+describe('字符级 diff 多行配对', () => {
+  it('连续多行删 + 多行加按行配对；多出的行保持整行显示', () => {
+    const paired = pairDiffRows([
+      { type: 'same', text: 'same' },
+      { type: 'removed', text: '甲 500 元' },
+      { type: 'removed', text: '乙 100 元' },
+      { type: 'added', text: '甲 600 元' },
+      { type: 'added', text: '乙 200 元' },
+      { type: 'added', text: '丙 新增' },
+    ]);
+    expect(paired.map((row) => row.type)).toEqual(['same', 'removed', 'removed', 'added', 'added', 'added']);
+    expect(paired[1]!.segments).toEqual([
+      { type: 'same', text: '甲 ' },
+      { type: 'removed', text: '5' },
+      { type: 'added', text: '6' },
+      { type: 'same', text: '00 元' },
+    ]);
+    expect(paired[2]!.segments?.some((seg) => seg.type === 'removed' && seg.text.includes('1'))).toBe(true);
+    expect(paired[4]!.segments?.some((seg) => seg.type === 'added' && seg.text.includes('2'))).toBe(true);
+    expect(paired[5]!.segments).toBeUndefined();
+    // 单独的删行/加行不配对
+    expect(pairDiffRows([{ type: 'removed', text: '仅删' }, { type: 'same', text: 'x' }, { type: 'added', text: '仅加' }]))
+      .toEqual([{ type: 'removed', text: '仅删' }, { type: 'same', text: 'x' }, { type: 'added', text: '仅加' }]);
   });
 });

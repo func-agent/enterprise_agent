@@ -217,6 +217,51 @@ export function diffChars(oldText: string, newText: string): CharDiffSegment[] {
   return segments;
 }
 
+export interface PairedDiffRow extends LineDiffRow {
+  /** 相邻删/加块按行配对后的字符级片段（仅配对成功的行有） */
+  segments?: CharDiffSegment[];
+}
+
+/**
+ * 把行级 diff 的连续「删块 + 加块」按行配对，便于 UI 做字符级高亮。
+ * 之前只配对单个 `-` 紧跟单个 `+`；多行替换（多行删 + 多行加）会漏掉高亮。
+ * 配对规则：一段连续 removed 后紧接一段连续 added 时按索引一一配对；多出来的行原样保留。
+ */
+export function pairDiffRows(rows: readonly LineDiffRow[]): PairedDiffRow[] {
+  const out: PairedDiffRow[] = [];
+  let index = 0;
+  while (index < rows.length) {
+    const row = rows[index]!;
+    if (row.type === 'removed') {
+      const removed: LineDiffRow[] = [];
+      while (index < rows.length && rows[index]!.type === 'removed') {
+        removed.push(rows[index]!);
+        index += 1;
+      }
+      const added: LineDiffRow[] = [];
+      while (index < rows.length && rows[index]!.type === 'added') {
+        added.push(rows[index]!);
+        index += 1;
+      }
+      const pairs = Math.min(removed.length, added.length);
+      removed.forEach((item, i) => {
+        out.push(i < pairs
+          ? { type: 'removed', text: item.text, segments: diffChars(item.text, added[i]!.text) }
+          : { type: 'removed', text: item.text });
+      });
+      added.forEach((item, i) => {
+        out.push(i < pairs
+          ? { type: 'added', text: item.text, segments: diffChars(removed[i]!.text, item.text) }
+          : { type: 'added', text: item.text });
+      });
+      continue;
+    }
+    out.push({ type: row.type, text: row.text });
+    index += 1;
+  }
+  return out;
+}
+
 /** 权限来源中文说明（详情/成员对话框共用）。 */
 export function libraryAccessSourceLabel(source: LibraryAccessSource): string {
   switch (source.kind) {
