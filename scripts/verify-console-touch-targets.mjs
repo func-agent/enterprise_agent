@@ -15,12 +15,13 @@
  *
  * ── 覆盖范围与盲区（写在这里留档，改判据时一并更新）─────────────────────────────
  *
- * 1. **覆盖范围**：侧栏 11 个页签的已渲染状态（桌面 1440×900）；4 个代表性对话框
- *    （资料空间「上传文件」/「新建资料」、审计页「保存维护开关」确认框、用户与权限「新增用户」）；
+ * 1. **覆盖范围**：侧栏 11 个页签的已渲染状态（桌面 1440×900）；7 个代表性对话框
+ *    （资料空间「上传文件」/「新建资料」、审计页「保存维护开关」确认框、用户与权限「新增用户」、
+ *    知识库「上传 PDF」、工作流「新建工作流」、模型与路由「删除虚拟模型」确认框）；
  *    侧栏账号信息浮层（Popover）；窄屏 390×844 / 375×812（工作任务 / 侧栏抽屉 / 资料空间）
- *    与 768×1024、844×390 横屏（工作任务 / 资料空间或抽屉）。
- *    **仍未覆盖**：其余弹窗/下拉（审批决定、工作流节点配置等）、其它宽度/断点，
- *    以及键盘聚焦态下的尺寸。
+ *    与 768×1024、1024×768、844×390 横屏（工作任务 / 资料空间或抽屉）；登录页键盘 Tab
+ *    焦点可见样式检查。
+ *    **仍未覆盖**：审批决定、工作流节点配置等其余弹窗/下拉，其它宽度/断点与焦点顺序。
  * 2. **只量可见元素**：`display:none` / `visibility:hidden` / 零尺寸的元素一律跳过。
  *    因此「折叠起来的侧栏里的按钮」不在覆盖范围内。
  * 3. **侧栏导轨按 WCAG 2.5.8「等效控件」豁免，且豁免是条件式的** ——
@@ -83,6 +84,45 @@ async function measureViewport(width, height, label, account) {
     }
   } finally {
     await viewportPage.close();
+  }
+}
+
+/** 登录页键盘 Tab 焦点可见性：至少有一个可聚焦控件带可见 outline 或 box-shadow。 */
+async function checkKeyboardFocusVisible() {
+  const focusPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  try {
+    await focusPage.goto(CONSOLE_URL, { waitUntil: 'domcontentloaded' });
+    await focusPage.waitForSelector('.login-card', { timeout: 20000 });
+    let visible = false;
+    let detail = '未找到可聚焦控件';
+    for (let step = 0; step < 12; step += 1) {
+      await focusPage.keyboard.press('Tab');
+      const info = await focusPage.evaluate(() => {
+        const element = document.activeElement;
+        if (!(element instanceof HTMLElement)) return null;
+        if (!element.matches('button, a, input, select, textarea, [tabindex]')) return null;
+        const style = getComputedStyle(element);
+        return {
+          tag: element.tagName.toLowerCase(),
+          text: (element.innerText || element.getAttribute('aria-label') || '').trim().slice(0, 40),
+          focusVisible: element.matches(':focus-visible'),
+          outlineStyle: style.outlineStyle,
+          outlineWidth: style.outlineWidth,
+          boxShadow: style.boxShadow,
+        };
+      });
+      if (!info) continue;
+      const hasOutline = info.outlineStyle !== 'none' && parseFloat(info.outlineWidth) > 0;
+      const hasShadow = info.boxShadow !== 'none' && info.boxShadow !== '';
+      detail = `${info.tag}「${info.text}」 outline=${info.outlineStyle}/${info.outlineWidth} shadow=${hasShadow ? 'yes' : 'no'}`;
+      if (info.focusVisible && (hasOutline || hasShadow)) {
+        visible = true;
+        break;
+      }
+    }
+    check('登录页键盘 Tab 焦点可见样式', visible, visible ? detail : `未检测到可见焦点：${detail}`);
+  } finally {
+    await focusPage.close();
   }
 }
 
@@ -321,10 +361,43 @@ try {
   await admin.keyboard.press('Escape');
   await admin.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
 
-  // —— 多视口：窄屏 390 / 375，平板 768，横屏 844×390 ——
+  // —— 代表性对话框（桌面）：知识库「上传 PDF」 ——
+  await admin.getByRole('button', { name: '知识库', exact: true }).click();
+  await admin.getByRole('button', { name: '上传 PDF', exact: true }).click();
+  await admin.getByRole('dialog').getByRole('heading', { name: '上传 PDF', exact: true }).waitFor({ timeout: 10000 });
+  await admin.waitForTimeout(300);
+  await measureAndCheck('对话框（知识库上传 PDF）', admin, '[role="dialog"]');
+  await admin.keyboard.press('Escape');
+  await admin.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
+
+  // —— 代表性对话框（桌面）：工作流「新建工作流」 ——
+  await admin.getByRole('button', { name: '工作流', exact: true }).click();
+  await admin.getByRole('button', { name: '新建工作流', exact: true }).click();
+  await admin.getByRole('dialog').getByRole('heading', { name: '新建工作流', exact: true }).waitFor({ timeout: 10000 });
+  await admin.waitForTimeout(300);
+  await measureAndCheck('对话框（工作流新建工作流）', admin, '[role="dialog"]');
+  await admin.keyboard.press('Escape');
+  await admin.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
+
+  // —— 代表性对话框（桌面）：模型与路由「删除虚拟模型」确认 ——
+  await admin.getByRole('button', { name: '模型与路由', exact: true }).click();
+  const deleteModelButton = admin.locator('button[aria-label^="删除 "]:visible:not([disabled])').first();
+  await deleteModelButton.waitFor({ timeout: 10000 });
+  await deleteModelButton.click();
+  await admin.getByRole('dialog').getByRole('heading', { name: '删除虚拟模型', exact: true }).waitFor({ timeout: 10000 });
+  await admin.waitForTimeout(300);
+  await measureAndCheck('对话框（删除虚拟模型确认）', admin, '[role="dialog"]');
+  await admin.getByRole('button', { name: '取消', exact: true }).click();
+  await admin.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
+
+  // —— 键盘 Tab 焦点可见样式（登录页，新页面） ——
+  await checkKeyboardFocusVisible();
+
+  // —— 多视口：窄屏 390 / 375，平板 768 / 1024，横屏 844×390 ——
   await measureViewport(390, 844, '窄屏 390×844', userName);
   await measureViewport(375, 812, '窄屏 375×812', userName);
   await measureViewport(768, 1024, '平板 768×1024', userName);
+  await measureViewport(1024, 768, '桌面窄幅 1024×768', userName);
   await measureViewport(844, 390, '横屏 844×390', userName);
 } finally {
   await browser.close();
