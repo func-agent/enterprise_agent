@@ -28,11 +28,12 @@ import {
   getMaintenanceCounters,
   getMaintenanceStatus,
   loadMaintenanceOverrides,
+  refreshMaintenanceOverrides,
   recordOrphanGcRun,
   recordTrashRun,
   resetMaintenanceStatus,
 } from '../packages/gateway/src/maintenance-status.js';
-import { runOrphanGcOnce } from '../packages/gateway/src/routes/storage.js';
+import { observeOrphansOnce, runOrphanGcOnce } from '../packages/gateway/src/routes/storage.js';
 import { purgeExpiredLibraryTrash } from '../packages/gateway/src/library/maintenance.js';
 
 const PLATFORM: Identity = {
@@ -188,11 +189,35 @@ describe('维护开关覆盖值与生效行为', () => {
     expect(observed.deletedCount).toBe(0);
     expect(deleted).toEqual([]);
 
+    // observeOrphansOnce 也必须读库刷新：另一个副本再次写入 observe
+    await store.setRuntimeSetting(RUNTIME_SETTING_ORPHAN_GC_MODE, 'off', 'u-other-replica');
+    resetMaintenanceStatus();
+    await store.setRuntimeSetting(RUNTIME_SETTING_ORPHAN_GC_MODE, 'observe', 'u-other-replica');
+    const observedOnce = await observeOrphansOnce({ store, objects: fakeObjects as never });
+    expect(observedOnce.enabled).toBe(true);
+    expect(observedOnce.objectTotal).toBe(1);
+    expect(observedOnce.orphanCount).toBe(1);
+    expect(deleted).toEqual([]);
+
     await store.setRuntimeSetting(RUNTIME_SETTING_ORPHAN_GC_MODE, 'apply', 'u-other-replica');
     const applied = await runOrphanGcOnce({ store, objects: fakeObjects as never });
     expect(applied.mode).toBe('apply');
     expect(applied.deletedCount).toBe(1);
     expect(deleted).toEqual(['library/t-1/cross-replica.bin']);
+  });
+
+  it('/healthz 与 /metrics 用的 TTL 刷新：TTL 内不重复读库，force 立即刷新', async () => {
+    resetMaintenanceStatus();
+    await store.setRuntimeSetting(RUNTIME_SETTING_ORPHAN_GC_MODE, 'observe', 'u-admin');
+    await refreshMaintenanceOverrides(store, { maxAgeMs: 60_000 });
+    expect(getEffectiveOrphanGcMode()).toBe('observe');
+    // 另一副本写入 apply：TTL 内本副本仍返回 observe（避免 /healthz 高频探测每次打库）
+    await store.setRuntimeSetting(RUNTIME_SETTING_ORPHAN_GC_MODE, 'apply', 'u-admin');
+    await refreshMaintenanceOverrides(store, { maxAgeMs: 60_000 });
+    expect(getEffectiveOrphanGcMode()).toBe('observe');
+    // force（管理接口/后台任务使用）必须立即更新
+    await refreshMaintenanceOverrides(store, { maxAgeMs: 60_000, force: true });
+    expect(getEffectiveOrphanGcMode()).toBe('apply');
   });
 
   it('observe 也按策略计算 eligible/skipped（与 apply 共用过滤）：过新/前缀不符计入 skipped', async () => {
@@ -405,6 +430,20 @@ describe('存储维护开关管理接口与 /metrics', () => {
     }).data;
     expect(refreshedBody.trash.retentionDays).toBe(9);
     expect(refreshedBody.trash.overrideRetentionDays).toBe(9);
+
+    // POST 手动运行也要强制读库刷新：其它副本直写 observe 后，本副本应跑 observe（不是旧 off/apply）
+    await store.setRuntimeSetting(RUNTIME_SETTING_ORPHAN_GC_MODE, 'observe', 'u-other-replica');
+    const runRes = await call('/v1/admin/storage/maintenance/orphan-gc/run', 'platform', {
+      method: 'POST', body: '{}',
+    });
+    expect(runRes.status).toBe(200);
+    const runBody = ((await runRes.json()) as {
+      data: { mode: string; orphanCount: number; eligibleCount: number; deletedCount: number };
+    }).data;
+    expect(runBody.mode).toBe('observe');
+    expect(runBody.orphanCount).toBe(1);
+    expect(runBody.eligibleCount).toBe(1);
+    expect(runBody.deletedCount).toBe(0);
   });
 
   it('立即运行：off 拒绝 409；observe 只扫描；apply 需二次确认后真实删除并审计', async () => {
