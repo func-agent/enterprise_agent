@@ -303,3 +303,21 @@ print(json.dumps(out, ensure_ascii=False))
     }
   });
 });
+
+describe('判据自检（G-7）', () => {
+  it('缺失口令或未知账号必须报错，不会静默回落到其它账号的口令', () => {
+    const name = 'EAP_G7_SELFCHECK_PASSWORD';
+    delete process.env[name];
+    expect(passwordVarName('eap-g7-selfcheck')).toBe(name);
+    expect(() => requiredPassword(name)).toThrow(name);
+    expect(() => requiredPasswordFor('eap-g7-selfcheck')).toThrow(name);
+    process.env[name] = 'self-only';
+    try {
+      expect(requiredPasswordFor('eap-g7-selfcheck')).toBe('self-only');
+      // 另一个没有配置的账号不得借用上述口令
+      expect(() => requiredPasswordFor('eap-g7-unknown')).toThrow('EAP_G7_UNKNOWN_PASSWORD');
+    } finally {
+      delete process.env[name];
+    }
+  });
+});

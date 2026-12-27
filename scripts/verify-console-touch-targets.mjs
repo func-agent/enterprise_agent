@@ -15,10 +15,11 @@
  *
  * ── 覆盖范围与盲区（写在这里留档，改判据时一并更新）─────────────────────────────
  *
- * 1. **覆盖范围**：侧栏 11 个页签的已渲染状态（桌面 1440×900）；两个代表性对话框
- *    （资料空间「上传文件」、审计页「保存维护开关」确认框）；窄屏 390×844 下的
- *    工作任务页、侧栏抽屉与资料空间页。
- *    **仍未覆盖**：其余弹窗/下拉菜单（如审批/用户编辑等）、其它窄屏宽度与横屏断点，
+ * 1. **覆盖范围**：侧栏 11 个页签的已渲染状态（桌面 1440×900）；4 个代表性对话框
+ *    （资料空间「上传文件」/「新建资料」、审计页「保存维护开关」确认框、用户与权限「新增用户」）；
+ *    侧栏账号信息浮层（Popover）；窄屏 390×844 / 375×812（工作任务 / 侧栏抽屉 / 资料空间）
+ *    与 768×1024、844×390 横屏（工作任务 / 资料空间或抽屉）。
+ *    **仍未覆盖**：其余弹窗/下拉（审批决定、工作流节点配置等）、其它宽度/断点，
  *    以及键盘聚焦态下的尺寸。
  * 2. **只量可见元素**：`display:none` / `visibility:hidden` / 零尺寸的元素一律跳过。
  *    因此「折叠起来的侧栏里的按钮」不在覆盖范围内。
@@ -57,6 +58,34 @@ const MIN_TARGET_PX = 24;
 const MIN_FONT_PX = 12;
 
 /** 需要检查的页签（侧栏按钮名）。 */
+/** 在指定视口下登录并量工作任务 + 资料空间（窄屏走侧栏抽屉，宽屏走可见导航）。 */
+async function measureViewport(width, height, label, account) {
+  const viewportPage = await browser.newPage({ viewport: { width, height } });
+  try {
+    await login(viewportPage, account, requiredPasswordFor(account));
+    await viewportPage.waitForTimeout(500);
+    await measureAndCheck(`${label} 工作任务`, viewportPage);
+    const visibleNav = viewportPage.getByRole('button', { name: '资料空间', exact: true }).locator('visible=true');
+    if ((await visibleNav.count()) > 0) {
+      await visibleNav.first().click();
+      await viewportPage.waitForTimeout(700);
+      await measureAndCheck(`${label} 资料空间`, viewportPage);
+    } else {
+      const trigger = viewportPage.locator('button[data-slot="sidebar-trigger"]:visible').first();
+      await trigger.click();
+      const sheet = viewportPage.locator('[role="dialog"]').first();
+      await sheet.waitFor({ timeout: 10000 });
+      await viewportPage.waitForTimeout(300);
+      await measureAndCheck(`${label} 侧栏抽屉`, viewportPage, '[role="dialog"]');
+      await sheet.getByRole('button', { name: '资料空间', exact: true }).click();
+      await viewportPage.waitForTimeout(700);
+      await measureAndCheck(`${label} 资料空间`, viewportPage);
+    }
+  } finally {
+    await viewportPage.close();
+  }
+}
+
 const TABS = [
   { label: '工作任务', user: true },
   { label: '审批中心', user: true },
@@ -257,6 +286,22 @@ try {
   await user.keyboard.press('Escape');
   await user.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
 
+  // —— 代表性对话框（桌面）：资料空间「新建资料」 ——
+  await user.getByRole('button', { name: '新建资料', exact: true }).click();
+  await user.getByRole('dialog').getByRole('heading', { name: '新建资料', exact: true }).waitFor({ timeout: 10000 });
+  await user.waitForTimeout(300);
+  await measureAndCheck('对话框（资料空间新建资料）', user, '[role="dialog"]');
+  await user.keyboard.press('Escape');
+  await user.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
+
+  // —— 下拉/浮层（桌面）：侧栏账号信息浮层 ——
+  await user.locator('button[aria-label="查看当前登录身份"]:visible').first().click();
+  await user.locator('[data-slot="popover-content"]').waitFor({ timeout: 10000 });
+  await user.waitForTimeout(300);
+  await measureAndCheck('账号信息浮层', user, '[data-slot="popover-content"]');
+  await user.keyboard.press('Escape');
+  await user.locator('[data-slot="popover-content"]').waitFor({ state: 'hidden', timeout: 10000 });
+
   // —— 代表性对话框（桌面）：审计与 Trace 的维护开关二次确认 ——
   await admin.getByRole('heading', { name: '审计与 Trace', exact: true }).waitFor();
   await admin.getByRole('button', { name: '保存维护开关', exact: true }).waitFor({ timeout: 10000 });
@@ -267,30 +312,20 @@ try {
   await admin.getByRole('button', { name: '取消', exact: true }).click();
   await admin.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
 
-  // —— 窄屏 390×844：工作任务、侧栏抽屉、资料空间 ——
-  const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
-  await login(mobile, userName, requiredPasswordFor(userName));
-  await mobile.waitForTimeout(500);
-  await measureAndCheck('窄屏 390×844 工作任务', mobile);
-  const trigger = mobile.locator('button[data-slot="sidebar-trigger"]').first();
-  if ((await trigger.count()) > 0) {
-    await trigger.click();
-    const sheet = mobile.locator('[role="dialog"]').first();
-    await sheet.waitFor({ timeout: 10000 });
-    await mobile.waitForTimeout(300);
-    await measureAndCheck('窄屏侧栏抽屉', mobile, '[role="dialog"]');
-    const libNav = sheet.getByRole('button', { name: '资料空间', exact: true });
-    if ((await libNav.count()) > 0) {
-      await libNav.click();
-      await mobile.waitForTimeout(700);
-      await measureAndCheck('窄屏 390×844 资料空间', mobile);
-    } else {
-      check('窄屏侧栏抽屉', false, '抽屉内未找到「资料空间」导航按钮');
-    }
-  } else {
-    check('窄屏侧栏抽屉', false, '未找到 sidebar-trigger 按钮');
-  }
-  await mobile.close();
+  // —— 代表性对话框（桌面）：用户与权限「新增用户」 ——
+  await admin.getByRole('button', { name: '用户与权限', exact: true }).click();
+  await admin.getByRole('button', { name: '新增用户', exact: true }).click();
+  await admin.getByRole('dialog').getByRole('heading', { name: '新增用户', exact: true }).waitFor({ timeout: 10000 });
+  await admin.waitForTimeout(300);
+  await measureAndCheck('对话框（用户与权限新增用户）', admin, '[role="dialog"]');
+  await admin.keyboard.press('Escape');
+  await admin.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
+
+  // —— 多视口：窄屏 390 / 375，平板 768，横屏 844×390 ——
+  await measureViewport(390, 844, '窄屏 390×844', userName);
+  await measureViewport(375, 812, '窄屏 375×812', userName);
+  await measureViewport(768, 1024, '平板 768×1024', userName);
+  await measureViewport(844, 390, '横屏 844×390', userName);
 } finally {
   await browser.close();
 }
