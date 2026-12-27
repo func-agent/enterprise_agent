@@ -1375,6 +1375,7 @@ openssl rand -base64 48
 
 - 控制台入口：审计与 Trace 页底部「对象存储孤儿巡检」（仅平台管理员）：展示回收站保留期与孤儿 GC 配置/最近运行（来自 `GET /v1/admin/storage/maintenance`）→ 存储维护开关（切换 GC 模式 / 改保留天数 / 恢复配置默认，均带二次确认；「立即运行孤儿 GC」在 `apply` 模式使用危险确认）→ 扫描 → 清理预演 → 确认清理（单次最多 200，删除前重新核对引用，`audit/` 由审计归档保留期管理）；`/healthz` 的 `eap.maintenance` 提供脱敏运行摘要（不含白名单配置）。
 - 运行时覆盖：控制台开关写入 `runtime_settings`（迁移 0015 `setting_key = storage.orphan_gc_mode / library.trash_retention_days`），网关启动时装载并覆盖上述环境变量，重启后仍生效；`PUT/DELETE /v1/admin/storage/maintenance/settings` 必须 `confirm: true`，写审计 `storage.maintenance.settings_updated` / `storage.maintenance.settings_reset`；后台任务始终注册、每次运行读取生效值（off/0 时直接返回）。
+- 监控接入示例：`docs/examples/prometheus-eap.yml`（抓取配置，需 platform-admin Bearer 令牌文件）与 `docs/examples/prometheus-eap-rules.yml`（告警规则：孤儿 GC 告警 / apply 模式 / 48h 未运行 / 删除突增 / 未处理 rejection）；Helm 可设 `monitoring.serviceMonitor.enabled=true` 渲染 `ServiceMonitor`（`authorizationSecret`/`authorizationKey` 指向令牌 Secret），或用 `gatewayLayer.gateway.podAnnotations` 追加外部抓取注解。
 - 指标：`GET /metrics`（平台管理员鉴权）额外暴露 `eap_storage_trash_retention_days` / `eap_storage_trash_config_retention_days` / `eap_storage_trash_last_run_timestamp_seconds` / `eap_storage_trash_last_run_purged` / `eap_storage_trash_last_run_objects_deleted` / `eap_storage_trash_runs_total` / `eap_storage_trash_purged_total` / `eap_storage_trash_objects_deleted_total` / `eap_storage_orphan_gc_mode{mode}` / `eap_storage_orphan_gc_config_mode{mode}` / `eap_storage_orphan_gc_last_run_timestamp_seconds` / `eap_storage_orphan_gc_last_run_orphan_count` / `eap_storage_orphan_gc_last_run_deleted_count` / `eap_storage_orphan_gc_last_run_alert` / `eap_storage_orphan_gc_runs_total{mode}` / `eap_storage_orphan_gc_deleted_total`（最近运行与累计计数为进程内自启动以来，重启归零）。
 - 回收站 UI：开启保留期后回收站列表会显示「剩余 N 天自动清理」；`GET /v1/library/trash` 返回 `retentionDays`。
 
@@ -1512,7 +1513,7 @@ bash scripts/ci-browser-stack.sh start    # 停：bash scripts/ci-browser-stack.
 bash scripts/ci-browser-smoke.sh smoke    # 5 个脚本；full 为 13 个（含资料批量回滚/知识库 PDF/维护开关/触控目标）
 # 注：verify-console-knowledge.mjs 断言检索引擎为 infinity（需完整重型栈），不在轻栈 full 内
 
-# 离线 PDF 黄金集（14 条确定性样本；默认 CI 已常驻执行，--fail-on-regression 防回退）
+# 离线 PDF 黄金集（4 份夹具 / 19 条确定性样本 + 加密 PDF 失败断言；默认 CI 已常驻执行）
 node scripts/eval-knowledge-pdf.mjs --offline --fail-on-regression
 
 # 控制台登录端到端（真实浏览器跑完整 OIDC 授权码 + PKCE）
@@ -2339,7 +2340,7 @@ node scripts/ops-workflow-cleanup.mjs --apply    # 删除失效 schedule；仅�
 ### 知识库 PDF 离线评测
 
 `node scripts/eval-knowledge-pdf.mjs --offline` 不需要在线栈/Keycloak（需先 `npm run build:backend`）：默认读取
-`tests/fixtures/knowledge/golden.offline.json`（2 份中文制度 PDF 夹具 / 14 条用例），直接解析本地夹具并在内存 SQLite
+`tests/fixtures/knowledge/golden.offline.json`（4 份 PDF 夹具：两份中文制度 + 真实双栏 / 书签大纲 / 19 条用例，另含加密 PDF 失败断言），直接解析本地夹具并在内存 SQLite
 建块级 BM25 索引，输出 Hit@K / Recall@K / 页码命中；**不设默认通过阈值**（只出指标）。
 换 embedding / reranker / 分块改动前可先测离线基线并对比：
 

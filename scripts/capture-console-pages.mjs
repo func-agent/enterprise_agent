@@ -12,7 +12,7 @@ import { requiredPasswordFor } from './demo-credentials.mjs';
  * 默认输出：docs/screenshots；输出 2560×1600，CSS 视口约 1138×711（DPR 2.25）。
  */
 import { chromium } from 'playwright';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -139,6 +139,8 @@ let approvalId = null;
 let approvalTitle = null;
 let adminContext = null;
 let adminPage = null;
+const screenshotMarker = '（README 示例）';
+let mainPage = null;
 const consoleErrors = [];
 for (const current of [page]) {
   current.on('console', (message) => {
@@ -180,7 +182,30 @@ async function cleanupApproval() {
   approvalId = null;
 }
 
+async function cleanupScreenshotLibrary() {
+  const target = mainPage ?? page;
+  try {
+    if (!target || target.isClosed()) return;
+    const removed = await target.evaluate(async (prefix) => {
+      const token = localStorage.getItem('eap.token');
+      if (!token) return 0;
+      const headers = { Authorization: `Bearer ${token}` };
+      const list = await (await fetch(`/v1/library/items?q=${encodeURIComponent(prefix)}`, { headers })).json();
+      const items = list.data ?? [];
+      for (const item of items) {
+        await fetch(`/v1/library/items/${encodeURIComponent(item.id)}`, { method: 'DELETE', headers });
+        await fetch(`/v1/library/items/${encodeURIComponent(item.id)}/purge`, { method: 'DELETE', headers });
+      }
+      return items.length;
+    }, screenshotMarker);
+    if (removed > 0) console.log(`截图临时资料已清理：${removed} 项`);
+  } catch (error) {
+    console.warn('清理截图临时资料失败', error);
+  }
+}
+
 try {
+  mainPage = page;
   await login(page, OPS, true);
 
   const history = await page.evaluate(async () => {
@@ -307,13 +332,99 @@ try {
   await page.waitForSelector('ul li:visible', { timeout: 15000 });
   await capture(page, '13-templates.png');
 
+  // —— 新交互截图：资料空间批量版本对比 / PDF 历史版本预览与权限来源 / 存储维护二次确认 ——
+  const fixturePdf1 = readFileSync(resolve(ROOT, 'tests/fixtures/knowledge/chinese-policy.pdf'));
+  const fixturePdf2 = readFileSync(resolve(ROOT, 'tests/fixtures/knowledge/chinese-leave.pdf'));
+  await cleanupScreenshotLibrary();
+  const seeded = await page.evaluate(async ({ prefix, pdf1, pdf2 }) => {
+    const token = localStorage.getItem('eap.token');
+    const baseHeaders = { Authorization: `Bearer ${token}` };
+    const createMarkdown = async (name, content) => {
+      const params = new URLSearchParams({ name, space: 'personal', sensitivity: 'internal', mimeType: 'text/markdown' });
+      const res = await fetch(`/v1/library/files?${params}`, {
+        method: 'POST',
+        headers: { ...baseHeaders, 'Content-Type': 'application/octet-stream' },
+        body: content,
+      });
+      if (!res.ok) throw new Error(`创建截图资料失败 ${res.status}`);
+      return (await res.json()).data;
+    };
+    const updateContent = async (id, content, mimeType) => {
+      const res = await fetch(`/v1/library/files/${encodeURIComponent(id)}/content?mimeType=${encodeURIComponent(mimeType)}`, {
+        method: 'PUT',
+        headers: { ...baseHeaders, 'Content-Type': 'application/octet-stream' },
+        body: content,
+      });
+      if (!res.ok) throw new Error(`更新截图资料失败 ${res.status}`);
+    };
+    const policyName = `差旅管理制度${prefix}.md`;
+    const leaveName = `年假管理制度${prefix}.md`;
+    const pdfName = `制度汇编${prefix}.pdf`;
+    const policy = await createMarkdown(policyName, '# 差旅管理制度\n住宿费一线城市每晚不超过 500 元，超标需审批。');
+    await updateContent(policy.id, '# 差旅管理制度\n住宿费一线城市每晚不超过 600 元，超标需部门负责人书面批准。', 'text/markdown');
+    const leave = await createMarkdown(leaveName, '# 年假管理制度\n入职满一年享受五天带薪年假。');
+    await updateContent(leave.id, '# 年假管理制度\n入职满一年享受五天带薪年假，司龄每满一年递增一天，上限十五天。', 'text/markdown');
+    const pdfParams = new URLSearchParams({ name: pdfName, space: 'personal', sensitivity: 'internal', mimeType: 'application/pdf' });
+    const toBytes = (b64) => Uint8Array.from(atob(b64), (ch) => ch.charCodeAt(0));
+    const pdfRes = await fetch(`/v1/library/files?${pdfParams}`, {
+      method: 'POST',
+      headers: { ...baseHeaders, 'Content-Type': 'application/octet-stream' },
+      body: toBytes(pdf1),
+    });
+    if (!pdfRes.ok) throw new Error(`创建 PDF 截图资料失败 ${pdfRes.status}`);
+    const pdf = (await pdfRes.json()).data;
+    await updateContent(pdf.id, toBytes(pdf2), 'application/pdf');
+    return { policyName, leaveName, pdfName };
+  }, { prefix: screenshotMarker, pdf1: fixturePdf1.toString('base64'), pdf2: fixturePdf2.toString('base64') });
+
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await gotoTab(page, '资料空间');
+  const searchInput = page.getByRole('textbox', { name: '搜索资料名称', exact: true });
+  await searchInput.fill('README 示例');
+  await searchInput.press('Enter');
+  await page.waitForTimeout(400);
+  await page.locator('tbody button').filter({ hasText: seeded.policyName }).first().waitFor({ timeout: 15000 });
+  await page.getByRole('checkbox', { name: `选择 ${seeded.policyName} 参与批量回滚`, exact: true }).check();
+  await page.getByRole('checkbox', { name: `选择 ${seeded.leaveName} 参与批量回滚`, exact: true }).check();
+  await page.getByRole('button', { name: '批量版本对比', exact: true }).click();
+  const compareDialog = page.getByRole('dialog');
+  await compareDialog.getByRole('heading', { name: '批量版本对比（当前 vs 上一版）', exact: true }).waitFor({ timeout: 10000 });
+  await compareDialog.getByLabel(`批量对比结果 ${seeded.policyName}`, { exact: true }).waitFor({ timeout: 15000 });
+  await page.waitForTimeout(400);
+  await capture(page, '14-library-batch-compare.png');
+  await compareDialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await compareDialog.waitFor({ state: 'detached', timeout: 10000 });
+  await page.getByRole('button', { name: '清空选择', exact: true }).click();
+  await page.locator('tbody button').filter({ hasText: seeded.pdfName }).first().click();
+  const pdfDialog = page.getByRole('dialog');
+  await pdfDialog.locator('iframe[title^="PDF 预览"]').waitFor({ timeout: 15000 });
+  await page.waitForTimeout(800);
+  await capture(page, '15-library-pdf-preview.png');
+  await page.keyboard.press('Escape');
+  await pdfDialog.waitFor({ state: 'detached', timeout: 10000 });
+  await searchInput.fill('');
+  await searchInput.press('Enter');
+  await page.waitForTimeout(300);
+
+  await gotoTab(page, '审计与 Trace', '审计与 Trace');
+  await page.getByRole('button', { name: '保存维护开关', exact: true }).waitFor({ timeout: 15000 });
+  await page.getByRole('button', { name: '保存维护开关', exact: true }).click();
+  const maintenanceDialog = page.getByRole('dialog');
+  await maintenanceDialog.getByRole('heading', { name: '确认保存存储维护开关', exact: true }).waitFor({ timeout: 10000 });
+  await page.waitForTimeout(300);
+  await capture(page, '16-maintenance-confirm.png');
+  await maintenanceDialog.getByRole('button', { name: '取消', exact: true }).click();
+  await maintenanceDialog.waitFor({ state: 'detached', timeout: 10000 });
+
+  await cleanupScreenshotLibrary();
   await cleanupApproval();
   if (consoleErrors.length > 0) {
     throw new Error(`截图过程中出现浏览器错误：${consoleErrors.slice(0, 3).join(' | ')}`);
   }
-  console.log(`\n13 张页面截图已生成：${OUT_DIR}`);
+  console.log(`\n16 张页面/交互截图已生成：${OUT_DIR}`);
 } finally {
   try {
+    await cleanupScreenshotLibrary();
     await cleanupApproval();
   } finally {
     await adminContext?.close();
