@@ -34,9 +34,10 @@ Keycloak realm 管理工具 —— 宿主侧直连 Admin REST API。
                                                # 重置口令；不给口令就生成随机并打印
   keycloak-admin.py create-user <realm> <username> [--email E] [--password P] [--attr k=v ...]
   keycloak-admin.py enable-user|disable-user|delete-user <realm> <username>
-  keycloak-admin.py configure-idp <realm> <template.json> [--dry-run]
+  keycloak-admin.py configure-idp <realm> <template.json> [--dry-run] [--with-privileged-mappers]
                                                # 按模板创建/更新外部 Identity Provider 与 Mappers；
-                                               # 占位符 ${VAR}/${VAR:-default} 从环境变量展开，--dry-run 只打印
+                                               # 占位符 ${VAR}/${VAR:-default} 从环境变量展开，--dry-run 只打印；
+                                               # 默认不写 role/sensitivity 高权限 Mapper，需显式 --with-privileged-mappers
   keycloak-admin.py sync-users <realm> [username] [realm.json]
   keycloak-admin.py check-roles <realm>        # 升级自检：查只有 role 属性、尚未显式分配 realm role 的用户
                                                # 把 realm 文件里的用户定义应用到运行中的 realm
@@ -1038,8 +1039,15 @@ def load_idp_template(path: str) -> dict:
     return rendered
 
 
-def configure_identity_provider(token: str, realm: str, spec: dict) -> tuple[str, int]:
-    """幂等创建/更新外部 Identity Provider 与 Mappers。"""
+def selected_idp_mappers(spec: dict, include_privileged: bool) -> list:
+    mappers = list(spec.get("mappers") or [])
+    if include_privileged:
+        mappers.extend(spec.get("privilegedMappers") or [])
+    return mappers
+
+
+def configure_identity_provider(token: str, realm: str, spec: dict, include_privileged: bool = False) -> tuple[str, int]:
+    """幂等创建/更新外部 Identity Provider 与 Mappers（高权限 Mapper 需显式开启）。"""
     alias = str(spec["alias"])
     config = {str(k): str(v) for k, v in (spec.get("config") or {}).items() if v is not None}
     if "hideOnLoginPage" in spec:
@@ -1076,7 +1084,7 @@ def configure_identity_provider(token: str, realm: str, spec: dict) -> tuple[str
     _, current_mappers, _ = _request("GET", f"{path}/mappers", token)
     mapper_list = current_mappers if isinstance(current_mappers, list) else []
     applied = 0
-    for mapper in spec.get("mappers") or []:
+    for mapper in selected_idp_mappers(spec, include_privileged):
         if not isinstance(mapper, dict) or not mapper.get("name") or not mapper.get("identityProviderMapper"):
             raise KcError(f"IdP mapper 定义缺少 name / identityProviderMapper: {mapper!r}")
         body = {
@@ -1115,17 +1123,22 @@ def main(argv: list[str]) -> int:
 
     if cmd == "configure-idp":
         if len(argv) < 3:
-            raise KcError("用法：keycloak-admin.py configure-idp <realm> <template.json> [--dry-run]")
+            raise KcError("用法：keycloak-admin.py configure-idp <realm> <template.json> [--dry-run] [--with-privileged-mappers]")
         realm = argv[1]
         template_path = argv[2]
-        dry_run = "--dry-run" in argv[3:]
+        flags = argv[3:]
+        dry_run = "--dry-run" in flags
+        include_privileged = "--with-privileged-mappers" in flags
         spec = load_idp_template(template_path)
+        mappers = selected_idp_mappers(spec, include_privileged)
         if dry_run:
-            print(json.dumps(spec, ensure_ascii=False, indent=2))
+            rendered = {k: v for k, v in spec.items() if k != "privilegedMappers"}
+            rendered["mappers"] = mappers
+            print(json.dumps(rendered, ensure_ascii=False, indent=2))
             return 0
         token = get_token()
-        action, applied = configure_identity_provider(token, realm, spec)
-        print(f"外部 IdP {spec['alias']} 已{action}（mappers={applied}）；登录页入口配合 AUTH_EXTERNAL_IDPS 配置")
+        action, applied = configure_identity_provider(token, realm, spec, include_privileged)
+        print(f"外部 IdP {spec['alias']} 已{action}（mappers={applied}{'，含高权限 role/sensitivity' if include_privileged else '，默认不含高权限 role/sensitivity'}）；登录页入口配合 AUTH_EXTERNAL_IDPS 配置")
         return 0
 
     token = get_token()

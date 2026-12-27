@@ -48,7 +48,9 @@
         "claim": "${FEISHU_DEPT_CLAIM:-dept_id}",
         "user.attribute": "dept_id"
       }
-    },
+    }
+  ],
+  "privilegedMappers": [
     {
       "name": "platform-role",
       "identityProviderMapper": "oidc-user-attribute-idp-mapper",

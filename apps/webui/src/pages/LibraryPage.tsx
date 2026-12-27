@@ -66,7 +66,7 @@ import type {
   TaskContextRequest,
 } from '../types';
 import { formatBytes, formatDateTime, sensitivityLabel, sensitivityTone } from '../format';
-import { availableSensitivities, buildLibraryTree, diffChars, diffLines, latestHistoricalVersion, libraryAccessSummary, libraryDescendantIds, libraryItemPath, parseMemberBatch, selectableBatchRestoreIds, trashRemainingDays, type CharDiffSegment, type LineDiffRow } from '../library';
+import { availableSensitivities, buildLibraryTree, diffLines, latestHistoricalVersion, libraryAccessSummary, libraryDescendantIds, libraryItemPath, pairDiffRows, parseMemberBatch, selectableBatchRestoreIds, trashRemainingDays, type CharDiffSegment, type LineDiffRow } from '../library';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { displayUserName, useUserNames } from '../useUserNames';
 import { useToast } from '../components/Toast';
@@ -160,42 +160,31 @@ function renderDiffSegments(segments: CharDiffSegment[], hide: 'added' | 'remove
     ));
 }
 
-/** 行级 diff 渲染：相邻的「删一行 + 加一行」配对做字符级高亮，其它行按原样展示。 */
+/** 行级 diff 渲染：连续「删块 + 加块」按行配对做字符级高亮（`pairDiffRows`），其它行按原样展示。 */
 function DiffRowsView({ rows, compact = false }: { rows: LineDiffRow[]; compact?: boolean }) {
-  const nodes: ReactNode[] = [];
   const base = compact
     ? 'rounded px-1 py-0.5 text-xs whitespace-pre-wrap break-words'
     : 'rounded px-2 py-0.5 whitespace-pre-wrap break-words';
-  for (let index = 0; index < rows.length; index += 1) {
-    const row = rows[index]!;
-    const next = rows[index + 1];
-    if (row.type === 'removed' && next?.type === 'added') {
-      const segments = diffChars(row.text, next.text);
-      nodes.push(
-        <pre key={`r-${index}`} className={`bg-destructive-surface text-destructive ${base}`}>
-          <span>- </span>{renderDiffSegments(segments, 'added')}
-        </pre>,
-      );
-      nodes.push(
-        <pre key={`a-${index}`} className={`bg-success-surface text-success ${base}`}>
-          <span>+ </span>{renderDiffSegments(segments, 'removed')}
-        </pre>,
-      );
-      index += 1;
-      continue;
-    }
-    const cls = row.type === 'added'
-      ? `bg-success-surface text-success ${base}`
-      : row.type === 'removed'
-        ? `bg-destructive-surface text-destructive ${base}`
-        : `text-muted-foreground ${base}`;
-    nodes.push(
-      <pre key={`${index}-${row.type}`} className={cls}>
-        {row.type === 'added' ? '+ ' : row.type === 'removed' ? '- ' : '  '}{row.text || ' '}
-      </pre>,
-    );
-  }
-  return <>{nodes}</>;
+  return (
+    <>
+      {pairDiffRows(rows).map((row, index) => {
+        const cls = row.type === 'added'
+          ? `bg-success-surface text-success ${base}`
+          : row.type === 'removed'
+            ? `bg-destructive-surface text-destructive ${base}`
+            : `text-muted-foreground ${base}`;
+        const prefix = row.type === 'added' ? '+ ' : row.type === 'removed' ? '- ' : '  ';
+        return (
+          <pre key={`${index}-${row.type}`} className={cls}>
+            <span>{prefix}</span>
+            {row.segments
+              ? renderDiffSegments(row.segments, row.type === 'removed' ? 'added' : 'removed')
+              : (row.text || ' ')}
+          </pre>
+        );
+      })}
+    </>
+  );
 }
 
 export function LibraryPage({
@@ -1336,6 +1325,7 @@ export function LibraryPage({
                     className="border-border h-96 w-full rounded-lg border"
                     title={`PDF 预览 ${selected.name}${previewVersion !== null ? ` v${previewVersion}` : ''}`}
                     src={previewUrl}
+                    referrerPolicy="no-referrer"
                   />
                 </div>
               ) : null}

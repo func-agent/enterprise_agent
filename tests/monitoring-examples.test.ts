@@ -22,6 +22,7 @@ describe('Prometheus 示例与 /metrics 契约', () => {
     for (const alert of [
       'EapOrphanGcAlert',
       'EapOrphanGcApplyModeEnabled',
+      'EapStorageOrphanGcNeverRan',
       'EapStorageOrphanGcStale',
       'EapOrphanGcDeleteSpike',
       'EapUnhandledRejections',
@@ -36,6 +37,28 @@ describe('Prometheus 示例与 /metrics 契约', () => {
     expect(referenced.size).toBeGreaterThan(3);
     for (const metric of referenced) {
       expect(adminSource, `告警引用的 ${metric} 在 admin.ts /metrics 中不存在`).toContain(metric);
+    }
+    // 阈值/边界类 gauge 也要真实暴露，运维才能核对告警阈值与配置漂移
+    for (const metric of [
+      'eap_storage_orphan_gc_alert_threshold',
+      'eap_storage_orphan_gc_min_age_seconds',
+      'eap_storage_orphan_gc_interval_seconds',
+      'eap_storage_orphan_gc_max_delete_per_run',
+      'eap_storage_orphan_gc_max_delete_per_tenant',
+    ]) {
+      expect(adminSource, `缺少配置 gauge ${metric}`).toContain(metric);
+    }
+  });
+
+  it('每条告警规则结构完整（alert/expr/for/labels/annotations）', () => {
+    const blocks = rules.split(/\n\s*-\s+alert:/).slice(1);
+    expect(blocks.length).toBeGreaterThanOrEqual(6);
+    for (const block of blocks) {
+      expect(block).toMatch(/\n\s+expr:/);
+      expect(block).toMatch(/\n\s+for:/);
+      expect(block).toMatch(/\n\s+labels:/);
+      expect(block).toMatch(/\n\s+annotations:/);
+      expect(block).toMatch(/\n\s+severity:/);
     }
   });
 

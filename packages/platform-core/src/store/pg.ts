@@ -2665,6 +2665,10 @@ export class PgMetadataStore implements MetadataStore {
     return this.library.getLibraryItem(id, tenantId);
   }
 
+  async getLibraryItems(ids: string[], tenantId: string): Promise<LibraryItem[]> {
+    return this.library.getLibraryItems(ids, tenantId);
+  }
+
   async getLibraryUsage(scope: LibraryAccessScope & { space: LibrarySpace; spaceId?: string }, quotaBytes: number): Promise<LibraryUsage> {
     return this.library.getLibraryUsage(scope, quotaBytes);
   }

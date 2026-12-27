@@ -64,6 +64,7 @@ export interface LibraryStore {
   /** 目录树用 —— 只要文件夹，且不分页（文件夹数量远小于文件）。 */
   listLibraryFolders(scope: LibraryAccessScope): Promise<LibraryItem[]>;
   getLibraryItem(id: string, tenantId: string): Promise<LibraryItem | undefined>;
+  getLibraryItems(ids: string[], tenantId: string): Promise<LibraryItem[]>;
   getLibraryUsage(scope: LibraryAccessScope & { space: LibrarySpace; spaceId?: string }, quotaBytes: number): Promise<LibraryUsage>;
   /** 按空间列出用量 —— 调用者可见的每个空间一项。 */
   listLibrarySpaceUsage(scope: LibraryAccessScope & { space: LibrarySpace }, quotaBytes: number): Promise<LibrarySpaceUsage[]>;
@@ -317,6 +318,16 @@ export class SqliteLibraryStore implements LibraryStore {
   async getLibraryItem(id: string, tenantId: string): Promise<LibraryItem | undefined> {
     const row = this.db.prepare('SELECT * FROM library_items WHERE id=? AND tenant_id=?').get(id, tenantId) as Record<string, unknown> | undefined;
     return row ? mapLibraryItemRow(row) : undefined;
+  }
+
+  async getLibraryItems(ids: string[], tenantId: string): Promise<LibraryItem[]> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (unique.length === 0) return [];
+    const placeholders = unique.map(() => '?').join(',');
+    const rows = this.db
+      .prepare(`SELECT * FROM library_items WHERE tenant_id=? AND id IN (${placeholders})`)
+      .all(tenantId, ...unique) as Record<string, unknown>[];
+    return rows.map(mapLibraryItemRow);
   }
 
   async getLibraryUsage(scope: LibraryAccessScope & { space: LibrarySpace; spaceId?: string }, quotaBytes: number): Promise<LibraryUsage> {

@@ -161,6 +161,65 @@ describe('维护开关覆盖值与生效行为', () => {
     expect(status.trash.overrideRetentionDays).toBeUndefined();
   });
 
+  it('多副本一致：直接写 DB 后任务运行与管理读取自动刷新（无需重启当前副本）', async () => {
+    const old = new Date(Date.now() - 48 * 3_600_000);
+    const objects = new Map<string, Date | undefined>([['library/t-1/cross-replica.bin', old]]);
+    const deleted: string[] = [];
+    const fakeObjects = {
+      async listWithMeta(prefix = '') {
+        return [...objects.entries()]
+          .filter(([key]) => key.startsWith(prefix))
+          .map(([key, lastModified]) => ({ key, lastModified }));
+      },
+      async list(prefix = '') {
+        return [...objects.keys()].filter((key) => key.startsWith(prefix)).sort();
+      },
+      async delete(key: string) {
+        objects.delete(key);
+        deleted.push(key);
+      },
+    };
+    // 模拟「控制台请求落到了另一个副本」：只有 DB 变了，本副本内存没有调用 loadMaintenanceOverrides。
+    await store.setRuntimeSetting(RUNTIME_SETTING_ORPHAN_GC_MODE, 'observe', 'u-other-replica');
+    const observed = await runOrphanGcOnce({ store, objects: fakeObjects as never });
+    expect(observed.mode).toBe('observe');
+    expect(observed.orphanCount).toBe(1);
+    expect(observed.eligibleCount).toBe(1);
+    expect(observed.deletedCount).toBe(0);
+    expect(deleted).toEqual([]);
+
+    await store.setRuntimeSetting(RUNTIME_SETTING_ORPHAN_GC_MODE, 'apply', 'u-other-replica');
+    const applied = await runOrphanGcOnce({ store, objects: fakeObjects as never });
+    expect(applied.mode).toBe('apply');
+    expect(applied.deletedCount).toBe(1);
+    expect(deleted).toEqual(['library/t-1/cross-replica.bin']);
+  });
+
+  it('observe 也按策略计算 eligible/skipped（与 apply 共用过滤）：过新/前缀不符计入 skipped', async () => {
+    const now = new Date('2026-12-27T00:00:00.000Z');
+    const fresh = new Date(now.getTime() - 1_000);
+    const old = new Date(now.getTime() - 48 * 3_600_000);
+    const objects = new Map<string, Date | undefined>([
+      ['library/t-1/old.bin', old],
+      ['library/t-1/fresh.bin', fresh],
+      ['tmp/t-1/outside.bin', old],
+    ]);
+    const fakeObjects = {
+      async listWithMeta() {
+        return [...objects.entries()].map(([key, lastModified]) => ({ key, lastModified }));
+      },
+      async list() { return [...objects.keys()].sort(); },
+      async delete() { throw new Error('observe 不应删除'); },
+    };
+    const observed = await runOrphanGcOnce({ store, objects: fakeObjects as never }, { mode: 'observe', now });
+    expect(observed.mode).toBe('observe');
+    expect(observed.orphanCount).toBe(3);
+    expect(observed.eligibleCount).toBe(1);
+    expect(observed.skipped.tooNew).toBe(1);
+    expect(observed.skipped.prefix).toBe(1);
+    expect(observed.deletedCount).toBe(0);
+  });
+
   it('任务函数按生效值运行：覆盖为 observe 时不删除；保留期覆盖为 0 时不查询回收站', async () => {
     await store.setRuntimeSetting(RUNTIME_SETTING_ORPHAN_GC_MODE, 'observe', 'u-admin');
     await store.setRuntimeSetting(RUNTIME_SETTING_TRASH_RETENTION_DAYS, '0', 'u-admin');
@@ -336,6 +395,16 @@ describe('存储维护开关管理接口与 /metrics', () => {
     expect(resetBody.trash.overrideRetentionDays).toBeUndefined();
     expect(await store.listRuntimeSettings()).toEqual({});
     expect(audits.some((event) => event.reason === 'storage.maintenance.settings_reset')).toBe(true);
+
+    // 模拟其它副本改了 DB：GET 维护状态必须读库刷新（不能只信本副本旧内存）
+    await store.setRuntimeSetting(RUNTIME_SETTING_TRASH_RETENTION_DAYS, '9', 'u-other-replica');
+    const refreshed = await call('/v1/admin/storage/maintenance', 'platform');
+    expect(refreshed.status).toBe(200);
+    const refreshedBody = ((await refreshed.json()) as {
+      data: { trash: { retentionDays: number; overrideRetentionDays?: number } };
+    }).data;
+    expect(refreshedBody.trash.retentionDays).toBe(9);
+    expect(refreshedBody.trash.overrideRetentionDays).toBe(9);
   });
 
   it('立即运行：off 拒绝 409；observe 只扫描；apply 需二次确认后真实删除并审计', async () => {
@@ -408,6 +477,11 @@ describe('存储维护开关管理接口与 /metrics', () => {
     expect(text).toContain('eap_storage_orphan_gc_mode{mode="observe"} 1');
     expect(text).toContain('eap_storage_orphan_gc_mode{mode="apply"} 0');
     expect(text).toContain('eap_storage_orphan_gc_config_mode{mode="off"} 1');
+    expect(text).toContain('eap_storage_orphan_gc_alert_threshold 10');
+    expect(text).toContain('eap_storage_orphan_gc_min_age_seconds 86400');
+    expect(text).toContain('eap_storage_orphan_gc_interval_seconds 21600');
+    expect(text).toContain('eap_storage_orphan_gc_max_delete_per_run 50');
+    expect(text).toContain('eap_storage_orphan_gc_max_delete_per_tenant 20');
     expect(text).toContain('eap_storage_orphan_gc_last_run_timestamp_seconds 1798246800');
     expect(text).toContain('eap_storage_orphan_gc_last_run_orphan_count 3');
     expect(text).toContain('eap_storage_orphan_gc_last_run_deleted_count 0');

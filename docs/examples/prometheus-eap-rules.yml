@@ -23,6 +23,16 @@ groups:
           summary: "EAP 孤儿对象 GC 运行在 apply 模式"
           description: "apply 会真实删除白名单前缀下的孤儿对象；确认是计划内变更，否则在控制台恢复 observe/off。"
 
+      - alert: EapStorageOrphanGcNeverRan
+        expr: eap_storage_orphan_gc_mode{mode="off"} == 0 and eap_storage_orphan_gc_last_run_timestamp_seconds == 0
+        for: 1h
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "EAP 孤儿对象 GC 已启用但超过 1 小时从未成功运行"
+          description: "检查网关启动/后台任务日志、DELETE/对象存储可达性与 /healthz.eap.maintenance；apply/observe 长开但从未运行通常意味着调度或扫描持续失败。"
+
       - alert: EapStorageOrphanGcStale
         expr: eap_storage_orphan_gc_mode{mode="off"} == 0 and eap_storage_orphan_gc_last_run_timestamp_seconds > 0 and time() - eap_storage_orphan_gc_last_run_timestamp_seconds > 48 * 3600
         for: 30m
