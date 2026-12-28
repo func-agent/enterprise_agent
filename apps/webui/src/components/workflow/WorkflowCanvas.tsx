@@ -85,9 +85,11 @@ function WorkflowNodeCard({ data, selected }: NodeProps<FlowNode>) {
   const branches = meta.branches;
   return (
     <div
-      className={`bg-card min-w-[11rem] rounded-lg border-2 px-3 py-2 shadow-sm ${ring} ${
+      className={`workflow-node-card bg-card min-w-[11rem] rounded-lg border-2 px-3 py-2 shadow-sm ${ring} ${
         selected ? 'ring-primary/40 ring-2' : ''
       }`}
+      data-node-tone={meta.tone}
+      data-node-status={data.status ?? 'idle'}
     >
       {data.nodeType !== 'input' ? (
         <Handle type="target" position={Position.Left} className="!size-2.5 !border-2 !border-card !bg-muted-foreground" />

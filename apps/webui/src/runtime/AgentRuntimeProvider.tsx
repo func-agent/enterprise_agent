@@ -232,9 +232,9 @@ export function AgentRuntimeProvider({
 
   const runtime = useAgUiRuntime({
     agent,
-    // 思考过程暂不展示：上游注释说明 REASONING_* 通路未做端到端验证，
-    // 保持关闭以免渲染出未验证的中间态。
-    showThinking: false,
+    // 后端 agui.ts 已映射 REASONING_MESSAGE_*（provider 的 reasoning_content/thinking 增量），
+    // 打开思考过程渲染；无推理内容的模型不会产生 reasoning 事件。
+    showThinking: true,
     logger: {
       debug: (...args: unknown[]) => console.debug('[agui]', ...args),
       error: (...args: unknown[]) => console.error('[agui]', ...args),

@@ -1330,11 +1330,11 @@ export function LibraryPage({
                           <td className="text-muted-foreground whitespace-nowrap">{item.kind === 'file' ? formatBytes(item.sizeBytes) : '—'}</td>
                           <td className="whitespace-nowrap">{displayUserName(userNames, item.updatedBy)}</td>
                           <td className="text-muted-foreground whitespace-nowrap">{formatDateTime(item.updatedAt)}</td>
-                          <td>
+                          <td className="whitespace-nowrap">
                             {/* 行内是**纯图标**按钮：`size-3.5` 图标 14px + `py-1` 8px = 22px，
                                 差 2px 到不了触控下限，所以补 `min-h-6`（24px）。
                                 带文字的按钮不需要 —— `text-xs` 行高 16px + 8px 已是 24px。 */}
-                            <div className="flex flex-wrap items-center justify-end gap-1">
+                            <div className="flex flex-nowrap items-center justify-end gap-1">
                               {view === 'trash' ? (
                                 <>
                                   <button type="button" className="btn btn-ghost btn-sm min-h-6" title="还原" aria-label={`还原 ${item.name}`} disabled={busy !== null || !item.canManage} onClick={() => void restore(item)}><RotateCcw aria-hidden="true" className="size-3.5" /></button>

@@ -61,21 +61,24 @@ export function ConfirmToolCard({
   return (
     <div
       className={cn(
-        "flex flex-col gap-3 rounded-lg border border-warning-border bg-warning-surface p-4 text-sm",
+        "flex flex-col gap-3 rounded-lg border border-warning-border bg-warning-surface/70 p-4 text-sm backdrop-blur-sm",
         className,
       )}
     >
-      <div className="flex items-center gap-2 font-medium text-warning">
-        <ShieldAlertIcon className="size-4" />
+      <div className="flex flex-wrap items-center gap-2 font-medium text-warning">
+        <ShieldAlertIcon className="size-4" aria-hidden="true" />
         需要确认写操作
+        <span className="border-warning-border bg-background/60 text-warning inline-flex rounded-full border px-2 py-0.5 text-xs font-medium">
+          人工审批
+        </span>
       </div>
 
       <ul className="flex flex-col gap-2">
         {toolCalls.map((tc) => (
-          <li key={tc.id} className="rounded-md bg-white/70 p-2 dark:bg-black/20">
+          <li key={tc.id} className="border-warning-border/50 bg-background/55 rounded-md border p-2.5">
             <div className="font-mono text-xs font-semibold">{tc.name}</div>
             {tc.input ? (
-              <pre className="mt-1 overflow-x-auto whitespace-pre-wrap text-xs text-muted-foreground">
+              <pre className="tool-json text-muted-foreground mt-1.5 max-h-56 overflow-x-auto rounded-md p-2 text-xs leading-5 whitespace-pre-wrap break-all">
                 {formatInput(tc.input)}
               </pre>
             ) : null}
@@ -89,6 +92,7 @@ export function ConfirmToolCard({
             size="sm"
             onClick={() => resolve(true)}
             disabled={disabled}
+            className="min-h-8"
           >
             批准
           </Button>
@@ -97,12 +101,13 @@ export function ConfirmToolCard({
             variant="outline"
             onClick={() => resolve(false)}
             disabled={disabled}
+            className="min-h-8"
           >
             拒绝
           </Button>
         </div>
       ) : (
-        <div className="text-xs text-muted-foreground">
+        <div className="text-muted-foreground text-xs">
           {resolved ? "已批准" : "已拒绝"}
         </div>
       )}

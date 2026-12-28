@@ -21,11 +21,13 @@ import {
 } from '../api';
 import type { AppOption } from '../api';
 import type { Approval, Identity, SkillSummary, TaskContextRequest, VirtualModel } from '../types';
-import { canDecideApproval, canViewAdminPages } from '../permissions';
+import { canViewAdminPages } from '../permissions';
 import { useToast } from '../components/Toast';
 import { AppSelector } from '../components/AppSelector';
 import { ChatModelSelector } from '../components/ChatModelSelector';
 import { SkillPicker } from '../components/SkillPicker';
+import { PendingApprovals } from '../components/chat/PendingApprovals';
+import { RunActivityPanel } from '../components/chat/RunActivityPanel';
 import { PageHead } from '../components/ui';
 import { Thread } from '../components/assistant-ui/thread';
 import {
@@ -33,52 +35,6 @@ import {
   useAgentThreadRegistry,
   type ThreadMessageLike,
 } from '../runtime/AgentRuntimeProvider';
-
-interface PendingApprovalsProps {
-  approvals: Approval[];
-  identity: Identity;
-  deciding: string | null;
-  onDecide: (id: string, decision: 'approved' | 'rejected') => void;
-}
-
-function PendingApprovals({ approvals, identity, deciding, onDecide }: PendingApprovalsProps) {
-  return (
-    <ul className="flex flex-col gap-2">
-      {approvals.map((approval) => (
-        <li key={approval.id} className="bg-background border-border rounded-lg border p-3 shadow-sm">
-          <p className="break-words text-sm font-medium">{approval.tool}</p>
-          <p className="text-muted-foreground mt-1 text-xs leading-5">
-            {approval.reason || '该操作需要人工确认后继续。'}
-          </p>
-          <div className="mt-3">
-            {canDecideApproval(identity, approval) ? (
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={deciding === approval.id}
-                  onClick={() => onDecide(approval.id, 'approved')}
-                  className="bg-primary text-primary-foreground hover:bg-primary/90 rounded-md px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
-                >
-                  批准
-                </button>
-                <button
-                  type="button"
-                  disabled={deciding === approval.id}
-                  onClick={() => onDecide(approval.id, 'rejected')}
-                  className="border-border hover:bg-accent rounded-md border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-50"
-                >
-                  驳回
-                </button>
-              </div>
-            ) : (
-              <span className="text-muted-foreground text-xs">等待其他审批人处理</span>
-            )}
-          </div>
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 function SessionActivity({ onSettled }: { onSettled: (sessionId: string) => void }) {
   const running = useAuiState((state) => state.thread.isRunning);
@@ -344,8 +300,9 @@ export function ChatPage({
     >
       {taskContextRequest && onConsumeTaskContext ? <TaskContextBridge request={taskContextRequest} onConsumed={onConsumeTaskContext} /> : null}
       <SessionActivity onSettled={onSessionSettled} />
-      <div className="flex h-full min-h-0 w-full">
-        <section className="flex min-w-0 flex-1 flex-col">
+      <div className="chat-shell flex h-full min-h-0 w-full">
+        <div className="chat-aurora" aria-hidden="true" />
+        <section className="chat-main flex min-w-0 flex-1 flex-col">
           {/* 页头直接复用 PageHead —— 与各管理页同一个组件，标题、说明文字、
               操作区样式完全一致。这里只把 PageShell 的内边距搬过来：
               对话页主体是全高铺满的（输入区要贴底），不能整个包进 PageShell。 */}
@@ -409,25 +366,13 @@ export function ChatPage({
           </div>
         </section>
 
-        {visibleApprovals.length > 0 ? (
-          <aside className="border-border bg-muted/20 hidden w-80 shrink-0 flex-col border-l xl:flex" aria-label="待审批操作">
-            <div className="border-border flex h-12 shrink-0 items-center gap-2 border-b px-4">
-              <ShieldCheck className="text-primary size-4" aria-hidden="true" />
-              <h2 className="text-sm font-medium">待审批</h2>
-              <span className="bg-primary/10 text-primary rounded-full px-2 py-0.5 text-xs">
-                {visibleApprovals.length}
-              </span>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto p-3">
-              <PendingApprovals
-                approvals={visibleApprovals}
-                identity={identity}
-                deciding={deciding}
-                onDecide={(id, decision) => void decide(id, decision)}
-              />
-            </div>
-          </aside>
-        ) : null}
+        <RunActivityPanel
+          approvals={visibleApprovals}
+          identity={identity}
+          deciding={deciding}
+          onDecide={(id, decision) => void decide(id, decision)}
+          modelLabel={selectedModel || defaultModel || undefined}
+        />
       </div>
     </AgentRuntimeProvider>
   );
