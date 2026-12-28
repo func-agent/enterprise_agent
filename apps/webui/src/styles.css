@@ -1150,6 +1150,22 @@ body {
     box-shadow: 0 0 18px -6px color-mix(in oklab, var(--glow-a) 65%, transparent);
   }
 
+  .composer-field {
+    @apply border-input text-muted-foreground inline-flex h-8 min-w-0 cursor-pointer items-center gap-1.5 rounded-md border bg-transparent px-2 text-xs shadow-xs transition-colors outline-none;
+  }
+  .composer-field:hover {
+    @apply bg-accent/60;
+  }
+  .composer-field:focus-within,
+  .composer-field:focus-visible {
+    border-color: var(--ring);
+    box-shadow: 0 0 0 3px color-mix(in oklab, var(--ring) 22%, transparent);
+  }
+  .composer-field:has(button:disabled),
+  .composer-field:has(select:disabled) {
+    @apply pointer-events-none opacity-50;
+  }
+
   .composer-glow {
     border: 1px solid color-mix(in oklab, var(--glass-border) 95%, transparent);
     background:
@@ -1362,25 +1378,6 @@ body {
 
   .aui-thread-welcome-footer-root button {
     letter-spacing: 0.01em;
-  }
-}
-
-/* —— 页头左侧导轨：导航开关在标题之前，标题/说明/内容块仍同基线 —— */
-@media (min-width: 768px) {
-  .page-gutter {
-    padding-left: 3.75rem;
-  }
-  .page-head .page-nav-toggle {
-    position: absolute;
-    left: -2.25rem;
-    top: 0;
-    z-index: 1;
-  }
-}
-
-@media (min-width: 1024px) {
-  .page-gutter {
-    padding-left: 4.25rem;
   }
 }
 

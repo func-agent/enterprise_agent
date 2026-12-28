@@ -199,9 +199,14 @@ try {
       if (actual[key].titleX !== null) {
         check(actual[key].gutter === 'stable', `${key} 的滚动容器未固定预留滚动条位置（${actual[key].gutter}）`);
         check(actual[key].headerRows >= 2, `${key} 页头说明行只有 ${actual[key].headerRows} 行（应为主旨行 + 补充行）`);
+        // 页头导航开关占据原标题位置，标题（与说明行）在 md+ 相对内容块右移 36px；
+        // 内容块保持容器左右对称边距。窄屏没有该开关，标题与内容块应同线。
+        const width = Number(key.split('@')[1] ?? 0);
+        const expectedTitleOffset = width >= 768 ? 36 : 0;
         check(
-          actual[key].firstBlockX === null || Math.abs(actual[key].titleX - actual[key].firstBlockX) <= TOLERANCE,
-          `${key} 页头标题与首个内容块左缘不一致（${actual[key].titleX} / ${actual[key].firstBlockX}）`,
+          actual[key].firstBlockX === null
+            || Math.abs((actual[key].titleX - actual[key].firstBlockX) - expectedTitleOffset) <= TOLERANCE,
+          `${key} 页头标题相对内容块偏移应为 ${expectedTitleOffset}px（标题 ${actual[key].titleX} / 内容块 ${actual[key].firstBlockX}）`,
         );
         for (const [index, lineX] of gotLines.entries()) {
           check(lineX === null || Math.abs(lineX - actual[key].titleX) <= TOLERANCE, `${key} 第 ${index + 1} 行说明与标题文字左缘不一致（${lineX} / ${actual[key].titleX}）`);

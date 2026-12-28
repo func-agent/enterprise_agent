@@ -26,7 +26,7 @@ import {
   type StorageOrphanScan,
 } from '../api';
 import type { AuditEvent, Identity, TraceRecord } from '../types';
-import { formatDateTime, formatTokens, formatUsd, localDateTimeToIso, prettyJson, truncate } from '../format';
+import { auditStatusLabel, formatDateTime, formatTokens, formatUsd, localDateTimeToIso, prettyJson, truncate } from '../format';
 import {
   Badge,
   DetailGrid,
@@ -687,7 +687,7 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
                           </td>
                           <td className="td-nowrap">{formatUsd(event.costUsd ?? 0)}</td>
                           <td>
-                            <Badge tone={STATUS_TONE[event.status] ?? 'neutral'}>{event.status}</Badge>
+                            <Badge tone={STATUS_TONE[event.status] ?? 'neutral'}>{auditStatusLabel(event.status)}</Badge>
                           </td>
                           <td className="td-reason">{event.reason ?? '—'}</td>
                         </tr>

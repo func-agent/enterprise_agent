@@ -161,11 +161,101 @@ try {
   ]);
   await page.waitForSelector('.app-shell', { timeout: 25000 });
   await page.waitForSelector('.chat-run-panel', { timeout: 15000 });
+  // 应用/模型异步加载；有技能目录时技能下拉一并渲染（全新轻栈可能没有技能目录，按 2 个起等）
+  await page.waitForFunction(() => document.querySelectorAll('.composer-field').length >= 2, null, { timeout: 15000 });
+  await page.waitForTimeout(1200);
 
   assert.equal(
     await page.evaluate(() => document.documentElement.classList.contains('dark')),
     true,
     '登录后应保持默认暗色主题',
+  );
+
+  // 页头：导航开关占原 page-title 左缘，标题/说明整体右移 36px；内容块回到容器对称边距
+  // 空会话：欢迎区 + 示例卡与输入框同组（同一 footer 容器），三个下拉统一外壳，间距受控
+  const initialLayout = await page.evaluate(() => {
+    const rect = (el) => (el ? el.getBoundingClientRect() : null);
+    const visibleHead = [...document.querySelectorAll('.page-head')].find((el) => rect(el)?.width > 0);
+    const trigger = visibleHead?.querySelector('button[data-slot="sidebar-trigger"]');
+    const title = visibleHead?.querySelector('h1');
+    const lines = visibleHead ? [...visibleHead.querySelectorAll('p')] : [];
+    const first = visibleHead?.parentElement
+      ? [...visibleHead.parentElement.children].find((el) => el !== visibleHead && rect(el)?.width > 0)
+      : null;
+    const footer = document.querySelector('.aui-thread-viewport-footer');
+    const welcome = document.querySelector('.aui-thread-welcome-root');
+    const cardsGrid = welcome?.querySelector('.grid');
+    const composer = document.querySelector('[data-slot="aui_composer-shell"]');
+    const disclaimer = [...document.querySelectorAll('p')].find((p) => p.textContent?.includes('AI 生成内容仅供参考'));
+    const fields = [...document.querySelectorAll('.composer-field')];
+    const sidebar = document.querySelector('[data-sidebar="sidebar"]');
+    const pane = visibleHead?.closest('.scroll-pane');
+    const paneRect = rect(pane);
+    const gutter = pane ? pane.offsetWidth - pane.clientWidth : 0;
+    return {
+      triggerX: trigger ? Math.round(rect(trigger).x) : null,
+      titleX: title ? Math.round(rect(title).x) : null,
+      lineX: lines.map((line) => Math.round(rect(line).x)),
+      firstBlockX: first ? Math.round(rect(first).x) : null,
+      firstBlockRight: first ? Math.round(rect(first).right) : null,
+      sidebarRight: sidebar ? Math.round(rect(sidebar).right) : null,
+      paneContentRight: paneRect ? Math.round(paneRect.right - gutter) : null,
+      welcomeInFooter: Boolean(welcome && footer && welcome.parentElement === footer),
+      cardsToComposerGap: cardsGrid && composer
+        ? Math.round(rect(composer).top - rect(cardsGrid).bottom)
+        : null,
+      disclaimerGap: disclaimer && composer
+        ? Math.round(rect(disclaimer).top - rect(composer).bottom)
+        : null,
+      fieldCount: fields.length,
+      fieldHeights: fields.map((el) => Math.round(rect(el).height)),
+      fieldRadii: [...new Set(fields.map((el) => getComputedStyle(el).borderTopLeftRadius))],
+      fieldBorders: [...new Set(fields.map((el) => getComputedStyle(el).borderTopWidth))],
+    };
+  });
+  assert(initialLayout.triggerX !== null && initialLayout.titleX !== null, '应能定位页头导航开关与标题');
+  assert(initialLayout.triggerX < initialLayout.titleX, '导航开关应在页面标题之前');
+  if (initialLayout.firstBlockX !== null) {
+    assert.equal(
+      initialLayout.titleX - initialLayout.firstBlockX,
+      36,
+      `标题应相对内容块右移 36px（标题 ${initialLayout.titleX} / 内容块 ${initialLayout.firstBlockX}）`,
+    );
+  }
+  assert(
+    initialLayout.lineX.every((x) => x === initialLayout.titleX),
+    '说明行应与标题文字左对齐（整体右移）',
+  );
+  assert(initialLayout.welcomeInFooter, '欢迎区/示例卡应与输入框处于同一底部容器');
+  assert(
+    initialLayout.cardsToComposerGap !== null
+      && initialLayout.cardsToComposerGap >= 12
+      && initialLayout.cardsToComposerGap <= 32,
+    `示例卡与输入框间距应受控（实测 ${initialLayout.cardsToComposerGap}px）`,
+  );
+  assert(
+    initialLayout.disclaimerGap !== null && initialLayout.disclaimerGap >= 4 && initialLayout.disclaimerGap <= 16,
+    `AI 提示与输入框间距应受控（实测 ${initialLayout.disclaimerGap}px）`,
+  );
+  assert(initialLayout.fieldCount >= 2, `输入区应至少有应用与模型两个下拉控件（实测 ${initialLayout.fieldCount}）`);
+  assert(
+    initialLayout.fieldHeights.every((h) => h === 32),
+    `输入区下拉控件高度应统一为 32px（实测 ${initialLayout.fieldHeights.join('/')}）`,
+  );
+  assert(
+    initialLayout.fieldRadii.length === 1 && initialLayout.fieldBorders.length === 1,
+    '输入区下拉控件圆角与边框应一致',
+  );
+  const skillTriggerCount = await page.getByRole('button', { name: '选择技能', exact: true }).count();
+  if (skillTriggerCount > 0) {
+    assert.equal(
+      await page.getByRole('button', { name: '选择技能', exact: true }).getAttribute('class'),
+      'composer-field',
+      '技能下拉触发按钮应与其他下拉共用 composer-field 外壳',
+    );
+  }
+  console.log(
+    `通过：页头左导轨/内容对称边距、欢迎区与输入框整合间距、输入区下拉样式统一（${initialLayout.fieldCount} 个下拉统一为 32px；技能目录${skillTriggerCount > 0 ? '已' : '未'}加载）`,
   );
   // 深浅主题切换（切回浅色再切回暗色），并确认两套主题的视觉令牌与背景光晕都不同
   const darkVisuals = await page.evaluate(() => ({
@@ -194,6 +284,44 @@ try {
   await palette.getByLabel('搜索命令', { exact: true }).press('Enter');
   await palette.waitFor({ state: 'detached', timeout: 10000 });
   await page.waitForSelector('h1:has-text("资料空间")', { timeout: 15000 });
+  // 管理页：开关在标题前、标题/说明右移 36px、内容块左右边距对称
+  const libraryMargins = await page.evaluate(() => {
+    const rect = (el) => (el ? el.getBoundingClientRect() : null);
+    const head = [...document.querySelectorAll('.page-head')].find((el) => rect(el)?.width > 0);
+    const trigger = head?.querySelector('button[data-slot="sidebar-trigger"]');
+    const title = head?.querySelector('h1');
+    const lines = head ? [...head.querySelectorAll('p')] : [];
+    const first = head?.parentElement
+      ? [...head.parentElement.children].find((el) => el !== head && rect(el)?.width > 0)
+      : null;
+    const sidebar = document.querySelector('[data-sidebar="sidebar"]');
+    const pane = head?.closest('.scroll-pane');
+    const paneRect = rect(pane);
+    const gutter = pane ? pane.offsetWidth - pane.clientWidth : 0;
+    return {
+      triggerX: trigger ? Math.round(rect(trigger).x) : null,
+      titleX: title ? Math.round(rect(title).x) : null,
+      lineXs: lines.map((line) => Math.round(rect(line).x)),
+      firstX: first ? Math.round(rect(first).x) : null,
+      firstRight: first ? Math.round(rect(first).right) : null,
+      sidebarRight: sidebar ? Math.round(rect(sidebar).right) : null,
+      paneContentRight: paneRect ? Math.round(paneRect.right - gutter) : null,
+    };
+  });
+  assert(libraryMargins.firstX !== null, '资料空间页应存在首个内容块');
+  assert(libraryMargins.triggerX < libraryMargins.titleX, '开关应在标题之前');
+  assert.equal(
+    libraryMargins.titleX - libraryMargins.firstX,
+    36,
+    `标题应相对内容块右移 36px（标题 ${libraryMargins.titleX} / 内容块 ${libraryMargins.firstX}）`,
+  );
+  assert(libraryMargins.lineXs.every((x) => x === libraryMargins.titleX), '说明行应与标题左对齐');
+  const leftGap = libraryMargins.firstX - libraryMargins.sidebarRight;
+  const rightGap = libraryMargins.paneContentRight - libraryMargins.firstRight;
+  assert(
+    Math.abs(leftGap - rightGap) <= 1,
+    `内容块左右边距应对称（左 ${leftGap} / 右 ${rightGap}）`,
+  );
   await page.keyboard.press('Control+k');
   await palette.waitFor({ timeout: 10000 });
   await palette.getByLabel('搜索命令', { exact: true }).fill('工作任务');

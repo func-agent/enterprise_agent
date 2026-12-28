@@ -6,6 +6,7 @@ import { RefreshCw } from 'lucide-react';
 import { ApiError, assignApprovalUsers, decideApproval, errorMessage, listApprovalPage } from '../api';
 import type { Approval, Identity } from '../types';
 import { ApprovalCard } from '../components/ApprovalCard';
+import { approvalStatusLabel } from '../format';
 import { EmptyState, ForbiddenNotice, Loading, PageHead, PageShell, CursorPagination, Segmented } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { useUserNames } from '../useUserNames';
@@ -13,11 +14,11 @@ import { useUserNames } from '../useUserNames';
 type StatusFilter = 'pending' | 'approved' | 'executed' | 'rejected' | 'cancelled' | 'all';
 
 const FILTERS: { key: StatusFilter; label: string }[] = [
-  { key: 'pending', label: '待审批' },
-  { key: 'approved', label: '已批准' },
-  { key: 'executed', label: '已执行' },
-  { key: 'rejected', label: '已驳回' },
-  { key: 'cancelled', label: '已取消' },
+  { key: 'pending', label: approvalStatusLabel('pending') },
+  { key: 'approved', label: approvalStatusLabel('approved') },
+  { key: 'executed', label: approvalStatusLabel('executed') },
+  { key: 'rejected', label: approvalStatusLabel('rejected') },
+  { key: 'cancelled', label: approvalStatusLabel('cancelled') },
   { key: 'all', label: '全部' },
 ];
 

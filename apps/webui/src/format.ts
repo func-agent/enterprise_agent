@@ -21,6 +21,31 @@ export function sensitivityLabel(level: string): string {
   return SENSITIVITY_LABEL[level] ?? level;
 }
 
+const APPROVAL_STATUS_LABEL: Record<string, string> = {
+  pending: '待审批',
+  approved: '已批准',
+  executed: '已执行',
+  rejected: '已驳回',
+  cancelled: '已取消',
+  expired: '已过期',
+};
+
+/** 审批状态统一中文展示（与审批中心筛选按钮一致） */
+export function approvalStatusLabel(status: string): string {
+  return APPROVAL_STATUS_LABEL[status] ?? status;
+}
+
+const AUDIT_STATUS_LABEL: Record<string, string> = {
+  ok: '成功',
+  error: '失败',
+  blocked: '已拦截',
+};
+
+/** 审计事件状态统一中文展示（与审计页筛选按钮一致） */
+export function auditStatusLabel(status: string): string {
+  return AUDIT_STATUS_LABEL[status] ?? approvalStatusLabel(status);
+}
+
 /**
  * 密级 → 徽标色调。**严重度必须单调**：越敏感越显眼。
  *

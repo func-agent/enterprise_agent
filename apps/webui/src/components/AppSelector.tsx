@@ -27,12 +27,12 @@ export function AppSelector({
   disabled?: boolean;
 }) {
   return (
-    <label className="text-muted-foreground flex min-w-0 items-center gap-1.5" title={title}>
+    <label className="composer-field" title={title}>
       <Boxes className="size-3.5 shrink-0" aria-hidden="true" />
       <span className="sr-only">{ariaLabel}</span>
       <Select
         aria-label={ariaLabel}
-        className="hover:bg-accent h-8 min-w-0 max-w-40 px-2 text-xs sm:max-w-56"
+        className="h-7 w-auto min-w-0 max-w-36 border-0 bg-transparent px-0 py-0 pr-1 pl-0 text-xs shadow-none focus-visible:ring-0 sm:max-w-52 dark:bg-transparent"
         value={value}
         disabled={loading || disabled}
         onChange={(event) => onChange(event.target.value)}

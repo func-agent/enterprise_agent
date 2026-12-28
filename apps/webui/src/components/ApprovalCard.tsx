@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from 'react';
 import type { Approval, Identity } from '../types';
-import { formatDateTime, prettyJson } from '../format';
+import { approvalStatusLabel, auditStatusLabel, formatDateTime, prettyJson } from '../format';
 import { ADMIN_ROLES, APPROVER_ROLES, canDecideApproval } from '../permissions';
 import { Badge, EmptyState, ErrorNotice, JsonBlock, Loading } from './ui';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
@@ -88,7 +88,7 @@ export function TraceChainDialog({
                   {chain.events.map((event) => (
                     <li key={event.id} className="border-border rounded-lg border p-2 text-xs">
                       <div className="flex flex-wrap items-center gap-2">
-                        <Badge tone={STATUS_TONE[event.status] ?? 'neutral'}>{event.status}</Badge>
+                        <Badge tone={STATUS_TONE[event.status] ?? 'neutral'}>{auditStatusLabel(event.status)}</Badge>
                         <span className="text-muted-foreground">{formatDateTime(event.ts)}</span>
                         <span>{event.kind}</span>
                         <span className="text-muted-foreground">用户 {displayUserName(userNames, event.userId)}</span>
@@ -186,23 +186,21 @@ export function ApprovalCard({
     >
       <header className="mb-2 flex items-center justify-between gap-3">
         <span className="font-mono text-sm font-semibold">{approval.tool}</span>
-        {pending ? (
-          <Badge tone="warning">等待人工确认</Badge>
-        ) : (
-          <Badge
-            tone={
-              approval.status === 'approved'
+        <Badge
+          tone={
+            pending
+              ? 'warning'
+              : approval.status === 'approved' || approval.status === 'executed'
                 ? 'success'
                 : approval.status === 'rejected'
                   ? 'error'
                   : approval.status === 'expired'
                     ? 'warning'
                     : 'neutral'
-            }
-          >
-            {approval.status === 'cancelled' ? '已取消' : approval.status}
-          </Badge>
-        )}
+          }
+        >
+          {approvalStatusLabel(approval.status)}
+        </Badge>
       </header>
 
       <p className="text-muted-foreground mb-3 text-sm">{approval.reason || '（未填写原因）'}</p>
