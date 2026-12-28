@@ -302,7 +302,6 @@ export function ChatPage({
       {taskContextRequest && onConsumeTaskContext ? <TaskContextBridge request={taskContextRequest} onConsumed={onConsumeTaskContext} /> : null}
       <SessionActivity onSettled={onSessionSettled} />
       <div className="chat-shell flex h-full min-h-0 w-full">
-        <div className="chat-aurora" aria-hidden="true" />
         <section className="chat-main flex min-w-0 flex-1 flex-col">
           {/* 页头直接复用 PageHead —— 与各管理页同一个组件，标题、说明文字、
               操作区样式完全一致。这里只把 PageShell 的内边距搬过来：

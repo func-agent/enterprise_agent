@@ -180,7 +180,7 @@ export function ApprovalCard({
   return (
     <article
       className={cn(
-        'rounded-lg border bg-card p-4 shadow-sm',
+        'glass-panel rounded-lg border p-4',
         pending ? 'border-warning-border ring-1 ring-warning-surface' : 'border-border',
       )}
     >
