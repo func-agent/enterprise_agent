@@ -13,8 +13,8 @@
 | 技能 | SKILL.md 契约（对齐官方 AgentScope）、技能目录注入、`@技能` 点名、模型按需取正文（`skill.read`）、关键词触发规则（只推荐 / 带正文，含命中次数与最近命中时间统计）、会话常驻、工作流节点绑定与应用级绑定（`appIds`，工作任务页可切换应用上下文），控制台技能页状态列与按状态操作 |
 | AI 工作流 | Temporal 持久执行、React Flow 编辑器、定时与 Webhook 触发、失败恢复、循环/子流程、并行、版本管理和模板市场 |
 | 模型与厂商 | OpenAI / Anthropic 兼容厂商接入、账号池、虚拟模型、权重分流、故障转移和缺省模型保护 |
-| 知识库 | 纯文本与 **PDF 上传解析**（结构感知父子分块、表格转 Markdown、页眉页脚/目录/水印清洗、按页/章节引用、原页图片内嵌预览、文档版本与生效日期）、Infinity 块级混合检索、TEI 嵌入与可选重排（bge-reranker-v2-m3）、可选 Contextual Retrieval（审批后**后台**生成，复用平台模型凭据）、租户/部门/密级与生效日期过滤、文档写删审批和行内详情；**Office（Word / Excel / PPT）暂不支持知识库上传解析** |
-| 资料空间 | 个人/团队目录树、文件上传与新建、链接、**PDF 上传/历史版本内嵌预览/加入工作任务**、文本预览编辑、下载与回收站（≤3 天到期提醒与待清理清单 CSV 导出）、分页与容量统计，文本与 PDF 可加入工作任务、**资料正文搜索（受限扫描文本与 PDF）**、目录级 ACL 继承与权限来源可视化（列表行「目录继承」徽标）、版本三方对比与字符级 diff、PDF 版本对比、批量版本对比与批量回滚；可上传 Office（Word / Excel / PPT）等文件但仅保存与下载，暂不支持在线解析/预览 |
+| 知识库 | 纯文本与 **PDF / Office（Word .docx、Excel .xlsx、PPT .pptx）上传解析**（结构感知父子分块、表格转 Markdown、页眉页脚/目录/水印清洗、按页/章节引用、原页图片内嵌预览、文档版本与生效日期；Office 复用 PDF 解析/审批/检索链路，支持原件下载）、Infinity 块级混合检索、TEI 嵌入与可选重排（bge-reranker-v2-m3）、可选 Contextual Retrieval（审批后**后台**生成，复用平台模型凭据）、租户/部门/密级与生效日期过滤、文档写删审批和行内详情 |
+| 资料空间 | 个人/团队目录树、文件上传与新建、链接、**PDF 上传/历史版本内嵌预览/加入工作任务**、文本预览编辑、下载与回收站（≤3 天到期提醒与待清理清单 CSV 导出）、分页与容量统计，文本与 PDF 可加入工作任务、**资料正文搜索（受限扫描文本与 PDF）**、目录级 ACL 继承与权限来源可视化（列表行「目录继承」徽标）、版本三方对比与字符级 diff、PDF 版本对比、批量版本对比与批量回滚；可上传 Office（Word / Excel / PPT）等文件但仅保存与下载，暂不支持在线解析/预览（知识库已支持 Office 上传解析，见上） |
 | ChatBI | Text2SQL、指标字典、只读 SQL 沙箱、图表和 DB-GPT MCP 适配 |
 | 用户与权限 | Keycloak OIDC、控制台「外部身份接入（OIDC / 企业 IdP）」管理外部 IdP 登录快捷入口（别名/显示名写入 `runtime_settings`，未覆盖时回退 `AUTH_EXTERNAL_IDPS`；经 Keycloak Identity Broker 的 `kc_idp_hint`，Keycloak 侧 IdP 仍由模板与 `keycloak-admin.py configure-idp` 配置）、用户增删改查、启停、重置密码、角色与租户隔离 |
 | 审批 | 跨用户审批、防自审、防重放、写工具二次校验和审批恢复 |
@@ -88,7 +88,7 @@ curl -s http://127.0.0.1:8080/v1/chat/completions \
 
 ```bash
 bash scripts/ci-browser-stack.sh start   # 停：bash scripts/ci-browser-stack.sh stop
-bash scripts/ci-browser-smoke.sh smoke   # 5 个脚本；full 为 13 个（资料批量回滚/知识库 PDF/维护开关/触控目标等）
+bash scripts/ci-browser-smoke.sh smoke   # 5 个脚本；full 为 14 个（资料批量回滚/知识库 PDF 与 Office/维护开关/触控目标等）
 ```
 
 `verify-console-knowledge.mjs` 断言检索引擎必须是 `infinity`（需要完整重型栈 Infinity + TEI），不纳入轻栈 `full`；真实模型套件（stream / skill-model / skill-paths / auto-skills）仍需配置 Provider 凭据后在完整栈上运行。

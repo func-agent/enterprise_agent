@@ -273,7 +273,7 @@ CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_i
   - `401/403`：未登录 / 非管理员 / 身份属性未确认
   - `413`：`pdf_too_large`
   - `422`：`not_pdf`、`pdf_encrypted`、`pdf_no_text_layer`、`pdf_too_many_pages`、`pdf_too_long`、`pdf_parse_failed`
-- 限额与开关（`packages/platform-core/src/config.ts` 的 knowledge 段，`.env.example` 登记）：`KNOWLEDGE_MAX_PDF_BYTES`（默认 20MB）、`KNOWLEDGE_MAX_PDF_PAGES`（默认 200）、`KNOWLEDGE_MAX_PDF_CHARS`（默认 2,000,000）、`KNOWLEDGE_MAX_CHUNKS`（5000）、`KNOWLEDGE_CHUNK_TARGET_TOKENS`（400）、`KNOWLEDGE_PARENT_TARGET_TOKENS`（1500）、`KNOWLEDGE_STAGING_TTL_HOURS`（24）、`KNOWLEDGE_PDF_ENABLED`（默认开）、`KNOWLEDGE_PDF_PARSER`（P0 `local`；M4 起 `docling`，可显式 `mineru`）、`KNOWLEDGE_PDF_DOCLING_URL`、`KNOWLEDGE_PDF_MINERU_URL`、`KNOWLEDGE_PDF_PARSER_TIMEOUT_MS`、`KNOWLEDGE_CONTEXTUAL_CHUNKS`（P1 默认关）、`KNOWLEDGE_RERANK_ENABLED`（P1 默认关）、`KNOWLEDGE_RERANK_URL`（TEI 独立实例）；上传接口可选 query `parser=docling|mineru|local`（不填用全局默认）。
+- 限额与开关（`packages/platform-core/src/config.ts` 的 knowledge 段，`.env.example` 登记）：`KNOWLEDGE_MAX_PDF_BYTES`（默认 20MB）、`KNOWLEDGE_MAX_PDF_PAGES`（默认 200）、`KNOWLEDGE_MAX_PDF_CHARS`（默认 2,000,000）、`KNOWLEDGE_MAX_CHUNKS`（5000）、`KNOWLEDGE_CHUNK_TARGET_TOKENS`（400）、`KNOWLEDGE_PARENT_TARGET_TOKENS`（1500）、`KNOWLEDGE_STAGING_TTL_HOURS`（24）、`KNOWLEDGE_PDF_ENABLED`（默认开）、`KNOWLEDGE_OFFICE_ENABLED`（默认开，Word / Excel / PPT 上传解析开关）、`KNOWLEDGE_PDF_PARSER`（P0 `local`；M4 起 `docling`，可显式 `mineru`）、`KNOWLEDGE_PDF_DOCLING_URL`、`KNOWLEDGE_PDF_MINERU_URL`、`KNOWLEDGE_PDF_PARSER_TIMEOUT_MS`、`KNOWLEDGE_CONTEXTUAL_CHUNKS`（P1 默认关）、`KNOWLEDGE_RERANK_ENABLED`（P1 默认关）、`KNOWLEDGE_RERANK_URL`（TEI 独立实例）；上传接口可选 query `parser=docling|mineru|local`（不填用全局默认）。
 
 **扩展 `GET /v1/knowledge/docs/:id`**
 
@@ -356,7 +356,7 @@ CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_i
 | 检索与证据 | child 命中→父块聚合、页码、`section_path`、每文档块数上限；部门/密级过滤不变；BM25 降级；旧 text 文档回归；`renderHits` 引用格式 | `tests/knowledge-pdf.test.ts`、`tests/knowledge.test.ts` |
 | 黄金集回归 | 小型黄金集（12–20 条：问题 → 期望文档/页）：断言 recall@k 与页码命中；`scripts/eval-knowledge-pdf.mjs`（本地/人工扩充） | `tests/knowledge-pdf-eval.test.ts` + `tests/fixtures/knowledge/golden.sample.json`（另有 `golden.local.json` / `golden.offline.json`） |
 | 前端 / 门禁 | 错误码→中文文案映射；徽标/详情/检索结果；`ui-tokens` / `console-layout` 不退化 | `tests/knowledge-pdf.test.ts`、`tests/ui-tokens.test.ts`、`tests/console-layout.test.ts` |
-| 浏览器验收（默认 `verify` CI 不跑；可选 `Browser E2E (可选)` 的 `full` 轻栈套件覆盖） | 上传 PDF→审批→列表 `PDF · N 页`→详情按页预览→检索验证命中带页码→删除审批清理对象与索引 | `scripts/verify-console-knowledge-pdf.mjs`（登记 `docs/guards.md`；轻栈由 `scripts/ci-browser-stack.sh` 启动，无需真实模型） |
+| 浏览器验收（默认 `verify` CI 不跑；可选 `Browser E2E (可选)` 的 `full` 轻栈套件覆盖） | 上传 PDF / Word（.docx）→审批→列表 `PDF · N 页` / `Word · N 页`→详情按页预览与原文件下载→检索验证命中带页码→删除审批清理对象与索引 | `scripts/verify-console-knowledge-pdf.mjs`（登记 `docs/guards.md`；轻栈由 `scripts/ci-browser-stack.sh` 启动，无需真实模型） |
 | 交付前 | `npm run build` + `npm run typecheck` + 全量 `npx vitest run`（真实 PG/Redis）+ CI；交付记录 | — |
 
 > 反向验证：解析错误分类、父子块边界、审批载荷不含正文、检索权限过滤、黄金集页码命中 —— 新增判据都要「写坏→红→改回→绿」。
@@ -582,3 +582,52 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
   4 份 PDF 夹具（两份中文制度 + 真实双栏 / 书签大纲）/ 19 条用例 + 加密 PDF 失败断言）直接解析本地夹具 + 内存 SQLite 建块级 BM25 索引评测，不依赖在线栈；
   当前夹具 Hit@K 19/19、页码命中 19/19，基线写入 `tests/fixtures/knowledge/baseline.offline.json`；默认 CI 已常驻执行 `--offline --fail-on-regression`；
   支持 `--baseline` / `--write-baseline` / `--json` / `--fail-on-regression`。
+
+## 十三、Office（Word / Excel / PPT）上传解析复用方案（2026-12-28）
+
+目标：在**不新增依赖**的前提下，为知识库补齐 Word（`.docx`）/ Excel（`.xlsx`）/ PPT（`.pptx`）上传与解析，
+并尽量复用 PDF 的「解析 → 结构感知父子分块 → staging 暂存 → 审批回放 → 检索 / 详情 / 原件」全链路。
+
+### 13.1 解析器（`packages/gateway/src/knowledge/office.ts`）
+
+- **零依赖 OOXML 解析**：自实现最小 ZIP 读取（EOCD + 中央目录；单条目上限 32MB、累计展开 96MB、条目数上限 2048、
+  CRC32 校验；拒绝加密条目与不支持的压缩方式/ZIP64）与受限 XML 扫描（不解析 DTD/ENTITY，支持 CDATA 与实体），
+  入口 `parseOfficeFile(buf, limits, fileName)` 产出与 PDF 相同的 `ParsedDocument`
+  （`parser='local-office'`、`parserVersion='ooxml@1+chunker@1'`）。
+- **Word（`.docx`）**：读 `word/document.xml` 与可选 `word/styles.xml`（识别 `heading N` / `Title` / `outlineLvl`）；
+  段落中的 `w:numPr` 识别为列表、`w:tbl` 转 Markdown 表格、显式分页（`w:br type="page"` / `lastRenderedPageBreak`）
+  切页（无显式分页符时为 1 页）；遍历 `sdt` / `customXml` / 文本框内容。
+- **Excel（`.xlsx`）**：读 `xl/workbook.xml` + 关系表，按工作表顺序解析 `sharedStrings` / `inlineStr` / 数字 / 布尔 /
+  公式缓存值；**每个非空工作表 = 1 页**，工作表名作为一级标题，行转 Markdown 表格。
+- **PPT（`.pptx`）**：按 `ppt/presentation.xml` 与关系表顺序遍历幻灯片；**每张幻灯片 = 1 页**，
+  标题占位符转二级标题，`buChar` / `buAutoNum` 转列表项，其余段落保留。
+- **错误码**：`not_office`、`office_too_large`（413）、`office_legacy_format`（旧版 `.doc/.xls/.ppt`）、
+  `office_encrypted`（加密 ZIP 或加密 OLE 容器）、`office_too_many_pages`、`office_no_text`、
+  `office_too_long`、`office_parse_failed`。空文档或有效文本少于 50 字符按 `office_no_text` 拒绝。
+
+### 13.2 复用链路与接口
+
+- **分块与审批**：Office 与 PDF 共用 `chunkParsedDocument`（标题层级 → `sectionPath`、pageNo/pageEnd、表格整表）、
+  `knowledge_doc_staging` 暂存、`knowledge.upsert_pdf_document` 审批回放与 `schedulePdfContextual` 后台 Contextual；
+  MCP 工具新增可选 `sourceType`（枚举 `pdf/docx/xlsx/pptx`，缺省 `pdf` 兼容旧审批单）与 `sourceMime`。
+  `knowledge_docs.source_type` 扩为 `text/pdf/docx/xlsx/pptx`；页图渲染仍只对 PDF 执行。
+- **接口**：新增 `POST /v1/knowledge/office`（与 `/v1/knowledge/pdf` 相同的 raw body + query 元信息与校验规则）；
+  新增 `GET /v1/knowledge/docs/:id/source` 统一下载原件（`Content-Disposition: attachment`、
+  `filename*=UTF-8''…`、`X-Content-Type-Options: nosniff`）；原 `/v1/knowledge/docs/:id/pdf` 仅服务 PDF（非 PDF 404）。
+- **开关**：`KNOWLEDGE_OFFICE_ENABLED`（默认 `true`；关闭时 `POST /v1/knowledge/office` 返回
+  `404 knowledge_office_disabled`），已同步 `.env.example`、Compose 与 Helm values。
+- **审计**：上传/解析审计按类型区分：`knowledge.office.upload.requested`、
+  `knowledge.office.parse_completed`、`knowledge.office.parse_failed`（PDF 仍为 `knowledge.pdf.*`）。
+- **控制台**：知识库「上传文档」对话框统一接收 PDF / Word / Excel / PPT（按扩展名分流 `/v1/knowledge/pdf` 与
+  `/v1/knowledge/office`）；列表徽标 `Word · N 页` / `Excel · N 表` / `PPT · N 页`；详情展示来源文件、页数/工作表数/
+  幻灯片数、解析版本与大小摘要，Office 提供「下载原文件（类型）」按钮；PDF 保留「查看原 PDF」与内嵌原页图预览。
+
+### 13.3 判据
+
+- `tests/knowledge-pdf.test.ts`（Office 5 用例）：docx 标题/列表/表格/分页、styles.xml 标题识别、xlsx 多表与各类单元格、
+  pptx 幻灯片顺序与列表、全部错误分类。
+- `tests/knowledge-pdf-api.test.ts`（Office 4 用例）：管理员上传 docx 202 + 审批 args 元数据含 `sourceType/sourceMime`
+  且不含正文、错误分类/权限/开关关闭、`/source` 下载 attachment + 正确 MIME + nosniff（`/pdf` 对 Office 404）、
+  审批驳回清理 staging 与原件对象。
+- `scripts/verify-console-knowledge-pdf.mjs`：浏览器端到端覆盖 PDF + Office（新增 13 项 Office 断言：上传、审批载荷、
+  列表徽标、详情元信息与下载按钮、原件下载接口、检索命中、删除审批清理）。
