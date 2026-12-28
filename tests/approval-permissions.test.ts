@@ -44,6 +44,7 @@ describe('审批操作显示权限', () => {
     expect(canDecideApproval(requester, approval)).toBe(false);
     expect(html).toContain('等待其他审批人处理');
     expect(html).toContain('待审批');
+    expect(html).toContain('glass-panel');
     expect(html).not.toContain('>pending<');
     expect(html).not.toContain('>批准<');
     expect(html).not.toContain('>驳回<');
