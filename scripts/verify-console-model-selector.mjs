@@ -121,6 +121,10 @@ try {
   const firstRequest = admin.waitForRequest((request) => request.url().includes('/ag-ui'));
   await admin.getByRole('button', { name: '发送消息', exact: true }).click();
   await firstRequest;
+  await admin.waitForFunction(() => {
+    const select = document.querySelector('select[aria-label="选择对话模型"]');
+    return Boolean(select && select.disabled);
+  }, null, { timeout: 5000 });
   assert.equal(await selector.isDisabled(), true);
   releaseFirst();
   await admin.waitForFunction(() => {

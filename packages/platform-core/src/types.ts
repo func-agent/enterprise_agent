@@ -702,3 +702,66 @@ export function isPdfLibraryItem(item: Pick<LibraryItem, 'name' | 'mimeType'>): 
   const extension = item.name.toLowerCase().split('.').pop() ?? '';
   return extension === 'pdf';
 }
+
+// ── AG-UI 运行状态快照（STATE_SNAPSHOT 的 snapshot 载荷）──
+// 单一来源：agent-core `agui.ts` 写入，webui 右侧「任务动态」读取（经 @eap/platform-core/types）。
+
+export type RunStatePhase =
+  | 'starting'
+  | 'thinking'
+  | 'reasoning'
+  | 'streaming'
+  | 'tool'
+  | 'approval'
+  | 'done'
+  | 'error';
+
+export type RunStateStepStatus =
+  | 'pending'
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'approved'
+  | 'rejected';
+
+export interface RunStateStep {
+  id: string;
+  kind: 'reasoning' | 'tool' | 'approval' | 'subagent';
+  name: string;
+  status: RunStateStepStatus;
+  startedAt: number;
+  endedAt?: number;
+  iteration?: number;
+  /** 简短说明/参数摘要（已截断，不携带完整敏感参数） */
+  detail?: string;
+}
+
+export interface RunStateSubagent {
+  id: string;
+  name: string;
+  task?: string;
+  status: 'running' | 'succeeded' | 'failed';
+  startedAt: number;
+  endedAt?: number;
+  summary?: string;
+}
+
+export interface RunStateTokens {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface RunStateSnapshot {
+  runId: string;
+  phase: RunStatePhase;
+  iteration: number;
+  startedAt: number;
+  updatedAt: number;
+  elapsedMs: number;
+  steps: RunStateStep[];
+  tools: { total: number; running: number; succeeded: number; failed: number };
+  tokens: RunStateTokens;
+  model?: string;
+  subagents: RunStateSubagent[];
+}

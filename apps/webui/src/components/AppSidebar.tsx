@@ -13,6 +13,7 @@ import {
   MessagesSquare,
   PlugZap,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -83,6 +84,7 @@ interface AppSidebarProps {
   onRemoveSession: (id: string) => void;
   onRefreshSessions: () => void;
   deletingSessionId: string | null;
+  onOpenCommand: () => void;
 }
 
 export function AppSidebar({
@@ -97,6 +99,7 @@ export function AppSidebar({
   onRemoveSession,
   onRefreshSessions,
   deletingSessionId,
+  onOpenCommand,
 }: AppSidebarProps) {
   const { isMobile, setOpenMobile } = useSidebar();
   /** 折叠态「最近工作任务」浮层的开关 —— 选中一条后要主动收起 */
@@ -159,7 +162,7 @@ export function AppSidebar({
         {/* 开合入口已移到各页面标题左侧（见 components/ui.tsx 的 NavToggle），
             侧边栏头部只留品牌标识；折叠态下品牌图标保留在导轨顶部。 */}
         <div className="group-data-[collapsible=icon]:justify-center flex min-w-0 items-center gap-2.5">
-          <span className="bg-primary text-primary-foreground flex size-8 shrink-0 items-center justify-center rounded-lg shadow-sm">
+          <span className="brand-orb flex size-8 shrink-0 items-center justify-center rounded-lg">
             <Sparkles className="size-4" aria-hidden="true" />
           </span>
           <div className="min-w-0 group-data-[collapsible=icon]:sr-only">
@@ -309,6 +312,17 @@ export function AppSidebar({
           而组内标签是紧贴下一项的（gap-0），这里收紧一档，
           「外观」与头像的间距才不会比工作空间那组松。 */}
       <SidebarFooter className="border-sidebar-border gap-1 border-t p-2">
+        <button
+          type="button"
+          onClick={onOpenCommand}
+          aria-label="打开命令面板"
+          title="快速跳转（Ctrl / ⌘ K）"
+          className="sidebar-command group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:w-8 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 flex h-8 w-full items-center gap-2 rounded-md px-2 text-xs outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+        >
+          <Search className="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
+          <span className="text-muted-foreground group-data-[collapsible=icon]:sr-only">快速跳转</span>
+          <span className="kbd-hint group-data-[collapsible=icon]:hidden ms-auto">Ctrl K</span>
+        </button>
         <div className="flex h-8 items-center justify-between px-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0">
           <span className="text-muted-foreground text-xs group-data-[collapsible=icon]:sr-only">外观</span>
           <ThemeToggle />
@@ -331,7 +345,7 @@ export function AppSidebar({
               aria-label="查看当前登录身份"
               title={username}
             >
-              <span className="bg-primary/10 text-primary group-data-[collapsible=icon]:size-6 flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold">
+              <span className="brand-avatar group-data-[collapsible=icon]:size-6 flex size-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold">
                 {username.slice(0, 1).toUpperCase()}
               </span>
               <span className="min-w-0 flex-1 group-data-[collapsible=icon]:sr-only">

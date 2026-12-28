@@ -223,7 +223,7 @@ export function Panel({
   bodyClassName?: string;
 }) {
   return (
-    <section className={cn('border-border bg-card rounded-lg border shadow-sm', className)}>
+    <section className={cn('glass-panel rounded-lg border', className)}>
       {title || extra ? (
         <header className="border-border flex items-center justify-between gap-3 border-b px-4 py-3">
           <h2 className="text-sm font-semibold">{title}</h2>

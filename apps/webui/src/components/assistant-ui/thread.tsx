@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import {
   UserMessageAttachments,
 } from "./attachment";
@@ -44,16 +45,39 @@ import {
   MoreHorizontalIcon,
   PencilIcon,
   RefreshCwIcon,
+  Sparkles,
   SquareIcon,
   Wrench,
 } from "lucide-react";
 import type { FC, ReactNode } from "react";
 import type { AgUiInterrupt } from "@assistant-ui/react-ag-ui";
 
+/** 工具组：运行中自动展开，结束后自动收起为摘要（用户可手动切换）。 */
+function ToolGroupBlock({
+  count,
+  running,
+  children,
+}: {
+  count: number;
+  running: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(running);
+  useEffect(() => {
+    setOpen(running);
+  }, [running]);
+  return (
+    <ToolGroupRoot open={open} onOpenChange={setOpen}>
+      <ToolGroupTrigger count={count} active={running} />
+      <ToolGroupContent>{children}</ToolGroupContent>
+    </ToolGroupRoot>
+  );
+}
+
 export const Thread: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode; appSelector?: ReactNode }> = ({ modelSelector, skillSelector, appSelector }) => {
   return (
     <ThreadPrimitive.Root
-      className="aui-root aui-thread-root bg-background @container flex h-full flex-col"
+      className="aui-root aui-thread-root @container relative flex h-full flex-col bg-transparent"
       style={{
         ["--thread-max-width" as string]: "52rem",
         ["--composer-radius" as string]: "18px",
@@ -79,7 +103,7 @@ export const Thread: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode; 
             </ThreadPrimitive.Messages>
           </div>
 
-          <ThreadPrimitive.ViewportFooter className="aui-thread-viewport-footer bg-background sticky bottom-0 mt-auto flex flex-col gap-4 overflow-visible rounded-t-(--composer-radius) pb-4 md:pb-6">
+          <ThreadPrimitive.ViewportFooter className="aui-thread-viewport-footer sticky bottom-0 mt-auto flex flex-col gap-4 overflow-visible rounded-t-(--composer-radius) bg-background/70 pb-4 backdrop-blur-xl md:pb-6">
             <ThreadScrollToBottom />
             <Composer modelSelector={modelSelector} skillSelector={skillSelector} appSelector={appSelector} />
           </ThreadPrimitive.ViewportFooter>
@@ -150,7 +174,13 @@ const ThreadWelcome: FC = () => {
   return (
     <div className="aui-thread-welcome-root my-auto flex grow flex-col justify-center px-2 py-8 sm:px-6">
       <div className="flex flex-col items-center text-center">
-        <h2 className="text-lg font-semibold tracking-tight">今天能帮你完成什么工作？</h2>
+        <span className="chat-assistant-mark mb-4 flex size-11 items-center justify-center rounded-full text-white">
+          <Sparkles className="size-5" aria-hidden="true" />
+        </span>
+        <span className="login-hero-badge mb-3 inline-flex rounded-full px-3 py-1 text-xs font-medium">
+          AI 智能工作台
+        </span>
+        <h2 className="page-title text-2xl font-semibold tracking-tight">今天能帮你完成什么工作？</h2>
         <p className="text-muted-foreground mt-3 max-w-lg text-sm leading-6">
           描述你的需求，智能助手将结合企业知识与业务工具协助完成。
         </p>
@@ -162,9 +192,9 @@ const ThreadWelcome: FC = () => {
             <ThreadPrimitive.Suggestion key={starter.title} prompt={starter.prompt} send asChild>
               <button
                 type="button"
-                className="group border-border/80 bg-card hover:border-primary/30 hover:bg-accent/40 flex items-start gap-3 rounded-lg border p-3.5 text-left shadow-sm transition-colors sm:flex-col"
+                className="group chat-welcome-card flex items-start gap-3 rounded-lg p-3.5 text-left sm:flex-col"
               >
-                <span className="bg-secondary text-secondary-foreground group-hover:bg-primary/10 group-hover:text-primary flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors">
+                <span className="bg-primary/10 text-primary ring-primary/15 flex size-8 shrink-0 items-center justify-center rounded-lg ring-1 transition-colors group-hover:scale-105">
                   <Icon className="size-4" aria-hidden="true" />
                 </span>
                 <span className="min-w-0">
@@ -188,7 +218,7 @@ const Composer: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode; appSe
           否则「+」或拖拽文件会静默失败。 */}
       <div
         data-slot="aui_composer-shell"
-        className="bg-background focus-within:border-ring/75 focus-within:ring-ring/20 data-[dragging=true]:border-ring data-[dragging=true]:bg-accent/50 flex w-full flex-col gap-2 rounded-(--composer-radius) border p-(--composer-padding) transition-shadow focus-within:ring-2 data-[dragging=true]:border-dashed"
+        className="composer-glow data-[dragging=true]:border-primary data-[dragging=true]:border-dashed flex w-full flex-col gap-2 rounded-(--composer-radius) p-(--composer-padding)"
       >
         <ComposerPrimitive.Input
             placeholder="描述你的问题或需求…"
@@ -309,7 +339,7 @@ const MessageError: FC = () => {
 
   return (
     <MessagePrimitive.Error>
-      <ErrorPrimitive.Root className="aui-message-error-root border-destructive bg-destructive/10 text-destructive dark:bg-destructive/5 mt-2 rounded-md border p-3 text-sm">
+      <ErrorPrimitive.Root className="aui-message-error-root border-destructive-border bg-destructive-surface text-destructive mt-2 rounded-lg border p-3 text-sm">
         <strong className="block font-medium">{copy.title}</strong>
         <p className="mt-1 text-xs leading-relaxed">{copy.message}</p>
         <details className="mt-2">
@@ -349,11 +379,11 @@ const AssistantMessage: FC = () => {
           {({ part, children }) => {
             switch (part.type) {
               case "group-chainOfThought":
-                return <div data-slot="aui_chain-of-thought">{children}</div>;
+                return <div data-slot="aui_chain-of-thought" className="flex flex-col gap-2">{children}</div>;
               case "group-reasoning": {
                 const running = part.status.type === "running";
                 return (
-                  <ReasoningRoot defaultOpen={running}>
+                  <ReasoningRoot defaultOpen={running} className="reasoning-card">
                     <ReasoningTrigger active={running} />
                     <ReasoningContent aria-busy={running}>
                       <ReasoningText>{children}</ReasoningText>
@@ -363,13 +393,12 @@ const AssistantMessage: FC = () => {
               }
               case "group-tool":
                 return (
-                  <ToolGroupRoot>
-                    <ToolGroupTrigger
-                      count={part.indices.length}
-                      active={part.status.type === "running"}
-                    />
-                    <ToolGroupContent>{children}</ToolGroupContent>
-                  </ToolGroupRoot>
+                  <ToolGroupBlock
+                    count={part.indices.length}
+                    running={part.status.type === "running"}
+                  >
+                    {children}
+                  </ToolGroupBlock>
                 );
               case "text":
                 return <MarkdownText />;
@@ -384,10 +413,12 @@ const AssistantMessage: FC = () => {
                 return (
                   <span
                     data-slot="aui_assistant-message-indicator"
-                    className="animate-pulse font-sans"
+                    className="aui-stream-indicator inline-flex items-center gap-1 py-1.5"
                     aria-label="助手正在工作"
                   >
-                    {"●"}
+                    <span className="aui-stream-dot" />
+                    <span className="aui-stream-dot" />
+                    <span className="aui-stream-dot" />
                   </span>
                 );
               default:
@@ -512,7 +543,7 @@ const UserMessage: FC = () => {
       <UserMessageAttachments />
 
       <div className="aui-user-message-content-wrapper relative col-start-2 min-w-0">
-        <div className="aui-user-message-content peer bg-accent text-accent-foreground border-primary/10 rounded-2xl border px-4 py-2.5 wrap-break-word empty:hidden">
+        <div className="aui-user-message-content chat-user-bubble peer text-foreground rounded-2xl border px-4 py-2.5 wrap-break-word empty:hidden">
           <MessagePrimitive.Parts />
         </div>
         <div className="aui-user-action-bar-wrapper absolute start-0 top-1/2 -translate-x-full -translate-y-1/2 pe-2 peer-empty:hidden rtl:translate-x-full">

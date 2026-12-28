@@ -8,7 +8,7 @@ import {
   type FC,
   type PropsWithChildren,
 } from "react";
-import { ChevronDownIcon, LoaderIcon } from "lucide-react";
+import { ChevronDownIcon, LoaderIcon, WrenchIcon } from "lucide-react";
 import { cva, type VariantProps } from "class-variance-authority";
 import { useScrollLock } from "@assistant-ui/react";
 import {
@@ -23,7 +23,7 @@ const ANIMATION_DURATION = 200;
 const toolGroupVariants = cva("aui-tool-group-root group/tool-group w-full", {
   variants: {
     variant: {
-      outline: "rounded-lg border py-3",
+      outline: "tool-group-shell rounded-lg border py-3",
       ghost: "",
       muted: "border-muted-foreground/30 bg-muted/30 rounded-lg border py-3",
     },
@@ -103,7 +103,7 @@ function ToolGroupTrigger({
   count: number;
   active?: boolean;
 }) {
-  const label = `${count} tool ${count === 1 ? "call" : "calls"}`;
+  const label = `工具调用 ${count} 步`;
 
   return (
     <CollapsibleTrigger
@@ -116,11 +116,13 @@ function ToolGroupTrigger({
       )}
       {...props}
     >
-      {active && (
+      {active ? (
         <LoaderIcon
           data-slot="tool-group-trigger-loader"
-          className="aui-tool-group-trigger-loader size-4 shrink-0 animate-spin"
+          className="aui-tool-group-trigger-loader text-primary size-4 shrink-0 animate-spin"
         />
+      ) : (
+        <WrenchIcon className="text-muted-foreground size-4 shrink-0" aria-hidden="true" />
       )}
       <span
         data-slot="tool-group-trigger-label"

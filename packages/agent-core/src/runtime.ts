@@ -159,21 +159,29 @@ export interface RunOptions {
  * Agent 运行过程事件 —— 流式路径（`/ag-ui`）逐个抛出。
  *
  * 与 AG-UI 协议一一对应（在 `agui.ts` 里做映射）：
+ *   reasoning_delta  → REASONING_MESSAGE_START / CONTENT / END
  *   text_delta        → TEXT_MESSAGE_CONTENT
  *   tool_call_start  → TOOL_CALL_START
  *   tool_call_args   → TOOL_CALL_ARGS
  *   tool_call_end    → TOOL_CALL_END
  *   tool_result      → TOOL_CALL_RESULT
+ *   token_usage      → CUSTOM eap.token_usage（并汇入 STATE_SNAPSHOT）
  *   approval_pending / approval_decided → 自定义事件（HITL 等待态）
+ *   subagent_*       → CUSTOM eap.subagent（预留：当前运行时无子 Agent 编排）
  */
 export type AgentRunEvent =
+  | { type: 'reasoning_delta'; delta: string }
   | { type: 'text_delta'; delta: string }
   | { type: 'tool_call_start'; toolCallId: string; name: string; args: unknown }
   | { type: 'tool_call_args'; toolCallId: string; delta: string }
   | { type: 'tool_call_end'; toolCallId: string }
   | { type: 'tool_result'; toolCallId: string; ok: boolean; output: string }
+  | { type: 'token_usage'; iteration: number; model: string; promptTokens: number; completionTokens: number; durationMs: number; final?: boolean }
   | { type: 'approval_pending'; toolCallId: string; approvalId: string; tool: string; args: unknown }
   | { type: 'approval_decided'; toolCallId: string; decision: string }
+  | { type: 'subagent_start'; subagentId: string; name: string; task?: string }
+  | { type: 'subagent_delta'; subagentId: string; delta: string }
+  | { type: 'subagent_end'; subagentId: string; status: 'succeeded' | 'failed'; summary?: string }
   | { type: 'iteration'; iteration: number }
   | { type: 'done'; result: AgentResult }
   | { type: 'error'; error: string };
@@ -498,10 +506,14 @@ export class AgentRuntime {
           appId: opts.appId,
           signal: opts.signal,
         };
+        const iterationStartedAt = Date.now();
         const resp = await (async () => {
           try {
             return emit
               ? await this.gateway.streamChat(opts.token, chatArgs, async (d) => {
+              if (d.reasoningDelta) {
+                await emit({ type: 'reasoning_delta', delta: d.reasoningDelta });
+              }
               if (d.contentDelta) {
                 await emit({ type: 'text_delta', delta: d.contentDelta });
               }
@@ -553,6 +565,14 @@ export class AgentRuntime {
             if (acc.announced) await emit({ type: 'tool_call_end', toolCallId: acc.id });
           }
           toolCallAcc.clear();
+          await emit({
+            type: 'token_usage',
+            iteration,
+            model: chatArgs.model,
+            promptTokens: resp.promptTokens ?? 0,
+            completionTokens: resp.completionTokens ?? 0,
+            durationMs: Date.now() - iterationStartedAt,
+          });
         }
 
         // —— 无工具调用 → 最终答案
@@ -665,6 +685,7 @@ export class AgentRuntime {
       }
 
       // —— 达到最大迭代：强制收尾
+      const finalStartedAt = Date.now();
       const finalResp = await this.gateway.chat(opts.token, {
         model: opts.model ?? this.opts.defaultModel,
         messages: [
@@ -682,6 +703,17 @@ export class AgentRuntime {
         appId: opts.appId,
         signal: opts.signal,
       });
+      if (emit) {
+        await emit({
+          type: 'token_usage',
+          iteration: maxIterations,
+          model: opts.model ?? this.opts.defaultModel,
+          promptTokens: finalResp.promptTokens ?? 0,
+          completionTokens: finalResp.completionTokens ?? 0,
+          durationMs: Date.now() - finalStartedAt,
+          final: true,
+        });
+      }
 
       const rawFinalContent =
         finalResp.content.trim() ||

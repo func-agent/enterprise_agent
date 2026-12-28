@@ -268,6 +268,9 @@ export function chatRoutes(ctx: AppContext): Router {
         streaming
           ? (delta) => {
               startSse();
+              if (delta.reasoningDelta) {
+                writeFrame({ ...base, choices: [{ index: 0, delta: { reasoning_content: delta.reasoningDelta } }] });
+              }
               if (delta.contentDelta) {
                 writeFrame({ ...base, choices: [{ index: 0, delta: { content: delta.contentDelta } }] });
               }
@@ -385,6 +388,7 @@ export function chatRoutes(ctx: AppContext): Router {
             message: {
               role: 'assistant',
               content: result.content,
+              ...(result.thinking ? { reasoning_content: result.thinking } : {}),
               ...(result.toolCalls.length ? { tool_calls: result.toolCalls } : {}),
             },
             finish_reason: result.toolCalls.length ? 'tool_calls' : 'stop',

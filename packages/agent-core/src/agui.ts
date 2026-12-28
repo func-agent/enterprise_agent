@@ -10,17 +10,31 @@
  *
  * 事件映射（字段对齐 @ag-ui/core 0.0.54）：
  *   iteration          → TEXT_MESSAGE_START（每轮 ReAct 迭代开一条 assistant 消息）
+ *   reasoning_delta    → REASONING_MESSAGE_START / CONTENT / END
  *   text_delta         → TEXT_MESSAGE_CONTENT
  *   tool_call_start    → TOOL_CALL_START（parentMessageId 指向本轮 assistant 消息）
  *   tool_call_args     → TOOL_CALL_ARGS
  *   tool_call_end      → TOOL_CALL_END
  *   tool_result        → TOOL_CALL_RESULT（messageId = <父消息id>:<toolCallId>）
+ *   token_usage        → CUSTOM eap.token_usage + STATE_SNAPSHOT
  *   approval_pending   → CUSTOM eap.approval_pending（等待人工审批）
  *   approval_decided   → CUSTOM eap.approval_decided（审批结论）
+ *   subagent_*         → CUSTOM eap.subagent（预留协议；当前运行时暂无子 Agent 编排）
  *   正常结束           → RUN_FINISHED；异常 → RUN_ERROR
+ *   状态变化           → STATE_SNAPSHOT（前端右侧「任务动态」读取）
  */
 import type { Request, Response } from 'express';
-import { createLogger, uuid, type Identity, type MetadataStore } from '@eap/platform-core';
+import {
+  createLogger,
+  uuid,
+  type Identity,
+  type MetadataStore,
+  type RunStatePhase,
+  type RunStateSnapshot,
+  type RunStateStep,
+  type RunStateSubagent,
+  type RunStateTokens,
+} from '@eap/platform-core';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { AgentRunEvent, AgentRuntime } from './runtime.js';
 import { GatewayRequestError, publicErrorText } from './gateway-client.js';
@@ -40,10 +54,14 @@ export type AguiEvent =
   | { type: 'TEXT_MESSAGE_START'; messageId: string; role: 'assistant' }
   | { type: 'TEXT_MESSAGE_CONTENT'; messageId: string; delta: string }
   | { type: 'TEXT_MESSAGE_END'; messageId: string }
+  | { type: 'REASONING_MESSAGE_START'; messageId: string; role: 'reasoning' }
+  | { type: 'REASONING_MESSAGE_CONTENT'; messageId: string; delta: string }
+  | { type: 'REASONING_MESSAGE_END'; messageId: string }
   | { type: 'TOOL_CALL_START'; toolCallId: string; toolCallName: string; parentMessageId?: string }
   | { type: 'TOOL_CALL_ARGS'; toolCallId: string; delta: string }
   | { type: 'TOOL_CALL_END'; toolCallId: string }
   | { type: 'TOOL_CALL_RESULT'; messageId: string; toolCallId: string; content: string; role?: 'tool' }
+  | { type: 'STATE_SNAPSHOT'; snapshot: RunStateSnapshot }
   | { type: 'CUSTOM'; name: string; value: unknown };
 
 /** AG-UI 运行输入（RunAgentInput）—— 只保留本平台用得到的字段 */
@@ -169,39 +187,111 @@ export class AguiSseWriter {
  * 维护「当前 assistant 消息」：每轮 ReAct 迭代开一条新消息，
  * 本轮的工具调用挂在同一条消息下（与官方 AgentScope 转换器的 reply_id 语义一致）。
  */
+export interface AguiMapperOptions {
+  /** 是否在映射过程中发出 STATE_SNAPSHOT（默认关闭，保持既有单测事件序列不变） */
+  emitState?: boolean;
+  /** 可注入时钟，便于状态快照测试 */
+  now?: () => number;
+}
+
 export class AguiEventMapper {
   private seq = 0;
   private messageId: string | null = null;
   private messageOpen = false;
+  private reasoningSeq = 0;
+  private reasoningId: string | null = null;
+  private reasoningStepId: string | null = null;
+  private phase: RunStatePhase = 'starting';
+  private iteration = 0;
+  private readonly startedAt: number;
+  private readonly steps: RunStateStep[] = [];
+  private readonly toolArgs = new Map<string, string>();
+  private readonly approvalByToolCall = new Map<string, string>();
+  private readonly tokens: RunStateTokens = { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+  private model: string | undefined;
+  private readonly subagents: RunStateSubagent[] = [];
 
-  constructor(private readonly runId: string) {}
+  constructor(
+    private readonly runId: string,
+    private readonly options: AguiMapperOptions = {},
+  ) {
+    this.startedAt = this.now();
+  }
+
+  private now(): number {
+    return this.options.now ? this.options.now() : Date.now();
+  }
 
   /** 当前 assistant 消息 id（工具调用的父消息） */
   currentMessageId(): string {
     return this.messageId ?? `${this.runId}-msg0`;
   }
 
+  /** 运行开始时写入的初始 STATE_SNAPSHOT（仅在 emitState 开启时返回） */
+  initialEvents(): AguiEvent[] {
+    if (!this.options.emitState) return [];
+    return [{ type: 'STATE_SNAPSHOT', snapshot: this.snapshot('starting', this.startedAt) }];
+  }
+
   map(ev: AgentRunEvent): AguiEvent[] {
     switch (ev.type) {
       case 'iteration': {
         const out: AguiEvent[] = [];
+        const at = this.now();
+        this.closeReasoning(out, at);
         const closed = this.closeMessage();
         if (closed) out.push(closed);
         this.messageId = `${this.runId}-msg${++this.seq}`;
         this.messageOpen = true;
         out.push({ type: 'TEXT_MESSAGE_START', messageId: this.messageId, role: 'assistant' });
+        this.iteration = ev.iteration;
+        this.phase = 'thinking';
+        if (this.options.emitState) out.push(...this.stateEvents('thinking', at));
+        return out;
+      }
+      case 'reasoning_delta': {
+        if (!ev.delta) return [];
+        const out: AguiEvent[] = [];
+        const opened = this.ensureMessage();
+        if (opened) out.push(opened);
+        let changed = false;
+        if (!this.reasoningId) {
+          const at = this.now();
+          const messageId = `${this.runId}-reason${++this.reasoningSeq}`;
+          this.reasoningId = messageId;
+          const stepId = `reasoning-${this.iteration}-${this.reasoningSeq}`;
+          this.steps.push({
+            id: stepId,
+            kind: 'reasoning',
+            name: '思考过程',
+            status: 'running',
+            startedAt: at,
+            iteration: this.iteration,
+          });
+          this.reasoningStepId = stepId;
+          out.push({ type: 'REASONING_MESSAGE_START', messageId, role: 'reasoning' });
+          changed = true;
+        }
+        out.push({ type: 'REASONING_MESSAGE_CONTENT', messageId: this.reasoningId, delta: ev.delta });
+        if (this.setPhase('reasoning')) changed = true;
+        if (changed) out.push(...this.stateEvents());
         return out;
       }
       case 'text_delta': {
         if (!ev.delta) return [];
         const out: AguiEvent[] = [];
+        const reasoned = this.closeReasoning(out, this.now());
         const opened = this.ensureMessage();
         if (opened) out.push(opened);
         out.push({ type: 'TEXT_MESSAGE_CONTENT', messageId: this.currentMessageId(), delta: ev.delta });
+        const phaseChanged = this.setPhase('streaming');
+        if (reasoned || phaseChanged) out.push(...this.stateEvents());
         return out;
       }
       case 'tool_call_start': {
         const out: AguiEvent[] = [];
+        const at = this.now();
+        this.closeReasoning(out, at);
         const opened = this.ensureMessage();
         if (opened) out.push(opened);
         out.push({
@@ -210,13 +300,38 @@ export class AguiEventMapper {
           toolCallName: ev.name || 'tool',
           parentMessageId: this.currentMessageId(),
         });
+        const rawArgs = ev.args && typeof ev.args === 'object' && Object.keys(ev.args as object).length > 0
+          ? safeJson(ev.args)
+          : undefined;
+        this.steps.push({
+          id: ev.toolCallId,
+          kind: 'tool',
+          name: ev.name || 'tool',
+          status: 'running',
+          startedAt: at,
+          iteration: this.iteration,
+          ...(rawArgs ? { detail: clip(rawArgs, 160) } : {}),
+        });
+        this.phase = 'tool';
+        out.push(...this.stateEvents('tool', at));
         return out;
       }
-      case 'tool_call_args':
+      case 'tool_call_args': {
+        this.toolArgs.set(ev.toolCallId, (this.toolArgs.get(ev.toolCallId) ?? '') + ev.delta);
+        const detail = clip(this.toolArgs.get(ev.toolCallId) ?? '', 160);
+        const step = this.steps.find((item) => item.id === ev.toolCallId);
+        if (step && detail) step.detail = detail;
         return [{ type: 'TOOL_CALL_ARGS', toolCallId: ev.toolCallId, delta: ev.delta }];
+      }
       case 'tool_call_end':
         return [{ type: 'TOOL_CALL_END', toolCallId: ev.toolCallId }];
-      case 'tool_result':
+      case 'tool_result': {
+        const at = this.now();
+        this.setStepStatus(ev.toolCallId, ev.ok ? 'succeeded' : 'failed', at);
+        const phase: RunStatePhase = this.steps.some((step) => step.kind === 'tool' && step.status === 'running')
+          ? 'tool'
+          : 'thinking';
+        this.phase = phase;
         return [
           {
             type: 'TOOL_CALL_RESULT',
@@ -225,40 +340,225 @@ export class AguiEventMapper {
             content: truncate(ev.output, MAX_TOOL_RESULT_CHARS),
             role: 'tool',
           },
+          ...this.stateEvents(phase, at),
         ];
-      case 'approval_pending':
+      }
+      case 'token_usage': {
+        const at = this.now();
+        this.model = ev.model || this.model;
+        const turnTotal = (ev.promptTokens ?? 0) + (ev.completionTokens ?? 0);
+        this.tokens.promptTokens += ev.promptTokens ?? 0;
+        this.tokens.completionTokens += ev.completionTokens ?? 0;
+        this.tokens.totalTokens += turnTotal;
         return [
           {
             type: 'CUSTOM',
-            name: 'eap.approval_pending',
+            name: 'eap.token_usage',
             value: {
-              approvalId: ev.approvalId,
-              toolCallId: ev.toolCallId,
-              tool: ev.tool,
-              args: ev.args,
+              iteration: ev.iteration,
+              final: ev.final === true,
+              model: ev.model,
+              promptTokens: ev.promptTokens ?? 0,
+              completionTokens: ev.completionTokens ?? 0,
+              totalTokens: turnTotal,
+              durationMs: ev.durationMs,
+              cumulative: { ...this.tokens },
             },
           },
+          ...this.stateEvents(this.phase, at),
         ];
-      case 'approval_decided':
+      }
+      case 'approval_pending': {
+        const at = this.now();
+        const out: AguiEvent[] = [];
+        this.closeReasoning(out, at);
+        const step: RunStateStep = {
+          id: ev.approvalId,
+          kind: 'approval',
+          name: ev.tool,
+          status: 'pending',
+          startedAt: at,
+          iteration: this.iteration,
+          detail: clip(safeJson(ev.args ?? {}), 160),
+        };
+        this.steps.push(step);
+        this.approvalByToolCall.set(ev.toolCallId, ev.approvalId);
+        this.phase = 'approval';
+        out.push({
+          type: 'CUSTOM',
+          name: 'eap.approval_pending',
+          value: {
+            approvalId: ev.approvalId,
+            toolCallId: ev.toolCallId,
+            tool: ev.tool,
+            args: ev.args,
+          },
+        });
+        out.push(...this.stateEvents('approval', at));
+        return out;
+      }
+      case 'approval_decided': {
+        const at = this.now();
+        const approvalId = this.approvalByToolCall.get(ev.toolCallId);
+        if (approvalId) {
+          this.setStepStatus(
+            approvalId,
+            ev.decision === 'approved' ? 'approved' : ev.decision === 'rejected' ? 'rejected' : 'failed',
+            at,
+          );
+          this.approvalByToolCall.delete(ev.toolCallId);
+        }
+        this.phase = 'thinking';
         return [
           {
             type: 'CUSTOM',
             name: 'eap.approval_decided',
             value: { toolCallId: ev.toolCallId, decision: ev.decision },
           },
+          ...this.stateEvents('thinking', at),
         ];
-      case 'error':
-        return [{ type: 'RUN_ERROR', message: ev.error, code: 'agent_error' }];
+      }
+      case 'subagent_start': {
+        const at = this.now();
+        this.subagents.push({
+          id: ev.subagentId,
+          name: ev.name || '子任务',
+          ...(ev.task ? { task: clip(ev.task, 200) } : {}),
+          status: 'running',
+          startedAt: at,
+        });
+        return [
+          {
+            type: 'CUSTOM',
+            name: 'eap.subagent',
+            value: {
+              kind: 'start',
+              subagentId: ev.subagentId,
+              name: ev.name,
+              ...(ev.task ? { task: clip(ev.task, 200) } : {}),
+            },
+          },
+          ...this.stateEvents(this.phase, at),
+        ];
+      }
+      case 'subagent_delta':
+        if (!ev.delta) return [];
+        return [
+          {
+            type: 'CUSTOM',
+            name: 'eap.subagent',
+            value: { kind: 'delta', subagentId: ev.subagentId, delta: ev.delta },
+          },
+        ];
+      case 'subagent_end': {
+        const at = this.now();
+        const sub = this.subagents.find((item) => item.id === ev.subagentId);
+        if (sub) {
+          sub.status = ev.status === 'succeeded' ? 'succeeded' : 'failed';
+          sub.endedAt = at;
+          if (ev.summary) sub.summary = clip(ev.summary, 200);
+        }
+        return [
+          {
+            type: 'CUSTOM',
+            name: 'eap.subagent',
+            value: {
+              kind: 'end',
+              subagentId: ev.subagentId,
+              status: ev.status,
+              ...(ev.summary ? { summary: clip(ev.summary, 200) } : {}),
+            },
+          },
+          ...this.stateEvents(this.phase, at),
+        ];
+      }
+      case 'error': {
+        this.phase = 'error';
+        const snapshot = this.stateEvents('error');
+        return [...snapshot, { type: 'RUN_ERROR', message: ev.error, code: 'agent_error' }];
+      }
       case 'done':
       default:
         return [];
     }
   }
 
-  /** 收尾：关闭当前 assistant 消息 */
-  finish(): AguiEvent[] {
+  /**
+   * 收尾：关闭思考流与当前 assistant 消息，并把未闭环步骤标为失败。
+   * 传入 `'error'` 时最终快照的 phase 记为 error。
+   */
+  finish(phase: 'done' | 'error' = 'done'): AguiEvent[] {
+    const at = this.now();
+    const out: AguiEvent[] = [];
+    this.closeReasoning(out, at);
     const closed = this.closeMessage();
-    return closed ? [closed] : [];
+    if (closed) out.push(closed);
+    for (const step of this.steps) {
+      if (step.status === 'running' || step.status === 'pending') {
+        step.status = 'failed';
+        step.endedAt = at;
+      }
+    }
+    for (const sub of this.subagents) {
+      if (sub.status === 'running') {
+        sub.status = 'failed';
+        sub.endedAt = at;
+      }
+    }
+    this.phase = phase;
+    if (this.options.emitState) out.push(...this.stateEvents(phase, at));
+    return out;
+  }
+
+  private snapshot(phase: RunStatePhase = this.phase, at = this.now()): RunStateSnapshot {
+    const toolSteps = this.steps.filter((step) => step.kind === 'tool');
+    return {
+      runId: this.runId,
+      phase,
+      iteration: this.iteration,
+      startedAt: this.startedAt,
+      updatedAt: at,
+      elapsedMs: Math.max(0, at - this.startedAt),
+      steps: this.steps.map((step) => ({ ...step })),
+      tools: {
+        total: toolSteps.length,
+        running: toolSteps.filter((step) => step.status === 'running').length,
+        succeeded: toolSteps.filter((step) => step.status === 'succeeded').length,
+        failed: toolSteps.filter((step) => step.status === 'failed').length,
+      },
+      tokens: { ...this.tokens },
+      ...(this.model ? { model: this.model } : {}),
+      subagents: this.subagents.map((sub) => ({ ...sub })),
+    };
+  }
+
+  private stateEvents(phase: RunStatePhase = this.phase, at = this.now()): AguiEvent[] {
+    if (!this.options.emitState) return [];
+    return [{ type: 'STATE_SNAPSHOT', snapshot: this.snapshot(phase, at) }];
+  }
+
+  private setPhase(phase: RunStatePhase): boolean {
+    if (this.phase === phase) return false;
+    this.phase = phase;
+    return true;
+  }
+
+  private setStepStatus(id: string, status: RunStateStep['status'], at = this.now()): void {
+    const step = this.steps.find((item) => item.id === id);
+    if (!step) return;
+    step.status = status;
+    step.endedAt = at;
+  }
+
+  private closeReasoning(out: AguiEvent[], endedAt = this.now()): boolean {
+    if (!this.reasoningId) return false;
+    out.push({ type: 'REASONING_MESSAGE_END', messageId: this.reasoningId });
+    this.reasoningId = null;
+    if (this.reasoningStepId) {
+      this.setStepStatus(this.reasoningStepId, 'succeeded', endedAt);
+      this.reasoningStepId = null;
+    }
+    return true;
   }
 
   private closeMessage(): AguiEvent | null {
@@ -428,7 +728,7 @@ export function createAguiHandler(deps: AguiDeps) {
       res.setTimeout?.(0);
 
       const writer = new AguiSseWriter(res);
-      const mapper = new AguiEventMapper(runId);
+      const mapper = new AguiEventMapper(runId, { emitState: true });
       const controller = new AbortController();
       // 客户端中途断开 → 中断运行，避免继续消耗模型额度
       res.on('close', () => {
@@ -438,6 +738,7 @@ export function createAguiHandler(deps: AguiDeps) {
       writer.write({ type: 'RUN_STARTED', threadId, runId });
       // 把平台会话号回传前端，前端据此后续沿用同一会话
       writer.write({ type: 'CUSTOM', name: 'eap.session', value: { sessionId, threadId, runId } });
+      for (const initial of mapper.initialEvents()) writer.write(initial);
       const heartbeat = setInterval(() => writer.ping(), 15_000);
       heartbeat.unref();
 
@@ -485,7 +786,7 @@ export function createAguiHandler(deps: AguiDeps) {
           },
         });
       } catch (err: any) {
-        for (const ev of mapper.finish()) writer.write(ev);
+        for (const ev of mapper.finish('error')) writer.write(ev);
         const msg = err?.message ?? String(err);
         if (controller.signal.aborted) {
           log.info('AG-UI 运行被客户端中断', { sessionId, runId });
@@ -515,4 +816,16 @@ function truncate(text: string | undefined, max: number): string {
   const s = typeof text === 'string' ? text : '';
   if (s.length <= max) return s;
   return `${s.slice(0, max)}\n…（内容过长，已截断，共 ${s.length} 字符）`;
+}
+
+function clip(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)}…`;
+}
+
+function safeJson(value: unknown): string {
+  try {
+    return JSON.stringify(value ?? {});
+  } catch {
+    return '';
+  }
 }

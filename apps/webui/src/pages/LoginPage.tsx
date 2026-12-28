@@ -9,13 +9,16 @@
 import { useState, type FormEvent } from 'react';
 import {
   BookOpen,
+  BrainCircuit,
   Building2,
+  CheckCircle2,
   Sparkles,
   GaugeCircle,
   KeyRound,
   Loader2,
   MessagesSquare,
   ShieldCheck,
+  Wrench,
 } from 'lucide-react';
 import { devLogin, ApiError } from '../api';
 import { ROLES, SENSITIVITIES, type AuthConfig, type Identity } from '../types';
@@ -42,17 +45,19 @@ const PLATFORM_FEATURES = [
 /** 登录卡片外壳 */
 function LoginCard({ children }: { children: React.ReactNode }) {
   return (
-    <div className="bg-background relative min-h-screen overflow-hidden">
-      <div className="bg-primary/5 pointer-events-none absolute -start-40 -top-40 size-[30rem] rounded-full blur-3xl" aria-hidden="true" />
-      <div className="bg-accent/50 pointer-events-none absolute -bottom-48 -end-32 size-[28rem] rounded-full blur-3xl" aria-hidden="true" />
+    <div className="login-shell bg-background relative min-h-screen overflow-hidden">
+      <div className="login-grid pointer-events-none absolute inset-0" aria-hidden="true" />
+      <div className="login-orb login-orb-a -start-40 -top-40 size-[34rem]" aria-hidden="true" />
+      <div className="login-orb login-orb-b -bottom-48 -end-32 size-[30rem]" aria-hidden="true" />
+      <div className="login-orb login-orb-c start-[42%] top-[48%] size-[20rem]" aria-hidden="true" />
       <div className="absolute end-4 top-4 z-10 sm:end-6 sm:top-6">
         <ThemeToggle />
       </div>
 
-      <main className="relative mx-auto grid min-h-screen w-full max-w-6xl items-center gap-12 px-4 py-14 sm:px-6 lg:grid-cols-[minmax(0,1fr)_420px] lg:gap-20 lg:px-10">
+      <main className="relative mx-auto grid min-h-screen w-full max-w-6xl items-center gap-12 px-4 py-10 sm:px-6 lg:grid-cols-[minmax(0,1fr)_420px] lg:gap-20 lg:px-10">
         <section className="hidden lg:block" aria-label="平台简介">
           <div className="flex items-center gap-3">
-            <span className="bg-primary/10 text-primary ring-primary/15 flex size-10 items-center justify-center rounded-lg ring-1">
+            <span className="brand-orb flex size-10 items-center justify-center rounded-lg">
               <Sparkles className="size-5" aria-hidden="true" />
             </span>
             <div>
@@ -61,24 +66,24 @@ function LoginCard({ children }: { children: React.ReactNode }) {
             </div>
           </div>
 
-          <div className="mt-14">
-            <span className="bg-primary/10 text-primary inline-flex rounded-full px-3 py-1 text-xs font-medium">
+          <div className="mt-10">
+            <span className="login-hero-badge inline-flex rounded-full px-3 py-1 text-xs font-medium">
               统一企业智能工作台
             </span>
-            <h1 className="mt-5 max-w-xl text-4xl leading-tight font-semibold tracking-tight">
-              一个入口，连接<br />企业<span className="text-primary">知识、工具与业务</span>。
+            <h1 className="login-hero-title mt-5 max-w-xl text-4xl leading-tight font-semibold tracking-tight">
+              一个入口，连接<br />企业<span className="login-hero-accent">知识、工具与业务</span>。
             </h1>
             <p className="text-muted-foreground mt-5 max-w-lg text-sm leading-7">
               从智能问答到业务执行，在同一工作台中完成协作，并保持统一身份、权限边界与审计记录。
             </p>
           </div>
 
-          <div className="mt-10 grid max-w-xl grid-cols-2 gap-3">
+          <div className="mt-8 grid max-w-xl grid-cols-2 gap-3">
             {PLATFORM_FEATURES.map((feature) => {
               const Icon = feature.icon;
               return (
-                <div key={feature.label} className="border-border/80 bg-card/70 flex items-center gap-3 rounded-lg border p-4 shadow-sm">
-                  <span className="bg-secondary text-secondary-foreground flex size-9 shrink-0 items-center justify-center rounded-lg">
+                <div key={feature.label} className="login-feature flex items-center gap-3 rounded-lg p-4">
+                  <span className="text-primary bg-primary/10 ring-primary/15 flex size-9 shrink-0 items-center justify-center rounded-lg ring-1">
                     <Icon className="size-4" aria-hidden="true" />
                   </span>
                   <div className="min-w-0">
@@ -89,11 +94,47 @@ function LoginCard({ children }: { children: React.ReactNode }) {
               );
             })}
           </div>
+
+          <div className="login-preview mt-5 max-w-xl rounded-lg p-3.5" aria-hidden="true">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="inline-flex items-center gap-2 font-medium">
+                <span className="run-status-dot is-live" />
+                Agent 运行中
+              </span>
+              <span className="text-muted-foreground tabular-nums">1.8s · 1,284 tokens</span>
+            </div>
+            <div className="mt-2.5 grid grid-cols-3 gap-2">
+              <div className="border-border/70 bg-card/40 flex min-h-14 flex-col justify-center gap-1 rounded-md border px-2.5 py-2">
+                <span className="text-muted-foreground inline-flex items-center gap-1.5 text-xs">
+                  <BrainCircuit className="size-3.5 text-[color:var(--glow-b)]" />
+                  思考过程
+                </span>
+                <span className="truncate text-xs font-medium">先核对年假制度…</span>
+              </div>
+              <div className="border-border/70 bg-card/40 flex min-h-14 flex-col justify-center gap-1 rounded-md border px-2.5 py-2">
+                <span className="text-muted-foreground inline-flex items-center gap-1.5 text-xs">
+                  <Wrench className="size-3.5 text-[color:var(--glow-a)]" />
+                  知识检索
+                </span>
+                <span className="inline-flex items-center gap-1 text-xs font-medium">
+                  <CheckCircle2 className="text-success size-3.5" />
+                  命中 3 篇 · 420ms
+                </span>
+              </div>
+              <div className="border-warning-border/60 bg-warning-surface/40 flex min-h-14 flex-col justify-center gap-1 rounded-md border px-2.5 py-2">
+                <span className="text-muted-foreground inline-flex items-center gap-1.5 text-xs">
+                  <ShieldCheck className="text-warning size-3.5" />
+                  人工审批
+                </span>
+                <span className="text-warning text-xs font-medium">等待确认…</span>
+              </div>
+            </div>
+          </div>
         </section>
 
-        <section className="login-card border-border bg-card w-full max-w-md justify-self-center rounded-lg border p-6 shadow-sm sm:p-8 lg:max-w-none" aria-label="登录工作台">
+        <section className="login-card w-full max-w-md justify-self-center rounded-lg border p-6 sm:p-8 lg:max-w-none" aria-label="登录工作台">
           <div className="login-brand mb-7 flex items-center gap-3 lg:hidden">
-            <span className="bg-primary/10 text-primary ring-primary/15 flex size-10 shrink-0 items-center justify-center rounded-lg ring-1">
+            <span className="brand-orb flex size-10 shrink-0 items-center justify-center rounded-lg">
               <Sparkles className="size-5" aria-hidden="true" />
             </span>
             <div>

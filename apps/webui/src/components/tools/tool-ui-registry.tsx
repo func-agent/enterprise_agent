@@ -1,6 +1,7 @@
 import type { ToolCallMessagePartComponent } from "@assistant-ui/react";
 
 import { DefaultToolResult } from "./DefaultToolResult";
+import { KnowledgeToolCard } from "./KnowledgeToolCard";
 
 /**
  * Tool-name → renderer registry. Add an entry here to give a specific tool a
@@ -10,12 +11,16 @@ import { DefaultToolResult } from "./DefaultToolResult";
  * tools get tailored cards, unknown tools render generically (never red-boxed).
  */
 export const toolRenderers: Record<string, ToolCallMessagePartComponent> = {
-  // example:
-  // calculator: CalculatorToolResult,
+  'knowledge.search': KnowledgeToolCard,
+  knowledge_search: KnowledgeToolCard,
 };
 
+const KNOWLEDGE_TOOL_PATTERN = /^knowledge[._-]|mcp__knowledge__/i;
+
 export function getToolRenderer(toolName: string): ToolCallMessagePartComponent {
-  return toolRenderers[toolName] ?? DefaultToolResult;
+  if (toolRenderers[toolName]) return toolRenderers[toolName];
+  if (KNOWLEDGE_TOOL_PATTERN.test(toolName)) return KnowledgeToolCard;
+  return DefaultToolResult;
 }
 
 /** Components map for `MessagePrimitive.Parts` (`tools` slot). */

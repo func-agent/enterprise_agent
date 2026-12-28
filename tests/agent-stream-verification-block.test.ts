@@ -175,6 +175,47 @@ describe('流式路径的来源核验块', () => {
     expect(text).toContain('《员工手册》');
   });
 
+  it('1b 正：推理增量与 token 用量通过事件流抛出', async () => {
+    const gateway = {
+      chat: async () => ({ content: '', toolCalls: [], promptTokens: 0, completionTokens: 0 }),
+      streamChat: async (
+        _token: string,
+        _opts: unknown,
+        onDelta: (delta: Record<string, unknown>) => void,
+      ) => {
+        onDelta({ reasoningDelta: '先查制度' });
+        onDelta({ reasoningDelta: '再核对' });
+        onDelta({ contentDelta: '最终答案' });
+        return { content: '最终答案', toolCalls: [], promptTokens: 12, completionTokens: 8 };
+      },
+      callTool: async () => ({ ok: true, content: '', traceId: 'tr', httpStatus: 200 }),
+    };
+    const runtime = new AgentRuntime(gateway as never, new Toolkit(), {} as never, makeStore(), {
+      maxIterations: 3,
+      approvalTimeoutMs: 100,
+      defaultModel: 'smart-model',
+    });
+    const events: AgentRunEvent[] = [];
+    const result = await runtime.runStream(
+      { identity, token: 't', sessionId: 's1', message: '年假几天？' },
+      (ev) => events.push(ev),
+    );
+    expect(result.content).toBe('最终答案');
+    expect(events.filter((ev) => ev.type === 'reasoning_delta')).toEqual([
+      { type: 'reasoning_delta', delta: '先查制度' },
+      { type: 'reasoning_delta', delta: '再核对' },
+    ]);
+    const usages = events.filter(
+      (ev): ev is Extract<AgentRunEvent, { type: 'token_usage' }> => ev.type === 'token_usage',
+    );
+    expect(usages).toHaveLength(1);
+    expect(usages[0]).toMatchObject({
+      type: 'token_usage', iteration: 1, model: 'smart-model',
+      promptTokens: 12, completionTokens: 8,
+    });
+    expect(typeof usages[0]?.durationMs).toBe('number');
+  });
+
   it('2 正：事件流拼出的正文 === runStream 返回的内容（不能只推一半）', async () => {
     const runtime = makeRuntime(ANSWER_WITH_CITATION, makeStore());
     const events: AgentRunEvent[] = [];

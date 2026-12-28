@@ -183,6 +183,8 @@ export interface ProviderAdapter {
 export interface ProviderStreamDelta {
   /** 文本增量 */
   contentDelta?: string;
+  /** 推理模型的思考内容增量（与正文分离，供 AG-UI REASONING_* 事件使用） */
+  reasoningDelta?: string;
   /** 工具调用增量 */
   toolCallDelta?: {
     index: number;
@@ -458,6 +460,7 @@ export class AnthropicAdapter implements ProviderAdapter {
             onDelta({ contentDelta: d.text });
           } else if (d?.type === 'thinking_delta' && typeof d.thinking === 'string') {
             thinking += d.thinking;
+            if (d.thinking) onDelta({ reasoningDelta: d.thinking });
           } else if (d?.type === 'input_json_delta' && typeof d.partial_json === 'string') {
             const idx = blockToolIndex.get(payload?.index ?? -1);
             if (idx !== undefined) {
@@ -670,11 +673,16 @@ export class OpenAIAdapter implements ProviderAdapter {
           type: 'function' as const,
           function: { name: tc.function?.name, arguments: tc.function?.arguments || '{}' },
         }));
+        const reasoning =
+          typeof msg.reasoning_content === 'string' ? msg.reasoning_content
+            : typeof msg.reasoning === 'string' ? msg.reasoning
+              : '';
         return {
           content: msg.content ?? '',
           toolCalls,
           promptTokens: json.usage?.prompt_tokens ?? 0,
           completionTokens: json.usage?.completion_tokens ?? 0,
+          ...(reasoning.trim() ? { thinking: reasoning.trim() } : {}),
         };
       })
       .catch((err: any) => {
@@ -734,6 +742,7 @@ export class OpenAIAdapter implements ProviderAdapter {
       }
 
       let content = '';
+      let thinking = '';
       const toolAcc = new Map<number, { id: string; name: string; args: string }>();
       let promptTokens = 0;
       let completionTokens = 0;
@@ -741,6 +750,14 @@ export class OpenAIAdapter implements ProviderAdapter {
       await readSseStream(res, (payload) => {
         const choice = payload?.choices?.[0];
         const delta = choice?.delta;
+        const reasoning =
+          typeof delta?.reasoning_content === 'string' ? delta.reasoning_content
+            : typeof delta?.reasoning === 'string' ? delta.reasoning
+              : '';
+        if (reasoning) {
+          thinking += reasoning;
+          onDelta({ reasoningDelta: reasoning });
+        }
         if (typeof delta?.content === 'string' && delta.content) {
           content += delta.content;
           onDelta({ contentDelta: delta.content });
@@ -776,7 +793,13 @@ export class OpenAIAdapter implements ProviderAdapter {
           function: { name: acc.name, arguments: acc.args || '{}' },
         }));
 
-      return { content, toolCalls, promptTokens, completionTokens };
+      return {
+        content,
+        toolCalls,
+        promptTokens,
+        completionTokens,
+        ...(thinking.trim() ? { thinking: thinking.trim() } : {}),
+      };
     } catch (err: any) {
       if (err instanceof ProviderError) throw err;
       const aborted = signal.aborted;
