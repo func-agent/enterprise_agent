@@ -272,8 +272,23 @@ async function measure(page, scopeSelector = null) {
   );
 }
 
+/** 测量前等待容器内有限入场/缩放动画结束（对话框 zoom-in-95 等瞬时缩放会造成 23×23 假阴性）。 */
+async function settleAnimations(page, scopeSelector) {
+  if (!scopeSelector) return;
+  await page.evaluate(async (scope) => {
+    const root = document.querySelector(scope);
+    if (!root) return;
+    const animations = root.getAnimations({ subtree: true }).filter((animation) => {
+      const timing = animation.effect?.getComputedTiming();
+      return timing && timing.iterations !== Infinity;
+    });
+    await Promise.all(animations.map((animation) => animation.finished.catch(() => undefined)));
+  }, scopeSelector);
+}
+
 /** 对当前页面/指定容器跑两项检查并记录结果。 */
 async function measureAndCheck(label, page, scopeSelector = null) {
+  await settleAnimations(page, scopeSelector);
   const { small, tiny, missing } = await measure(page, scopeSelector);
   check(
     `${label}：触控目标 ≥ ${MIN_TARGET_PX}×${MIN_TARGET_PX} px`,

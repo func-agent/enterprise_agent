@@ -742,13 +742,13 @@ body {
 }
 
 @layer components {
-  /* —— 面板（玻璃 + 顶部微光描边） —— */
+  /* —— 面板（玻璃 + 顶部微光描边；底色与登录卡/聊天输入区同一配方） —— */
   .glass-panel {
     position: relative;
     border: 1px solid var(--glass-border);
     background:
-      linear-gradient(180deg, color-mix(in oklab, var(--glass-highlight) 26%, transparent), transparent 120px),
-      var(--glass);
+      linear-gradient(180deg, color-mix(in oklab, var(--glass-highlight) 20%, transparent), transparent 140px),
+      color-mix(in oklab, var(--glass) 86%, var(--card));
     box-shadow:
       0 1px 0 0 color-mix(in oklab, var(--glass-highlight) 40%, transparent) inset,
       0 18px 48px -34px oklch(0 0 0 / 45%),
@@ -898,8 +898,8 @@ body {
     overflow: hidden;
     border-color: var(--glass-border);
     background:
-      radial-gradient(340px 140px at 100% 0%, color-mix(in oklab, var(--glow-a) 10%, transparent), transparent 72%),
-      var(--glass);
+      radial-gradient(340px 140px at 100% 0%, color-mix(in oklab, var(--glow-a) 12%, transparent), transparent 72%),
+      color-mix(in oklab, var(--glass) 84%, var(--card));
     transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
   }
   .stat-card:hover {
@@ -941,7 +941,34 @@ body {
   .trace-card,
   .failover-item {
     border-color: var(--glass-border);
-    background: color-mix(in oklab, var(--glass) 76%, transparent);
+    background: color-mix(in oklab, var(--glass) 82%, var(--card));
+  }
+
+  /* —— 全站极光环境层（登录页/聊天页/各管理页共用同一套配色与网格） —— */
+  .app-ambient {
+    pointer-events: none;
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    z-index: 0;
+  }
+
+  .app-ambient .login-grid {
+    opacity: 0.3;
+  }
+
+  .app-ambient .login-orb {
+    opacity: 0.4;
+    filter: blur(78px);
+  }
+
+  .dark .app-ambient .login-grid {
+    opacity: 0.26;
+  }
+
+  .dark .app-ambient .login-orb {
+    opacity: 0.42;
+    filter: blur(84px);
   }
 
   /* —— 登录页：极光、网格、玻璃注入卡与功能卡 —— */
@@ -1061,16 +1088,16 @@ body {
   }
 
   .chat-run-panel {
-    border-inline-start: 1px solid color-mix(in oklab, var(--border) 78%, transparent);
+    border-inline-start: 1px solid var(--glass-border);
     background:
-      radial-gradient(360px 240px at 100% 0%, color-mix(in oklab, var(--glow-b) 10%, transparent), transparent 70%),
-      color-mix(in oklab, var(--glass) 62%, transparent);
-    backdrop-filter: blur(18px);
+      radial-gradient(360px 240px at 100% 0%, color-mix(in oklab, var(--glow-b) 12%, transparent), transparent 70%),
+      color-mix(in oklab, var(--glass) 82%, var(--card));
+    backdrop-filter: blur(18px) saturate(1.08);
   }
 
   .run-panel-card {
     border: 1px solid var(--glass-border);
-    background: color-mix(in oklab, var(--card) 62%, transparent);
+    background: color-mix(in oklab, var(--glass) 76%, transparent);
   }
 
   .run-status-dot {
@@ -1271,8 +1298,8 @@ body {
 
   .workflow-node-card {
     background-image:
-      linear-gradient(165deg, color-mix(in oklab, var(--glass-highlight) 12%, transparent), transparent 70%),
-      linear-gradient(180deg, color-mix(in oklab, var(--card) 84%, transparent), color-mix(in oklab, var(--card) 68%, transparent));
+      linear-gradient(165deg, color-mix(in oklab, var(--glass-highlight) 14%, transparent), transparent 70%),
+      linear-gradient(180deg, color-mix(in oklab, var(--glass) 88%, var(--card)), color-mix(in oklab, var(--glass) 72%, var(--card)));
     box-shadow:
       0 14px 34px -24px oklch(0 0 0 / 60%),
       0 0 0 1px color-mix(in oklab, var(--glass-highlight) 14%, transparent) inset;

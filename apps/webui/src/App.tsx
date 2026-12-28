@@ -421,7 +421,14 @@ function Console() {
             移动端侧边栏是抽屉，桌面端的开关在抽屉内部点不到，
             所以内容区顶部保留一条窄条：抽屉开关 + 会话标题（仅窄屏可见）。
             管理页页内已有 H1，窄条不再重复页名。 */}
-        <div className="border-border/70 flex h-11 shrink-0 items-center gap-2 border-b px-3 md:hidden">
+        {/* 全站统一的极光 + 网格环境层：所有登录后页面与登录页/聊天页共享同一套视觉氛围 */}
+        <div className="app-ambient" aria-hidden="true">
+          <div className="login-grid pointer-events-none absolute inset-0" />
+          <div className="login-orb login-orb-a -start-40 -top-40 size-[34rem]" />
+          <div className="login-orb login-orb-b -bottom-48 -end-32 size-[30rem]" />
+          <div className="login-orb login-orb-c start-[42%] top-[48%] size-[20rem]" />
+        </div>
+        <div className="border-border/70 relative z-10 flex h-11 shrink-0 items-center gap-2 border-b px-3 md:hidden">
           <SidebarTrigger aria-label="打开导航" title="打开导航" className="size-7" />
           {activeTab === 'chat' ? <span className="truncate text-sm font-medium">{activeTitle}</span> : null}
           {activeTab === 'chat' ? (
@@ -433,12 +440,12 @@ function Console() {
         </div>
         <Suspense
           fallback={(
-            <div className="flex flex-1 items-center justify-center">
+            <div className="relative z-10 flex flex-1 items-center justify-center">
               <Loading text="页面加载中…" />
             </div>
           )}
         >
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div className="relative z-10 flex min-h-0 flex-1 flex-col">
             {pane(
               'chat',
               <ChatPage

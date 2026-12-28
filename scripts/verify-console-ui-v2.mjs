@@ -192,7 +192,10 @@ try {
     const pane = visibleHead?.closest('.scroll-pane');
     const paneRect = rect(pane);
     const gutter = pane ? pane.offsetWidth - pane.clientWidth : 0;
+    const ambient = document.querySelector('.app-ambient');
     return {
+      ambientGrid: Boolean(ambient?.querySelector('.login-grid')),
+      ambientOrbs: ambient ? ambient.querySelectorAll('.login-orb').length : 0,
       triggerX: trigger ? Math.round(rect(trigger).x) : null,
       titleX: title ? Math.round(rect(title).x) : null,
       lineX: lines.map((line) => Math.round(rect(line).x)),
@@ -213,6 +216,7 @@ try {
       fieldBorders: [...new Set(fields.map((el) => getComputedStyle(el).borderTopWidth))],
     };
   });
+  assert(initialLayout.ambientGrid && initialLayout.ambientOrbs === 3, '登录后页面应共享登录页同款极光+网格环境层');
   assert(initialLayout.triggerX !== null && initialLayout.titleX !== null, '应能定位页头导航开关与标题');
   assert(initialLayout.triggerX < initialLayout.titleX, '导航开关应在页面标题之前');
   if (initialLayout.firstBlockX !== null) {
@@ -308,6 +312,16 @@ try {
       paneContentRight: paneRect ? Math.round(paneRect.right - gutter) : null,
     };
   });
+  const glassStyles = await page.evaluate(() => {
+    const panel = document.querySelector('.glass-panel');
+    if (!panel) return null;
+    const style = getComputedStyle(panel);
+    return { backgroundImage: style.backgroundImage, backdropFilter: style.backdropFilter };
+  });
+  assert(
+    glassStyles?.backgroundImage.includes('gradient') && glassStyles.backdropFilter.includes('blur'),
+    '管理页面板应与登录/聊天共用渐变玻璃材质',
+  );
   assert(libraryMargins.firstX !== null, '资料空间页应存在首个内容块');
   assert(libraryMargins.triggerX < libraryMargins.titleX, '开关应在标题之前');
   assert.equal(
