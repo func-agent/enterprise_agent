@@ -31,7 +31,13 @@ import {
 } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
-import { PdfParseError, sha256Hex } from '../knowledge/pdf.js';
+import { PdfParseError, sha256Hex, type ParsedDocument } from '../knowledge/pdf.js';
+import {
+  OFFICE_LABEL,
+  OfficeParseError,
+  parseOfficeFile,
+  type OfficeSourceType,
+} from '../knowledge/office.js';
 import { parsePdfWithFallback } from '../knowledge/parsers.js';
 import { chunkParsedDocument, materializeChunks } from '../knowledge/chunk.js';
 import { generateChunkContexts, generateChunkContextsWithChat } from '../knowledge/contextual.js';
@@ -62,8 +68,8 @@ export interface KnowledgeSummary {
   updatedAt: string;
   contentLength: number;
   snippet: string;
-  /** 来源：text = 纯文本；pdf = 上传 PDF 解析入库 */
-  sourceType?: 'text' | 'pdf';
+  /** 来源：text = 纯文本；pdf/docx/xlsx/pptx = 上传解析入库（Office 复用 PDF 链路） */
+  sourceType?: 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx';
   pageCount?: number | null;
   parseQuality?: 'ok' | 'low' | null;
   docVersion?: string | null;
@@ -547,9 +553,10 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       authorizationEpoch,
     };
     await ctx.store.createApproval(approval);
+    const uploadSourceType = String((args as Record<string, unknown>).sourceType ?? 'pdf');
     const auditReason =
       tool === KB_UPSERT_PDF_TOOL
-        ? 'knowledge.pdf.upload.requested'
+        ? (uploadSourceType === 'pdf' ? 'knowledge.pdf.upload.requested' : 'knowledge.office.upload.requested')
         : `knowledge.${tool.endsWith('upsert_document') ? 'upsert.requested' : 'delete.requested'}`;
     await ctx.audit.record({
       kind: 'admin',
@@ -763,6 +770,28 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     res.send(body);
   }));
 
+  // —— 原件下载（Office/PDF 等解析型文件；attachment + nosniff，避免浏览器直接渲染不可信 Office 内容）——
+  router.get('/v1/knowledge/docs/:id/source', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const doc = await ctx.store.getKnowledgeDoc(identity.tenantId, String(req.params.id));
+    if (
+      !doc
+      || !isDocVisible(doc, identity)
+      || !doc.sourceObjectKey
+      || !doc.sourceType
+      || doc.sourceType === 'text'
+    ) {
+      res.status(404).json({ error: 'not_found', message: '原件不存在或无权查看' });
+      return;
+    }
+    const body = await ctx.objects.get(doc.sourceObjectKey);
+    const fallbackName = `document.${doc.sourceType === 'pdf' ? 'pdf' : doc.sourceType}`;
+    res.setHeader('Content-Type', doc.sourceMime || 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(doc.sourceName ?? fallbackName)}`);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.send(body);
+  }));
+
   // —— 检索测试（走 knowledge MCP 的真实检索链路：Infinity + BM25）——
   router.post('/v1/knowledge/search', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
@@ -858,26 +887,34 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     );
   }));
 
-  // —— 上传 PDF（解析 → 暂存 staging → 生成审批单；见 docs/knowledge-pdf-design.md）——
-  const rawPdf = express.raw({ type: 'application/octet-stream', limit: config.knowledge.maxPdfBytes });
+  // —— 解析型文件上传（PDF / Word(.docx) / Excel(.xlsx) / PPT(.pptx)）：解析 → 暂存 staging → 生成审批单 ——
+  // Office 复用 PDF 的同一套链路（staging 分块、审批回放工具 knowledge.upsert_pdf_document、
+  // chunker/检索/Contextual 上下文），仅解析器与原件 MIME/扩展名不同（见 knowledge/office.ts）。
+  const rawUpload = express.raw({ type: 'application/octet-stream', limit: config.knowledge.maxPdfBytes });
   // 中间件与路由分开注册：运行时守卫要求「路由 handler 必须是 asyncHandler 产物」，
   // 把 raw 解析器放在同一行的 handler 位置会被判成未包 asyncHandler 的路由。
-  router.use('/v1/knowledge/pdf', rawPdf);
-  router.post('/v1/knowledge/pdf', asyncHandler(async (req: Request, res: Response) => {
-    if (!config.knowledge.pdfEnabled) {
+  router.use('/v1/knowledge/pdf', rawUpload);
+  router.use('/v1/knowledge/office', rawUpload);
+
+  const handleParsedUpload = async (kind: 'pdf' | 'office', req: Request, res: Response): Promise<void> => {
+    if (kind === 'pdf' && !config.knowledge.pdfEnabled) {
       res.status(404).json({ error: 'knowledge_pdf_disabled', message: '当前环境未开启知识库 PDF 上传' });
+      return;
+    }
+    if (kind === 'office' && !config.knowledge.officeEnabled) {
+      res.status(404).json({ error: 'knowledge_office_disabled', message: '当前环境未开启知识库 Office 上传' });
       return;
     }
     if (!assertWriter(req, res)) return;
     const identity = requireIdentity(req);
     if (!Buffer.isBuffer(req.body)) {
-      res.status(400).json({ error: 'bad_request', message: 'PDF 正文必须使用 application/octet-stream 上传' });
+      res.status(400).json({ error: 'bad_request', message: '文件正文必须使用 application/octet-stream 上传' });
       return;
     }
     const buf = req.body as Buffer;
     const query = req.query as unknown as Record<string, unknown>;
-    const sourceName = String(query.name ?? '').trim().slice(0, 200) || 'upload.pdf';
-    const title = (String(query.title ?? '').trim() || sourceName.replace(/\.pdf$/i, '')).trim();
+    const sourceName = String(query.name ?? '').trim().slice(0, 200) || (kind === 'pdf' ? 'upload.pdf' : 'upload.docx');
+    const title = (String(query.title ?? '').trim() || sourceName.replace(/\.(pdf|docx|xlsx|pptx)$/i, '')).trim();
     if (!title) {
       res.status(400).json({ error: 'bad_request', message: '标题不能为空' });
       return;
@@ -897,54 +934,78 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     }
     const now = new Date().toISOString();
     const parseStartedAt = Date.now();
+    const limits = {
+      maxBytes: config.knowledge.maxPdfBytes,
+      maxPages: config.knowledge.maxPdfPages,
+      maxChars: config.knowledge.maxPdfChars,
+      maxChunks: config.knowledge.maxChunks,
+    };
 
-    let parsed;
+    let parsed: ParsedDocument;
+    let sourceType: 'pdf' | OfficeSourceType;
+    let sourceMime: string;
+    let extension: string;
     try {
-      parsed = await parsePdfWithFallback(
-        buf,
-        {
-          maxBytes: config.knowledge.maxPdfBytes,
-          maxPages: config.knowledge.maxPdfPages,
-          maxChars: config.knowledge.maxPdfChars,
-          maxChunks: config.knowledge.maxChunks,
-        },
-        {
-          requested: typeof query.parser === 'string' ? query.parser : undefined,
-          defaultParser: config.knowledge.parser,
-          doclingUrl: config.knowledge.doclingUrl,
-          mineruUrl: config.knowledge.mineruUrl,
-          timeoutMs: config.knowledge.parserTimeoutMs,
-        },
-      );
+      if (kind === 'pdf') {
+        parsed = await parsePdfWithFallback(
+          buf,
+          limits,
+          {
+            requested: typeof query.parser === 'string' ? query.parser : undefined,
+            defaultParser: config.knowledge.parser,
+            doclingUrl: config.knowledge.doclingUrl,
+            mineruUrl: config.knowledge.mineruUrl,
+            timeoutMs: config.knowledge.parserTimeoutMs,
+          },
+        );
+        sourceType = 'pdf';
+        sourceMime = 'application/pdf';
+        extension = 'pdf';
+      } else {
+        const office = parseOfficeFile(buf, limits, sourceName);
+        parsed = office.document;
+        sourceType = office.sourceType;
+        sourceMime = office.sourceMime;
+        extension = office.sourceType;
+      }
     } catch (err) {
-      if (err instanceof PdfParseError) {
-        // 失败也留审计 + 延迟（哪类 PDF 解析不了、卡了多久，是排障与选型的依据）。
+      if (err instanceof PdfParseError || err instanceof OfficeParseError) {
+        // 失败也留审计 + 延迟（哪类文件解析不了、卡了多久，是排障与选型的依据）。
         const latencyMs = Date.now() - parseStartedAt;
-        const traceId = `knowledge-pdf-${uuid()}`;
+        const traceId = `knowledge-${kind}-${uuid()}`;
+        const parserName = err instanceof PdfParseError
+          ? (typeof query.parser === 'string' ? query.parser : config.knowledge.parser)
+          : 'local-office';
         await ctx.audit
           .record({
             kind: 'admin',
             identity,
             traceId,
             status: 'error',
-            reason: 'knowledge.pdf.parse_failed',
+            reason: kind === 'pdf' ? 'knowledge.pdf.parse_failed' : 'knowledge.office.parse_failed',
             detail: {
               code: err.code,
               httpStatus: err.status,
               bytes: buf.length,
               sourceName,
-              parser: typeof query.parser === 'string' ? query.parser : config.knowledge.parser,
+              parser: parserName,
               latencyMs,
             },
           })
           .catch(() => undefined);
-        log.warn('PDF 解析失败', { code: err.code, bytes: buf.length, latencyMs, user: identity.userId });
+        log.warn(kind === 'pdf' ? 'PDF 解析失败' : 'Office 解析失败', {
+          code: err.code,
+          bytes: buf.length,
+          latencyMs,
+          user: identity.userId,
+        });
         res.status(err.status).json({ error: err.code, message: err.message });
         return;
       }
       throw err;
     }
     const parseLatencyMs = Date.now() - parseStartedAt;
+    const sourceLabel = sourceType === 'pdf' ? 'PDF' : OFFICE_LABEL[sourceType as OfficeSourceType];
 
     const drafts = chunkParsedDocument(parsed, {
       docTitle: title,
@@ -955,7 +1016,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     const materialized = materializeChunks(drafts, () => uuid());
     const docId = `doc-${Date.now().toString(36)}-${uuid().slice(0, 8)}`;
     const sha256 = sha256Hex(buf);
-    const objectKey = `knowledge/${encodeURIComponent(identity.tenantId)}/${docId}/${uuid()}.pdf`;
+    const objectKey = `knowledge/${encodeURIComponent(identity.tenantId)}/${docId}/${uuid()}.${extension}`;
     const chunkRecords = materialized.map((c) => ({
       id: c.id,
       tenantId: identity.tenantId,
@@ -981,12 +1042,13 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       .record({
         kind: 'admin',
         identity,
-        traceId: `knowledge-pdf-${uuid()}`,
+        traceId: `knowledge-${kind}-${uuid()}`,
         status: parsed.quality === 'ok' ? 'ok' : 'blocked',
-        reason: 'knowledge.pdf.parse_completed',
+        reason: kind === 'pdf' ? 'knowledge.pdf.parse_completed' : 'knowledge.office.parse_completed',
         detail: {
           parser: parsed.parser,
           parserVersion: parsed.parserVersion,
+          sourceType,
           pageCount: parsed.pageCount,
           chunkCount: childCount,
           charCount: parsed.charCount,
@@ -997,17 +1059,18 @@ export function knowledgeRoutes(ctx: AppContext): Router {
         },
       })
       .catch(() => undefined);
-    log.info('PDF 解析完成', {
+    log.info(kind === 'pdf' ? 'PDF 解析完成' : 'Office 解析完成', {
       parser: parsed.parser,
+      sourceType,
       pageCount: parsed.pageCount,
       chunkCount: childCount,
       quality: parsed.quality,
       latencyMs: parseLatencyMs,
     });
 
-    // P2/P3 原页图片：渲染前 N 页存入对象存储；启用视觉索引时按路由策略生成页向量
+    // P2/P3 原页图片（仅 PDF）：渲染前 N 页存入对象存储；启用视觉索引时按路由策略生成页向量
     const pageImageObjects: string[] = [];
-    if (config.knowledge.pageImagesEnabled) {
+    if (kind === 'pdf' && config.knowledge.pageImagesEnabled) {
       try {
         const rendered = await renderPdfPageImages(buf, {
           maxPages: config.knowledge.pageImageMaxPages,
@@ -1063,10 +1126,12 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       parseVersion: parsed.parserVersion,
       warnings: parsed.warnings,
       chunks: chunkRecords,
+      sourceType,
+      sourceMime,
     });
 
     await ctx.store.deleteExpiredKnowledgeStaging(now).catch(() => undefined);
-    await ctx.objects.put(objectKey, buf, 'application/pdf');
+    await ctx.objects.put(objectKey, buf, sourceMime);
     try {
       await ctx.store.createKnowledgeStaging({
         id: stagingId,
@@ -1094,6 +1159,8 @@ export function knowledgeRoutes(ctx: AppContext): Router {
           sourceSize: buf.length,
           sourceSha256: sha256,
           sourceObjectKey: objectKey,
+          sourceType,
+          sourceMime,
           pageCount: parsed.pageCount,
           chunkCount: childCount,
           charCount: parsed.charCount,
@@ -1102,7 +1169,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
           ...(docVersion ? { docVersion } : {}),
           ...(effectiveDate ? { effectiveDate } : {}),
         },
-        `控制台上传 PDF 知识文档《${title}》`,
+        `控制台上传 ${sourceLabel} 知识文档《${title}》`,
         {
           stagingId,
           docId,
@@ -1111,6 +1178,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
           charCount: parsed.charCount,
           parseQuality: parsed.quality,
           warnings: parsed.warnings,
+          sourceType,
           ...(docVersion ? { docVersion } : {}),
           ...(effectiveDate ? { effectiveDate } : {}),
         },
@@ -1122,7 +1190,10 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       await ctx.store.replaceKnowledgePageImages(identity.tenantId, docId, []).catch(() => undefined);
       throw err;
     }
-  }));
+  };
+
+  router.post('/v1/knowledge/pdf', asyncHandler((req: Request, res: Response) => handleParsedUpload('pdf', req, res)));
+  router.post('/v1/knowledge/office', asyncHandler((req: Request, res: Response) => handleParsedUpload('office', req, res)));
 
   // —— 删除（生成审批单）——
   router.delete('/v1/knowledge/docs/:id', asyncHandler(async (req: Request, res: Response) => {

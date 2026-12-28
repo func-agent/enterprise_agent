@@ -180,8 +180,8 @@ export interface KnowledgeDoc {
   sensitivity: 'confidential' | 'internal' | 'public';
   ownerId: string;
   updatedAt: string;
-  /** 来源：text = 控制台/AI 写入的纯文本；pdf = 上传 PDF 解析入库（见 knowledge-pdf-design.md） */
-  sourceType?: 'text' | 'pdf';
+  /** 来源：text = 控制台/AI 写入的纯文本；pdf/docx/xlsx/pptx = 上传解析入库（Office 复用 PDF 链路） */
+  sourceType?: 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx';
   sourceName?: string;
   sourceMime?: string;
   sourceSize?: number;
@@ -214,7 +214,10 @@ export function knowledgeDocFromRow(row: Record<string, unknown>, updatedAt?: st
     sensitivity: String(row.sensitivity ?? 'internal') as KnowledgeDoc['sensitivity'],
     ownerId: String(row.owner_id ?? ''),
     updatedAt: updatedAt ?? String(row.updated_at ?? ''),
-    sourceType: (String(row.source_type ?? 'text') === 'pdf' ? 'pdf' : 'text'),
+    sourceType: (() => {
+      const raw = String(row.source_type ?? 'text');
+      return raw === 'pdf' || raw === 'docx' || raw === 'xlsx' || raw === 'pptx' ? raw : 'text';
+    })(),
     sourceName: str(row.source_name),
     sourceMime: str(row.source_mime),
     sourceSize: num(row.source_size),

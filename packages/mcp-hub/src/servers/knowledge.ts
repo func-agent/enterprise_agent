@@ -30,6 +30,21 @@ import type { VisualClient } from '../retrieval/visual.js';
 
 const log = createLogger('mcp:knowledge');
 
+/** 解析型文件来源（PDF / Office OOXML）统一元信息 —— 与上传接口/审批工具共用。 */
+type ParsedSourceType = 'pdf' | 'docx' | 'xlsx' | 'pptx';
+const PARSED_SOURCE_MIME: Record<ParsedSourceType, string> = {
+  pdf: 'application/pdf',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+const PARSED_SOURCE_LABEL: Record<ParsedSourceType, string> = {
+  pdf: 'PDF',
+  docx: 'Word',
+  xlsx: 'Excel',
+  pptx: 'PPT',
+};
+
 /**
  * 密级 → clearance 的口径来自 `platform-core`（`CLEARANCE`），**唯一来源**。
  *
@@ -788,7 +803,9 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
             .map(
               (d) =>
                 `${d.id} | ${d.title} | 部门 ${d.deptId} | 密级 ${d.sensitivity}` +
-                (d.sourceType === 'pdf' ? ` | PDF ${d.pageCount ?? '?'} 页` : ''),
+                (d.sourceType && d.sourceType !== 'text'
+                  ? ` | ${PARSED_SOURCE_LABEL[d.sourceType] ?? d.sourceType} ${d.pageCount ?? '?'} 页`
+                  : ''),
             )
             .join('\n') || '暂无文档',
           { count: docs.length },
@@ -905,8 +922,8 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
     },
     {
       name: 'knowledge.upsert_pdf_document',
-      title: '写入 PDF 文档',
-      description: '审批回放专用：把暂存在 staging 的 PDF 解析结果写入知识库并建立分块索引。',
+      title: '写入解析型文件文档（PDF / Word / Excel / PPT）',
+      description: '审批回放专用：把暂存在 staging 的 PDF / Word / Excel / PPT 解析结果写入知识库并建立分块索引。',
       inputSchema: {
         stagingId: z.string().describe('审批前暂存解析结果的 staging ID'),
         id: z.string().describe('文档 ID'),
@@ -917,6 +934,8 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         sourceSize: z.number().optional(),
         sourceSha256: z.string().optional(),
         sourceObjectKey: z.string().optional(),
+        sourceType: z.enum(['pdf', 'docx', 'xlsx', 'pptx']).optional().describe('来源文件类型（缺省 pdf，兼容旧审批单）'),
+        sourceMime: z.string().optional().describe('来源文件 MIME（缺省按 sourceType 推导）'),
         pageCount: z.number().optional(),
         chunkCount: z.number().optional(),
         charCount: z.number().optional(),
@@ -930,8 +949,14 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         const ctx = ctxFrom(args);
         const sessionId = String((args.__ctx as { session_id?: string } | undefined)?.session_id ?? '');
         if (sessionId !== 'console') {
-          return errorResult('knowledge.upsert_pdf_document 仅供控制台 PDF 上传的审批回放使用，不可由 Agent 直接调用。');
+          return errorResult('knowledge.upsert_pdf_document 仅供控制台解析型文件上传（PDF/Word/Excel/PPT）的审批回放使用，不可由 Agent 直接调用。');
         }
+        const sourceType = (args.sourceType ?? 'pdf') as ParsedSourceType;
+        if (!(sourceType in PARSED_SOURCE_MIME)) {
+          return errorResult('sourceType 必须是 pdf / docx / xlsx / pptx。');
+        }
+        const sourceMime = args.sourceMime ? String(args.sourceMime) : PARSED_SOURCE_MIME[sourceType];
+        const sourceLabel = PARSED_SOURCE_LABEL[sourceType];
         const docVersion = args.docVersion ? String(args.docVersion).trim().slice(0, 64) : undefined;
         const effectiveDate = args.effectiveDate ? String(args.effectiveDate).trim() : undefined;
         if (effectiveDate && !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) {
@@ -995,9 +1020,9 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           sensitivity: targetSensitivity,
           ownerId: ctx.user_id,
           updatedAt: now,
-          sourceType: 'pdf' as const,
+          sourceType,
           sourceName: args.sourceName ? String(args.sourceName) : staging.objectKey.split('/').pop(),
-          sourceMime: 'application/pdf',
+          sourceMime,
           sourceSize: typeof args.sourceSize === 'number' ? args.sourceSize : undefined,
           sourceSha256: args.sourceSha256 ? String(args.sourceSha256) : staging.sha256,
           sourceObjectKey: staging.objectKey,
@@ -1014,7 +1039,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         // 同步块级索引到 Infinity（不可用时忽略，本地 BM25 仍生效）
         await syncChunksToInfinity(deps, doc, childChunks);
         await store.deleteKnowledgeStaging(ctx.tenant_id, stagingId).catch(() => false);
-        return textResult(`PDF 文档 ${id} 已写入知识库（${childChunks.length} 个检索块）。`, {
+        return textResult(`${sourceLabel} 文档 ${id} 已写入知识库（${childChunks.length} 个检索块）。`, {
           id,
           chunkCount: childChunks.length,
         });

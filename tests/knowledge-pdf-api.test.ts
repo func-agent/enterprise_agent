@@ -22,6 +22,8 @@ import {
   knowledgeRoutes,
 } from '../packages/gateway/src/routes/knowledge.js';
 import { makePdf } from './helpers/make-pdf.js';
+import { makeDocx, makeOleBuffer, makeXlsx } from './helpers/make-office.js';
+import { OFFICE_MIME } from '../packages/gateway/src/knowledge/office.js';
 
 const ADMIN: Identity = {
   tenantId: 't-1', userId: 'u-admin', role: 'platform-admin', deptId: 'dept-general',
@@ -718,6 +720,147 @@ describe('PDF 上传接口', () => {
       (config.knowledge as { contextualChunks: boolean }).contextualChunks = previous;
     }
   }, 30_000);
+
+  it('Office 管理员上传 docx：解析 + 原件留档 + staging + 审批单（args 含 sourceType/MIME，不含正文）', async () => {
+    const docx = makeDocx(
+      [
+        { text: '员工差旅与报销管理制度', style: 'Title' },
+        { text: '第一章 报销标准', style: 'Heading1' },
+        { text: '员工出差产生的交通与住宿费用按公司标准据实报销，需在返回后七个工作日内提交审批材料。', pageBreak: true },
+        { text: '第二章 审批流程', style: 'Heading1' },
+        { text: '报销申请由部门负责人审批，超过五千元需财务复核后由分管领导批准。' },
+      ],
+      { table: [['城市类别', '住宿上限'], ['一线城市', '600'], ['二线城市', '450']] },
+    );
+    const res = await fetch(`${baseUrl}/v1/knowledge/office?name=travel.docx&title=差旅制度&docVersion=v1.2`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream', 'x-test-user': 'admin' },
+      body: docx as unknown as BodyInit,
+    });
+    expect(res.status).toBe(202);
+    const body = (await res.json()) as { data: Record<string, unknown> };
+    expect(body.data.tool).toBe(KB_UPSERT_PDF_TOOL);
+    expect(body.data.pageCount).toBe(2);
+    expect((body.data.chunkCount as number)).toBeGreaterThan(0);
+    const approval = await store.getApproval(String(body.data.approvalId));
+    const args = approval!.args as Record<string, unknown>;
+    expect(args.sourceType).toBe('docx');
+    expect(args.sourceMime).toBe(OFFICE_MIME.docx);
+    expect(String(args.sourceObjectKey)).toMatch(/\.docx$/);
+    expect(args.docVersion).toBe('v1.2');
+    expect(JSON.stringify(args)).not.toContain('七个工作日内');
+    expect(JSON.stringify(args)).not.toContain('财务复核');
+    const staging = await store.getKnowledgeStaging('t-1', String(body.data.stagingId));
+    const payload = JSON.parse(staging!.payload) as { sourceType: string; chunks: unknown[] };
+    expect(staging).toBeDefined();
+    expect(payload.sourceType).toBe('docx');
+    expect(payload.chunks.length).toBeGreaterThan(0);
+    const stored = [...objects.entries()];
+    const docxEntry = stored.find(([key]) => key.endsWith('.docx'));
+    expect(docxEntry?.[1].equals(docx)).toBe(true);
+    // Office 不生成 PDF 页图
+    expect(stored.filter(([key]) => key.includes('/page-') && key.endsWith('.png'))).toHaveLength(0);
+    expect(audits.some((event) => event.reason === 'knowledge.office.upload.requested')).toBe(true);
+    expect(audits.some((event) => event.reason === 'knowledge.office.parse_completed')).toBe(true);
+  });
+
+  it('Office 错误分类 / 权限 / 开关：非管理员 403、非 Office 422、旧版与加密 422、开关关闭 404', async () => {
+    const docx = makeDocx([{ text: '这是一段用于权限校验的测试文档正文内容，长度需要明显超过五十个字符，才能稳定通过解析器对空文本与过短正文的检查。' }]);
+    const forbidden = await fetch(`${baseUrl}/v1/knowledge/office?name=x.docx&title=X`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'x-test-user': 'emp' },
+      body: docx as unknown as BodyInit,
+    });
+    expect(forbidden.status).toBe(403);
+
+    const notOffice = await fetch(`${baseUrl}/v1/knowledge/office?name=x.docx&title=X`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'x-test-user': 'admin' },
+      body: Buffer.from('hello not office'),
+    });
+    expect(notOffice.status).toBe(422);
+    expect(((await notOffice.json()) as { error: string }).error).toBe('not_office');
+
+    const legacy = await fetch(`${baseUrl}/v1/knowledge/office?name=legacy.xls&title=旧表`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'x-test-user': 'admin' },
+      body: makeOleBuffer() as unknown as BodyInit,
+    });
+    expect(legacy.status).toBe(422);
+    expect(((await legacy.json()) as { error: string }).error).toBe('office_legacy_format');
+
+    const encrypted = await fetch(`${baseUrl}/v1/knowledge/office?name=lock.docx&title=加密`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'x-test-user': 'admin' },
+      body: makeOleBuffer() as unknown as BodyInit,
+    });
+    expect(encrypted.status).toBe(422);
+    expect(((await encrypted.json()) as { error: string }).error).toBe('office_encrypted');
+
+    const previous = config.knowledge.officeEnabled;
+    (config.knowledge as { officeEnabled: boolean }).officeEnabled = false;
+    try {
+      const disabled = await fetch(`${baseUrl}/v1/knowledge/office?name=x.docx&title=X`, {
+        method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'x-test-user': 'admin' },
+        body: docx as unknown as BodyInit,
+      });
+      expect(disabled.status).toBe(404);
+      expect(((await disabled.json()) as { error: string }).error).toBe('knowledge_office_disabled');
+    } finally {
+      (config.knowledge as { officeEnabled: boolean }).officeEnabled = previous;
+    }
+    const failures = audits.filter((event) => event.reason === 'knowledge.office.parse_failed');
+    expect(failures.some((event) => event.detail?.code === 'not_office')).toBe(true);
+    expect(failures.some((event) => event.detail?.code === 'office_legacy_format')).toBe(true);
+    expect((await store.listApprovals({ tenantId: 't-1' })).length).toBe(0);
+    expect(objects.size).toBe(0);
+  });
+
+  it('Office 原件下载与详情：xlsx 返回 attachment + 正确 MIME；/pdf 只服务 PDF；不可见 404', async () => {
+    const xlsx = makeXlsx([{ name: '预算表', rows: [['部门', '预算'], ['研发部', 100]] }]);
+    const docId = 'office-download-1';
+    const objectKey = 'knowledge/t-1/office-download-1/x.xlsx';
+    objects.set(objectKey, xlsx);
+    await store.upsertKnowledgeDocWithChunks(
+      {
+        id: docId, tenantId: 't-1', deptId: 'dept-general', title: 'Office 预算', content: '# 预算表',
+        sensitivity: 'confidential', ownerId: 'u-admin', updatedAt: '2026-12-22T00:00:00.000Z',
+        sourceType: 'xlsx', sourceName: '预算 2026.xlsx', sourceMime: OFFICE_MIME.xlsx,
+        sourceSize: xlsx.length, sourceObjectKey: objectKey, pageCount: 1,
+        parseQuality: 'ok', parseVersion: 'ooxml@1+chunker@1', chunkCount: 1,
+      },
+      [],
+    );
+    const detailRes = await fetch(`${baseUrl}/v1/knowledge/docs/${docId}`, { headers: { 'x-test-user': 'admin' } });
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as { data: { source: Record<string, unknown> } };
+    expect(detail.data.source).toMatchObject({ type: 'xlsx', mime: OFFICE_MIME.xlsx, name: '预算 2026.xlsx' });
+
+    const sourceRes = await fetch(`${baseUrl}/v1/knowledge/docs/${docId}/source`, { headers: { 'x-test-user': 'admin' } });
+    expect(sourceRes.status).toBe(200);
+    expect(sourceRes.headers.get('content-type')).toBe(OFFICE_MIME.xlsx);
+    expect(sourceRes.headers.get('content-disposition') ?? '').toContain('attachment;');
+    expect(sourceRes.headers.get('content-disposition') ?? '').toContain(encodeURIComponent('预算 2026.xlsx'));
+    expect(sourceRes.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(Buffer.from(await sourceRes.arrayBuffer()).equals(xlsx)).toBe(true);
+
+    const pdfRoute = await fetch(`${baseUrl}/v1/knowledge/docs/${docId}/pdf`, { headers: { 'x-test-user': 'admin' } });
+    expect(pdfRoute.status).toBe(404);
+    const denied = await fetch(`${baseUrl}/v1/knowledge/docs/${docId}/source`, { headers: { 'x-test-user': 'emp' } });
+    expect(denied.status).toBe(404);
+  });
+
+  it('Office 驳回清理：删除 staging 行与原件对象（复用 PDF 清理链路）', async () => {
+    const docx = makeDocx([{ text: '这是一段用于驳回清理校验的测试文档正文内容，长度需要明显超过五十个字符，才能稳定通过解析器对空文本与过短正文的检查。' }]);
+    const res = await fetch(`${baseUrl}/v1/knowledge/office?name=reject.docx&title=待驳回说明`, {
+      method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'x-test-user': 'admin' },
+      body: docx as unknown as BodyInit,
+    });
+    expect(res.status).toBe(202);
+    const data = (await res.json()) as { data: { approvalId: string; stagingId: string; docId: string } };
+    const approval = await store.getApproval(data.data.approvalId);
+    expect(approval).toBeDefined();
+    expect([...objects.keys()].some((key) => key.endsWith('.docx'))).toBe(true);
+    await cleanupRejectedKnowledgeStaging(ctx(), approval!);
+    expect(await store.getKnowledgeStaging('t-1', data.data.stagingId)).toBeUndefined();
+    expect([...objects.keys()].some((key) => key.endsWith('.docx'))).toBe(false);
+  });
 });
 
 describe('迁移 0012（knowledge_docs.contextual_*）自包含与补列一致', () => {
