@@ -310,10 +310,12 @@ POST /v1/mcp/call
 |---|---|---|---|
 | GET | `/v1/knowledge/docs?dept_id=&sensitivity=&q=&effectiveAfter=&effectiveBefore=&sort=&order=&page=&pageSize=` | 分页文档列表（摘要，不含正文，返回 `pagination`）；`effectiveAfter` / `effectiveBefore`（`YYYY-MM-DD`）按生效日期过滤（与检索同口径：有区间时未填生效日期的文档不命中；格式或区间非法 400）；`sort=updatedAt\|effectiveDate\|title`、`order=asc\|desc`（默认 `updatedAt` 降序、`title` 升序；无生效日期的文档排最后）；摘要带 `docVersion` / `effectiveDate` / `contextualStatus` | 任意登录用户（按可见性过滤） |
 | GET | `/v1/knowledge/docs/:id` | 文档详情（含正文、`source` 元信息、`docVersion` / `effectiveDate`）；`?chunks=1` 追加父块列表（含 `contextSummary`）；不可见返回 **404**（不泄露是否存在） | 同上 |
-| GET | `/v1/knowledge/docs/:id/pdf` | 原 PDF 原件（`Content-Disposition: inline`，浏览器内联预览） | 同上 |
-| GET | `/v1/knowledge/docs/:id/pages/:page` | 第 N 页原图（PNG；渲染时前 `KNOWLEDGE_PAGE_IMAGE_MAX_PAGES` 页） | 同上 |
+| GET | `/v1/knowledge/docs/:id/pdf` | 原 PDF 原件（`Content-Disposition: inline`，浏览器内联预览）；仅服务 PDF 文档，非 PDF 返回 **404** | 同上 |
+| GET | `/v1/knowledge/docs/:id/source` | 解析型文档原件下载（PDF / Word / Excel / PPT；`Content-Disposition: attachment`、`filename*=UTF-8''…`、`X-Content-Type-Options: nosniff`）；不可见、纯文本或无原件返回 **404** | 同上 |
+| GET | `/v1/knowledge/docs/:id/pages/:page` | 第 N 页原图（PNG；渲染时前 `KNOWLEDGE_PAGE_IMAGE_MAX_PAGES` 页；仅 PDF 生成页图） | 同上 |
 | POST | `/v1/knowledge/search` | 检索测试，走与 Agent 完全相同的检索链路；可传 `effectiveAfter` / `effectiveBefore`（`YYYY-MM-DD`）按生效日期过滤 | 同上 |
-| POST | `/v1/knowledge/pdf?name=&title=&deptId=&sensitivity=&docVersion=&effectiveDate=&parser=` | 上传 PDF（`application/octet-stream`）→ 解析 + 分块 + 暂存 → **202 + 审批单**；解析失败直接 4xx（`not_pdf` / `pdf_too_large` / `pdf_too_many_pages` / `pdf_encrypted` / `pdf_no_text_layer` / `pdf_too_long` / `pdf_parse_failed`），不产生审批单 | platform-admin / admin |
+| POST | `/v1/knowledge/pdf?name=&title=&deptId=&sensitivity=&docVersion=&effectiveDate=&parser=` | 上传 PDF（`application/octet-stream`）→ 解析 + 分块 + 暂存 → **202 + 审批单**；解析失败直接 4xx（`not_pdf` / `pdf_too_large` / `pdf_too_many_pages` / `pdf_encrypted` / `pdf_no_text_layer` / `pdf_too_long` / `pdf_parse_failed`），不产生审批单；开关关闭返回 `404 knowledge_pdf_disabled` | platform-admin / admin |
+| POST | `/v1/knowledge/office?name=&title=&deptId=&sensitivity=&docVersion=&effectiveDate=` | 上传 Office（`.docx` / `.xlsx` / `.pptx`，`application/octet-stream`）→ 复用 PDF 解析 + 父子分块 + 暂存 → **202 + 审批单**（tool 仍为 `knowledge.upsert_pdf_document`，args 带 `sourceType` / `sourceMime`）；解析失败直接 4xx（`not_office` / `office_too_large` 413 / `office_legacy_format` / `office_encrypted` / `office_too_many_pages` / `office_no_text` / `office_too_long` / `office_parse_failed`），不产生审批单；开关关闭返回 `404 knowledge_office_disabled` | platform-admin / admin |
 | POST | `/v1/knowledge/docs` | 新增/更新文档 → **202 + 审批单**，不直接落库 | platform-admin / admin |
 | DELETE | `/v1/knowledge/docs/:id` | 删除文档 → **202 + 审批单** | platform-admin / admin |
 
@@ -323,9 +325,12 @@ POST /v1/mcp/call
 > 审批通过时由网关回放对应的 `knowledge.upsert_document` /
 > `knowledge.delete_document` / `knowledge.upsert_pdf_document` 工具，写入以**申请人**身份执行（owner 记申请人）。
 >
-> **PDF 上传的审批载荷只带元数据**（`stagingId` + 页数/块数/解析版本等），解析结果与分块暂存在
+> **PDF / Office 上传的审批载荷只带元数据**（`stagingId` + 页数/块数/解析版本 + 对于 Office 的 `sourceType` / `sourceMime`），解析结果与分块暂存在
 > `knowledge_doc_staging`（TTL 见 `KNOWLEDGE_STAGING_TTL_HOURS`）；审批**未通过**（驳回 / 过期 / 取消）时
-> 立刻清理 staging 行、PDF 对象与原页图片，不再等 TTL 惰性清理。
+> 立刻清理 staging 行、原件对象与原页图片（页图仅 PDF 有），不再等 TTL 惰性清理。Office 页码口径：Word 按显式分页符
+> （无分页符为 1 页）、Excel 每个非空工作表一页、PPT 每张幻灯片一页；`sourceType` / `source.type` 枚举为
+> `text` / `pdf` / `docx` / `xlsx` / `pptx`。Office 解析成功/失败写 `knowledge.office.parse_completed` /
+> `knowledge.office.parse_failed` 审计，发起写审批写 `knowledge.office.upload.requested`。
 >
 > **Contextual Retrieval 是后台任务**：`KNOWLEDGE_CONTEXTUAL_CHUNKS=true` 时，审批通过、分块落库**之后**
 > 由网关后台生成各子块的 `context_summary` 并回写（外部 OpenAI 兼容端点优先，未配则复用平台模型路由

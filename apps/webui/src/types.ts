@@ -460,6 +460,9 @@ export interface McpServerHealth {
  * 知识库（控制台「知识库」页）
  * ------------------------------------------------------------------ */
 
+/** 知识库文档来源：text = 纯文本；pdf/docx/xlsx/pptx = 上传解析入库 */
+export type KnowledgeSourceType = 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx';
+
 /** 知识库文档摘要（列表项，不含正文） */
 export interface KnowledgeSummary {
   id: string;
@@ -470,7 +473,7 @@ export interface KnowledgeSummary {
   updatedAt: string;
   contentLength: number;
   snippet: string;
-  sourceType?: 'text' | 'pdf';
+  sourceType?: KnowledgeSourceType;
   pageCount?: number | null;
   parseQuality?: 'ok' | 'low' | null;
   /** 文档版本 / 生效日期（JSON 字段与后端一致；未填为 null/undefined） */
@@ -480,9 +483,9 @@ export interface KnowledgeSummary {
   contextualStatus?: 'none' | 'running' | 'ok' | 'failed' | 'blocked';
 }
 
-/** PDF 来源元信息 */
+/** 来源元信息（纯文本 / PDF / Word / Excel / PPT） */
 export interface KnowledgeSource {
-  type: 'text' | 'pdf';
+  type: KnowledgeSourceType;
   name: string | null;
   mime: string | null;
   size: number | null;

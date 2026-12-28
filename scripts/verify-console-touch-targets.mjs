@@ -17,7 +17,7 @@
  *
  * 1. **覆盖范围**：侧栏 11 个页签的已渲染状态（桌面 1440×900）；7 个代表性对话框
  *    （资料空间「上传文件」/「新建资料」、审计页「保存维护开关」确认框、用户与权限「新增用户」、
- *    知识库「上传 PDF」、工作流「新建工作流」、模型与路由「删除虚拟模型」确认框）；
+ *    知识库「上传文档」、工作流「新建工作流」、模型与路由「删除虚拟模型」确认框）；
  *    侧栏账号信息浮层（Popover）；窄屏 390×844 / 375×812（工作任务 / 侧栏抽屉 / 资料空间）
  *    与 768×1024、1024×768、844×390 横屏（工作任务 / 资料空间或抽屉）；登录页键盘 Tab
  *    焦点可见样式检查。
@@ -376,12 +376,12 @@ try {
   await admin.keyboard.press('Escape');
   await admin.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
 
-  // —— 代表性对话框（桌面）：知识库「上传 PDF」 ——
+  // —— 代表性对话框（桌面）：知识库「上传文档」 ——
   await admin.getByRole('button', { name: '知识库', exact: true }).click();
-  await admin.getByRole('button', { name: '上传 PDF', exact: true }).click();
-  await admin.getByRole('dialog').getByRole('heading', { name: '上传 PDF', exact: true }).waitFor({ timeout: 10000 });
+  await admin.getByRole('button', { name: '上传文档', exact: true }).click();
+  await admin.getByRole('dialog').getByRole('heading', { name: '上传文档', exact: true }).waitFor({ timeout: 10000 });
   await admin.waitForTimeout(300);
-  await measureAndCheck('对话框（知识库上传 PDF）', admin, '[role="dialog"]');
+  await measureAndCheck('对话框（知识库上传文档）', admin, '[role="dialog"]');
   await admin.keyboard.press('Escape');
   await admin.locator('[role="dialog"]').waitFor({ state: 'hidden', timeout: 10000 });
 

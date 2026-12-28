@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 import { requiredPasswordFor } from './demo-credentials.mjs';
 /**
- * 控制台「知识库 PDF」端到端验收（需要 Keycloak + 全栈，不在 CI）。
+ * 控制台「知识库 PDF / Office」端到端验收（需要 Keycloak + 全栈，不在 CI）。
  *
- * 覆盖：管理员上传 PDF → 生成审批单（不立即落库）→ 另一位管理员审批 → 列表出现
+ * 覆盖（PDF）：管理员上传 PDF → 生成审批单（不立即落库）→ 另一位管理员审批 → 列表出现
  * 「PDF · N 页」徽标与 Contextual 状态徽标 → 列表按生效日期区间过滤与排序 →
  * 详情有来源信息与按页/章节预览 → 检索验证命中带页码 → 删除走审批且生效后从列表消失。
+ * 覆盖（Office）：上传 Word（.docx）→ 审批 → 列表「Word · N 页」→ 详情来源/解析版本/
+ * 下载原文件 → 原件下载接口 attachment + Word MIME → 检索命中 → 删除审批。
  *
  * 用法：node scripts/verify-console-knowledge-pdf.mjs [控制台地址]
  */
@@ -52,6 +54,89 @@ function makePdf(pages) {
   for (let i = 1; i <= objs.length; i++) out += `${String(offsets[i]).padStart(10, '0')} 00000 n \n`;
   out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return Buffer.from(out, 'latin1');
+}
+
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+/** 最小 ZIP 构造（stored 方式，够网关解析 docx）。 */
+function makeStoredZip(entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, raw] of Object.entries(entries)) {
+    const data = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = crc32(data);
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(local, 30);
+    locals.push(local, data);
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+    centrals.push(central);
+    offset += local.length + data.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(centrals.length, 8);
+  eocd.writeUInt16LE(centrals.length, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, eocd]);
+}
+
+function makeDocx(paragraphs) {
+  const esc = (value) => value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+  const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const body = paragraphs.map((p) => {
+    const pPr = p.style ? `<w:pPr><w:pStyle w:val="${esc(p.style)}"/></w:pPr>` : '';
+    const brk = p.pageBreak ? '<w:r><w:br w:type="page"/></w:r>' : '';
+    return `<w:p>${pPr}<w:r><w:t xml:space="preserve">${esc(p.text)}</w:t></w:r>${brk}</w:p>`;
+  }).join('');
+  return makeStoredZip({
+    'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${ns}><w:body>${body}<w:sectPr/></w:body></w:document>`,
+    'word/styles.xml': `<?xml version="1.0" encoding="UTF-8"?><w:styles ${ns}>`
+      + '<w:style w:type="paragraph" w:styleId="Title"><w:name w:val="Title"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+      + '<w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>'
+      + '</w:styles>',
+  });
 }
 
 let failures = 0;
@@ -124,6 +209,16 @@ async function main() {
     ['Enterprise Leave Policy', 'Article 1 Annual leave days', 'One year service gets five days annual leave approval.'],
     ['Chapter 2 Approval process', 'Manager approves request within three days.'],
   ]));
+  const officeTitle = `E2E-Word-制度-${ts}`;
+  const officeFileName = `office-policy-${ts}.docx`;
+  const docxPath = resolve(ROOT, `.cache/${officeFileName}`);
+  writeFileSync(docxPath, makeDocx([
+    { text: '员工差旅与报销管理制度（Office 验收）', style: 'Title' },
+    { text: '第一章 报销标准', style: 'Heading1' },
+    { text: 'Office travel reimbursement approval requires manager sign-off within five business days after the trip ends.', pageBreak: true },
+    { text: '第二章 审批流程', style: 'Heading1' },
+    { text: '报销申请由部门负责人审批，超过五千元需财务复核后由分管领导批准，凭证需留存电子归档。' },
+  ]));
   const opsToken = await passwordToken(OPS_USER);
   const adminToken = await passwordToken(ADMIN_USER);
   const browser = await chromium.launch({ headless: true, channel: 'chromium', env: BROWSER_ENV });
@@ -134,14 +229,14 @@ async function main() {
     await page.waitForSelector('h1:has-text("知识库")', { timeout: 15000 });
 
     // 1) 上传 PDF（拦截响应取审批单号）
-    await page.getByRole('button', { name: '上传 PDF', exact: true }).click();
-    await page.waitForSelector('h2:has-text("上传 PDF")', { timeout: 10000 });
-    await page.setInputFiles('input[aria-label="选择 PDF 文件"]', pdfPath);
-    await page.fill('#knowledge-pdf-title', title);
-    await page.fill('#knowledge-pdf-version', 'v2.1');
-    await page.fill('#knowledge-pdf-effective', '2026-06-01');
+    await page.getByRole('button', { name: '上传文档', exact: true }).click();
+    await page.waitForSelector('h2:has-text("上传文档")', { timeout: 10000 });
+    await page.setInputFiles('input[aria-label="选择文档文件"]', pdfPath);
+    await page.fill('#knowledge-upload-title', title);
+    await page.fill('#knowledge-upload-version', 'v2.1');
+    await page.fill('#knowledge-upload-effective', '2026-06-01');
     await page.getByRole('button', { name: '上传并提交审批', exact: true }).click();
-    await page.waitForSelector('h2:has-text("上传 PDF")', { state: 'detached', timeout: 30000 }).catch(() => {});
+    await page.waitForSelector('h2:has-text("上传文档")', { state: 'detached', timeout: 30000 }).catch(() => {});
     const pending = await waitPending(adminToken, (a) => a.tool === 'knowledge.upsert_pdf_document' && a.args?.title === title);
     check('上传后生成审批单（不直接落库）', Boolean(pending), pending ? `approval ${String(pending.id).slice(0, 8)}` : '未找到待审批单');
     const approvalId = pending?.id;
@@ -264,16 +359,96 @@ async function main() {
     await page.waitForTimeout(1200);
     // 只查文档列表的行内删除按钮（检索验证区的结果表可能仍展示命中标题，不能按标题全局计数）
     check('删除后列表不再显示该文档', (await page.locator(`button[aria-label="删除 ${title}"]`).count()) === 0);
+
+    // 6) Office（Word）上传 → 审批 → 列表/详情 → 原件下载 → 检索 → 删除
+    await page.getByRole('button', { name: '上传文档', exact: true }).click();
+    await page.waitForSelector('h2:has-text("上传文档")', { timeout: 10000 });
+    await page.setInputFiles('input[aria-label="选择文档文件"]', docxPath);
+    await page.fill('#knowledge-upload-title', officeTitle);
+    await page.fill('#knowledge-upload-version', 'v3.0');
+    await page.fill('#knowledge-upload-effective', '2026-07-01');
+    await page.getByRole('button', { name: '上传并提交审批', exact: true }).click();
+    await page.waitForSelector('h2:has-text("上传文档")', { state: 'detached', timeout: 30000 }).catch(() => {});
+    const officePending = await waitPending(adminToken, (a) => a.tool === 'knowledge.upsert_pdf_document' && a.args?.title === officeTitle);
+    check('Office 上传后生成审批单（不直接落库）', Boolean(officePending),
+      officePending ? `approval ${String(officePending.id).slice(0, 8)}` : '未找到待审批单');
+    const officeApprovalId = officePending?.id;
+    const officeDocId = officePending?.args?.id;
+    check('Office 审批载荷含 sourceType/MIME 且不含正文',
+      officePending?.args?.sourceType === 'docx'
+      && String(officePending?.args?.sourceMime ?? '').includes('wordprocessingml.document')
+      && String(officePending?.args?.sourceObjectKey ?? '').endsWith('.docx')
+      && !JSON.stringify(officePending?.args ?? {}).includes('manager sign-off'));
+    check('Office 解析出 2 页且分块 > 0',
+      officePending?.args?.pageCount === 2 && officePending?.args?.chunkCount > 0,
+      `页 ${officePending?.args?.pageCount} / 块 ${officePending?.args?.chunkCount}`);
+    const officeDecided = await decide(officeApprovalId, opsToken);
+    check('Office 审批通过并执行写入', officeDecided.status === 200 && officeDecided.body?.executed?.ok === true,
+      `HTTP ${officeDecided.status} executed=${JSON.stringify(officeDecided.body?.executed)}`);
+
+    await page.getByRole('button', { name: '刷新', exact: true }).click();
+    await page.waitForSelector(`button:has-text("${officeTitle}")`, { timeout: 15000 });
+    const officeRowText = await page.locator('tr', { hasText: officeTitle }).first().innerText();
+    check('列表出现「Word · 2 页 / 版本 / 生效日期」徽标',
+      officeRowText.includes('Word · 2 页') && officeRowText.includes('版本 v3.0') && officeRowText.includes('生效 2026-07-01'),
+      officeRowText.replace(/\s+/g, ' ').slice(0, 110));
+    await page.locator(`button:has-text("${officeTitle}")`).first().click();
+    await page.waitForSelector('[aria-label="文档详情"]', { timeout: 10000 });
+    await page.waitForTimeout(800);
+    const officeDetailText = await page.locator('[aria-label="文档详情"]').innerText();
+    check('Office 详情显示来源元信息（来源文件 / 页数 / 解析版本）',
+      officeDetailText.includes('来源文件') && officeDetailText.includes('页数 / 分块数')
+      && officeDetailText.includes('解析版本') && officeDetailText.includes('2 页') && officeDetailText.includes('ooxml'),
+      officeDetailText.replace(/\s+/g, ' ').slice(0, 140));
+    check('Office 详情有「下载原文件（Word）」按钮',
+      (await page.getByRole('button', { name: /下载原文件（Word）/ }).count()) > 0);
+    check('Office 详情展示文档版本与生效日期',
+      officeDetailText.includes('文档版本') && officeDetailText.includes('v3.0')
+      && officeDetailText.includes('生效日期') && officeDetailText.includes('2026-07-01'));
+
+    const officeSourceRes = await fetch(`${GATEWAY_URL}/v1/knowledge/docs/${officeDocId}/source`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const officeSourceMime = officeSourceRes.headers.get('content-type') ?? '';
+    const officeDisposition = officeSourceRes.headers.get('content-disposition') ?? '';
+    check('Office 原件下载接口返回 attachment + Word MIME',
+      officeSourceRes.status === 200
+      && officeSourceMime.includes('wordprocessingml.document')
+      && officeDisposition.includes('attachment;'),
+      `HTTP ${officeSourceRes.status} ${officeSourceMime}`);
+    await officeSourceRes.arrayBuffer();
+
+    await page.fill('input[aria-label="检索问题"]', 'Office travel reimbursement approval');
+    await page.getByRole('button', { name: '检索', exact: true }).click();
+    await page.waitForFunction((expectedTitle) => {
+      const panel = [...document.querySelectorAll('div[aria-live="polite"]')]
+        .find((el) => el.querySelector('h2')?.textContent?.includes('检索结果'));
+      return Boolean(panel?.textContent?.includes(expectedTitle));
+    }, officeTitle, { timeout: 20000 }).catch(() => {});
+    const officeResultText = await resultsLocator.innerText();
+    check('检索命中该 Word 且带版本/生效日期',
+      officeResultText.includes(officeTitle) && officeResultText.includes('版本 v3.0') && officeResultText.includes('生效 2026-07-01'),
+      officeResultText.replace(/\s+/g, ' ').slice(0, 160));
+
+    await page.locator(`button[aria-label="删除 ${officeTitle}"]`).first().click();
+    const officeDeletePending = await waitPending(adminToken, (a) => a.tool === 'knowledge.delete_document' && a.args?.id === officeDocId);
+    check('Office 删除同样生成审批单', Boolean(officeDeletePending));
+    const officeDeleteDecided = await decide(officeDeletePending?.id, opsToken);
+    check('Office 删除审批通过并执行', officeDeleteDecided.status === 200 && officeDeleteDecided.body?.executed?.ok === true);
+    await page.getByRole('button', { name: '刷新', exact: true }).click();
+    await page.waitForTimeout(1200);
+    check('Office 删除后列表不再显示该文档', (await page.locator(`button[aria-label="删除 ${officeTitle}"]`).count()) === 0);
   } finally {
     await browser.close();
     rmSync(pdfPath, { force: true });
+    rmSync(docxPath, { force: true });
   }
 
   if (failures > 0) {
-    console.error(`\n知识库 PDF 验收失败：${failures} 项`);
+    console.error(`\n知识库 PDF / Office 验收失败：${failures} 项`);
     process.exit(1);
   }
-  console.log('\n知识库 PDF（上传 → 审批 → 徽标/详情 → 检索页码 → 删除）验收通过。');
+  console.log('\n知识库 PDF / Office（上传 → 审批 → 徽标/详情 → 检索页码 → 删除）验收通过。');
 }
 
 main().catch((err) => {

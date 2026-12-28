@@ -7,6 +7,7 @@
  */
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Download,
   Eye,
   FileText,
   FileUp,
@@ -24,11 +25,13 @@ import {
   getKnowledgeDoc,
   getKnowledgePageImageBlob,
   getKnowledgePdfBlob,
+  getKnowledgeSourceBlob,
   listKnowledgeDocs,
   searchKnowledge,
+  uploadKnowledgeOffice,
   uploadKnowledgePdf,
 } from '../api';
-import type { Identity, KnowledgeDoc, KnowledgeSearchResult, KnowledgeSummary } from '../types';
+import type { Identity, KnowledgeDoc, KnowledgeSearchResult, KnowledgeSourceType, KnowledgeSummary } from '../types';
 import { formatDateTime, sensitivityTone } from '../format';
 import {
   Badge,
@@ -80,6 +83,68 @@ const LIST_SORT_OPTIONS = [
 
 type ListSortKey = (typeof LIST_SORT_OPTIONS)[number]['key'];
 
+type ParsedSourceType = Exclude<KnowledgeSourceType, 'text'>;
+
+const PARSED_SOURCE_LABEL: Record<ParsedSourceType, string> = {
+  pdf: 'PDF',
+  docx: 'Word',
+  xlsx: 'Excel',
+  pptx: 'PPT',
+};
+
+const PARSED_SOURCE_UNIT: Record<ParsedSourceType, string> = {
+  pdf: '页',
+  docx: '页',
+  xlsx: '表',
+  pptx: '页',
+};
+
+const PARSED_SOURCE_COUNT_LABEL: Record<ParsedSourceType, string> = {
+  pdf: '页数 / 分块数',
+  docx: '页数 / 分块数',
+  xlsx: '工作表数 / 分块数',
+  pptx: '幻灯片数 / 分块数',
+};
+
+const PARSED_SOURCE_COUNT_TEXT: Record<ParsedSourceType, (count: number) => string> = {
+  pdf: (count) => `${count} 页`,
+  docx: (count) => `${count} 页`,
+  xlsx: (count) => `${count} 个工作表`,
+  pptx: (count) => `${count} 张幻灯片`,
+};
+
+/** 文件选择器接受的类型：PDF + OOXML（Word / Excel / PPT） */
+const UPLOAD_ACCEPT =
+  'application/pdf,.pdf,'
+  + 'application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,'
+  + 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xlsx,'
+  + 'application/vnd.openxmlformats-officedocument.presentationml.presentation,.pptx';
+
+const UPLOAD_EXTENSION_LABEL = 'PDF / Word（.docx）/ Excel（.xlsx）/ PPT（.pptx）';
+
+function parsedSourceType(value: string | undefined | null): ParsedSourceType | null {
+  return value === 'pdf' || value === 'docx' || value === 'xlsx' || value === 'pptx' ? value : null;
+}
+
+type UploadKind = ParsedSourceType | 'legacy' | 'unsupported';
+
+function uploadKindOf(fileName: string): UploadKind {
+  const ext = fileName.toLowerCase().split('.').pop() ?? '';
+  if (ext === 'pdf' || ext === 'docx' || ext === 'xlsx' || ext === 'pptx') return ext;
+  if (ext === 'doc' || ext === 'xls' || ext === 'ppt') return 'legacy';
+  return 'unsupported';
+}
+
+function stripUploadExtension(name: string): string {
+  return name.replace(/\.(pdf|docx|xlsx|pptx)$/i, '');
+}
+
+function parsedPageLabel(type: ParsedSourceType | null, pageNo: number): string {
+  if (type === 'xlsx') return `第 ${pageNo} 个工作表`;
+  if (type === 'pptx') return `第 ${pageNo} 张幻灯片`;
+  return `第 ${pageNo} 页`;
+}
+
 /** 列表项 Contextual 状态徽标：none 不展示（纯文本/尚未触发） */
 function contextualBadge(status: string | undefined): { tone: 'neutral' | 'success' | 'warning' | 'error'; text: string } | null {
   switch (status) {
@@ -114,6 +179,7 @@ function DocumentDetail({
   onClose: () => void;
   onDelete: (doc: KnowledgeDoc) => void;
 }) {
+  const sourceType = parsedSourceType(detail?.source?.type);
   return (
     <section className="flex flex-col gap-4" aria-label="文档详情" data-detail-for={selectedId}>
       <div className="flex items-center justify-between gap-3">
@@ -137,21 +203,41 @@ function DocumentDetail({
               <span className="text-muted-foreground text-xs">{detail.deptId}</span>
             </div>
             <h2 className="mt-2 text-base leading-snug font-semibold">{detail.title}</h2>
-            {detail.source?.type === 'pdf' ? (
+            {sourceType ? (
               <button
                 type="button"
                 className="btn btn-ghost btn-sm mt-2"
                 onClick={() => {
-                  void getKnowledgePdfBlob(detail.id)
+                  if (sourceType === 'pdf') {
+                    void getKnowledgePdfBlob(detail.id)
+                      .then((blob) => {
+                        const url = URL.createObjectURL(blob);
+                        window.open(url, '_blank', 'noopener');
+                        window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                      })
+                      .catch((err) => window.alert(errorMessage(err)));
+                    return;
+                  }
+                  void getKnowledgeSourceBlob(detail.id)
                     .then((blob) => {
                       const url = URL.createObjectURL(blob);
-                      window.open(url, '_blank', 'noopener');
-                      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+                      const link = document.createElement('a');
+                      link.href = url;
+                      link.download = detail.source?.name ?? `document.${sourceType}`;
+                      document.body.appendChild(link);
+                      link.click();
+                      link.remove();
+                      window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
                     })
                     .catch((err) => window.alert(errorMessage(err)));
                 }}
               >
-                <FileText className="size-4" aria-hidden="true" />查看原 PDF
+                {sourceType === 'pdf' ? (
+                  <FileText className="size-4" aria-hidden="true" />
+                ) : (
+                  <Download className="size-4" aria-hidden="true" />
+                )}
+                {sourceType === 'pdf' ? '查看原 PDF' : `下载原文件（${PARSED_SOURCE_LABEL[sourceType]}）`}
               </button>
             ) : null}
           </div>
@@ -174,15 +260,18 @@ function DocumentDetail({
               <span className="detail-label">文档 ID</span>
               <code className="code-name break-all">{detail.id}</code>
             </div>
-            {detail.source?.type === 'pdf' ? (
+            {sourceType && detail.source ? (
               <>
                 <div>
                   <span className="detail-label">来源文件</span>
                   <span className="break-all">{detail.source.name ?? '—'}</span>
                 </div>
                 <div>
-                  <span className="detail-label">页数 / 分块数</span>
-                  <span>{detail.source.pageCount ?? '—'} 页 / {detail.source.chunkCount} 块</span>
+                  <span className="detail-label">{PARSED_SOURCE_COUNT_LABEL[sourceType]}</span>
+                  <span>
+                    {detail.source.pageCount != null ? PARSED_SOURCE_COUNT_TEXT[sourceType](detail.source.pageCount) : '—'}
+                    {' / '}{detail.source.chunkCount} 块
+                  </span>
                 </div>
                 <div>
                   <span className="detail-label">解析版本</span>
@@ -235,7 +324,9 @@ function DocumentDetail({
           {detail.source?.parseQuality === 'low' ? (
             <WarningNotice
               title="解析质量一般"
-              message="该 PDF 可能是多栏或复杂版面，文本抽取顺序可能不完整；增强解析（Docling/MinerU）接入后可重新解析提升质量。"
+              message={sourceType && sourceType !== 'pdf'
+                ? `该 ${PARSED_SOURCE_LABEL[sourceType]} 文档可能包含复杂表格或文本框，文本抽取顺序可能不完整；请核对正文后再用于检索。`
+                : '该 PDF 可能是多栏或复杂版面，文本抽取顺序可能不完整；增强解析（Docling/MinerU）接入后可重新解析提升质量。'}
             />
           ) : null}
 
@@ -255,7 +346,7 @@ function DocumentDetail({
                     open={index === 0}
                   >
                     <summary className="text-xs font-medium">
-                      {chunk.pageNo ? `第 ${chunk.pageNo} 页` : '正文'}
+                      {chunk.pageNo ? parsedPageLabel(sourceType, chunk.pageNo) : '正文'}
                       {chunk.sectionPath ? ` · ${chunk.sectionPath}` : ''}
                       {chunk.chunkType === 'table' ? ' · 表格' : ''}
                     </summary>
@@ -429,16 +520,16 @@ export function KnowledgePage({
   const [sensitivity, setSensitivity] = useState('internal');
   const [submitting, setSubmitting] = useState(false);
 
-  // —— 上传 PDF 对话框 ——
-  const [pdfOpen, setPdfOpen] = useState(false);
-  const [pdfFile, setPdfFile] = useState<File | null>(null);
-  const [pdfTitle, setPdfTitle] = useState('');
-  const [pdfDeptId, setPdfDeptId] = useState(identity.dept_id ?? 'dept-general');
-  const [pdfSensitivity, setPdfSensitivity] = useState('internal');
-  const [pdfDocVersion, setPdfDocVersion] = useState('');
-  const [pdfEffectiveDate, setPdfEffectiveDate] = useState('');
-  const [pdfError, setPdfError] = useState<string | null>(null);
-  const [pdfUploading, setPdfUploading] = useState(false);
+  // —— 上传文档对话框（PDF / Word / Excel / PPT 共用）——
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadTitle, setUploadTitle] = useState('');
+  const [uploadDeptId, setUploadDeptId] = useState(identity.dept_id ?? 'dept-general');
+  const [uploadSensitivity, setUploadSensitivity] = useState('internal');
+  const [uploadDocVersion, setUploadDocVersion] = useState('');
+  const [uploadEffectiveDate, setUploadEffectiveDate] = useState('');
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -571,49 +662,58 @@ export function KnowledgePage({
     }
   }, [title, content, deptId, sensitivity, toast]);
 
-  const submitPdf = useCallback(async (): Promise<void> => {
-    if (!pdfFile) {
-      setPdfError('请先选择 PDF 文件');
+  const submitUpload = useCallback(async (): Promise<void> => {
+    if (!uploadFile) {
+      setUploadError(`请先选择 ${UPLOAD_EXTENSION_LABEL} 文件`);
       return;
     }
-    const finalTitle = (pdfTitle.trim() || pdfFile.name.replace(/\.pdf$/i, '')).trim();
+    const kind = uploadKindOf(uploadFile.name);
+    if (kind === 'legacy') {
+      setUploadError('不支持旧版 .doc/.xls/.ppt；请先另存为 .docx / .xlsx / .pptx 后再上传');
+      return;
+    }
+    if (kind === 'unsupported') {
+      setUploadError(`仅支持 ${UPLOAD_EXTENSION_LABEL} 文件`);
+      return;
+    }
+    const finalTitle = (uploadTitle.trim() || stripUploadExtension(uploadFile.name)).trim();
     if (!finalTitle) {
-      setPdfError('标题不能为空');
+      setUploadError('标题不能为空');
       return;
     }
-    setPdfUploading(true);
-    setPdfError(null);
+    setUploading(true);
+    setUploadError(null);
     try {
-      const ticket = await uploadKnowledgePdf(
-        pdfFile,
-        {
-          name: pdfFile.name,
-          title: finalTitle,
-          deptId: pdfDeptId,
-          sensitivity: pdfSensitivity,
-          docVersion: pdfDocVersion.trim() || undefined,
-          effectiveDate: pdfEffectiveDate.trim() || undefined,
-        },
-      );
+      const meta = {
+        name: uploadFile.name,
+        title: finalTitle,
+        deptId: uploadDeptId,
+        sensitivity: uploadSensitivity,
+        docVersion: uploadDocVersion.trim() || undefined,
+        effectiveDate: uploadEffectiveDate.trim() || undefined,
+      };
+      const ticket = kind === 'pdf'
+        ? await uploadKnowledgePdf(uploadFile, meta)
+        : await uploadKnowledgeOffice(uploadFile, meta);
       toast.push(
-        `已提交 PDF 审批（${ticket.approvalId.slice(0, 8)}…）：${ticket.pageCount} 页 / ${ticket.chunkCount} 块`,
+        `已提交 ${PARSED_SOURCE_LABEL[kind]} 审批（${ticket.approvalId.slice(0, 8)}…）：${PARSED_SOURCE_COUNT_TEXT[kind](ticket.pageCount)} / ${ticket.chunkCount} 块`,
         'success',
       );
-      setPdfOpen(false);
-      setPdfFile(null);
-      setPdfTitle('');
-      setPdfDocVersion('');
-      setPdfEffectiveDate('');
+      setUploadOpen(false);
+      setUploadFile(null);
+      setUploadTitle('');
+      setUploadDocVersion('');
+      setUploadEffectiveDate('');
     } catch (err) {
-      setPdfError(errorMessage(err));
+      setUploadError(errorMessage(err));
     } finally {
-      setPdfUploading(false);
+      setUploading(false);
     }
-  }, [pdfFile, pdfTitle, pdfDeptId, pdfSensitivity, pdfDocVersion, pdfEffectiveDate, toast]);
+  }, [uploadFile, uploadTitle, uploadDeptId, uploadSensitivity, uploadDocVersion, uploadEffectiveDate, toast]);
 
   const submitDelete = useCallback(
     async (doc: KnowledgeSummary): Promise<void> => {
-      if (!window.confirm(`确认删除《${doc.title}》？\n删除同样需要审批，通过后才会真正移除；PDF 附件与分块索引会一并清理。`)) return;
+      if (!window.confirm(`确认删除《${doc.title}》？\n删除同样需要审批，通过后才会真正移除；来源附件与分块索引会一并清理。`)) return;
       try {
         const ticket = await deleteKnowledgeDoc(doc.id);
         toast.push(`已提交删除审批（${ticket.approvalId.slice(0, 8)}…）`, 'success');
@@ -677,10 +777,10 @@ export function KnowledgePage({
                 <button
                   type="button"
                   className="btn btn-ghost"
-                  onClick={() => { setPdfError(null); setPdfOpen(true); }}
+                  onClick={() => { setUploadError(null); setUploadOpen(true); }}
                 >
                   <FileUp className="size-4" aria-hidden="true" />
-                  上传 PDF
+                  上传文档
                 </button>
                 <button type="button" className="btn btn-primary" onClick={() => setFormOpen(true)}>
                   <Plus className="size-4" aria-hidden="true" />
@@ -938,9 +1038,15 @@ export function KnowledgePage({
                                 <span className="line-clamp-2">{doc.title}</span>
                               </button>
                               <div className="text-muted-foreground mt-0.5 flex flex-wrap items-center gap-1.5 text-xs">
-                                {doc.sourceType === 'pdf' ? (
-                                  <Badge tone="neutral">PDF · {doc.pageCount ?? '?'} 页</Badge>
-                                ) : null}
+                                {(() => {
+                                  const type = parsedSourceType(doc.sourceType);
+                                  if (!type) return null;
+                                  return (
+                                    <Badge tone="neutral">
+                                      {PARSED_SOURCE_LABEL[type]} · {doc.pageCount ?? '?'} {PARSED_SOURCE_UNIT[type]}
+                                    </Badge>
+                                  );
+                                })()}
                                 {doc.docVersion ? <Badge tone="neutral">版本 {doc.docVersion}</Badge> : null}
                                 {doc.effectiveDate ? <Badge tone="neutral">生效 {doc.effectiveDate}</Badge> : null}
                                 {(() => {
@@ -994,67 +1100,67 @@ export function KnowledgePage({
           ) : null}
       </Panel>
 
-      <Dialog open={pdfOpen} onOpenChange={(open) => { if (!pdfUploading) setPdfOpen(open); }}>
-        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl" showCloseButton={!pdfUploading}>
+      <Dialog open={uploadOpen} onOpenChange={(open) => { if (!uploading) setUploadOpen(open); }}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl" showCloseButton={!uploading}>
           <DialogHeader>
-            <DialogTitle>上传 PDF</DialogTitle>
+            <DialogTitle>上传文档</DialogTitle>
             <DialogDescription>
-              提交后生成审批单，审批通过后文档才会生效；解析失败不会产生审批单。
+              支持 PDF 与 Word（.docx）/ Excel（.xlsx）/ PPT（.pptx）。提交后生成审批单，审批通过后文档才会生效；解析失败不会产生审批单。
             </DialogDescription>
           </DialogHeader>
           <form
             className="flex flex-col gap-4"
             onSubmit={(event) => {
               event.preventDefault();
-              void submitPdf();
+              void submitUpload();
             }}
           >
-            <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-pdf-file">
-              PDF 文件
+            <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-upload-file">
+              文档文件（PDF / Word / Excel / PPT）
               <Input
-                id="knowledge-pdf-file"
+                id="knowledge-upload-file"
                 type="file"
-                accept="application/pdf,.pdf"
-                aria-label="选择 PDF 文件"
+                accept={UPLOAD_ACCEPT}
+                aria-label="选择文档文件"
                 onChange={(event) => {
                   const file = event.target.files?.[0] ?? null;
-                  setPdfFile(file);
-                  setPdfError(null);
-                  if (file && !pdfTitle.trim()) setPdfTitle(file.name.replace(/\.pdf$/i, ''));
+                  setUploadFile(file);
+                  setUploadError(null);
+                  if (file && !uploadTitle.trim()) setUploadTitle(stripUploadExtension(file.name));
                 }}
               />
             </label>
-            {pdfFile ? (
+            {uploadFile ? (
               <p className="text-muted-foreground text-xs">
-                已选择：{pdfFile.name}（{Math.max(1, Math.round(pdfFile.size / 1024))} KB）
+                已选择：{uploadFile.name}（{Math.max(1, Math.round(uploadFile.size / 1024))} KB）
               </p>
             ) : null}
-            <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-pdf-title">
+            <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-upload-title">
               标题
               <Input
-                id="knowledge-pdf-title"
-                value={pdfTitle}
-                onChange={(e) => setPdfTitle(e.target.value)}
+                id="knowledge-upload-title"
+                value={uploadTitle}
+                onChange={(e) => setUploadTitle(e.target.value)}
                 placeholder="缺省取文件名"
               />
             </label>
             <div className="grid gap-4 sm:grid-cols-2">
-              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-pdf-dept">
+              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-upload-dept">
                 归属部门
                 <Input
-                  id="knowledge-pdf-dept"
-                  value={pdfDeptId}
-                  onChange={(e) => setPdfDeptId(e.target.value)}
+                  id="knowledge-upload-dept"
+                  value={uploadDeptId}
+                  onChange={(e) => setUploadDeptId(e.target.value)}
                   placeholder="dept-general"
                 />
               </label>
-              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-pdf-sensitivity">
+              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-upload-sensitivity">
                 密级
                 <Select
-                  id="knowledge-pdf-sensitivity"
-                  aria-label="PDF 密级"
-                  value={pdfSensitivity}
-                  onChange={(e) => setPdfSensitivity(e.target.value)}
+                  id="knowledge-upload-sensitivity"
+                  aria-label="文档密级"
+                  value={uploadSensitivity}
+                  onChange={(e) => setUploadSensitivity(e.target.value)}
                 >
                   {SENSITIVITY_OPTIONS.filter((o) => o.key).map((o) => (
                     <option key={o.key} value={o.key}>{o.label}</option>
@@ -1063,32 +1169,32 @@ export function KnowledgePage({
               </label>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
-              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-pdf-version">
+              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-upload-version">
                 文档版本（可选）
                 <Input
-                  id="knowledge-pdf-version"
-                  value={pdfDocVersion}
-                  onChange={(e) => setPdfDocVersion(e.target.value)}
+                  id="knowledge-upload-version"
+                  value={uploadDocVersion}
+                  onChange={(e) => setUploadDocVersion(e.target.value)}
                   placeholder="例如 v2.1 / 2026修订版"
                 />
               </label>
-              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-pdf-effective">
+              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-upload-effective">
                 生效日期（可选）
                 <Input
-                  id="knowledge-pdf-effective"
+                  id="knowledge-upload-effective"
                   type="date"
-                  value={pdfEffectiveDate}
-                  onChange={(e) => setPdfEffectiveDate(e.target.value)}
+                  value={uploadEffectiveDate}
+                  onChange={(e) => setUploadEffectiveDate(e.target.value)}
                 />
               </label>
             </div>
-            {pdfError ? <ErrorNotice message={pdfError} /> : null}
+            {uploadError ? <ErrorNotice message={uploadError} /> : null}
             <DialogFooter className="border-border border-t pt-4">
               <DialogClose asChild>
-                <button type="button" className="btn btn-ghost" disabled={pdfUploading}>取消</button>
+                <button type="button" className="btn btn-ghost" disabled={uploading}>取消</button>
               </DialogClose>
-              <button type="submit" className="btn btn-primary" disabled={pdfUploading || !pdfFile}>
-                {pdfUploading ? '解析并提交中…' : '上传并提交审批'}
+              <button type="submit" className="btn btn-primary" disabled={uploading || !uploadFile}>
+                {uploading ? '解析并提交中…' : '上传并提交审批'}
               </button>
             </DialogFooter>
           </form>

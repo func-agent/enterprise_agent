@@ -596,6 +596,8 @@ export const config = {
   knowledge: {
     /** 知识库 PDF 上传开关（可灰度关闭入口与接口） */
     pdfEnabled: bool('KNOWLEDGE_PDF_ENABLED', true),
+    /** 知识库 Office（.docx/.xlsx/.pptx）上传解析开关（可灰度关闭入口与接口） */
+    officeEnabled: bool('KNOWLEDGE_OFFICE_ENABLED', true),
     /** 上传大小上限（默认 20MB） */
     maxPdfBytes: positiveInt('KNOWLEDGE_MAX_PDF_BYTES', 20 * 1024 * 1024),
     /** 页数上限 */

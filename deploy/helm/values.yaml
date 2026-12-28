@@ -583,6 +583,7 @@ priorityClassName: ""
 # —— 知识库 PDF 支持 / 增强能力（对应 .env.example 的 KNOWLEDGE_*；默认值与 P0 一致）
 knowledgePdf:
   enabled: true
+  officeEnabled: true      # Office（.docx/.xlsx/.pptx）上传解析开关
   parser: local            # local | docling | mineru（外部解析器需配对应的 url）
   doclingUrl: ""
   mineruUrl: ""

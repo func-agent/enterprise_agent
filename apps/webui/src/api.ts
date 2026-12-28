@@ -1063,6 +1063,14 @@ export async function getKnowledgePdfBlob(id: string, signal?: AbortSignal): Pro
   });
 }
 
+/** 取原件二进制（PDF / Word / Excel / PPT；网关以 attachment + nosniff 返回） */
+export async function getKnowledgeSourceBlob(id: string, signal?: AbortSignal): Promise<Blob> {
+  return requestRaw<Blob>(GATEWAY_URL, `/v1/knowledge/docs/${encodeURIComponent(id)}/source`, {
+    responseType: 'blob',
+    signal,
+  });
+}
+
 /** 取某页原图 PNG（权限同详情；用于详情页按页查看原图） */
 export async function getKnowledgePageImageBlob(
   id: string,
@@ -1076,7 +1084,7 @@ export async function getKnowledgePageImageBlob(
   );
 }
 
-/** PDF 解析摘要（上传接口返回） */
+/** 解析型文档上传摘要（PDF / Office 上传接口返回） */
 export interface KnowledgePdfUploadTicket extends KnowledgeWriteTicket {
   stagingId: string;
   docId: string;
@@ -1085,24 +1093,25 @@ export interface KnowledgePdfUploadTicket extends KnowledgeWriteTicket {
   charCount: number;
   parseQuality: 'ok' | 'low';
   warnings: string[];
+  sourceType?: 'pdf' | 'docx' | 'xlsx' | 'pptx';
 }
 
-/**
- * 上传 PDF 到知识库（octet-stream + query 元信息；提交后生成审批单）。
- * 解析失败由网关返回明确错误码（如 pdf_no_text_layer / pdf_encrypted），错误信息为中文。
- */
-export async function uploadKnowledgePdf(
+/** 解析型文档上传元信息 */
+export interface KnowledgeParsedUploadMeta {
+  name: string;
+  title: string;
+  deptId: string;
+  sensitivity: string;
+  /** 文档版本（可选，如 v2.1 / 2026修订版） */
+  docVersion?: string;
+  /** 生效日期（可选，YYYY-MM-DD；检索时可据此过滤） */
+  effectiveDate?: string;
+}
+
+async function uploadKnowledgeParsed(
+  endpoint: 'pdf' | 'office',
   file: File,
-  meta: {
-    name: string;
-    title: string;
-    deptId: string;
-    sensitivity: string;
-    /** 文档版本（可选，如 v2.1 / 2026修订版） */
-    docVersion?: string;
-    /** 生效日期（可选，YYYY-MM-DD；检索时可据此过滤） */
-    effectiveDate?: string;
-  },
+  meta: KnowledgeParsedUploadMeta,
   signal?: AbortSignal,
 ): Promise<KnowledgePdfUploadTicket> {
   const query = new URLSearchParams({
@@ -1115,10 +1124,34 @@ export async function uploadKnowledgePdf(
   if (meta.effectiveDate?.trim()) query.set('effectiveDate', meta.effectiveDate.trim());
   const payload = await requestRaw<{ data: KnowledgePdfUploadTicket }>(
     GATEWAY_URL,
-    `/v1/knowledge/pdf?${query.toString()}`,
+    `/v1/knowledge/${endpoint}?${query.toString()}`,
     { method: 'POST', body: file, signal },
   );
   return payload.data;
+}
+
+/**
+ * 上传 PDF 到知识库（octet-stream + query 元信息；提交后生成审批单）。
+ * 解析失败由网关返回明确错误码（如 pdf_no_text_layer / pdf_encrypted），错误信息为中文。
+ */
+export async function uploadKnowledgePdf(
+  file: File,
+  meta: KnowledgeParsedUploadMeta,
+  signal?: AbortSignal,
+): Promise<KnowledgePdfUploadTicket> {
+  return uploadKnowledgeParsed('pdf', file, meta, signal);
+}
+
+/**
+ * 上传 Word（.docx）/ Excel（.xlsx）/ PPT（.pptx）到知识库（复用 PDF 解析与审批链路）。
+ * 解析失败错误码如 office_encrypted / office_legacy_format / office_no_text，错误信息为中文。
+ */
+export async function uploadKnowledgeOffice(
+  file: File,
+  meta: KnowledgeParsedUploadMeta,
+  signal?: AbortSignal,
+): Promise<KnowledgePdfUploadTicket> {
+  return uploadKnowledgeParsed('office', file, meta, signal);
 }
 
 /** 检索测试 —— 走与 Agent 完全相同的知识检索链路（Infinity 向量 + 全文召回） */

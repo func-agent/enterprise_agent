@@ -15,6 +15,18 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeOutlinedPdf, makePdf, makePositionedPdf } from './helpers/make-pdf.js';
+import {
+  OfficeParseError,
+  OFFICE_MIME,
+  parseOfficeFile,
+} from '../packages/gateway/src/knowledge/office.js';
+import {
+  makeDocx,
+  makeOleBuffer,
+  makePptx,
+  makeXlsx,
+  makeZip,
+} from './helpers/make-office.js';
 
 const FIXTURE_DIR = resolve(dirname(fileURLToPath(import.meta.url)), 'fixtures/knowledge');
 
@@ -661,5 +673,149 @@ describe('Infinity 路径的生效日期过滤与命中元信息', () => {
     expect((await run({ effectiveAfter: '2025-01-01' })).map((hit) => hit.docId)).toEqual(['doc-new']);
     expect((await run({ effectiveBefore: '2025-01-01' })).map((hit) => hit.docId)).toEqual(['doc-old']);
     await store.close();
+  });
+});
+
+describe('Office（Word / Excel / PPT）OOXML 解析', () => {
+  it('docx：标题层级 / 段落 / 列表 / 表格 / 显式分页符 → 结构化元素与 Markdown', () => {
+    const docx = makeDocx(
+      [
+        { text: '员工年假与考勤管理制度', style: 'Title' },
+        { text: '第一章 总则', style: 'Heading1' },
+        { text: '本制度适用于公司全体员工，旨在规范年假申请与考勤管理流程，保障员工合法权益。' },
+        { text: '第一条 年假天数按司龄计算，入职满一年可享受带薪年假。', list: true, pageBreak: true },
+        { text: '第二章 请假流程', style: 'Heading2' },
+        { text: '员工需提前在系统中提交请假申请，并经直属主管批准后方可休假。' },
+      ],
+      {
+        table: [
+          ['司龄', '年假天数'],
+          ['满 1 年', '5 天'],
+          ['满 3 年', '10 天'],
+        ],
+      },
+    );
+    const parsed = parseOfficeFile(docx, LIMITS, 'leave.docx');
+    expect(parsed.sourceType).toBe('docx');
+    expect(parsed.sourceMime).toBe(OFFICE_MIME.docx);
+    expect(parsed.document.parser).toBe('local-office');
+    expect(parsed.document.pageCount).toBe(2);
+    expect(parsed.document.quality).toBe('ok');
+    expect(parsed.document.elements.some((el) => el.type === 'heading' && el.level === 1 && el.text === '第一章 总则')).toBe(true);
+    expect(parsed.document.elements.some((el) => el.type === 'heading' && el.level === 2 && el.page === 2)).toBe(true);
+    expect(parsed.document.elements.some((el) => el.type === 'list' && el.page === 1)).toBe(true);
+    const table = parsed.document.elements.find((el) => el.type === 'table');
+    expect(table?.text).toContain('| 司龄 | 年假天数 |');
+    expect(table?.text).toContain('| 满 3 年 | 10 天 |');
+    expect(parsed.document.markdown).toContain('# 员工年假与考勤管理制度');
+    expect(parsed.document.markdown).toContain('# 第一章 总则');
+    expect(parsed.document.charCount).toBeGreaterThan(50);
+  });
+
+  it('docx：自定义样式经 styles.xml 的 heading/outlineLvl 识别为标题', () => {
+    const stylesXml = `<?xml version="1.0"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+      <w:style w:type="paragraph" w:styleId="MyOutline"><w:name w:val="自定义标题"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>
+    </w:styles>`;
+    const docx = makeDocx(
+      [
+        { text: '自定义章节标题', style: 'MyOutline' },
+        { text: '这里是自定义章节下的正文内容，用来验证样式映射与分块输入是否正常工作，内容长度需要超过五十个字符。' },
+      ],
+      { stylesXml },
+    );
+    const parsed = parseOfficeFile(docx, LIMITS, 'custom.docx');
+    const heading = parsed.document.elements.find((el) => el.type === 'heading');
+    expect(heading).toMatchObject({ text: '自定义章节标题', level: 2 });
+  });
+
+  it('xlsx：共享字符串 / 内联字符串 / 数字 / 布尔 / 公式缓存值 + 多工作表各一页', () => {
+    const xlsx = makeXlsx([
+      {
+        name: '差旅费用标准表',
+        rows: [
+          ['城市级别', '住宿上限', '餐补', '是否超标', '计算公式'],
+          ['一线城市', 600, 120, true, { value: '720', formula: 'B2+C2' }],
+          ['二线城市', 450, { value: '内联餐补', inline: true }, false, { value: '540' }],
+        ],
+      },
+      {
+        name: '年度预算汇总',
+        rows: [
+          ['部门', '预算金额'],
+          ['研发部', 1200000],
+          ['市场部', 800000],
+        ],
+      },
+    ]);
+    const parsed = parseOfficeFile(xlsx, LIMITS, 'budget.xlsx');
+    expect(parsed.sourceType).toBe('xlsx');
+    expect(parsed.sourceMime).toBe(OFFICE_MIME.xlsx);
+    expect(parsed.document.pageCount).toBe(2);
+    const headings = parsed.document.elements.filter((el) => el.type === 'heading');
+    expect(headings.map((el) => el.text)).toEqual(['差旅费用标准表', '年度预算汇总']);
+    expect(headings.map((el) => el.page)).toEqual([1, 2]);
+    const tables = parsed.document.elements.filter((el) => el.type === 'table');
+    expect(tables).toHaveLength(2);
+    expect(tables[0]?.text).toContain('| 一线城市 | 600 | 120 | TRUE | 720 |');
+    expect(tables[0]?.text).toContain('| 二线城市 | 450 | 内联餐补 | FALSE | 540 |');
+    expect(tables[1]?.text).toContain('| 研发部 | 1200000 |');
+    expect(parsed.document.elements.find((el) => el.type === 'table' && el.page === 2)?.text).toContain('市场部');
+  });
+
+  it('pptx：按 presentation 关系顺序解析幻灯片，标题为二级标题、项目符号为列表', () => {
+    const pptx = makePptx([
+      {
+        title: '新员工入职培训',
+        bullets: ['公司组织架构与企业文化介绍', '考勤制度与年假申请流程说明'],
+      },
+      {
+        title: '信息安全规范',
+        paragraphs: ['请勿将内部敏感资料通过非授权渠道对外发送或存储，违者按制度处理。'],
+      },
+    ]);
+    const parsed = parseOfficeFile(pptx, LIMITS, 'onboarding.pptx');
+    expect(parsed.sourceType).toBe('pptx');
+    expect(parsed.sourceMime).toBe(OFFICE_MIME.pptx);
+    expect(parsed.document.pageCount).toBe(2);
+    const slide1 = parsed.document.elements.filter((el) => el.page === 1);
+    expect(slide1[0]).toMatchObject({ type: 'heading', level: 2, text: '新员工入职培训' });
+    expect(slide1.some((el) => el.type === 'list' && el.text.includes('考勤制度'))).toBe(true);
+    const slide2 = parsed.document.elements.filter((el) => el.page === 2);
+    expect(slide2[0]).toMatchObject({ type: 'heading', level: 2, text: '信息安全规范' });
+    expect(slide2.some((el) => el.type === 'paragraph' && el.text.includes('敏感资料'))).toBe(true);
+  });
+
+  it('错误分类：非 Office / 旧版二进制 / 加密 / 空文本 / 超页数 / 超大小 / 超字符 / 损坏 ZIP', () => {
+    expect(() => parseOfficeFile(Buffer.from('not an office file'), LIMITS, 'x.docx')).toThrowError(OfficeParseError);
+    expect(() => parseOfficeFile(Buffer.from('not an office file'), LIMITS, 'x.docx')).toThrowError(expect.objectContaining({ code: 'not_office' }));
+
+    const ole = makeOleBuffer();
+    expect(() => parseOfficeFile(ole, LIMITS, 'legacy.doc')).toThrowError(expect.objectContaining({ code: 'office_legacy_format' }));
+    expect(() => parseOfficeFile(ole, LIMITS, 'encrypted.docx')).toThrowError(expect.objectContaining({ code: 'office_encrypted' }));
+
+    const encryptedZip = makeZip({ 'word/document.xml': '<w:document/>' }, { encrypted: true });
+    expect(() => parseOfficeFile(encryptedZip, LIMITS, 'lock.docx')).toThrowError(expect.objectContaining({ code: 'office_encrypted' }));
+
+    const unrelatedZip = makeZip({ 'notes.txt': 'plain text' });
+    expect(() => parseOfficeFile(unrelatedZip, LIMITS, 'x.docx')).toThrowError(expect.objectContaining({ code: 'not_office' }));
+
+    const short = makeDocx([{ text: '太短' }]);
+    expect(() => parseOfficeFile(short, LIMITS, 'short.docx')).toThrowError(expect.objectContaining({ code: 'office_no_text' }));
+
+    const longEnough = '这是一段足够长的文档正文内容，用来触发页数与字符数等上限校验并确保解析器不会返回空壳文档。';
+    const manyPages = makeDocx([
+      { text: longEnough, pageBreak: true },
+      { text: longEnough, pageBreak: true },
+      { text: longEnough },
+    ]);
+    expect(() => parseOfficeFile(manyPages, { ...LIMITS, maxPages: 2 }, 'pages.docx'))
+      .toThrowError(expect.objectContaining({ code: 'office_too_many_pages' }));
+    expect(() => parseOfficeFile(manyPages, { ...LIMITS, maxBytes: 10 }, 'pages.docx'))
+      .toThrowError(expect.objectContaining({ code: 'office_too_large', status: 413 }));
+    expect(() => parseOfficeFile(manyPages, { ...LIMITS, maxChars: 60 }, 'pages.docx'))
+      .toThrowError(expect.objectContaining({ code: 'office_too_long' }));
+
+    const corrupt = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('garbage')]);
+    expect(() => parseOfficeFile(corrupt, LIMITS, 'broken.docx')).toThrowError(OfficeParseError);
   });
 });
