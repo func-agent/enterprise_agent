@@ -36,6 +36,11 @@ import { buildReadinessReport } from '../production/collect.js';
 import type { Policy } from '../policy/engine.js';
 import { DEFAULT_POLICIES } from '../policy/engine.js';
 import { getMaintenanceCounters, getMaintenanceStatus, refreshMaintenanceOverrides } from '../maintenance-status.js';
+import {
+  EXTERNAL_IDPS_SETTING_KEY,
+  normalizeExternalIdpInput,
+  parseStoredExternalIdps,
+} from '../external-idps.js';
 
 const log = createLogger('gateway:route:admin');
 
@@ -523,6 +528,55 @@ export function adminRoutes(ctx: AppContext): Router {
   router.get('/v1/admin/policies', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     res.json({ data: ctx.policy.list() });
+  }));
+
+  /**
+   * 外部身份接入（OIDC / 企业 IdP）登录快捷入口管理 —— 控制台「用户与权限」页入口。
+   * 只管理平台侧按钮（alias=Keycloak identityProvider alias、显示名），不保存任何
+   * IdP 客户端密钥；真正的 IdP 信任配置在 Keycloak realm（见 docs/external-idp-integration.md）。
+   */
+  const externalIdpState = async () => {
+    const env = config.auth.externalIdps;
+    const raw = await ctx.store.getRuntimeSetting(EXTERNAL_IDPS_SETTING_KEY);
+    const managed = parseStoredExternalIdps(raw);
+    return {
+      effective: managed ?? env,
+      managed,
+      env,
+      source: managed === null ? 'env' as const : 'managed' as const,
+    };
+  };
+
+  router.get('/v1/admin/auth/external-idps', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertAdmin(req, res)) return;
+    res.json({ data: await externalIdpState() });
+  }));
+
+  router.put('/v1/admin/auth/external-idps', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertAdmin(req, res)) return;
+    let idps;
+    try {
+      idps = normalizeExternalIdpInput(req.body?.idps);
+    } catch (err) {
+      res.status(400).json({
+        error: 'invalid_external_idps',
+        message: err instanceof Error ? err.message : '外部身份源配置非法',
+      });
+      return;
+    }
+    const identity = requireIdentity(req);
+    await ctx.store.setRuntimeSetting(EXTERNAL_IDPS_SETTING_KEY, JSON.stringify(idps), identity.userId);
+    await auditAdmin(req, 'admin.external_idps.updated', {
+      aliases: idps.map((item) => item.alias),
+    });
+    res.json({ data: await externalIdpState() });
+  }));
+
+  router.delete('/v1/admin/auth/external-idps', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertAdmin(req, res)) return;
+    await ctx.store.deleteRuntimeSetting(EXTERNAL_IDPS_SETTING_KEY);
+    await auditAdmin(req, 'admin.external_idps.reset', {});
+    res.json({ data: await externalIdpState() });
   }));
 
   router.put('/v1/admin/policies', asyncHandler(async (req: Request, res: Response) => {

@@ -105,7 +105,7 @@ export function createServer(ctx: AppContext) {
 
   // 其余全部走鉴权中间件（见 4.1 自研鉴权中间件）
   const auth = authMiddleware(ctx.auth);
-  app.use(authRoutes());
+  app.use(authRoutes(ctx));
   app.use(auth);
 
   app.use(chatRoutes(ctx));

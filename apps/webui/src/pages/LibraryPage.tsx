@@ -1382,7 +1382,7 @@ export function LibraryPage({
 
       <Dialog open={uploadOpen} onOpenChange={(open) => { if (busy === null) setUploadOpen(open); }}>
         <DialogContent showCloseButton={busy === null}>
-          <DialogHeader><DialogTitle>上传文件</DialogTitle><DialogDescription>支持 PDF、Office 文档、Markdown、CSV、HTML、图片、音视频和压缩包（其他格式也可上传）；超出空间或租户容量上限时会被拒绝。</DialogDescription></DialogHeader>
+          <DialogHeader><DialogTitle>上传文件</DialogTitle><DialogDescription>支持 PDF、Office 文档（Word / Excel / PPT）、Markdown、CSV、HTML、图片、音视频和压缩包；其中文本与 PDF 支持在线预览并加入工作任务，Office 等其他格式仅保存与下载（暂不支持在线解析/预览）；超出空间或租户容量上限时会被拒绝。</DialogDescription></DialogHeader>
           <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-upload-file"><span>选择文件</span><Input id="library-upload-file" className="h-auto py-2" type="file" multiple onChange={(event) => setFiles(Array.from(event.target.files ?? []))} /></label>
           {files.length > 0 ? <p className="text-muted-foreground text-xs">已选择 {files.length} 个文件：{files.map((file) => file.name).join('、')}</p> : null}
           <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="library-upload-sensitivity"><span>密级</span><Select id="library-upload-sensitivity" aria-label="密级" value={sensitivity} onChange={(event) => setSensitivity(event.target.value as Sensitivity)}>{sensitivityOptions.map((level) => <option key={level} value={level}>{sensitivityLabel(level)}</option>)}</Select></label>

@@ -9,6 +9,8 @@ import type {
   Approval,
   AuditEvent,
   AuthConfig,
+  ExternalIdpEntry,
+  ExternalIdpSettings,
   BudgetSummary,
   ChatResponse,
   DevTokenResponse,
@@ -563,6 +565,26 @@ export async function lookupUsers(ids: readonly string[], signal?: AbortSignal):
 
 export async function listManagedUsers(signal?: AbortSignal): Promise<ManagedUser[]> {
   return unwrap<ManagedUser[]>(await request(GATEWAY_URL, '/v1/admin/users', { signal }));
+}
+
+export async function getExternalIdpSettings(signal?: AbortSignal): Promise<ExternalIdpSettings> {
+  const payload = await request<{ data: ExternalIdpSettings }>(GATEWAY_URL, '/v1/admin/auth/external-idps', { signal });
+  return payload.data;
+}
+
+export async function saveExternalIdpSettings(idps: ExternalIdpEntry[]): Promise<ExternalIdpSettings> {
+  const payload = await request<{ data: ExternalIdpSettings }>(GATEWAY_URL, '/v1/admin/auth/external-idps', {
+    method: 'PUT',
+    body: { idps },
+  });
+  return payload.data;
+}
+
+export async function resetExternalIdpSettings(): Promise<ExternalIdpSettings> {
+  const payload = await request<{ data: ExternalIdpSettings }>(GATEWAY_URL, '/v1/admin/auth/external-idps', {
+    method: 'DELETE',
+  });
+  return payload.data;
 }
 
 export async function listManagedTenants(signal?: AbortSignal): Promise<ManagedTenant[]> {

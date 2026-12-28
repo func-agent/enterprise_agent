@@ -929,7 +929,8 @@ export function WorkflowEditorPage({
   );
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="page-gutter mx-auto flex h-full min-h-0 w-full max-w-[90rem] flex-col px-4 py-5 sm:px-6 lg:px-8">
+      <div className="glass-panel flex h-full min-h-0 flex-col overflow-hidden rounded-lg border">
       {/* ---------- 顶部操作栏 ---------- */}
       <header className="border-border flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
         <NavToggle />
@@ -1311,6 +1312,7 @@ export function WorkflowEditorPage({
             </section>
           )}
         </aside>
+      </div>
       </div>
     </div>
   );

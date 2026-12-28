@@ -3,7 +3,7 @@
  * 会话导航由工作台外壳统一管理，这里只维护当前线程和待审批操作。
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ShieldCheck, Plus } from 'lucide-react';
+import { ShieldCheck, Plus, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import { useAuiState, useComposerRuntime } from '@assistant-ui/react';
 
 import {
@@ -116,6 +116,7 @@ export function ChatPage({
   const [appsLoading, setAppsLoading] = useState(false);
   // 本会话**常驻**的技能 —— 服务端记在会话上，每轮自动带正文。
   const [pinnedSkillIds, setPinnedSkillIds] = useState<string[]>([]);
+  const [runPanelOpen, setRunPanelOpen] = useState(true);
   const selectedModel = modelSelections.get(activeId) ?? '';
 
   const loadApprovals = useCallback(async (): Promise<void> => {
@@ -306,21 +307,46 @@ export function ChatPage({
           {/* 页头直接复用 PageHead —— 与各管理页同一个组件，标题、说明文字、
               操作区样式完全一致。这里只把 PageShell 的内边距搬过来：
               对话页主体是全高铺满的（输入区要贴底），不能整个包进 PageShell。 */}
-          <div className="mx-auto hidden w-full max-w-[90rem] shrink-0 px-4 pt-5 sm:px-6 md:block lg:px-8">
+          <div className="page-gutter mx-auto hidden w-full max-w-[90rem] shrink-0 px-4 pt-5 sm:px-6 md:block lg:px-8">
             <PageHead
               title="工作任务"
               subtitle="与智能助手协作，结合企业知识与业务工具推进工作。"
               description="工作任务记录保存在侧边栏「最近工作任务」，可随时回看。"
               actions={
-                <button type="button" className="btn btn-ghost" onClick={onNewSession}>
-                  <Plus className="size-4" aria-hidden="true" />
-                  新建工作任务
-                </button>
+                <>
+                  <button type="button" className="btn btn-ghost" onClick={onNewSession}>
+                    <Plus className="size-4" aria-hidden="true" />
+                    新建工作任务
+                  </button>
+                  {runPanelOpen ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost hidden min-[1120px]:inline-flex"
+                      aria-label="收起任务动态"
+                      title="收起任务动态"
+                      onClick={() => setRunPanelOpen(false)}
+                    >
+                      <PanelRightClose className="size-4" aria-hidden="true" />
+                      任务动态
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="btn btn-ghost hidden min-[1120px]:inline-flex"
+                      aria-label="展开任务动态"
+                      title="展开任务动态"
+                      onClick={() => setRunPanelOpen(true)}
+                    >
+                      <PanelRightOpen className="size-4" aria-hidden="true" />
+                      任务动态
+                    </button>
+                  )}
+                </>
               }
             />
           </div>
           {visibleApprovals.length > 0 ? (
-            <div className="border-border bg-muted/30 max-h-60 overflow-y-auto border-b p-3 xl:hidden">
+            <div className="border-border bg-muted/30 max-h-60 overflow-y-auto border-b p-3 min-[1120px]:hidden">
               <div className="mb-2 flex items-center gap-2 text-sm font-medium">
                 <ShieldCheck className="text-primary size-4" aria-hidden="true" />
                 {visibleApprovals.length} 项操作等待确认
@@ -366,13 +392,15 @@ export function ChatPage({
           </div>
         </section>
 
-        <RunActivityPanel
-          approvals={visibleApprovals}
-          identity={identity}
-          deciding={deciding}
-          onDecide={(id, decision) => void decide(id, decision)}
-          modelLabel={selectedModel || defaultModel || undefined}
-        />
+        {runPanelOpen ? (
+          <RunActivityPanel
+            approvals={visibleApprovals}
+            identity={identity}
+            deciding={deciding}
+            onDecide={(id, decision) => void decide(id, decision)}
+            modelLabel={selectedModel || defaultModel || undefined}
+          />
+        ) : null}
       </div>
     </AgentRuntimeProvider>
   );

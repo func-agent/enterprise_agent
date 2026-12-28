@@ -539,3 +539,123 @@ describe('管理接口接入策略引擎', () => {
     }
   });
 });
+
+describe('外部身份接入（OIDC / 企业 IdP）登录快捷入口管理', () => {
+  let store: SqliteMetadataStore;
+  let server: ReturnType<express.Express['listen']>;
+  let baseUrl: string;
+  let audits: { reason?: string; detail?: Record<string, unknown> }[];
+
+  beforeEach(async () => {
+    store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    audits = [];
+    const ctx = {
+      store,
+      audit: {
+        record: async (event: { reason?: string; detail?: Record<string, unknown> }) => { audits.push(event); },
+        list: async () => [],
+        reconstruct: async () => ({ events: [], traces: [] }),
+      },
+      policy: new PolicyEngine(),
+      objects: { put: async (key: string) => ({ key, etag: 'test' }), exists: async () => false, get: async () => Buffer.from('') },
+      router: { listVirtualModels: async () => [] },
+      mcp: { call: async () => ({ ok: true, content: 'ok', traceId: 'trace' }) },
+    };
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      const identity = identities[String(req.headers['x-test-user'])];
+      if (identity) req.identity = identity;
+      next();
+    });
+    app.use(adminRoutes(ctx as never));
+    server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await store.close();
+  });
+
+  const call = (path: string, user: string, init: RequestInit = {}): Promise<Response> =>
+    fetch(`${baseUrl}${path}`, {
+      ...init,
+      headers: { 'content-type': 'application/json', 'x-test-user': user, ...(init.headers ?? {}) },
+    });
+
+  it('非管理员 403；默认返回环境变量来源与空 effective', async () => {
+    expect((await call('/v1/admin/auth/external-idps', 'employee')).status).toBe(403);
+    expect((await call('/v1/admin/auth/external-idps', 'employee', {
+      method: 'PUT', body: JSON.stringify({ idps: [] }),
+    })).status).toBe(403);
+    expect((await call('/v1/admin/auth/external-idps', 'admin', { method: 'DELETE' })).status).toBe(200);
+    const res = await call('/v1/admin/auth/external-idps', 'admin');
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      data: { effective: unknown[]; managed: unknown; env: unknown[]; source: string };
+    };
+    expect(body.data.managed).toBeNull();
+    expect(body.data.source).toBe('env');
+    expect(body.data.effective).toEqual(body.data.env);
+  });
+
+  it('校验非法输入：非数组 / 非法 alias / 缺显示名 / 重复 / 超过 8 个', async () => {
+    const cases: unknown[] = [
+      undefined,
+      'feishu',
+      [{ alias: 'bad alias', label: '非法' }],
+      [{ alias: 'ok', label: '' }],
+      [{ alias: 'ok', label: '一' }, { alias: 'ok', label: '二' }],
+      Array.from({ length: 9 }, (_, i) => ({ alias: `idp-${i}`, label: `源${i}` })),
+    ];
+    for (const idps of cases) {
+      const res = await call('/v1/admin/auth/external-idps', 'admin', {
+        method: 'PUT', body: JSON.stringify({ idps }),
+      });
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as { error: string }).error).toBe('invalid_external_idps');
+    }
+    expect(await store.getRuntimeSetting('auth.external_idps')).toBeUndefined();
+    expect(audits).toHaveLength(0);
+  });
+
+  it('保存覆盖值、写审计并返回 managed；重置后恢复环境来源', async () => {
+    const saved = await call('/v1/admin/auth/external-idps', 'admin', {
+      method: 'PUT',
+      body: JSON.stringify({ idps: [{ alias: 'feishu', label: '飞书' }, { alias: 'wecom', label: ' 企业微信 ' }] }),
+    });
+    expect(saved.status).toBe(200);
+    const savedBody = (await saved.json()) as {
+      data: { effective: unknown[]; managed: unknown[]; source: string };
+    };
+    expect(savedBody.data.source).toBe('managed');
+    expect(savedBody.data.effective).toEqual([
+      { alias: 'feishu', label: '飞书' },
+      { alias: 'wecom', label: '企业微信' },
+    ]);
+    expect(savedBody.data.managed).toEqual(savedBody.data.effective);
+    expect(await store.getRuntimeSetting('auth.external_idps')).toBe(JSON.stringify([
+      { alias: 'feishu', label: '飞书' },
+      { alias: 'wecom', label: '企业微信' },
+    ]));
+    expect(audits.some((event) => event.reason === 'admin.external_idps.updated')).toBe(true);
+
+    const empty = await call('/v1/admin/auth/external-idps', 'admin', {
+      method: 'PUT', body: JSON.stringify({ idps: [] }),
+    });
+    expect(((await empty.json()) as { data: { source: string; effective: unknown[] } }).data).toMatchObject({
+      source: 'managed', effective: [],
+    });
+
+    const reset = await call('/v1/admin/auth/external-idps', 'admin', { method: 'DELETE' });
+    expect(reset.status).toBe(200);
+    expect(((await reset.json()) as { data: { source: string; managed: unknown } }).data).toMatchObject({
+      source: 'env', managed: null,
+    });
+    expect(await store.getRuntimeSetting('auth.external_idps')).toBeUndefined();
+    expect(audits.some((event) => event.reason === 'admin.external_idps.reset')).toBe(true);
+  });
+});

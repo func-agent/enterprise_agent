@@ -15,6 +15,11 @@ import {
   devTokenFor,
   identityFromClaims,
 } from '@eap/platform-core';
+import type { AppContext } from '../context.js';
+import {
+  EXTERNAL_IDPS_SETTING_KEY,
+  parseStoredExternalIdps,
+} from '../external-idps.js';
 
 const log = createLogger('gateway:route:auth');
 
@@ -63,7 +68,7 @@ function keycloakPublicBase(req: Request): string {
   return resolved.replace(/\/+$/, '');
 }
 
-export function authRoutes(): Router {
+export function authRoutes(ctx?: Pick<AppContext, 'store'>): Router {
   const router = Router();
 
   /**
@@ -74,8 +79,19 @@ export function authRoutes(): Router {
   // ⚠ 这条路由**同步**（不发 Promise）—— 但**统一**包上 `asyncHandler`：
   //   守卫的口径是「**所有**路由 handler 都必须包」⇒ 运行时守卫**零盲区**
   //   （不再需要「先判断它是不是 async」这种源码形态判断）。
-  router.get('/v1/auth/config', asyncHandler((req: Request, res: Response) => {
+  router.get('/v1/auth/config', asyncHandler(async (req: Request, res: Response) => {
     const base = keycloakPublicBase(req);
+    // 控制台可在「用户与权限」管理外部 IdP 登录快捷入口（runtime_settings 覆盖）；
+    // 未配置覆盖时回退 AUTH_EXTERNAL_IDPS 环境变量。读取失败不阻断登录配置。
+    let externalIdps = config.auth.externalIdps;
+    if (ctx?.store) {
+      try {
+        const managed = parseStoredExternalIdps(await ctx.store.getRuntimeSetting(EXTERNAL_IDPS_SETTING_KEY));
+        if (managed !== null) externalIdps = managed;
+      } catch (err) {
+        log.warn('读取外部 IdP 控制台配置失败，回退环境变量', { error: String(err) });
+      }
+    }
     const endpoint = `${base}/realms/${config.auth.realm}/protocol/openid-connect`;
     /**
      * issuer 必须与 Keycloak **实际签发的 iss** 逐字一致。
@@ -104,7 +120,7 @@ export function authRoutes(): Router {
       defaultTenantId: config.auth.defaultTenantId,
       singleTenantMode: config.auth.singleTenantMode,
       /** 外部 IdP 登录快捷入口（经 Keycloak Identity Broker；未配置为空数组） */
-      externalIdps: config.auth.externalIdps,
+      externalIdps,
     });
   }));
 

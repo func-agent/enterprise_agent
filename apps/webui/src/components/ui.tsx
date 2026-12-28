@@ -400,7 +400,7 @@ export function PageShell({
   children: ReactNode;
   className?: string;
 }) {
-  return <div className={cn('mx-auto w-full max-w-[90rem] px-4 py-5 sm:px-6 lg:px-8', className)}>{children}</div>;
+  return <div className={cn('page-gutter mx-auto w-full max-w-[90rem] px-4 py-5 sm:px-6 lg:px-8', className)}>{children}</div>;
 }
 
 /**
@@ -434,13 +434,13 @@ export function PageHead({
 }) {
   return (
     <header className="page-head sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-4 sm:gap-y-0">
-      {/* 标题行的左基线必须与**页面内容块**（卡片）一致：标题左边的导航开关
-          （size-7 + gap-2 = 36px）会把标题顶右 36px，于是「标题比卡片右 36px、
-          说明行比标题左 36px」，同一页里出现三条不同的左基线。
-          所以开关放在标题**之后**：标题、主旨行、补充行、卡片全部从容器最左起排。 */}
+      {/* 导航开关位于页面标题之前（左侧导轨）。PageShell 的 `.page-gutter` 在 md+
+          为整页统一预留 36px 左导轨（标题、说明行与内容卡片同基线），
+          `.page-nav-toggle` 绝对定位回导轨里，因此既满足「开关在标题左侧」，
+          又不会把标题顶离内容块左缘。 */}
+      <NavToggle className="page-nav-toggle" />
       <div className="flex min-w-0 items-center gap-2">
         <h1 className="page-title">{title}</h1>
-        <NavToggle />
       </div>
       {actions ? <div className="page-actions ml-auto shrink-0 justify-end max-sm:ml-0 max-sm:w-full max-sm:justify-start">{actions}</div> : null}
       {subtitle || description ? (

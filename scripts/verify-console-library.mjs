@@ -154,8 +154,9 @@ try {
   await detail.getByRole('textbox', { name: '文件正文编辑', exact: true }).fill(`# 验收周报\n${marker}-第二版`);
   await detail.getByRole('button', { name: '保存内容', exact: true }).click();
   await detail.getByText(`${marker}-第二版`, { exact: false }).waitFor();
-  // 保存内容 = 版本替换：当前版升为 v2，v1 进入历史并可下载
+  // 保存内容 = 版本替换：当前版升为 v2，v1 进入历史并可下载（版本列表异步刷新，等待按钮出现）
   await detail.getByText('当前 v2', { exact: false }).waitFor({ timeout: 10000 });
+  await detail.getByText('下载 v1', { exact: false }).waitFor({ timeout: 10000 });
   assert((await detail.innerText()).includes('下载 v1'), '保存后版本历史应出现可下载的 v1');
   // 版本对比：v1 → 当前 v2 的行级 diff 展示增删行
   await detail.getByRole('button', { name: `对比 ${documentName} v1`, exact: true }).click();
