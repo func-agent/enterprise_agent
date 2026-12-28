@@ -54,7 +54,7 @@ export type AguiEvent =
   | { type: 'TEXT_MESSAGE_START'; messageId: string; role: 'assistant' }
   | { type: 'TEXT_MESSAGE_CONTENT'; messageId: string; delta: string }
   | { type: 'TEXT_MESSAGE_END'; messageId: string }
-  | { type: 'REASONING_MESSAGE_START'; messageId: string }
+  | { type: 'REASONING_MESSAGE_START'; messageId: string; role: 'reasoning' }
   | { type: 'REASONING_MESSAGE_CONTENT'; messageId: string; delta: string }
   | { type: 'REASONING_MESSAGE_END'; messageId: string }
   | { type: 'TOOL_CALL_START'; toolCallId: string; toolCallName: string; parentMessageId?: string }
@@ -269,7 +269,7 @@ export class AguiEventMapper {
             iteration: this.iteration,
           });
           this.reasoningStepId = stepId;
-          out.push({ type: 'REASONING_MESSAGE_START', messageId });
+          out.push({ type: 'REASONING_MESSAGE_START', messageId, role: 'reasoning' });
           changed = true;
         }
         out.push({ type: 'REASONING_MESSAGE_CONTENT', messageId: this.reasoningId, delta: ev.delta });

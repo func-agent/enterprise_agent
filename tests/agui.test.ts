@@ -151,7 +151,7 @@ describe('AG-UI 推理 / 用量 / 状态快照 / 子 Agent 映射', () => {
     m.map({ type: 'iteration', iteration: 1 });
     const first = m.map({ type: 'reasoning_delta', delta: '先查制度' });
     expect(first).toEqual([
-      { type: 'REASONING_MESSAGE_START', messageId: 'r1-reason1' },
+      { type: 'REASONING_MESSAGE_START', messageId: 'r1-reason1', role: 'reasoning' },
       { type: 'REASONING_MESSAGE_CONTENT', messageId: 'r1-reason1', delta: '先查制度' },
     ]);
     const second = m.map({ type: 'reasoning_delta', delta: '再核对' });
