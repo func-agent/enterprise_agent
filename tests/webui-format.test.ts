@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { localDateTimeToIso, sensitivityTone } from '../apps/webui/src/format';
+import { approvalStatusLabel, auditStatusLabel, localDateTimeToIso, sensitivityTone } from '../apps/webui/src/format';
 
 /**
  * 共享展示格式的门禁 —— 密级色调与时间解析都收口在 `apps/webui/src/format.ts`，
@@ -15,6 +15,22 @@ describe('密级徽标色调', () => {
   it('未知密级按 internal 处理，不落到 neutral（避免密级被视觉降级）', () => {
     expect(sensitivityTone('unknown-level')).toBe('primary');
     expect(sensitivityTone('')).toBe('primary');
+  });
+});
+
+describe('审批状态中文展示', () => {
+  it('与审批中心筛选按钮一致：pending/approved/executed/rejected/cancelled/expired', () => {
+    expect(approvalStatusLabel('pending')).toBe('待审批');
+    expect(approvalStatusLabel('approved')).toBe('已批准');
+    expect(approvalStatusLabel('executed')).toBe('已执行');
+    expect(approvalStatusLabel('rejected')).toBe('已驳回');
+    expect(approvalStatusLabel('cancelled')).toBe('已取消');
+    expect(approvalStatusLabel('expired')).toBe('已过期');
+    expect(approvalStatusLabel('custom')).toBe('custom');
+    expect(auditStatusLabel('ok')).toBe('成功');
+    expect(auditStatusLabel('error')).toBe('失败');
+    expect(auditStatusLabel('blocked')).toBe('已拦截');
+    expect(auditStatusLabel('unknown')).toBe('unknown');
   });
 });
 

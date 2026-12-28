@@ -43,6 +43,8 @@ describe('审批操作显示权限', () => {
     const html = renderCard(requester, approval);
     expect(canDecideApproval(requester, approval)).toBe(false);
     expect(html).toContain('等待其他审批人处理');
+    expect(html).toContain('待审批');
+    expect(html).not.toContain('>pending<');
     expect(html).not.toContain('>批准<');
     expect(html).not.toContain('>驳回<');
   });
@@ -88,6 +90,7 @@ describe('审批操作显示权限', () => {
     const html = renderCard(identity, approval);
     expect(canDecideApproval(identity, approval)).toBe(false);
     expect(html).toContain('已取消');
+    expect(html).not.toContain('>cancelled<');
     expect(html).not.toContain('>批准<');
   });
 
@@ -96,6 +99,8 @@ describe('审批操作显示权限', () => {
     const approval = { ...pendingApproval, status: 'executed' };
     const html = renderCard(identity, approval);
     expect(canDecideApproval(identity, approval)).toBe(false);
+    expect(html).toContain('已执行');
+    expect(html).not.toContain('>executed<');
     expect(html).not.toContain('>批准<');
     expect(html).not.toContain('等待其他审批人处理');
   });
