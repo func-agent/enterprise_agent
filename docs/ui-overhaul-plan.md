@@ -4,7 +4,7 @@
 
 - **需求来源**：用户 2026-12-27 指示「先记录下来，下一阶段需要基于现在 main 分支，拉取一个新的分支，做 UI 全面彻底优化，界面要有酷炫效果，并重新评估有哪些可改进项」。
 - **基线**：`main` 提交 `87d3c41`（已含第八十五节交付）。
-- **执行方式**：下一阶段从当时最新的 `main` 切出功能分支（建议 `feat/ui-overhaul-v2`），按本计划分批实施；当前回合只记录计划，不改 UI 代码。
+- **执行方式**：下一阶段从当时最新的 `main` 切出功能分支 **`feat/ui-overhaul-v2`**，按本计划分批实施（截至 2026-12-27 已在该分支落地 Phase 0–2、后端协议增强与全站基础换肤，见 §9）。
 - **参考链接**：<https://share.mcode.cn/share/Gwt1rPd7tmAd4UTzTQ5XCQ?site=agent>（其中是一份针对 AgentScope + assistant-ui + AG-UI 的界面优化建议；版本与依赖以本仓实际为准，不能照搬）。
 - **目标**：全站视觉与交互的一致性升级 + 聊天/工作流/数据页的重点“酷炫”体验；不牺牲企业级可读性、可访问性、键盘/触控可用性、权限与操作语义。
 - **非目标**：不改变后端业务语义与权限边界；不为动效牺牲密度与性能；不在本阶段引入语音、附件上传等后端未就绪能力。
@@ -39,7 +39,7 @@
 | `tests/console-layout.test.ts` | 每页 `PageHead` 必须同时有 `subtitle`/`description`；导航开关在标题之后；说明行不得再额外缩进；`scroll-pane` 保留滚动条槽 | 新页头设计可换视觉，但两行口径与左对齐需保留或同步改门禁 |
 | `scripts/verify-console-layout-baseline.mjs` + `tests/fixtures/console-layout-baseline.json` | 12 页 × 4 档宽度几何基线（1px 容差） | 大改布局必然改动基线；必须逐项确认后在交付中“有意更新”基线，不得静默漂移 |
 | `scripts/verify-console-touch-targets.mjs` | 目前 63 项：11 页签 + 6 类对话框 + 浮层 + 5 视口 + 键盘焦点；触控 ≥24px、字号 ≥12px | 新面板/命令面板/抽屉/卡片操作默认要达 24px 并扩脚本覆盖；保留 `checkKeyboardFocusVisible` |
-| `scripts/verify-console-*.mjs`（22 个） | 浏览器脚本依赖 role/name/label/可见文案与 data-slot | 改文案/结构要同步选择器；轻栈 `full` 13 脚本必须保持 13/13 |
+| `scripts/verify-console-*.mjs`（23 个） | 浏览器脚本依赖 role/name/label/可见文案与 data-slot | 改文案/结构要同步选择器；轻栈 `full` 14 脚本必须保持 14/14 |
 | `docs/screenshots/` 16 张 + `capture-console-pages.mjs` | 截图固定浅色 2560×1600；文档/README 引用 | 改版后需重拍并更新 README 截图说明；可新增暗色/新功能截图 |
 | `tests/webui-bundle.test.ts` / `tests/arch-boundaries.test.ts` | 浏览器构建不得引入 Node 依赖；webui alias 只能指子路径；包体检查 | 新依赖必须浏览器安全；重依赖（Streamdown/Shiki/KaTeX/Mermaid/framer-motion）要评估包体与按需加载 |
 | `prefers-reduced-motion` 全局兜底 | `styles.css` 已对动画/过渡统一压到 0.01ms | 新动效不得绕过：只用 transform/opacity（少量 blur 注意性能），并提供 reduced-motion 下可用状态 |
@@ -162,3 +162,15 @@
 - 所有既有单测（含 ui-tokens / console-layout / markdown-tables / arch-boundaries / webui-bundle）、全量 vitest、轻栈 `full` 13 脚本与扩展触控全部通过；
 - 布局基线、截图、README、guards、交付记录同步完成；CI 在最终提交上绿；
 - 不新增未经验证的 Node 依赖进入浏览器包，不改变后端权限/审计语义。
+
+## 9. 实施进展（2026-12-27，`feat/ui-overhaul-v2`）
+
+已按确认决策落地第一批（对应交付记录第八十六节）：
+
+- **Phase 0 设计令牌 / 主题**：`styles.css` 增加视觉 v2 令牌（`--glow-a/b/c`、`--glass-*`、`--title-accent`、`--shadow-glow`）与组件皮肤（玻璃面板、卡片悬浮微光、渐变按钮/标题、语义表格、对话框模糊遮罩、KPI 卡顶部渐变）；`index.html` + `ThemeToggle` 默认切到暗色，浅色/系统仍可切并持久化；保留 `ui-tokens` R1/R2/R4 与 `prefers-reduced-motion` 兜底。
+- **Phase 1 外壳 / 登录 / 命令面板**：侧栏品牌光球、激活项渐变光条、底部账号渐变头像、快捷跳转入口；新增 `CommandPalette`（Ctrl/⌘K，搜索筛选 + ↑↓ + Enter，跳转受限页签/新建工作任务）；登录页极光/网格/玻璃登录卡与「Agent 运行中」预览卡；`Panel` 接入统一玻璃皮肤；`SidebarInset` 透明以露出全站极光背景。
+- **Phase 2 聊天工作台**：`ChatPage` 改为「对话 + 右侧任务动态」布局；新增 `RunActivityPanel`（`useAuiState(s.thread.state)` 读取 `STATE_SNAPSHOT`，展示阶段/耗时/模型/输入输出总 Token/工具有序计数/步骤时间线/子任务/待审批与收起展开）；`PendingApprovals` 抽为共享组件并升级卡片；`Thread` 支持运行中工具组自动展开、结束后自动收起、品牌欢迎区、渐变用户气泡、三点流式指示；`Reasoning`/`ToolGroup` 中文化并皮肤化；`AgentRuntimeProvider` 打开 `showThinking`；新增 `KnowledgeToolCard` 语义化解析 `knowledge.search`（标题/页码/章节/得分/命中数/原始输出折叠）；`DefaultToolResult`/`ConfirmToolCard` 升级为带状态/复制/风险徽标的工具卡；新增 `lib/tool-card-utils.ts` 与 `runtime/run-state.ts`（含快照校验与格式化）。
+- **Phase 3 业务页基础视觉**：全局面板/表格/按钮/统计卡统一升级；资料空间列表操作列由换行堆叠改为单行保持触控 24px；工作流节点卡片新增玻璃渐变/悬停光晕/运行脉冲、React Flow 控件与 MiniMap 皮肤；登录页、管理页与知识库随全局皮肤统一变暗色高级感。
+- **Phase 4 后端协议（已落地，子 Agent 仅协议/渲染插槽）**：`providers.ts`/`router.ts`/`routes/chat.ts`/`gateway-client.ts` 透传 `reasoning_content`/`thinking` 并在 SSE 输出 `reasoning_content`；`runtime.ts` 发 `reasoning_delta` 与 `token_usage`（含强制收尾）；`agui.ts` 映射 `REASONING_MESSAGE_*`（含 schema 必填 `role:"reasoning"`）、`CUSTOM eap.token_usage`、`STATE_SNAPSHOT`（初始/迭代/思考/工具/审批/用量/子 Agent/最终 done/error）、`CUSTOM eap.subagent`；`platform-core/types.ts` 新增 `RunStateSnapshot` 等共享类型。运行时暂无子 Agent 编排，事件与前端快照展示已就绪，不伪造事件。
+- **Phase 5 测试 / 文档 / 截图**：新增 `scripts/verify-console-ui-v2.mjs`（无模型拦截 SSE 验收，已纳入轻栈 full 14 脚本）；`agui` / `gateway-client-stream` / `agent-stream-verification-block` / `webui-agui` 增补用例；`verify-console-model-selector` 修复生成中禁用断言的时序竞态；`capture-console-pages.mjs` 默认暗色并重拍 16 张 README 截图；更新 `docs/guards.md`、`docs/api.md`、`docs/security.md`、`README.md` 与第八十六节交付记录。
+- **仍待后续（不在本批）**：逐页深度定制（预算/审计/审批/模型路由等可再做可视化图表面板）；Streamdown/Shiki/KaTeX/Mermaid 与 assistant-ui 升级评估；子 Agent 运行时真实编排；产物抽屉与 FollowUp 建议；语音；完整浅色像素走查与 Firefox/Safari 验证；`Browser E2E (可选)` 首次 Actions 实跑。
