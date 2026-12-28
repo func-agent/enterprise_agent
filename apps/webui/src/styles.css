@@ -1365,6 +1365,32 @@ body {
   }
 }
 
+/* —— 页头左侧导轨：导航开关在标题之前，标题/说明/内容块仍同基线 —— */
+@media (min-width: 768px) {
+  .page-gutter {
+    padding-left: 3.75rem;
+  }
+  .page-head .page-nav-toggle {
+    position: absolute;
+    left: -2.25rem;
+    top: 0;
+    z-index: 1;
+  }
+}
+
+@media (min-width: 1024px) {
+  .page-gutter {
+    padding-left: 4.25rem;
+  }
+}
+
+/* —— 工作流列表：内层滚动条固定预留宽度并抵消到右侧内边距中，
+      避免经典滚动条下内容比其它页面再窄 10px（与 .scroll-pane 外层 gutter 叠加） —— */
+.workflow-list-shell .workflow-list-scroll {
+  margin-inline-end: -10px;
+  scrollbar-gutter: stable;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

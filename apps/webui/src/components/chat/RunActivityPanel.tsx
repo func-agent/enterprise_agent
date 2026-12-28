@@ -1,17 +1,13 @@
-import { useState, type ComponentType } from 'react';
+import type { ComponentType } from 'react';
 import { useAuiState } from '@assistant-ui/react';
 import {
   Activity,
   BrainCircuit,
   CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
   CircleDot,
   Clock3,
   Cpu,
   ListChecks,
-  PanelRightClose,
-  PanelRightOpen,
   ShieldCheck,
   Sparkles,
   UsersRound,
@@ -71,8 +67,7 @@ function PanelBody({
   deciding,
   onDecide,
   modelLabel,
-  onCollapse,
-}: RunActivityPanelProps & { onCollapse: () => void }) {
+}: RunActivityPanelProps) {
   const rawState = useAuiState((state) => state.thread.state);
   const running = useAuiState((state) => state.thread.isRunning);
   const runState = readRunState(rawState);
@@ -95,15 +90,6 @@ function PanelBody({
           <span className={`run-status-dot ${live ? 'is-live' : ''}`} aria-hidden="true" />
           {phaseLabel}
         </span>
-        <button
-          type="button"
-          onClick={onCollapse}
-          aria-label="收起任务动态"
-          title="收起任务动态"
-          className="text-muted-foreground hover:bg-accent hover:text-foreground ms-auto inline-flex size-7 shrink-0 items-center justify-center rounded-md transition-colors"
-        >
-          <PanelRightClose className="size-4" aria-hidden="true" />
-        </button>
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
@@ -254,44 +240,16 @@ function PanelBody({
   );
 }
 
-/** 右侧任务动态栏：常驻可折叠，展示运行阶段/步骤/用量/子任务与待审批。 */
+/** 右侧任务动态栏：展示运行阶段/步骤/用量/子任务与待审批；收起由页头按钮控制并完全隐藏。 */
 export function RunActivityPanel(props: RunActivityPanelProps) {
-  const [collapsed, setCollapsed] = useState(false);
-
-  if (collapsed) {
-    return (
-      <aside
-        className="chat-run-panel hidden w-12 shrink-0 flex-col items-center gap-2 py-3 min-[1120px]:flex"
-        aria-label="待审批操作"
-      >
-        <button
-          type="button"
-          onClick={() => setCollapsed(false)}
-          aria-label="展开任务动态"
-          title="展开任务动态"
-          className="text-muted-foreground hover:bg-accent hover:text-foreground inline-flex size-8 items-center justify-center rounded-md transition-colors"
-        >
-          <PanelRightOpen className="size-4" aria-hidden="true" />
-        </button>
-        {props.approvals.length > 0 ? (
-          <span className="bg-warning-surface text-warning border-warning-border inline-flex size-6 items-center justify-center rounded-full border text-xs font-medium">
-            {props.approvals.length}
-          </span>
-        ) : null}
-        <ChevronLeft className="text-muted-foreground mt-auto size-3.5" aria-hidden="true" />
-      </aside>
-    );
-  }
-
   return (
     <aside
       className="chat-run-panel hidden w-72 shrink-0 flex-col min-[1120px]:flex min-[1440px]:w-80"
       aria-label="待审批操作"
     >
-      <PanelBody {...props} onCollapse={() => setCollapsed(true)} />
-      <div className="border-border text-muted-foreground flex shrink-0 items-center gap-1 border-t px-3 py-2 text-xs">
-        <ChevronRight className="size-3" aria-hidden="true" />
-        运行状态实时同步 · 可随时收起
+      <PanelBody {...props} />
+      <div className="border-border text-muted-foreground flex shrink-0 items-center border-t px-3 py-2 text-xs">
+        运行状态实时同步
       </div>
     </aside>
   );

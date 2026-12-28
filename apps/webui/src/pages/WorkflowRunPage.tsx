@@ -417,7 +417,8 @@ export function WorkflowRunPage({
   const hasUncertainSideEffect = steps.some((step) => step.sideEffectUnknown);
 
   return (
-    <div className="flex h-full min-h-0 flex-col">
+    <div className="page-gutter mx-auto flex h-full min-h-0 w-full max-w-[90rem] flex-col px-4 py-5 sm:px-6 lg:px-8">
+      <div className="glass-panel flex h-full min-h-0 flex-col overflow-hidden rounded-lg border">
       <header className="border-border flex shrink-0 flex-wrap items-center gap-2 border-b px-3 py-2">
         <NavToggle />
         {/* 同上：顶栏没有标题元素，补一个仅读屏可见的 h1 作为页面级标题。 */}
@@ -701,6 +702,7 @@ export function WorkflowRunPage({
           if (!open) setTraceId(null);
         }}
       />
+      </div>
     </div>
   );
 }

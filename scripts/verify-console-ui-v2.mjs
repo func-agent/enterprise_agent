@@ -167,12 +167,23 @@ try {
     true,
     '登录后应保持默认暗色主题',
   );
-  // 深浅主题切换（切回浅色再切回暗色）
+  // 深浅主题切换（切回浅色再切回暗色），并确认两套主题的视觉令牌与背景光晕都不同
+  const darkVisuals = await page.evaluate(() => ({
+    glow: getComputedStyle(document.documentElement).getPropertyValue('--glow-a').trim(),
+    background: getComputedStyle(document.body).backgroundImage,
+  }));
   await page.getByRole('button', { name: '切换到浅色模式', exact: true }).click();
   await page.waitForFunction(() => !document.documentElement.classList.contains('dark'));
+  const lightVisuals = await page.evaluate(() => ({
+    glow: getComputedStyle(document.documentElement).getPropertyValue('--glow-a').trim(),
+    background: getComputedStyle(document.body).backgroundImage,
+  }));
+  assert(darkVisuals.glow.length > 0 && lightVisuals.glow.length > 0, '深浅主题都应定义微光令牌');
+  assert(darkVisuals.glow !== lightVisuals.glow, '深色与浅色模式的微光令牌应有对应变化');
+  assert(darkVisuals.background !== lightVisuals.background, '深色与浅色模式的背景光晕应不同');
   await page.getByRole('button', { name: '切换到深色模式', exact: true }).click();
   await page.waitForFunction(() => document.documentElement.classList.contains('dark'));
-  console.log('通过：深浅主题切换');
+  console.log('通过：深浅主题切换（两套令牌与背景光晕均有对应变化）');
 
   // 命令面板：Ctrl+K → 搜索「资料」→ Enter 跳转 → 再次打开跳回工作任务
   await page.keyboard.press('Control+k');
@@ -253,12 +264,71 @@ try {
   assert(panelText.includes('1.2s'), '右侧面板应显示运行耗时');
   console.log('通过：右侧任务动态面板（阶段/用量/模型/步骤/耗时）');
 
-  // 收起/展开任务动态
-  await page.getByRole('button', { name: '收起任务动态', exact: true }).click();
+  // 收起/展开任务动态：按钮位于「新建工作任务」右侧同一行；收起后右侧不保留空白列
+  const newTaskButton = page.getByRole('button', { name: '新建工作任务', exact: true });
+  const collapseButton = page.getByRole('button', { name: '收起任务动态', exact: true });
+  await collapseButton.waitFor({ timeout: 10000 });
+  const newTaskBox = await newTaskButton.boundingBox();
+  const collapseBox = await collapseButton.boundingBox();
+  assert(newTaskBox && collapseBox, '应能定位新建工作任务与任务动态折叠按钮');
+  assert(
+    collapseBox.x > newTaskBox.x && Math.abs(collapseBox.y - newTaskBox.y) <= 8,
+    `折叠按钮应位于新建工作任务右侧同一行（新建 x=${newTaskBox.x} / 折叠 x=${collapseBox.x}）`,
+  );
+  await collapseButton.click();
   await page.getByRole('button', { name: '展开任务动态', exact: true }).waitFor({ timeout: 10000 });
+  assert.equal(await page.locator('aside.chat-run-panel').count(), 0, '折叠后不应保留右侧空白列');
   await page.getByRole('button', { name: '展开任务动态', exact: true }).click();
+  await page.locator('aside.chat-run-panel').waitFor({ timeout: 10000 });
   await page.getByRole('button', { name: '收起任务动态', exact: true }).waitFor({ timeout: 10000 });
-  console.log('通过：任务动态面板可收起/展开');
+  console.log('通过：任务动态折叠按钮位于新建工作任务右侧，收起无空白列且可展开');
+
+  // 外部身份接入（OIDC / 企业 IdP）管理入口：用户与权限页新增/保存/生效/恢复
+  const initialConfig = await page.evaluate(async () => {
+    const response = await fetch('/v1/auth/config');
+    return (await response.json()).externalIdps ?? [];
+  });
+  await page.keyboard.press('Control+k');
+  const idpPalette = page.getByRole('dialog', { name: '命令面板' });
+  await idpPalette.waitFor({ timeout: 10000 });
+  await idpPalette.getByLabel('搜索命令', { exact: true }).fill('用户与权限');
+  await idpPalette.getByRole('option', { name: /用户与权限/ }).waitFor({ timeout: 10000 });
+  await idpPalette.getByLabel('搜索命令', { exact: true }).press('Enter');
+  await page.waitForSelector('h1:has-text("用户与权限")', { timeout: 15000 });
+  const idpPanel = page
+    .locator('section.glass-panel')
+    .filter({ hasText: '外部身份接入（OIDC / 企业 IdP）' })
+    .first();
+  await idpPanel.waitFor({ timeout: 15000 });
+  await idpPanel.getByRole('button', { name: '添加身份源', exact: true }).click();
+  // 轻栈可能通过 AUTH_EXTERNAL_IDPS 注入了默认行；新行始终是最后一行，按当前行数定位
+  const idpRowCount = await idpPanel.locator('input[aria-label^="外部 IdP 别名 "]').count();
+  await idpPanel.getByLabel(`外部 IdP 别名 ${idpRowCount}`, { exact: true }).fill('ui-test-idp');
+  await idpPanel.getByLabel(`外部 IdP 显示名 ${idpRowCount}`, { exact: true }).fill('验收身份源');
+  await idpPanel.getByRole('button', { name: '保存身份源', exact: true }).click();
+  await idpPanel.getByText('控制台配置', { exact: true }).waitFor({ timeout: 10000 });
+  await idpPanel.getByText(/验收身份源（ui-test-idp）/).waitFor({ timeout: 10000 });
+  const savedConfig = await page.evaluate(async () => {
+    const response = await fetch('/v1/auth/config');
+    return (await response.json()).externalIdps ?? [];
+  });
+  assert(
+    savedConfig.some((entry) => entry.alias === 'ui-test-idp' && entry.label === '验收身份源'),
+    '保存后登录配置 /v1/auth/config 应包含新的外部身份源',
+  );
+  await idpPanel.getByRole('button', { name: '恢复环境配置', exact: true }).click();
+  await idpPanel
+    .getByText(initialConfig.length > 0 ? '环境变量配置' : '未配置', { exact: true })
+    .waitFor({ timeout: 10000 });
+  const restoredConfig = await page.evaluate(async () => {
+    const response = await fetch('/v1/auth/config');
+    return (await response.json()).externalIdps ?? [];
+  });
+  assert(
+    !restoredConfig.some((entry) => entry.alias === 'ui-test-idp'),
+    '恢复环境配置后不应保留测试外部身份源',
+  );
+  console.log('通过：用户与权限页外部身份接入入口（新增→保存→登录配置生效→恢复环境配置）');
 
   assert.deepEqual(consoleErrors, [], `控制台不应有错误：${consoleErrors.slice(0, 3).join(' / ')}`);
   console.log('视觉 v2 与聊天工作台浏览器验收全部通过；AG-UI 为拦截响应，未调用真实模型。');

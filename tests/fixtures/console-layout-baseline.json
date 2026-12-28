@@ -1,9 +1,9 @@
 {
   "工作任务@1440": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
     "firstBlockX": null,
@@ -13,153 +13,153 @@
     "overflow": 0
   },
   "审批中心@1440": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1190,
     "gutter": "stable",
     "overflow": 0
   },
   "工作流@1440": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1190,
     "gutter": "stable",
     "overflow": 0
   },
   "技能@1440": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1190,
     "gutter": "stable",
     "overflow": 0
   },
   "知识库@1440": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1190,
     "gutter": "stable",
     "overflow": 0
   },
   "资料空间@1440": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1190,
     "gutter": "stable",
     "overflow": 0
   },
   "工具目录@1440": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1190,
     "gutter": "stable",
     "overflow": 0
   },
   "用户与权限@1440": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1190,
     "gutter": "stable",
     "overflow": 0
   },
   "厂商接入与凭证@1440": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1190,
     "gutter": "stable",
     "overflow": 0
   },
   "模型与路由@1440": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1190,
     "gutter": "stable",
     "overflow": 0
   },
   "预算看板@1440": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1190,
     "gutter": "stable",
     "overflow": 0
   },
   "审计与 Trace@1440": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1190,
     "gutter": "stable",
     "overflow": 0
   },
   "工作任务@1280": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
     "firstBlockX": null,
@@ -169,153 +169,153 @@
     "overflow": 0
   },
   "审批中心@1280": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1030,
     "gutter": "stable",
     "overflow": 0
   },
   "工作流@1280": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1030,
     "gutter": "stable",
     "overflow": 0
   },
   "技能@1280": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1030,
     "gutter": "stable",
     "overflow": 0
   },
   "知识库@1280": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1030,
     "gutter": "stable",
     "overflow": 0
   },
   "资料空间@1280": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1030,
     "gutter": "stable",
     "overflow": 0
   },
   "工具目录@1280": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1030,
     "gutter": "stable",
     "overflow": 0
   },
   "用户与权限@1280": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1030,
     "gutter": "stable",
     "overflow": 0
   },
   "厂商接入与凭证@1280": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1030,
     "gutter": "stable",
     "overflow": 0
   },
   "模型与路由@1280": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1030,
     "gutter": "stable",
     "overflow": 0
   },
   "预算看板@1280": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1030,
     "gutter": "stable",
     "overflow": 0
   },
   "审计与 Trace@1280": {
-    "titleX": 272,
+    "titleX": 308,
     "lineXs": [
-      272,
-      272
+      308,
+      308
     ],
     "headerRows": 2,
-    "firstBlockX": 272,
+    "firstBlockX": 308,
     "sidebarRight": 239,
     "paneClientWidth": 1030,
     "gutter": "stable",
     "overflow": 0
   },
   "工作任务@768": {
-    "titleX": 264,
+    "titleX": 300,
     "lineXs": [
-      264,
-      264
+      300,
+      300
     ],
     "headerRows": 2,
     "firstBlockX": null,
@@ -325,143 +325,143 @@
     "overflow": 0
   },
   "审批中心@768": {
-    "titleX": 264,
+    "titleX": 300,
     "lineXs": [
-      264,
-      264
+      300,
+      300
     ],
     "headerRows": 2,
-    "firstBlockX": 264,
+    "firstBlockX": 300,
     "sidebarRight": 239,
     "paneClientWidth": 518,
     "gutter": "stable",
     "overflow": 0
   },
   "工作流@768": {
-    "titleX": 264,
+    "titleX": 300,
     "lineXs": [
-      264,
-      264
+      300,
+      300
     ],
     "headerRows": 2,
-    "firstBlockX": 264,
+    "firstBlockX": 300,
     "sidebarRight": 239,
     "paneClientWidth": 518,
     "gutter": "stable",
     "overflow": 0
   },
   "技能@768": {
-    "titleX": 264,
+    "titleX": 300,
     "lineXs": [
-      264,
-      264
+      300,
+      300
     ],
     "headerRows": 2,
-    "firstBlockX": 264,
+    "firstBlockX": 300,
     "sidebarRight": 239,
     "paneClientWidth": 518,
     "gutter": "stable",
     "overflow": 0
   },
   "知识库@768": {
-    "titleX": 264,
+    "titleX": 300,
     "lineXs": [
-      264,
-      264
+      300,
+      300
     ],
     "headerRows": 2,
-    "firstBlockX": 264,
+    "firstBlockX": 300,
     "sidebarRight": 239,
     "paneClientWidth": 518,
     "gutter": "stable",
     "overflow": 0
   },
   "资料空间@768": {
-    "titleX": 264,
+    "titleX": 300,
     "lineXs": [
-      264,
-      264
+      300,
+      300
     ],
     "headerRows": 2,
-    "firstBlockX": 264,
+    "firstBlockX": 300,
     "sidebarRight": 239,
     "paneClientWidth": 518,
     "gutter": "stable",
     "overflow": 0
   },
   "工具目录@768": {
-    "titleX": 264,
+    "titleX": 300,
     "lineXs": [
-      264,
-      264
+      300,
+      300
     ],
     "headerRows": 2,
-    "firstBlockX": 264,
+    "firstBlockX": 300,
     "sidebarRight": 239,
     "paneClientWidth": 518,
     "gutter": "stable",
     "overflow": 0
   },
   "用户与权限@768": {
-    "titleX": 264,
+    "titleX": 300,
     "lineXs": [
-      264,
-      264
+      300,
+      300
     ],
     "headerRows": 2,
-    "firstBlockX": 264,
+    "firstBlockX": 300,
     "sidebarRight": 239,
     "paneClientWidth": 518,
     "gutter": "stable",
     "overflow": 0
   },
   "厂商接入与凭证@768": {
-    "titleX": 264,
+    "titleX": 300,
     "lineXs": [
-      264,
-      264
+      300,
+      300
     ],
     "headerRows": 2,
-    "firstBlockX": 264,
+    "firstBlockX": 300,
     "sidebarRight": 239,
     "paneClientWidth": 518,
     "gutter": "stable",
     "overflow": 0
   },
   "模型与路由@768": {
-    "titleX": 264,
+    "titleX": 300,
     "lineXs": [
-      264,
-      264
+      300,
+      300
     ],
     "headerRows": 2,
-    "firstBlockX": 264,
+    "firstBlockX": 300,
     "sidebarRight": 239,
     "paneClientWidth": 518,
     "gutter": "stable",
     "overflow": 0
   },
   "预算看板@768": {
-    "titleX": 264,
+    "titleX": 300,
     "lineXs": [
-      264,
-      264
+      300,
+      300
     ],
     "headerRows": 2,
-    "firstBlockX": 264,
+    "firstBlockX": 300,
     "sidebarRight": 239,
     "paneClientWidth": 518,
     "gutter": "stable",
     "overflow": 0
   },
   "审计与 Trace@768": {
-    "titleX": 264,
+    "titleX": 300,
     "lineXs": [
-      264,
-      264
+      300,
+      300
     ],
     "headerRows": 2,
-    "firstBlockX": 264,
+    "firstBlockX": 300,
     "sidebarRight": 239,
     "paneClientWidth": 518,
     "gutter": "stable",
