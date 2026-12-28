@@ -28,6 +28,7 @@ import {
 import type { AuthConfig, Identity, SessionSummary, TaskContextRequest } from './types';
 import { ToastProvider, useToast } from './components/Toast';
 import { AppSidebar, canAccessTab, type TabKey } from './components/AppSidebar';
+import { CommandPalette } from './components/CommandPalette';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from './components/ui/sidebar';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './components/ui/dialog';
 import { Loading } from './components/ui';
@@ -114,6 +115,7 @@ function Console() {
   const [sessionPendingDeletion, setSessionPendingDeletion] = useState<SessionSummary | null>(null);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
   const [taskContextRequest, setTaskContextRequest] = useState<TaskContextRequest | null>(null);
+  const [commandOpen, setCommandOpen] = useState(false);
   /** 已访问过的标签页（懒挂载，但保持挂载以保留页面状态） */
   const [visited, setVisited] = useState<Set<TabKey>>(() => new Set<TabKey>([tabFromHash()]));
   const draftSessionIdsRef = useRef(new Set<string>([activeSessionId]));
@@ -352,6 +354,19 @@ function Console() {
     return () => window.clearTimeout(timer);
   }, [auth, config, refreshSession]);
 
+  // 全局命令面板快捷键：Ctrl/⌘ K 快速跳页或新建工作任务
+  useEffect(() => {
+    if (!auth) return;
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setCommandOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [auth]);
+
   if (!auth) {
     return (
       <LoginPage
@@ -383,7 +398,7 @@ function Console() {
 
   return (
     <SidebarProvider
-      className="app-shell bg-sidebar text-foreground h-svh min-h-0 overflow-hidden"
+      className="app-shell text-foreground h-svh min-h-0 overflow-hidden"
       style={{ '--sidebar-width': '15rem', '--sidebar-width-icon': '3.5rem' } as CSSProperties}
     >
       <AppSidebar
@@ -398,8 +413,9 @@ function Console() {
         onRemoveSession={requestSessionRemoval}
         onRefreshSessions={() => void loadSessions()}
         deletingSessionId={deletingSessionId}
+        onOpenCommand={() => setCommandOpen(true)}
       />
-      <SidebarInset className="min-h-0 overflow-hidden">
+      <SidebarInset className="min-h-0 overflow-hidden bg-transparent">
         {/* 顶栏整条隐藏：管理页的页签名在页内 H1 已有一份，聊天页不再设页头。
             侧边栏折叠开关移到各页面标题左侧。
             移动端侧边栏是抽屉，桌面端的开关在抽屉内部点不到，
@@ -478,6 +494,14 @@ function Console() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      <CommandPalette
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        identity={auth.identity}
+        activeTab={activeTab}
+        onSelectTab={changeTab}
+        onNewTask={createSession}
+      />
     </SidebarProvider>
   );
 }

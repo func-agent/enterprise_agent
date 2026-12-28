@@ -8,7 +8,8 @@
     <title>企业级 AI Agent 平台 · 控制台</title>
     <script>
       (() => {
-        let mode = 'light';
+        // 视觉 v2 默认深色；用户手动切过的选择仍从 localStorage 恢复。
+        let mode = 'dark';
         try {
           const stored = localStorage.getItem('eap.theme');
           if (['light', 'dark', 'system'].includes(stored)) mode = stored;

@@ -12,7 +12,8 @@ function readThemeMode(): ThemeMode {
   } catch {
     // 本地存储不可用时仍可在当前页面切换主题。
   }
-  return 'light';
+  // 视觉 v2 默认深色沉浸主题；浅色/跟随系统仍可手动切换并持久化。
+  return 'dark';
 }
 
 function applyTheme(mode: ThemeMode): boolean {
