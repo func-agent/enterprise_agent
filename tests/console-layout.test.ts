@@ -62,21 +62,19 @@ describe('控制台页头布局门禁', () => {
     expect(/description=/.test(tags[0])).toBe(true);
   });
 
-  it('共享 PageHead：导航开关必须在标题之前（左侧导轨），且说明行不得再额外缩进', async () => {
+  it('共享 PageHead：导航开关占内容左缘、标题与说明行整体右移 36px，内容区保持对称边距', async () => {
     const source = await readFile(repo('apps/webui/src/components/ui.tsx'), 'utf8');
     const body = source.slice(source.indexOf('export function PageHead'));
-    // 开关在标题之前（用户确认的交互顺序）；标题、说明行与内容卡片同基线
-    // 由 PageShell 的 `.page-gutter` + `.page-nav-toggle` 左导轨统一保证。
+    const shell = source.slice(source.indexOf('export function PageShell'), source.indexOf('export function NavToggle'));
+    // 开关在标题之前，占原 page-title 的位置；标题与说明行整体右移一个开关位
     const titleAt = body.indexOf('<h1 className="page-title">{title}</h1>');
-    const toggleAt = body.indexOf('<NavToggle className="page-nav-toggle" />');
+    const toggleAt = body.indexOf('<NavToggle />');
     expect(titleAt >= 0 && toggleAt >= 0).toBe(true);
     expect(toggleAt).toBeLessThan(titleAt);
-    expect(body).toContain('page-gutter');
-    // 说明行容器不许再有左缩进补偿（导轨已统一预留）
-    expect(body).not.toContain('sm:col-span-full md:ps-9');
-    const css = await readFile(repo('apps/webui/src/styles.css'), 'utf8');
-    expect(css).toContain('.page-gutter');
-    expect(css).toContain('.page-head .page-nav-toggle');
+    expect(body).toContain('sm:col-span-full md:ps-9');
+    // 内容卡片不再整页右移（否则左右边距不对称）
+    expect(shell).not.toContain('page-gutter');
+    expect(body).not.toContain('page-gutter');
   });
 
   it('页面滚动容器必须固定预留滚动条位置（跨页左缘一致的前提）', async () => {
@@ -99,8 +97,8 @@ describe('控制台页头布局门禁', () => {
     // 必须走真实渲染（Range 的文字起始位置），不能用容器坐标糊弄。
     expect(source).toContain('createRange');
     expect(source).toContain('getBoundingClientRect');
-    // 除说明行外，还要断言标题与页面内容块同基线。
-    expect(source).toContain('页头标题应与页面内容块左对齐');
+    // 除说明行外，还要断言标题相对内容块偏移一个开关位（36px）。
+    expect(source).toContain('标题应相对内容块右移 36px');
     // 还要跨页比对：各页页头左基线必须一致（这是之前漏掉的那一维）。
     expect(source).toContain('assertSameLeftEdge');
     expect(source).toContain('各页页头左基线应一致');
@@ -128,12 +126,13 @@ describe('控制台页头布局门禁', () => {
     expect(missingCompensation).not.toContain('margin-inline-end: -10px');
   });
 
-  it('工作流编辑器与运行详情复用 page-gutter + glass-panel 框架（左右边距与其它页一致）', async () => {
+  it('工作流编辑器与运行详情复用统一 PageShell 边距 + glass-panel 框架（左右边距对称且与其它页一致）', async () => {
     for (const file of ['apps/webui/src/pages/WorkflowEditorPage.tsx', 'apps/webui/src/pages/WorkflowRunPage.tsx']) {
       const source = await readFile(repo(file), 'utf8');
-      expect(source, file).toContain('page-gutter');
+      expect(source, file).not.toContain('page-gutter');
       expect(source, file).toContain('glass-panel');
       expect(source, file).toContain('max-w-[90rem]');
+      expect(source, file).toContain('px-4 py-5 sm:px-6 lg:px-8');
     }
   });
 });

@@ -93,7 +93,10 @@ async function assertHeadAlignment(page) {
   for (const line of layout.lines) {
     assert(line !== null && Math.abs(line - layout.title) < 1, '页面说明行应与标题文字左对齐');
   }
-  assert(layout.blockX !== null && Math.abs(layout.blockX - layout.title) < 1, '页头标题应与页面内容块左对齐');
+  assert(
+    layout.blockX !== null && Math.abs((layout.title - layout.blockX) - 36) < 1,
+    '标题应相对内容块右移 36px（导航开关占内容块左缘，标题与说明整体右移）',
+  );
   // 供跨页比对用（见 assertSameLeftEdge）
   assert(layout.paneGutter === 'stable', `页面滚动容器必须固定预留滚动条位置（scrollbar-gutter: stable），实测 ${layout.paneGutter ?? '未找到 .scroll-pane'}`);
   headLeftEdges.push({ title: layout.title, paneClientWidth: layout.paneClientWidth });
