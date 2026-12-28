@@ -2,7 +2,7 @@
 import { requiredPasswordFor } from './demo-credentials.mjs';
 
 /**
- * 生成 README 的桌面端浅色页面截图。
+ * 生成 README 的桌面端暗色页面截图（视觉 v2 默认主题；可通过 EAP_SCREENSHOT_THEME=light 回退浅色）。
  *
  * 使用真实 OIDC 登录、服务端已持久化的真实 AG-UI 对话和平台 API，不伪造页面 DOM。
  * 复用历史对话可避免截图依赖当前模型凭证；用于展示待审批状态的临时知识写入单
@@ -49,16 +49,18 @@ delete BROWSER_ENV.DISPLAY;
 
 mkdirSync(OUT_DIR, { recursive: true });
 
-function useLightTheme(page) {
-  return page.addInitScript(() => {
+const SCREENSHOT_THEME = process.env.EAP_SCREENSHOT_THEME === 'light' ? 'light' : 'dark';
+
+function useScreenshotTheme(page) {
+  return page.addInitScript((theme) => {
     try {
-      localStorage.setItem('eap.theme', 'light');
-      document.documentElement.classList.remove('dark');
-      document.documentElement.style.colorScheme = 'light';
+      localStorage.setItem('eap.theme', theme);
+      document.documentElement.classList.toggle('dark', theme === 'dark');
+      document.documentElement.style.colorScheme = theme;
     } catch {
       // 浏览器初始空页面没有可用的 localStorage。
     }
-  });
+  }, SCREENSHOT_THEME);
 }
 
 async function dismissToasts(page) {
@@ -130,10 +132,10 @@ const browser = await chromium.launch({ headless: true, channel: 'chromium', env
 const context = await browser.newContext({
   viewport: CSS_VIEWPORT,
   deviceScaleFactor: SCREENSHOT_DPR,
-  colorScheme: 'light',
+  colorScheme: SCREENSHOT_THEME,
 });
 const page = await context.newPage();
-await useLightTheme(page);
+await useScreenshotTheme(page);
 
 let approvalId = null;
 let approvalTitle = null;
@@ -154,10 +156,10 @@ async function ensureAdminPage() {
   adminContext = await browser.newContext({
     viewport: CSS_VIEWPORT,
     deviceScaleFactor: SCREENSHOT_DPR,
-    colorScheme: 'light',
+    colorScheme: SCREENSHOT_THEME,
   });
   adminPage = await adminContext.newPage();
-  await useLightTheme(adminPage);
+  await useScreenshotTheme(adminPage);
   await login(adminPage, ADMIN);
   return adminPage;
 }
