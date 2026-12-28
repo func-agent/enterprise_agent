@@ -400,7 +400,7 @@ export function PageShell({
   children: ReactNode;
   className?: string;
 }) {
-  return <div className={cn('page-gutter mx-auto w-full max-w-[90rem] px-4 py-5 sm:px-6 lg:px-8', className)}>{children}</div>;
+  return <div className={cn('mx-auto w-full max-w-[90rem] px-4 py-5 sm:px-6 lg:px-8', className)}>{children}</div>;
 }
 
 /**
@@ -434,17 +434,15 @@ export function PageHead({
 }) {
   return (
     <header className="page-head sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-4 sm:gap-y-0">
-      {/* 导航开关位于页面标题之前（左侧导轨）。PageShell 的 `.page-gutter` 在 md+
-          为整页统一预留 36px 左导轨（标题、说明行与内容卡片同基线），
-          `.page-nav-toggle` 绝对定位回导轨里，因此既满足「开关在标题左侧」，
-          又不会把标题顶离内容块左缘。 */}
-      <NavToggle className="page-nav-toggle" />
+      {/* 导航开关放在原标题的位置（内容区左缘），标题与下方说明行整体右移一个开关位
+          （size-7 + gap-2 = 36px）；内容卡片保持原左右对称边距，不再整页右移。 */}
       <div className="flex min-w-0 items-center gap-2">
+        <NavToggle />
         <h1 className="page-title">{title}</h1>
       </div>
       {actions ? <div className="page-actions ml-auto shrink-0 justify-end max-sm:ml-0 max-sm:w-full max-sm:justify-start">{actions}</div> : null}
       {subtitle || description ? (
-        <div className="min-w-0 basis-full sm:col-span-full">
+        <div className="min-w-0 basis-full sm:col-span-full md:ps-9">
           {subtitle ? <p className="page-subtitle whitespace-nowrap">{subtitle}</p> : null}
           {description ? <p className="text-muted-foreground mt-2 whitespace-nowrap text-xs">{description}</p> : null}
         </div>

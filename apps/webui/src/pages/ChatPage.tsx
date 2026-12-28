@@ -307,7 +307,7 @@ export function ChatPage({
           {/* 页头直接复用 PageHead —— 与各管理页同一个组件，标题、说明文字、
               操作区样式完全一致。这里只把 PageShell 的内边距搬过来：
               对话页主体是全高铺满的（输入区要贴底），不能整个包进 PageShell。 */}
-          <div className="page-gutter mx-auto hidden w-full max-w-[90rem] shrink-0 px-4 pt-5 sm:px-6 md:block lg:px-8">
+          <div className="mx-auto hidden w-full max-w-[90rem] shrink-0 px-4 pt-5 sm:px-6 md:block lg:px-8">
             <PageHead
               title="工作任务"
               subtitle="与智能助手协作，结合企业知识与业务工具推进工作。"

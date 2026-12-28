@@ -56,7 +56,7 @@ export function SkillPicker({
       <PopoverTrigger asChild>
         <button
           type="button"
-          className="btn btn-ghost btn-sm min-h-6"
+          className="composer-field"
           disabled={disabled}
           aria-label="选择技能"
           title="选择技能：选中的技能正文会直接进本轮提问"

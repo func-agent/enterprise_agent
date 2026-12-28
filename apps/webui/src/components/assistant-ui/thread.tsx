@@ -75,6 +75,7 @@ function ToolGroupBlock({
 }
 
 export const Thread: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode; appSelector?: ReactNode }> = ({ modelSelector, skillSelector, appSelector }) => {
+  const isEmpty = useAuiState((s) => s.thread.isEmpty);
   return (
     <ThreadPrimitive.Root
       className="aui-root aui-thread-root @container relative flex h-full flex-col bg-transparent"
@@ -90,21 +91,28 @@ export const Thread: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode; 
         className="relative flex flex-1 flex-col overflow-x-auto overflow-y-scroll scroll-smooth"
       >
         <div className="mx-auto flex w-full max-w-(--thread-max-width) flex-1 flex-col px-4 pt-4">
-          <AuiIf condition={(s) => s.thread.isEmpty}>
-            <ThreadWelcome />
-          </AuiIf>
+          {!isEmpty ? (
+            <div
+              data-slot="aui_message-group"
+              className="mb-10 flex flex-col gap-y-8 empty:hidden"
+            >
+              <ThreadPrimitive.Messages>
+                {() => <ThreadMessage />}
+              </ThreadPrimitive.Messages>
+            </div>
+          ) : null}
 
-          <div
-            data-slot="aui_message-group"
-            className="mb-10 flex flex-col gap-y-8 empty:hidden"
+          <ThreadPrimitive.ViewportFooter
+            className={cn(
+              'aui-thread-viewport-footer flex w-full flex-col overflow-visible rounded-t-(--composer-radius)',
+              isEmpty
+                ? 'my-auto gap-5 py-4'
+                : 'bg-background/70 sticky bottom-0 mt-auto gap-4 pb-4 backdrop-blur-xl md:pb-6',
+            )}
           >
-            <ThreadPrimitive.Messages>
-              {() => <ThreadMessage />}
-            </ThreadPrimitive.Messages>
-          </div>
-
-          <ThreadPrimitive.ViewportFooter className="aui-thread-viewport-footer sticky bottom-0 mt-auto flex flex-col gap-4 overflow-visible rounded-t-(--composer-radius) bg-background/70 pb-4 backdrop-blur-xl md:pb-6">
             <ThreadScrollToBottom />
+            {/* 空会话：欢迎区与示例卡和输入框作为同一组整体居中，缩放/矮屏下一起滚动不分离 */}
+            {isEmpty ? <ThreadWelcome /> : null}
             <Composer modelSelector={modelSelector} skillSelector={skillSelector} appSelector={appSelector} />
           </ThreadPrimitive.ViewportFooter>
         </div>
@@ -172,7 +180,7 @@ const TASK_STARTERS = [
 
 const ThreadWelcome: FC = () => {
   return (
-    <div className="aui-thread-welcome-root my-auto flex grow flex-col justify-center px-2 py-8 sm:px-6">
+    <div className="aui-thread-welcome-root flex flex-col px-2 sm:px-6">
       <div className="flex flex-col items-center text-center">
         <span className="chat-assistant-mark mb-4 flex size-11 items-center justify-center rounded-full text-white">
           <Sparkles className="size-5" aria-hidden="true" />
@@ -185,7 +193,7 @@ const ThreadWelcome: FC = () => {
           描述你的需求，智能助手将结合企业知识与业务工具协助完成。
         </p>
       </div>
-      <div className="mt-8 grid w-full gap-2.5 sm:grid-cols-3">
+      <div className="mt-6 grid w-full gap-2.5 sm:grid-cols-3">
         {TASK_STARTERS.map((starter) => {
           const Icon = starter.icon;
           return (
@@ -230,7 +238,7 @@ const Composer: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode; appSe
           />
         <ComposerAction modelSelector={modelSelector} skillSelector={skillSelector} appSelector={appSelector} />
       </div>
-      <p className="text-muted-foreground px-1 text-center text-xs">AI 生成内容仅供参考，请核对重要信息</p>
+      <p className="text-muted-foreground mt-2 px-1 text-center text-xs leading-5">AI 生成内容仅供参考，请核对重要信息</p>
     </ComposerPrimitive.Root>
   );
 };
