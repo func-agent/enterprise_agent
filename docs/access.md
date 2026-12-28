@@ -114,11 +114,15 @@ http://127.0.0.1:5173
 - 身份由 JWT claim 推导：`tenant_id` / `role` / `dept_id` / `sensitivity`（realm 的 `eap-context`
   client scope 映射器下发），`user_id` 取 OIDC 标准 `sub`。
   **权限判定以网关侧为准**，前端展示的身份只是回显。
-- 外部 IdP 快捷入口（可选，默认关闭）：网关配置 `AUTH_EXTERNAL_IDPS=alias=显示名,...`
-  后经 `/v1/auth/config` 的 `externalIdps` 下发，登录页在「使用企业账号登录」下方显示
-  「使用<显示名>登录」按钮；点击仍在同一 Keycloak 授权端点附加 `kc_idp_hint=<alias>`，
-  由 realm 中对应 `identityProvider` 认证。未配置（或 realm 未配置该 IdP）时保持默认
-  单一入口；阶段 C 配置与验收见[外部 IdP 接入](external-idp-integration.md)。
+- 外部 IdP 快捷入口（可选，默认关闭）：可在控制台「用户与权限 → 外部身份接入（OIDC / 企业 IdP）」
+  管理别名与显示名（`GET/PUT/DELETE /v1/admin/auth/external-idps`，写入 `runtime_settings`
+  的 `auth.external_idps`，每次变更写审计）；未在控制台覆盖时回退网关环境变量
+  `AUTH_EXTERNAL_IDPS=alias=显示名,...`。`/v1/auth/config` 的 `externalIdps` 下发最终生效列表，
+  登录页在「使用企业账号登录」下方显示「使用<显示名>登录」按钮；点击仍在同一 Keycloak
+  授权端点附加 `kc_idp_hint=<alias>`，由 realm 中对应 `identityProvider` 认证。控制台入口只管理
+  平台侧快捷入口，不保存 IdP 客户端密钥；Keycloak 侧 IdP 与 Mapper 仍由
+  `scripts/keycloak-admin.py configure-idp` + 模板配置。未配置（或 realm 未配置该 IdP）时保持
+  默认单一入口；阶段 C 配置与验收见[外部 IdP 接入](external-idp-integration.md)。
 
 ### 2.3 退出
 

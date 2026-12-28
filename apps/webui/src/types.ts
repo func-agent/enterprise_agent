@@ -121,6 +121,15 @@ export interface ManagedTenant {
  * mode = 'oidc' 时控制台走 Keycloak 授权码 + PKCE 统一登录；
  * mode = 'dev'  时走开发态身份选择（仅 AUTH_DEV_MODE=true 时可用）。
  */
+/** 外部身份接入（OIDC / 企业 IdP）快捷入口管理状态（GET/PUT/DELETE /v1/admin/auth/external-idps） */
+export interface ExternalIdpSettings {
+  effective: ExternalIdpEntry[];
+  /** null = 未在控制台覆盖（跟随环境变量 AUTH_EXTERNAL_IDPS） */
+  managed: ExternalIdpEntry[] | null;
+  env: ExternalIdpEntry[];
+  source: 'managed' | 'env';
+}
+
 export interface AuthConfig {
   mode: 'dev' | 'oidc';
   clientId: string;

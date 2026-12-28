@@ -290,4 +290,39 @@ describe('外部 IdP 登录快捷入口配置（AUTH_EXTERNAL_IDPS）', () => {
       server.close();
     }
   });
+
+  it('runtime_settings 覆盖优先于环境变量；空数组表示关闭；损坏值回退环境变量', async () => {
+    const original = cfg.auth.externalIdps;
+    cfg.auth.externalIdps = [{ alias: 'env-idp', label: '环境身份源' }];
+    let stored: string | undefined = JSON.stringify([
+      { alias: 'wecom', label: '企业微信' },
+      { alias: 'feishu', label: '飞书' },
+    ]);
+    const store = { getRuntimeSetting: async (key: string) => (key === 'auth.external_idps' ? stored : undefined) };
+    const app = express();
+    app.use(express.json());
+    app.use(authRoutes({ store } as never));
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const managed = await (await fetch(`${base}/v1/auth/config`)).json() as { externalIdps: unknown[] };
+      expect(managed.externalIdps).toEqual([
+        { alias: 'wecom', label: '企业微信' },
+        { alias: 'feishu', label: '飞书' },
+      ]);
+      stored = '[]';
+      const disabled = await (await fetch(`${base}/v1/auth/config`)).json() as { externalIdps: unknown[] };
+      expect(disabled.externalIdps).toEqual([]);
+      stored = '{broken';
+      const fallback = await (await fetch(`${base}/v1/auth/config`)).json() as { externalIdps: unknown[] };
+      expect(fallback.externalIdps).toEqual([{ alias: 'env-idp', label: '环境身份源' }]);
+      stored = undefined;
+      const envOnly = await (await fetch(`${base}/v1/auth/config`)).json() as { externalIdps: unknown[] };
+      expect(envOnly.externalIdps).toEqual([{ alias: 'env-idp', label: '环境身份源' }]);
+    } finally {
+      cfg.auth.externalIdps = original;
+      server.close();
+    }
+  });
 });

@@ -57,10 +57,14 @@ python3 scripts/keycloak-admin.py ensure-user-admin enterprise
 不能把 `userProfile` 当作 Keycloak 26 realm 顶层字段重新导入，也不能把
 `unmanagedAttributePolicy` 改回全员可写的 `ENABLED`。
 
-### 2.3 平台侧登录快捷入口（配置驱动，默认隐藏）
+### 2.3 平台侧登录快捷入口（控制台入口 + 配置驱动，默认隐藏）
 
-- 网关读取 `AUTH_EXTERNAL_IDPS`（格式 `alias=显示名,...`，alias 仅允许
-  `[A-Za-z0-9_-]{1,64}`），经 `GET /v1/auth/config` 的 `externalIdps` 下发；
+- 平台管理员可在控制台「用户与权限 → 外部身份接入（OIDC / 企业 IdP）」增删/保存外部身份
+  快捷入口（别名必须匹配 `[A-Za-z0-9_-]{1,64}`，显示名 1–40 字，最多 8 个），经
+  `GET/PUT/DELETE /v1/admin/auth/external-idps` 管理并写入 `runtime_settings`（变更写审计）；
+  未在控制台覆盖时回退网关环境变量 `AUTH_EXTERNAL_IDPS`（同格式）。控制台入口**只管理平台侧
+  入口**，不保存任何 IdP 客户端密钥，也不会创建 Keycloak realm 的 `identityProvider`。
+- 网关读取最终生效列表，经 `GET /v1/auth/config` 的 `externalIdps` 下发；
   控制台登录页在「使用企业账号登录」下方按配置渲染「使用<显示名>登录」按钮。
 - 点击后仍走同一个 Keycloak 授权端点（同一 `eap-webui` 公开客户端 + PKCE），
   仅额外附加 `kc_idp_hint=<alias>`，由 realm 里对应 `identityProvider` 完成外部认证；

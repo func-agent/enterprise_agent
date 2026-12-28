@@ -5,14 +5,18 @@ import {
   createManagedUser,
   deleteManagedUser,
   errorMessage,
+  getExternalIdpSettings,
   listManagedTenants,
   listManagedUsers,
+  resetExternalIdpSettings,
   resetManagedUserPassword,
+  saveExternalIdpSettings,
   setManagedUserEnabled,
   updateManagedUser,
 } from '../api';
-import type { Identity, ManagedTenant, ManagedUser, ManagedUserInput } from '../types';
+import type { ExternalIdpEntry, ExternalIdpSettings, Identity, ManagedTenant, ManagedUser, ManagedUserInput } from '../types';
 import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Pagination, Panel } from '../components/ui';
+import { Input } from '../components/ui/input';
 import { SearchInput } from '../components/ui/search-input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { UserEditor } from '../components/UserEditor';
@@ -33,14 +37,23 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
   const [busy, setBusy] = useState<string | null>(null);
   const [requestedPage, setRequestedPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
+  const [idpSettings, setIdpSettings] = useState<ExternalIdpSettings | null>(null);
+  const [idpRows, setIdpRows] = useState<ExternalIdpEntry[]>([]);
+  const [idpBusy, setIdpBusy] = useState(false);
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
     setError(null);
     try {
-      const [userList, tenantList] = await Promise.all([listManagedUsers(), listManagedTenants()]);
+      const [userList, tenantList, externalIdps] = await Promise.all([
+        listManagedUsers(),
+        listManagedTenants(),
+        getExternalIdpSettings(),
+      ]);
       setUsers(userList);
       setTenants(tenantList);
+      setIdpSettings(externalIdps);
+      setIdpRows(externalIdps.effective);
     } catch (err) {
       setError(errorMessage(err));
       if (err instanceof ApiError && err.status === 401) onUnauthorized();
@@ -131,6 +144,41 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
       toast.push('密码已复制', 'success');
     } catch {
       toast.push('浏览器未允许剪贴板访问，请选中密码手动复制', 'warning');
+    }
+  };
+
+  const saveExternalIdps = async (): Promise<void> => {
+    const cleaned = idpRows.map((row) => ({ alias: row.alias.trim(), label: row.label.trim() }));
+    if (cleaned.some((row) => !row.alias || !row.label)) {
+      setActionError('请填写完整的外部身份源别名与显示名');
+      return;
+    }
+    setIdpBusy(true);
+    setActionError(null);
+    try {
+      const next = await saveExternalIdpSettings(cleaned);
+      setIdpSettings(next);
+      setIdpRows(next.effective);
+      toast.push(`已保存 ${next.effective.length} 个外部身份源，刷新登录页后生效`, 'success');
+    } catch (err) {
+      handleActionError(err);
+    } finally {
+      setIdpBusy(false);
+    }
+  };
+
+  const resetExternalIdps = async (): Promise<void> => {
+    setIdpBusy(true);
+    setActionError(null);
+    try {
+      const next = await resetExternalIdpSettings();
+      setIdpSettings(next);
+      setIdpRows(next.effective);
+      toast.push('已恢复环境变量配置（AUTH_EXTERNAL_IDPS）', 'success');
+    } catch (err) {
+      handleActionError(err);
+    } finally {
+      setIdpBusy(false);
     }
   };
 
@@ -242,6 +290,102 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
               disabled={loading || busy !== null}
               label="用户列表分页"
             />
+          </Panel>
+
+          <Panel
+            title="外部身份接入（OIDC / 企业 IdP）"
+            className="mt-4"
+            extra={
+              <Badge tone={idpSettings?.source === 'managed' ? 'primary' : 'neutral'}>
+                {idpSettings?.source === 'managed'
+                  ? '控制台配置'
+                  : idpSettings?.env.length
+                    ? '环境变量配置'
+                    : '未配置'}
+              </Badge>
+            }
+          >
+            <p className="text-muted-foreground mb-3 text-xs leading-5">
+              管理登录页上的外部身份快捷入口（经 Keycloak Identity Broker）。别名必须与 Keycloak realm 中
+              identityProvider 的 alias 一致；客户端凭据与 Mapper 请用
+              <code className="mx-1 font-mono">scripts/keycloak-admin.py configure-idp</code>
+              与模板配置（见 <code className="font-mono">docs/external-idp-integration.md</code>）。保存后刷新登录页即可出现对应按钮。
+            </p>
+            {idpRows.length === 0 ? (
+              <p className="text-muted-foreground border-border/80 rounded-lg border border-dashed px-3 py-4 text-xs">
+                尚未配置外部身份源；登录页只显示 Keycloak 统一登录。点击下方「添加身份源」开始配置。
+              </p>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {idpRows.map((row, index) => (
+                  <div key={index} className="grid gap-2 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)_auto]">
+                    <Input
+                      aria-label={`外部 IdP 别名 ${index + 1}`}
+                      placeholder="别名（如 feishu）"
+                      className="h-8 text-xs"
+                      value={row.alias}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setIdpRows((rows) => rows.map((item, i) => (i === index ? { ...item, alias: value } : item)));
+                      }}
+                    />
+                    <Input
+                      aria-label={`外部 IdP 显示名 ${index + 1}`}
+                      placeholder="显示名（如 飞书）"
+                      className="h-8 text-xs"
+                      value={row.label}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setIdpRows((rows) => rows.map((item, i) => (i === index ? { ...item, label: value } : item)));
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm min-h-8"
+                      aria-label={`移除外部身份源 ${index + 1}`}
+                      title="移除该外部身份源"
+                      disabled={idpBusy}
+                      onClick={() => setIdpRows((rows) => rows.filter((_, i) => i !== index))}
+                    >
+                      <Trash2 className="size-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm min-h-8"
+                disabled={idpBusy || idpRows.length >= 8}
+                onClick={() => setIdpRows((rows) => [...rows, { alias: '', label: '' }])}
+              >
+                <Plus className="size-3.5" aria-hidden="true" />
+                添加身份源
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm min-h-8"
+                disabled={idpBusy}
+                onClick={() => void saveExternalIdps()}
+              >
+                保存身份源
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm min-h-8"
+                disabled={idpBusy || !idpSettings?.managed}
+                onClick={() => void resetExternalIdps()}
+              >
+                恢复环境配置
+              </button>
+              <span className="text-muted-foreground text-xs">
+                当前生效：
+                {idpSettings && idpSettings.effective.length > 0
+                  ? idpSettings.effective.map((item) => `${item.label}（${item.alias}）`).join('、')
+                  : '无'}
+              </span>
+            </div>
           </Panel>
         </>
       ) : null}
