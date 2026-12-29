@@ -895,8 +895,10 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           ownerId: ctx.user_id,
           updatedAt: new Date().toISOString(),
         };
-        const priorText = await store.getKnowledgeDoc(ctx.tenant_id, id);
-        if (priorText) {
+        const priorText = typeof store.getKnowledgeDoc === 'function'
+          ? await store.getKnowledgeDoc(ctx.tenant_id, id)
+          : undefined;
+        if (priorText && typeof store.snapshotKnowledgeDocVersion === 'function') {
           await store.snapshotKnowledgeDocVersion(ctx.tenant_id, priorText, [], ctx.user_id);
         }
         const written = await store.upsertKnowledgeDoc(doc);
@@ -1042,8 +1044,10 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           ...(docVersion ? { docVersion } : {}),
           ...(effectiveDate ? { effectiveDate } : {}),
         };
-        const priorDoc = await store.getKnowledgeDoc(ctx.tenant_id, id);
-        if (priorDoc) {
+        const priorDoc = typeof store.getKnowledgeDoc === 'function'
+          ? await store.getKnowledgeDoc(ctx.tenant_id, id)
+          : undefined;
+        if (priorDoc && typeof store.snapshotKnowledgeDocVersion === 'function' && typeof store.listKnowledgeChunks === 'function') {
           const priorChunks = await store.listKnowledgeChunks(ctx.tenant_id, id);
           await store.snapshotKnowledgeDocVersion(ctx.tenant_id, priorDoc, priorChunks, ctx.user_id);
         }
