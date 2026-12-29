@@ -69,6 +69,12 @@ spec:
               value: {{ .Values.knowledgePdf.enabled | default true | quote }}
             - name: KNOWLEDGE_OFFICE_ENABLED
               value: {{ .Values.knowledgePdf.officeEnabled | quote }}
+            - name: KNOWLEDGE_PARSE_CONCURRENCY
+              value: {{ .Values.knowledgePdf.parseConcurrency | quote }}
+            - name: KNOWLEDGE_PARSE_QUEUE_LIMIT
+              value: {{ .Values.knowledgePdf.parseQueueLimit | quote }}
+            - name: KNOWLEDGE_PARSE_QUEUE_TIMEOUT_MS
+              value: {{ .Values.knowledgePdf.parseQueueTimeoutMs | quote }}
             - name: KNOWLEDGE_PDF_PARSER
               value: {{ .Values.knowledgePdf.parser | default "local" | quote }}
             - name: KNOWLEDGE_PDF_DOCLING_URL

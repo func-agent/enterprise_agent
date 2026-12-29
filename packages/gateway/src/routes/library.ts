@@ -8,6 +8,7 @@ import {
   identityIsAdmin,
   identityIsRestricted,
   identityRestrictionMessage,
+  isOfficeLibraryItem,
   isPdfLibraryItem,
   isTextLibraryItem,
   LIBRARY_MEMBER_SUBJECT_TYPES,
@@ -34,7 +35,9 @@ import {
 import { requireIdentity } from '@eap/auth-middleware';
 import type { AppContext } from '../context.js';
 import { PdfParseError } from '../knowledge/pdf.js';
+import { OfficeParseError } from '../knowledge/office.js';
 import { PdfTaskBusyError, PdfTaskTextError, pdfTaskTextService } from '../library/pdf-task-text.js';
+import { OfficeTaskTextBusyError, officeTaskTextService } from '../library/office-task-text.js';
 
 const log = createLogger('gateway:route:library');
 const NAME_PATTERN = /^[^/\\\0\r\n]+$/;
@@ -475,16 +478,18 @@ export function libraryRoutes(ctx: AppContext): Router {
     let skipped = 0;
     let matched = 0;
     let pdfReads = 0;
+    let officeReads = 0;
     for (const item of page.items) {
       if (results.length >= limit) break;
       if (item.kind !== 'file' || !item.objectKey) continue;
       const textFile = isTextLibraryItem(item);
       const pdfFile = isPdfLibraryItem(item);
-      if (!textFile && !pdfFile) {
+      const officeFile = isOfficeLibraryItem(item);
+      if (!textFile && !pdfFile && !officeFile) {
         skipped += 1;
         continue;
       }
-      if (pdfFile && pdfReads >= 20) {
+      if ((pdfFile && pdfReads >= 20) || (officeFile && officeReads >= 20)) {
         skipped += 1;
         continue;
       }
@@ -495,6 +500,9 @@ export function libraryRoutes(ctx: AppContext): Router {
         if (pdfFile) {
           pdfReads += 1;
           contentText = await pdfTaskTextService.extract(item.objectKey, buf);
+        } else if (officeFile) {
+          officeReads += 1;
+          contentText = await officeTaskTextService.extract(item.objectKey, buf, item.name);
         } else {
           if (buf.length > 2_000_000) {
             skipped += 1;
@@ -1524,8 +1532,22 @@ export function libraryRoutes(ctx: AppContext): Router {
         }
         throw err;
       }
+    } else if (item.kind === 'file' && objectKey && isOfficeLibraryItem(effectiveItem)) {
+      const buf = await ctx.objects.get(objectKey);
+      try {
+        const text = await officeTaskTextService.extract(objectKey, buf, item.name);
+        content = `资料名称：${item.name}\n${text}`;
+      } catch (err) {
+        if (err instanceof OfficeTaskTextBusyError) {
+          throw new LibraryHttpError(429, 'office_parse_busy', err.message);
+        }
+        if (err instanceof OfficeParseError) {
+          throw new LibraryHttpError(422, err.code, `Office 解析失败：${err.message}`);
+        }
+        throw err;
+      }
     } else {
-      throw new LibraryHttpError(409, 'unsupported_library_task_context', '当前仅支持文本文件、PDF 文件和网页链接加入工作任务');
+      throw new LibraryHttpError(409, 'unsupported_library_task_context', '当前仅支持文本文件、PDF、Office（Word/Excel/PPT）文件和网页链接加入工作任务');
     }
     const truncated = content.length > config.library.taskContextChars;
     await audit(identity, item.kind === 'file' ? 'library.file.read' : 'library.item.read', item, {

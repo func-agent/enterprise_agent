@@ -548,6 +548,21 @@ function collectDocxRuns(node: XmlElement): string {
       out += '\f';
     } else if (local === 'noBreakHyphen') {
       out += '-';
+    } else if (local === 'drawing' || local === 'pict') {
+      // 文本框内容在 drawing/pict 的 txbxContent 里：按正文抽取，避免整段丢失。
+      // 不直接递归 drawing，避免把图形的 a:t 等非正文文本混进来。
+      const boxes: string[] = [];
+      for (const box of descendants(child, 'txbxContent')) {
+        const paragraphs: string[] = [];
+        for (const p of descendants(box, 'p')) {
+          const text = normalizeParagraphText(collectDocxRuns(p).replace(/\f/g, ' '));
+          if (text) paragraphs.push(text);
+        }
+        if (paragraphs.length > 0) boxes.push(paragraphs.join('\n'));
+      }
+      if (boxes.length > 0) {
+        out += `${out && !out.endsWith('\n') ? '\n' : ''}${boxes.join('\n')}`;
+      }
     } else if (
       local === 'instrText'
       || local === 'delText'
@@ -557,8 +572,6 @@ function collectDocxRuns(node: XmlElement): string {
       || local === 'trPr'
       || local === 'tcPr'
       || local === 'sectPr'
-      || local === 'drawing'
-      || local === 'pict'
       || local === 'object'
       || local === 'footnoteReference'
       || local === 'endnoteReference'

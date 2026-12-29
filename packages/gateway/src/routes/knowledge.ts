@@ -39,6 +39,7 @@ import {
   type OfficeSourceType,
 } from '../knowledge/office.js';
 import { parsePdfWithFallback } from '../knowledge/parsers.js';
+import { ParseBusyError, ParseGate } from '../knowledge/parse-gate.js';
 import { chunkParsedDocument, materializeChunks } from '../knowledge/chunk.js';
 import { generateChunkContexts, generateChunkContextsWithChat } from '../knowledge/contextual.js';
 import { embedWithVisualService, renderPdfPageImages } from '../knowledge/page-images.js';
@@ -895,6 +896,12 @@ export function knowledgeRoutes(ctx: AppContext): Router {
   // 把 raw 解析器放在同一行的 handler 位置会被判成未包 asyncHandler 的路由。
   router.use('/v1/knowledge/pdf', rawUpload);
   router.use('/v1/knowledge/office', rawUpload);
+  // 解析并发闸门：多个大文件同时上传时不把 CPU / 外部解析器打满；排队有长度与超时上限。
+  const parseGate = new ParseGate({
+    maxConcurrent: config.knowledge.parseConcurrency,
+    maxQueue: config.knowledge.parseQueueLimit,
+    queueTimeoutMs: config.knowledge.parseQueueTimeoutMs,
+  });
 
   const handleParsedUpload = async (kind: 'pdf' | 'office', req: Request, res: Response): Promise<void> => {
     if (kind === 'pdf' && !config.knowledge.pdfEnabled) {
@@ -945,30 +952,74 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     let sourceType: 'pdf' | OfficeSourceType;
     let sourceMime: string;
     let extension: string;
+    let queuedMs = 0;
     try {
-      if (kind === 'pdf') {
-        parsed = await parsePdfWithFallback(
-          buf,
-          limits,
-          {
-            requested: typeof query.parser === 'string' ? query.parser : undefined,
-            defaultParser: config.knowledge.parser,
-            doclingUrl: config.knowledge.doclingUrl,
-            mineruUrl: config.knowledge.mineruUrl,
-            timeoutMs: config.knowledge.parserTimeoutMs,
-          },
-        );
-        sourceType = 'pdf';
-        sourceMime = 'application/pdf';
-        extension = 'pdf';
-      } else {
-        const office = parseOfficeFile(buf, limits, sourceName);
-        parsed = office.document;
-        sourceType = office.sourceType;
-        sourceMime = office.sourceMime;
-        extension = office.sourceType;
-      }
+      const token = await parseGate.run(
+        async (): Promise<{
+          parsed: ParsedDocument;
+          sourceType: 'pdf' | OfficeSourceType;
+          sourceMime: string;
+          extension: string;
+        }> => {
+          if (kind === 'pdf') {
+            const pdf = await parsePdfWithFallback(
+              buf,
+              limits,
+              {
+                requested: typeof query.parser === 'string' ? query.parser : undefined,
+                defaultParser: config.knowledge.parser,
+                doclingUrl: config.knowledge.doclingUrl,
+                mineruUrl: config.knowledge.mineruUrl,
+                timeoutMs: config.knowledge.parserTimeoutMs,
+              },
+            );
+            return { parsed: pdf, sourceType: 'pdf', sourceMime: 'application/pdf', extension: 'pdf' };
+          }
+          const office = parseOfficeFile(buf, limits, sourceName);
+          return {
+            parsed: office.document,
+            sourceType: office.sourceType,
+            sourceMime: office.sourceMime,
+            extension: office.sourceType,
+          };
+        },
+        (waitMs) => {
+          queuedMs = waitMs;
+        },
+      );
+      parsed = token.parsed;
+      sourceType = token.sourceType;
+      sourceMime = token.sourceMime;
+      extension = token.extension;
     } catch (err) {
+      if (err instanceof ParseBusyError) {
+        const latencyMs = Date.now() - parseStartedAt;
+        await ctx.audit
+          .record({
+            kind: 'admin',
+            identity,
+            traceId: `knowledge-${kind}-${uuid()}`,
+            status: 'error',
+            reason: kind === 'pdf' ? 'knowledge.pdf.parse_failed' : 'knowledge.office.parse_failed',
+            detail: {
+              code: err.code,
+              httpStatus: err.status,
+              bytes: buf.length,
+              sourceName,
+              queuedMs,
+              latencyMs,
+            },
+          })
+          .catch(() => undefined);
+        log.warn(kind === 'pdf' ? 'PDF 解析排队失败' : 'Office 解析排队失败', {
+          code: err.code,
+          bytes: buf.length,
+          latencyMs,
+          user: identity.userId,
+        });
+        res.status(err.status).json({ error: err.code, message: err.message });
+        return;
+      }
       if (err instanceof PdfParseError || err instanceof OfficeParseError) {
         // 失败也留审计 + 延迟（哪类文件解析不了、卡了多久，是排障与选型的依据）。
         const latencyMs = Date.now() - parseStartedAt;
@@ -989,6 +1040,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
               bytes: buf.length,
               sourceName,
               parser: parserName,
+              queuedMs,
               latencyMs,
             },
           })
@@ -996,6 +1048,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
         log.warn(kind === 'pdf' ? 'PDF 解析失败' : 'Office 解析失败', {
           code: err.code,
           bytes: buf.length,
+          queuedMs,
           latencyMs,
           user: identity.userId,
         });
@@ -1055,6 +1108,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
           quality: parsed.quality,
           warnings: parsed.warnings,
           bytes: buf.length,
+          queuedMs,
           latencyMs: parseLatencyMs,
         },
       })
@@ -1065,6 +1119,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       pageCount: parsed.pageCount,
       chunkCount: childCount,
       quality: parsed.quality,
+      queuedMs,
       latencyMs: parseLatencyMs,
     });
 

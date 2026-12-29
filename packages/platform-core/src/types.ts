@@ -703,6 +703,33 @@ export function isPdfLibraryItem(item: Pick<LibraryItem, 'name' | 'mimeType'>): 
   return extension === 'pdf';
 }
 
+const OFFICE_LIBRARY_MIME: Record<'docx' | 'xlsx' | 'pptx', string> = {
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
+
+/**
+ * 是否按 Office（Word .docx / Excel .xlsx / PPT .pptx）处理。
+ * 明确声明为其它非 OOXML MIME（如 text/html）时不因扩展名误判；
+ * 返回具体类型供解析、预览与文案区分。
+ */
+export function officeLibraryKind(
+  item: Pick<LibraryItem, 'name' | 'mimeType'>,
+): 'docx' | 'xlsx' | 'pptx' | null {
+  const mime = item.mimeType?.toLowerCase().split(';')[0]?.trim() ?? '';
+  for (const kind of ['docx', 'xlsx', 'pptx'] as const) {
+    if (mime === OFFICE_LIBRARY_MIME[kind]) return kind;
+  }
+  if (mime && mime !== 'application/octet-stream' && mime !== 'binary/octet-stream') return null;
+  const extension = item.name.toLowerCase().split('.').pop() ?? '';
+  return extension === 'docx' || extension === 'xlsx' || extension === 'pptx' ? extension : null;
+}
+
+export function isOfficeLibraryItem(item: Pick<LibraryItem, 'name' | 'mimeType'>): boolean {
+  return officeLibraryKind(item) !== null;
+}
+
 // ── AG-UI 运行状态快照（STATE_SNAPSHOT 的 snapshot 载荷）──
 // 单一来源：agent-core `agui.ts` 写入，webui 右侧「任务动态」读取（经 @eap/platform-core/types）。
 

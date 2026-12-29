@@ -10,7 +10,8 @@ import {
   splitTableByBudget,
 } from '../packages/gateway/src/knowledge/chunk.js';
 import { SqliteMetadataStore, uuid, type KnowledgeChunkRecord } from '@eap/platform-core';
-import { createKnowledgeTools } from '../packages/mcp-hub/src/servers/knowledge.js';
+import { createKnowledgeTools, hitPageLabel, renderHits } from '../packages/mcp-hub/src/servers/knowledge.js';
+import { ParseBusyError, ParseGate } from '../packages/gateway/src/knowledge/parse-gate.js';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -712,6 +713,22 @@ describe('Office（Word / Excel / PPT）OOXML 解析', () => {
     expect(parsed.document.charCount).toBeGreaterThan(50);
   });
 
+  it('docx：文本框内容抽取，页眉/页脚不混入正文', () => {
+    const docx = makeDocx(
+      [
+        { text: '员工手册正文说明，内容长度需要超过五十个字符以确保通过空文本检查并进入结构化解析流程。' },
+        { text: '以下段落携带文本框：', textbox: ['文本框内的制度补充条款：年假可跨年度顺延一个季度。'] },
+      ],
+      { headerText: '内部资料 · 页眉不应进入正文', footerText: '第 1 页 · 页脚不应进入正文' },
+    );
+    const parsed = parseOfficeFile(docx, LIMITS, 'textbox.docx');
+    const markdown = parsed.document.markdown;
+    expect(markdown).toContain('文本框内的制度补充条款');
+    expect(markdown).toContain('年假可跨年度顺延一个季度');
+    expect(markdown).not.toContain('页眉不应进入正文');
+    expect(markdown).not.toContain('页脚不应进入正文');
+  });
+
   it('docx：自定义样式经 styles.xml 的 heading/outlineLvl 识别为标题', () => {
     const stylesXml = `<?xml version="1.0"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
       <w:style w:type="paragraph" w:styleId="MyOutline"><w:name w:val="自定义标题"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>
@@ -762,6 +779,27 @@ describe('Office（Word / Excel / PPT）OOXML 解析', () => {
     expect(parsed.document.elements.find((el) => el.type === 'table' && el.page === 2)?.text).toContain('市场部');
   });
 
+  it('xlsx：空工作表跳过不占页，错误单元格（t=e）保留文本', () => {
+    const xlsx = makeXlsx([
+      { name: '空白表', rows: [] },
+      {
+        name: '异常与费用表',
+        rows: [
+          ['项目', '结果说明'],
+          ['公式错误', { value: '#DIV/0!', error: true }],
+          ['正常汇总', 1024],
+          ['费用说明文字', '差旅住宿超标部分需由部门负责人审批后报销，凭证需上传系统归档。'],
+        ],
+      },
+    ]);
+    const parsed = parseOfficeFile(xlsx, LIMITS, 'error.xlsx');
+    expect(parsed.document.pageCount).toBe(1);
+    const headings = parsed.document.elements.filter((el) => el.type === 'heading');
+    expect(headings.map((el) => el.text)).toEqual(['异常与费用表']);
+    expect(parsed.document.elements.find((el) => el.type === 'table')?.text).toContain('#DIV/0!');
+    expect(parsed.document.markdown).not.toContain('空白表');
+  });
+
   it('pptx：按 presentation 关系顺序解析幻灯片，标题为二级标题、项目符号为列表', () => {
     const pptx = makePptx([
       {
@@ -783,6 +821,40 @@ describe('Office（Word / Excel / PPT）OOXML 解析', () => {
     const slide2 = parsed.document.elements.filter((el) => el.page === 2);
     expect(slide2[0]).toMatchObject({ type: 'heading', level: 2, text: '信息安全规范' });
     expect(slide2.some((el) => el.type === 'paragraph' && el.text.includes('敏感资料'))).toBe(true);
+  });
+
+  it('pptx：组合形状与表格可见，演讲者备注不混入正文', () => {
+    const pptx = makePptx([
+      {
+        title: '季度复盘与下季度重点工作安排',
+        group: ['组合形状中的补充说明：本季度重点推进流程自动化与知识库建设，后续持续跟踪落地效果并纳入考核。'],
+        table: [
+          ['指标名称', '季度数值'],
+          ['客户满意度', '92%'],
+        ],
+        notes: '演讲者备注：不要把这个秘密口径写进正文。',
+      },
+    ]);
+    const parsed = parseOfficeFile(pptx, LIMITS, 'review.pptx');
+    expect(parsed.document.pageCount).toBe(1);
+    const text = parsed.document.markdown;
+    expect(text).toContain('组合形状中的补充说明');
+    expect(text).toContain('满意度');
+    expect(text).toContain('92%');
+    expect(text).not.toContain('演讲者备注');
+  });
+
+  it('命中引用文案按来源类型区分页 / 工作表 / 幻灯片', () => {
+    expect(hitPageLabel('pdf', 3)).toBe('第 3 页');
+    expect(hitPageLabel('docx', 2)).toBe('第 2 页');
+    expect(hitPageLabel('xlsx', 1)).toBe('第 1 个工作表');
+    expect(hitPageLabel('pptx', 2)).toBe('第 2 张幻灯片');
+    const rendered = renderHits([
+      { docId: 'd-x', title: '预算表', sensitivity: 'internal', score: 0.9, snippet: '研发部', pageNo: 1, sourceType: 'xlsx' },
+      { docId: 'd-p', title: '培训课件', sensitivity: 'internal', score: 0.8, snippet: '入职', pageNo: 2, sourceType: 'pptx' },
+    ]);
+    expect(rendered).toContain('第 1 个工作表 [预算表, p.1]');
+    expect(rendered).toContain('第 2 张幻灯片 [培训课件, p.2]');
   });
 
   it('错误分类：非 Office / 旧版二进制 / 加密 / 空文本 / 超页数 / 超大小 / 超字符 / 损坏 ZIP', () => {
@@ -817,5 +889,57 @@ describe('Office（Word / Excel / PPT）OOXML 解析', () => {
 
     const corrupt = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('garbage')]);
     expect(() => parseOfficeFile(corrupt, LIMITS, 'broken.docx')).toThrowError(OfficeParseError);
+  });
+});
+
+describe('知识库解析并发闸门（ParseGate）', () => {
+  it('超过并发上限时排队并顺序执行，排队时间回传', async () => {
+    let clock = 1000;
+    const gate = new ParseGate({ maxConcurrent: 1, maxQueue: 2, queueTimeoutMs: 1000, now: () => clock });
+    let releaseFirst!: () => void;
+    const holdFirst = new Promise<void>((done) => { releaseFirst = done; });
+    const waitMs: number[] = [];
+    const first = gate.run(async () => {
+      await holdFirst;
+      return 'first';
+    }, (ms) => waitMs.push(ms));
+    const second = gate.run(async () => 'second', (ms) => waitMs.push(ms));
+    expect(gate.snapshot()).toMatchObject({ active: 1, queued: 1 });
+    clock = 1350;
+    releaseFirst();
+    await expect(first).resolves.toBe('first');
+    await expect(second).resolves.toBe('second');
+    expect(waitMs).toEqual([0, 350]);
+    expect(gate.snapshot()).toMatchObject({ active: 0, queued: 0 });
+  });
+
+  it('队列满时直接拒绝（ParseBusyError / 503）', async () => {
+    const gate = new ParseGate({ maxConcurrent: 1, maxQueue: 0, queueTimeoutMs: 1000 });
+    let release!: () => void;
+    const hold = new Promise<void>((done) => { release = done; });
+    const first = gate.run(async () => {
+      await hold;
+      return 1;
+    });
+    await expect(gate.run(async () => 2)).rejects.toBeInstanceOf(ParseBusyError);
+    await expect(gate.run(async () => 2)).rejects.toMatchObject({ code: 'parse_busy', status: 503 });
+    release();
+    await expect(first).resolves.toBe(1);
+  });
+
+  it('排队超时被拒绝后名额释放不会泄漏', async () => {
+    const gate = new ParseGate({ maxConcurrent: 1, maxQueue: 2, queueTimeoutMs: 25 });
+    let release!: () => void;
+    const hold = new Promise<void>((done) => { release = done; });
+    const first = gate.run(async () => {
+      await hold;
+      return 'ok';
+    });
+    await expect(gate.run(async () => 'timeout')).rejects.toMatchObject({ code: 'parse_busy' });
+    expect(gate.snapshot()).toMatchObject({ active: 1, queued: 0 });
+    release();
+    await expect(first).resolves.toBe('ok');
+    await expect(gate.run(async () => 'after')).resolves.toBe('after');
+    expect(gate.snapshot()).toMatchObject({ active: 0, queued: 0 });
   });
 });
