@@ -12,6 +12,7 @@ import {
 import { SqliteMetadataStore, uuid, type KnowledgeChunkRecord } from '@eap/platform-core';
 import { createKnowledgeTools, hitPageLabel, renderHits } from '../packages/mcp-hub/src/servers/knowledge.js';
 import { ParseBusyError, ParseGate } from '../packages/gateway/src/knowledge/parse-gate.js';
+import { recordKnowledgeParse, renderKnowledgeParseMetrics, resetKnowledgeParseMetrics } from '../packages/gateway/src/knowledge/parse-metrics.js';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -941,5 +942,25 @@ describe('知识库解析并发闸门（ParseGate）', () => {
     await expect(first).resolves.toBe('ok');
     await expect(gate.run(async () => 'after')).resolves.toBe('after');
     expect(gate.snapshot()).toMatchObject({ active: 0, queued: 0 });
+  });
+});
+
+describe('知识库解析 Prometheus 指标', () => {
+  it('按来源与结果累加并输出排队耗时统计', () => {
+    resetKnowledgeParseMetrics();
+    recordKnowledgeParse('pdf', 'ok', 0);
+    recordKnowledgeParse('office', 'ok', 120);
+    recordKnowledgeParse('office', 'failed');
+    recordKnowledgeParse('pdf', 'busy', 300);
+    const text = renderKnowledgeParseMetrics().join('\n');
+    expect(text).toContain('eap_knowledge_parse_total{kind="pdf",result="ok"} 1');
+    expect(text).toContain('eap_knowledge_parse_total{kind="office",result="ok"} 1');
+    expect(text).toContain('eap_knowledge_parse_total{kind="office",result="failed"} 1');
+    expect(text).toContain('eap_knowledge_parse_total{kind="pdf",result="busy"} 1');
+    expect(text).toContain('eap_knowledge_parse_total{kind="office",result="busy"} 0');
+    expect(text).toContain('eap_knowledge_parse_queue_wait_ms_sum 420');
+    expect(text).toContain('eap_knowledge_parse_queue_wait_ms_count 2');
+    expect(text).toContain('eap_knowledge_parse_queue_wait_ms_max 300');
+    resetKnowledgeParseMetrics();
   });
 });

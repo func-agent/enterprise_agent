@@ -3,7 +3,7 @@
  *
  * 对外提供 Chat、会话、工具目录与工作流接口；所有模型与工具调用经 agentgateway。
  */
-import express, { type Request, type Response } from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import {
   assertEgressProxyConfigured,
   asyncHandler,
@@ -15,7 +15,7 @@ import {
   type MetadataStore,
   uuid,
 } from '@eap/platform-core';
-import { authMiddleware, requireIdentity, AuthService } from '@eap/auth-middleware';
+import { authMiddleware, requireIdentity, AuthService, ExternalBaselineService, fetchKeycloakUserForBaseline} from '@eap/auth-middleware';
 import { GatewayClient, GatewayRequestError, publicErrorText } from './gateway-client.js';
 import { Toolkit } from './toolkit.js';
 import { HitlManager } from './hitl.js';
@@ -134,6 +134,22 @@ async function main() {
   });
 
   app.use(authMiddleware(auth));
+
+  if (config.auth.epochEnabled) {
+    const baseline = new ExternalBaselineService({
+      getAuthEpoch: (tenantId, userId) => store.getAuthEpoch(tenantId, userId),
+      ensureAuthEpoch: (tenantId, userId, fingerprint) => store.ensureAuthEpoch(tenantId, userId, fingerprint),
+      fetchUser: (userId) => fetchKeycloakUserForBaseline(userId),
+    });
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      const identity = req.identity;
+      if (!identity) {
+        next();
+        return;
+      }
+      void baseline.ensure(identity).finally(() => next());
+    });
+  }
 
   /** 工具目录 */
   app.get('/api/tools', asyncHandler(async (req: Request, res: Response) => {

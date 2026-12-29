@@ -398,3 +398,5 @@ export function requireIdentity(req: Request): Identity {
   if (!req.identity) throw new Error('未认证请求');
   return req.identity;
 }
+
+export * from './baseline.js';
