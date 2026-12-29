@@ -14,6 +14,8 @@ import { authRoutes } from './routes/auth.js';
 import { knowledgeRoutes } from './routes/knowledge.js';
 import { libraryRoutes } from './routes/library.js';
 import { gatewayErrorHandler } from './error-handler.js';
+import { ExternalBaselineService } from './identity/baseline.js';
+import { KeycloakUserError } from './identity/user-admin.js';
 
 const log = createLogger('gateway:server');
 
@@ -107,6 +109,39 @@ export function createServer(ctx: AppContext) {
   const auth = authMiddleware(ctx.auth);
   app.use(authRoutes(ctx));
   app.use(auth);
+
+  // 外部 IdP 用户首次通过验签时自动建立撤权基线（只建行不撤权），
+  // 让对账任务能覆盖「从未被平台改过权限」的外部用户。
+  if (config.auth.epochEnabled) {
+    const baseline = new ExternalBaselineService({
+      getAuthEpoch: (tenantId, userId) => ctx.store.getAuthEpoch(tenantId, userId),
+      ensureAuthEpoch: (tenantId, userId, fingerprint) => ctx.store.ensureAuthEpoch(tenantId, userId, fingerprint),
+      fetchUser: async (userId) => {
+        try {
+          const user = await ctx.userAdmin.get(userId);
+          return {
+            enabled: user.enabled,
+            role: user.role,
+            tenantId: user.tenantId,
+            deptId: user.deptId,
+            deptIds: user.deptIds,
+            sensitivity: user.sensitivity,
+          };
+        } catch (err) {
+          if (err instanceof KeycloakUserError && err.status === 404) return undefined;
+          throw err;
+        }
+      },
+    });
+    app.use((req: Request, _res: Response, next: NextFunction) => {
+      const identity = req.identity;
+      if (!identity) {
+        next();
+        return;
+      }
+      void baseline.ensure(identity).finally(() => next());
+    });
+  }
 
   app.use(chatRoutes(ctx));
   app.use(mcpRoutes(ctx));

@@ -33,6 +33,7 @@ import {
 } from '../packages/platform-core/src/index.js';
 import { AuthService } from '../packages/auth-middleware/src/index.js';
 import { KeycloakUserService, revokeUserAuthorization } from '../packages/gateway/src/identity/user-admin.js';
+import { ExternalBaselineService, type BaselineUserState } from '../packages/gateway/src/identity/baseline.js';
 
 // —— 1. 判定逻辑（纯函数）——
 
@@ -577,5 +578,66 @@ describe('平台侧改权触发撤权', () => {
 
     await expect(service.verify(old)).rejects.toThrow(/撤权/);
     await store.close();
+  });
+});
+
+describe('外部用户自动建立撤权基线（C6 阶段 C 前置）', () => {
+  const identity = {
+    tenantId: 't-ext', userId: 'u-ext', role: 'employee', deptId: 'dept-a',
+    scopes: [], sensitivity: 'internal' as const, claims: {},
+  };
+  const userState: BaselineUserState = {
+    enabled: true, role: 'employee', tenantId: 't-ext', deptId: 'dept-a', deptIds: ['dept-a', 'dept-b'], sensitivity: 'internal',
+  };
+
+  it('没有基线且 Keycloak 用户存在时建立与对账同口径的指纹基线', async () => {
+    const rows = new Map<string, string>();
+    let fetches = 0;
+    const service = new ExternalBaselineService({
+      getAuthEpoch: async (tenantId, userId) => (rows.has(`${tenantId}/${userId}`) ? { epoch: 1 } : undefined),
+      ensureAuthEpoch: async (tenantId, userId, fingerprint) => { rows.set(`${tenantId}/${userId}`, fingerprint); },
+      fetchUser: async () => { fetches += 1; return userState; },
+    }, { ttlMs: 60_000 });
+    await expect(service.ensure(identity)).resolves.toBe(true);
+    expect(rows.get('t-ext/u-ext')).toBe(authorizationFingerprint(userState));
+    // 进程内缓存命中，不重复打 Keycloak。
+    await expect(service.ensure(identity)).resolves.toBe(false);
+    expect(fetches).toBe(1);
+  });
+
+  it('已有基线 / 受限身份 / 服务账号 / 404 主体都不新建基线且不抛错', async () => {
+    const ensured: string[] = [];
+    const service = new ExternalBaselineService({
+      getAuthEpoch: async () => ({ epoch: 3 }),
+      ensureAuthEpoch: async (_t, _u, fingerprint) => { ensured.push(fingerprint); },
+      fetchUser: async () => userState,
+    });
+    await expect(service.ensure(identity)).resolves.toBe(false);
+
+    const missing = new ExternalBaselineService({
+      getAuthEpoch: async () => undefined,
+      ensureAuthEpoch: async (_t, _u, fingerprint) => { ensured.push(fingerprint); },
+      fetchUser: async () => userState,
+    });
+    await expect(missing.ensure({ ...identity, missingAttributes: ['dept_id'] })).resolves.toBe(false);
+    await expect(missing.ensure({ ...identity, claims: { service_account: true } })).resolves.toBe(false);
+    const notFound = new ExternalBaselineService({
+      getAuthEpoch: async () => undefined,
+      ensureAuthEpoch: async (_t, _u, fingerprint) => { ensured.push(fingerprint); },
+      fetchUser: async () => undefined,
+    });
+    await expect(notFound.ensure(identity)).resolves.toBe(false);
+    expect(ensured).toEqual([]);
+  });
+
+  it('Keycloak 读取失败只记日志不阻断请求（返回 false）', async () => {
+    const ensured: string[] = [];
+    const service = new ExternalBaselineService({
+      getAuthEpoch: async () => undefined,
+      ensureAuthEpoch: async (_t, _u, fingerprint) => { ensured.push(fingerprint); },
+      fetchUser: async () => { throw new Error('keycloak down'); },
+    });
+    await expect(service.ensure(identity)).resolves.toBe(false);
+    expect(ensured).toEqual([]);
   });
 });
