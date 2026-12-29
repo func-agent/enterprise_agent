@@ -22,6 +22,7 @@ import {
   createKnowledgeDoc,
   deleteKnowledgeDoc,
   errorMessage,
+  isAbortError,
   getKnowledgeDoc,
   getKnowledgePageImageBlob,
   getKnowledgePdfBlob,
@@ -88,6 +89,15 @@ const SENSITIVITY_LABEL: Record<string, string> = {
   internal: '内部',
   confidential: '机密',
 };
+
+interface UploadQueueItem {
+  id: string;
+  file: File;
+  status: 'pending' | 'uploading' | 'done' | 'error' | 'cancelled';
+  progress: number;
+  error?: string;
+  approvalId?: string;
+}
 
 const LIST_SORT_OPTIONS = [
   { key: 'updatedAt:desc', label: '最近更新' },
@@ -471,9 +481,13 @@ function PageImagePreview({
 export function KnowledgePage({
   identity,
   onUnauthorized,
+  citationRequest,
+  onCitationConsumed,
 }: {
   identity: Identity;
   onUnauthorized: () => void;
+  citationRequest?: { title: string; pageNo: number; nonce: number } | null;
+  onCitationConsumed?: () => void;
 }) {
   const toast = useToast();
   const canWrite = canViewAdminPages(identity);
@@ -525,7 +539,8 @@ export function KnowledgePage({
 
   // —— 上传文档对话框（PDF / Word / Excel / PPT 共用）——
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  const [uploadQueue, setUploadQueue] = useState<UploadQueueItem[]>([]);
+  const [uploadDragOver, setUploadDragOver] = useState(false);
   const [uploadTitle, setUploadTitle] = useState('');
   const [uploadDeptId, setUploadDeptId] = useState(identity.dept_id ?? 'dept-general');
   const [uploadSensitivity, setUploadSensitivity] = useState('internal');
@@ -533,6 +548,8 @@ export function KnowledgePage({
   const [uploadEffectiveDate, setUploadEffectiveDate] = useState('');
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const uploadControllers = useRef(new Map<string, AbortController>());
+  const uploadItemSeq = useRef(0);
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -624,6 +641,33 @@ export function KnowledgePage({
     [toast],
   );
 
+  useEffect(() => {
+    if (!citationRequest) return;
+    let cancelled = false;
+    const consume = (): void => { if (!cancelled) onCitationConsumed?.(); };
+    void (async () => {
+      try {
+        const result = await listKnowledgeDocs({ q: citationRequest.title, pageSize: 5 });
+        if (cancelled) return;
+        const doc = result.data.find((item) => item.title === citationRequest.title)
+          ?? result.data.find((item) => item.title.includes(citationRequest.title));
+        if (!doc) {
+          toast.push(`未找到引用文档《${citationRequest.title}》或当前身份无权访问`, 'warning');
+          consume();
+          return;
+        }
+        await openDetail(doc.id, 'list', { pageNo: citationRequest.pageNo, sourceType: doc.sourceType });
+        consume();
+      } catch (err) {
+        if (!cancelled) {
+          toast.push(errorMessage(err), 'error');
+          consume();
+        }
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [citationRequest, openDetail, onCitationConsumed, toast]);
+
   const runSearch = useCallback(async (): Promise<void> => {
     const q = query.trim();
     if (!q) return;
@@ -673,54 +717,118 @@ export function KnowledgePage({
     }
   }, [title, content, deptId, sensitivity, toast]);
 
+  const addUploadFiles = useCallback((files: FileList | File[]): void => {
+    const incoming = Array.from(files);
+    if (incoming.length === 0) return;
+    setUploadError(null);
+    setUploadQueue((prev) => {
+      const next = [...prev];
+      for (const file of incoming) {
+        uploadItemSeq.current += 1;
+        next.push({
+          id: `upload-${Date.now()}-${uploadItemSeq.current}`,
+          file,
+          status: 'pending',
+          progress: 0,
+        });
+      }
+      return next;
+    });
+    if (incoming.length === 1 && !uploadTitle.trim()) {
+      setUploadTitle(stripUploadExtension(incoming[0]!.name));
+    } else if (incoming.length > 1) {
+      setUploadTitle('');
+    }
+  }, [uploadTitle]);
+
+  const updateQueueItem = useCallback((id: string, patch: Partial<UploadQueueItem>): void => {
+    setUploadQueue((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
+  }, []);
+
+  const cancelUploads = useCallback((): void => {
+    for (const controller of uploadControllers.current.values()) controller.abort();
+  }, []);
+
   const submitUpload = useCallback(async (): Promise<void> => {
-    if (!uploadFile) {
+    if (uploadQueue.length === 0) {
       setUploadError(`请先选择 ${UPLOAD_EXTENSION_LABEL} 文件`);
       return;
     }
-    const kind = uploadKindOf(uploadFile.name);
-    if (kind === 'legacy') {
-      setUploadError('不支持旧版 .doc/.xls/.ppt；请先另存为 .docx / .xlsx / .pptx 后再上传');
+    const pending = uploadQueue.filter((item) => item.status === 'pending' || item.status === 'error' || item.status === 'cancelled');
+    if (pending.length === 0) {
+      setUploadOpen(false);
+      setUploadQueue([]);
       return;
     }
-    if (kind === 'unsupported') {
-      setUploadError(`仅支持 ${UPLOAD_EXTENSION_LABEL} 文件`);
-      return;
-    }
-    const finalTitle = (uploadTitle.trim() || stripUploadExtension(uploadFile.name)).trim();
-    if (!finalTitle) {
+    const single = uploadQueue.length === 1;
+    const singleTitle = (uploadTitle.trim() || stripUploadExtension(uploadQueue[0]!.file.name)).trim();
+    if (single && !singleTitle) {
       setUploadError('标题不能为空');
       return;
     }
     setUploading(true);
     setUploadError(null);
+    let failed = 0;
     try {
-      const meta = {
-        name: uploadFile.name,
-        title: finalTitle,
-        deptId: uploadDeptId,
-        sensitivity: uploadSensitivity,
-        docVersion: uploadDocVersion.trim() || undefined,
-        effectiveDate: uploadEffectiveDate.trim() || undefined,
-      };
-      const ticket = kind === 'pdf'
-        ? await uploadKnowledgePdf(uploadFile, meta)
-        : await uploadKnowledgeOffice(uploadFile, meta);
-      toast.push(
-        `已提交 ${PARSED_SOURCE_LABEL[kind]} 审批（${ticket.approvalId.slice(0, 8)}…）：${PARSED_SOURCE_COUNT_TEXT[kind](ticket.pageCount)} / ${ticket.chunkCount} 块`,
-        'success',
-      );
-      setUploadOpen(false);
-      setUploadFile(null);
-      setUploadTitle('');
-      setUploadDocVersion('');
-      setUploadEffectiveDate('');
-    } catch (err) {
-      setUploadError(errorMessage(err));
+      for (const item of pending) {
+        const kind = uploadKindOf(item.file.name);
+        if (kind === 'legacy') {
+          failed += 1;
+          updateQueueItem(item.id, { status: 'error', error: '不支持旧版 .doc/.xls/.ppt；请先另存为 .docx / .xlsx / .pptx' });
+          continue;
+        }
+        if (kind === 'unsupported') {
+          failed += 1;
+          updateQueueItem(item.id, { status: 'error', error: `仅支持 ${UPLOAD_EXTENSION_LABEL} 文件` });
+          continue;
+        }
+        const finalTitle = single ? singleTitle : stripUploadExtension(item.file.name).trim();
+        const controller = new AbortController();
+        uploadControllers.current.set(item.id, controller);
+        updateQueueItem(item.id, { status: 'uploading', progress: 0, error: undefined });
+        try {
+          const meta = {
+            name: item.file.name,
+            title: finalTitle || item.file.name,
+            deptId: uploadDeptId,
+            sensitivity: uploadSensitivity,
+            docVersion: uploadDocVersion.trim() || undefined,
+            effectiveDate: uploadEffectiveDate.trim() || undefined,
+            onProgress: (percent: number) => updateQueueItem(item.id, { progress: percent }),
+          };
+          const ticket = kind === 'pdf'
+            ? await uploadKnowledgePdf(item.file, meta, controller.signal)
+            : await uploadKnowledgeOffice(item.file, meta, controller.signal);
+          updateQueueItem(item.id, { status: 'done', progress: 100, approvalId: ticket.approvalId });
+          toast.push(
+            `已提交 ${PARSED_SOURCE_LABEL[kind]} 审批（${ticket.approvalId.slice(0, 8)}…）：${PARSED_SOURCE_COUNT_TEXT[kind](ticket.pageCount)} / ${ticket.chunkCount} 块`,
+            'success',
+          );
+        } catch (err) {
+          if (isAbortError(err)) {
+            updateQueueItem(item.id, { status: 'cancelled', error: '已取消上传' });
+            toast.push(`已取消上传：${item.file.name}`, 'info');
+          } else {
+            failed += 1;
+            updateQueueItem(item.id, { status: 'error', error: errorMessage(err) });
+          }
+        } finally {
+          uploadControllers.current.delete(item.id);
+        }
+      }
     } finally {
       setUploading(false);
     }
-  }, [uploadFile, uploadTitle, uploadDeptId, uploadSensitivity, uploadDocVersion, uploadEffectiveDate, toast]);
+    if (failed === 0 && uploadControllers.current.size === 0) {
+      setUploadOpen(false);
+      setUploadQueue([]);
+      setUploadTitle('');
+      setUploadDocVersion('');
+      setUploadEffectiveDate('');
+      return;
+    }
+    setUploadError('部分文件未提交成功，请查看列表中的原因后重试或移除。');
+  }, [uploadQueue, uploadTitle, uploadDeptId, uploadSensitivity, uploadDocVersion, uploadEffectiveDate, toast, updateQueueItem]);
 
   const submitDelete = useCallback(
     async (doc: KnowledgeSummary): Promise<void> => {
@@ -1139,28 +1247,91 @@ export function KnowledgePage({
               void submitUpload();
             }}
           >
-            <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-upload-file">
-              文档文件（PDF / Word / Excel / PPT）
-              <Input
-                id="knowledge-upload-file"
-                type="file"
-                accept={UPLOAD_ACCEPT}
-                aria-label="选择文档文件"
-                onChange={(event) => {
-                  const file = event.target.files?.[0] ?? null;
-                  setUploadFile(file);
-                  setUploadError(null);
-                  if (file && !uploadTitle.trim()) setUploadTitle(stripUploadExtension(file.name));
-                }}
-              />
-            </label>
-            {uploadFile ? (
-              <p className="text-muted-foreground text-xs">
-                已选择：{uploadFile.name}（{Math.max(1, Math.round(uploadFile.size / 1024))} KB）
-              </p>
+            <div
+              className={`border-border rounded-lg border border-dashed p-3 transition-colors ${uploadDragOver ? 'border-primary bg-primary/5' : ''}`}
+              onDragOver={(event) => {
+                event.preventDefault();
+                if (!uploading) setUploadDragOver(true);
+              }}
+              onDragLeave={() => setUploadDragOver(false)}
+              onDrop={(event) => {
+                event.preventDefault();
+                setUploadDragOver(false);
+                if (!uploading) addUploadFiles(event.dataTransfer.files);
+              }}
+            >
+              <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-upload-file">
+                文档文件（PDF / Word / Excel / PPT，可多选或拖拽到此处）
+                <Input
+                  id="knowledge-upload-file"
+                  type="file"
+                  multiple
+                  accept={UPLOAD_ACCEPT}
+                  aria-label="选择文档文件"
+                  disabled={uploading}
+                  onChange={(event) => {
+                    addUploadFiles(event.target.files ?? []);
+                    event.target.value = '';
+                  }}
+                />
+              </label>
+              <p className="text-muted-foreground mt-2 text-xs">支持一次选择多个文件，逐个上传并生成审批单；可单独取消正在上传的文件。</p>
+            </div>
+            {uploadQueue.length > 0 ? (
+              <ul className="flex flex-col gap-2" aria-label="待上传文件列表">
+                {uploadQueue.map((item) => (
+                  <li key={item.id} className="border-border bg-muted/20 rounded-lg border px-3 py-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 flex-1 truncate font-medium">
+                        {item.file.name}
+                        <span className="text-muted-foreground ms-2 font-normal">
+                          {Math.max(1, Math.round(item.file.size / 1024))} KB
+                        </span>
+                      </span>
+                      {item.status === 'done' ? (
+                        <Badge tone="success">已提交</Badge>
+                      ) : item.status === 'uploading' ? (
+                        <span className="text-muted-foreground">{item.progress}%</span>
+                      ) : item.status === 'error' ? (
+                        <Badge tone="error">失败</Badge>
+                      ) : item.status === 'cancelled' ? (
+                        <Badge tone="neutral">已取消</Badge>
+                      ) : (
+                        <Badge tone="neutral">待上传</Badge>
+                      )}
+                      {!uploading && item.status !== 'done' ? (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm min-h-6"
+                          aria-label={`移除 ${item.file.name}`}
+                          onClick={() => setUploadQueue((prev) => prev.filter((row) => row.id !== item.id))}
+                        >
+                          <X className="size-3.5" aria-hidden="true" />
+                        </button>
+                      ) : null}
+                    </div>
+                    {item.status === 'uploading' ? (
+                      <div
+                        className="bg-muted mt-2 h-1.5 w-full overflow-hidden rounded-full"
+                        role="progressbar"
+                        aria-label={`${item.file.name} 上传进度`}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={item.progress}
+                      >
+                        <div className="bg-primary h-full transition-all" style={{ width: `${item.progress}%` }} />
+                      </div>
+                    ) : null}
+                    {item.error ? <p className="text-destructive mt-1.5">{item.error}</p> : null}
+                    {item.approvalId ? (
+                      <p className="text-muted-foreground mt-1.5">审批单号：{item.approvalId}</p>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
             ) : null}
             <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="knowledge-upload-title">
-              标题
+              标题（单文件生效，多文件按文件名）
               <Input
                 id="knowledge-upload-title"
                 value={uploadTitle}
@@ -1214,11 +1385,17 @@ export function KnowledgePage({
             </div>
             {uploadError ? <ErrorNotice message={uploadError} /> : null}
             <DialogFooter className="border-border border-t pt-4">
-              <DialogClose asChild>
-                <button type="button" className="btn btn-ghost" disabled={uploading}>取消</button>
-              </DialogClose>
-              <button type="submit" className="btn btn-primary" disabled={uploading || !uploadFile}>
-                {uploading ? '解析并提交中…' : '上传并提交审批'}
+              {uploading ? (
+                <button type="button" className="btn btn-ghost" onClick={cancelUploads}>
+                  取消上传
+                </button>
+              ) : (
+                <DialogClose asChild>
+                  <button type="button" className="btn btn-ghost">取消</button>
+                </DialogClose>
+              )}
+              <button type="submit" className="btn btn-primary" disabled={uploading || uploadQueue.length === 0}>
+                {uploading ? '解析并提交中…' : uploadQueue.length > 1 ? `上传并提交审批（${uploadQueue.length} 个）` : '上传并提交审批'}
               </button>
             </DialogFooter>
           </form>

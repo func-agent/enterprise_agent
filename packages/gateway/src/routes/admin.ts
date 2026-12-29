@@ -3,6 +3,7 @@
  * 管理操作全部记录审计（见 8.4 审计要求：租户开通 / 配额变更 / Key 轮换全记录）。
  */
 import { Router, type Request, type Response } from 'express';
+import { renderKnowledgeParseMetrics } from '../knowledge/parse-metrics.js';
 import {
   ADMIN_ROLES,
   APPROVER_ROLES,
@@ -1612,6 +1613,7 @@ export function adminRoutes(ctx: AppContext): Router {
       '# HELP eap_storage_orphan_gc_deleted_total 本进程孤儿 GC 删除的对象总数',
       '# TYPE eap_storage_orphan_gc_deleted_total counter',
       `eap_storage_orphan_gc_deleted_total ${counters.orphanGc.deletedTotal}`,
+      ...renderKnowledgeParseMetrics(),
     ];
     res.type('text/plain').send(metrics.join('\n'));
   }));

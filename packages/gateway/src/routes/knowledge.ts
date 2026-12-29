@@ -40,6 +40,7 @@ import {
 } from '../knowledge/office.js';
 import { parsePdfWithFallback } from '../knowledge/parsers.js';
 import { ParseBusyError, ParseGate } from '../knowledge/parse-gate.js';
+import { recordKnowledgeParse } from '../knowledge/parse-metrics.js';
 import { chunkParsedDocument, materializeChunks } from '../knowledge/chunk.js';
 import { generateChunkContexts, generateChunkContextsWithChat } from '../knowledge/contextual.js';
 import { embedWithVisualService, renderPdfPageImages } from '../knowledge/page-images.js';
@@ -993,6 +994,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       extension = token.extension;
     } catch (err) {
       if (err instanceof ParseBusyError) {
+        recordKnowledgeParse(kind, 'busy', queuedMs);
         const latencyMs = Date.now() - parseStartedAt;
         await ctx.audit
           .record({
@@ -1021,6 +1023,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
         return;
       }
       if (err instanceof PdfParseError || err instanceof OfficeParseError) {
+        recordKnowledgeParse(kind, 'failed', queuedMs);
         // 失败也留审计 + 延迟（哪类文件解析不了、卡了多久，是排障与选型的依据）。
         const latencyMs = Date.now() - parseStartedAt;
         const traceId = `knowledge-${kind}-${uuid()}`;

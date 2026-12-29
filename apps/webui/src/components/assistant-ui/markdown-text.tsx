@@ -9,11 +9,12 @@ import {
   useIsMarkdownCodeBlock,
 } from "@assistant-ui/react-markdown";
 import remarkGfm from "remark-gfm";
-import { type FC, memo, useState } from "react";
+import { Children, type FC, type ReactNode, memo, useState } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 
 import { TooltipIconButton } from "./tooltip-icon-button";
 import { cn } from "../../lib/utils";
+import { splitCitationText } from "../../citation";
 
 const MarkdownTextImpl = () => {
   return (
@@ -71,6 +72,38 @@ const useCopyToClipboard = ({
   return { isCopied, copyToClipboard };
 };
 
+
+function CitationButton({ title, pageNo, original }: { title: string; pageNo: number; original: string }) {
+  return (
+    <button
+      type="button"
+      className="aui-md-citation text-primary hover:text-primary/80 cursor-pointer underline underline-offset-2"
+      title={`在知识库中打开《${title}》并定位到第 ${pageNo} 页`}
+      onClick={() => {
+        window.dispatchEvent(new CustomEvent('eap:open-knowledge-citation', {
+          detail: { title, pageNo },
+        }));
+      }}
+    >
+      {original}
+    </button>
+  );
+}
+
+function withCitations(children: ReactNode): ReactNode {
+  return Children.map(children, (child) => {
+    if (typeof child === 'string') {
+      return splitCitationText(child).map((segment, index) =>
+        segment.kind === 'citation' && segment.title && segment.pageNo
+          ? <CitationButton key={index} title={segment.title} pageNo={segment.pageNo} original={segment.text} />
+          : segment.text,
+      );
+    }
+    if (Array.isArray(child)) return withCitations(child);
+    return child;
+  });
+}
+
 const defaultComponents = memoizeMarkdownComponents({
   h1: ({ className, ...props }) => (
     <h3
@@ -126,14 +159,16 @@ const defaultComponents = memoizeMarkdownComponents({
       {...props}
     />
   ),
-  p: ({ className, ...props }) => (
+  p: ({ className, children, ...props }) => (
     <p
       className={cn(
         "aui-md-p my-2.5 leading-normal first:mt-0 last:mb-0",
         className,
       )}
       {...props}
-    />
+    >
+      {withCitations(children)}
+    </p>
   ),
   a: ({ className, ...props }) => (
     <a
@@ -195,14 +230,16 @@ const defaultComponents = memoizeMarkdownComponents({
       {...props}
     />
   ),
-  td: ({ className, ...props }) => (
+  td: ({ className, children, ...props }) => (
     <td
       className={cn(
         "aui-md-td border-muted-foreground/20 border-s border-b px-2 py-1 text-start last:border-e [[align=center]]:text-center [[align=right]]:text-right",
         className,
       )}
       {...props}
-    />
+    >
+      {withCitations(children)}
+    </td>
   ),
   tr: ({ className, ...props }) => (
     <tr
@@ -213,8 +250,10 @@ const defaultComponents = memoizeMarkdownComponents({
       {...props}
     />
   ),
-  li: ({ className, ...props }) => (
-    <li className={cn("aui-md-li leading-normal", className)} {...props} />
+  li: ({ className, children, ...props }) => (
+    <li className={cn("aui-md-li leading-normal", className)} {...props}>
+      {withCitations(children)}
+    </li>
   ),
   sup: ({ className, ...props }) => (
     <sup

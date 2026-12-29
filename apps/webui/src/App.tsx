@@ -115,6 +115,7 @@ function Console() {
   const [sessionPendingDeletion, setSessionPendingDeletion] = useState<SessionSummary | null>(null);
   const [deletingSessionId, setDeletingSessionId] = useState<string | null>(null);
   const [taskContextRequest, setTaskContextRequest] = useState<TaskContextRequest | null>(null);
+  const [citationRequest, setCitationRequest] = useState<{ title: string; pageNo: number; nonce: number } | null>(null);
   const [commandOpen, setCommandOpen] = useState(false);
   /** 已访问过的标签页（懒挂载，但保持挂载以保留页面状态） */
   const [visited, setVisited] = useState<Set<TabKey>>(() => new Set<TabKey>([tabFromHash()]));
@@ -133,6 +134,17 @@ function Console() {
       return nextSet;
     });
   }, [auth]);
+
+  useEffect(() => {
+    const onCitation = (event: Event): void => {
+      const detail = (event as CustomEvent<{ title?: string; pageNo?: number }>).detail;
+      if (!detail?.title || !detail.pageNo) return;
+      setCitationRequest({ title: detail.title, pageNo: detail.pageNo, nonce: Date.now() });
+      changeTab('knowledge');
+    };
+    window.addEventListener('eap:open-knowledge-citation', onCitation);
+    return () => window.removeEventListener('eap:open-knowledge-citation', onCitation);
+  }, [changeTab]);
 
   const addTaskContext = useCallback((request: TaskContextRequest): void => {
     setTaskContextRequest(request);
@@ -473,7 +485,7 @@ function Console() {
               pane('skills', <SkillsPage identity={auth.identity} onUnauthorized={onUnauthorized} />)
             ) : null}
             {visited.has('knowledge') ? (
-              pane('knowledge', <KnowledgePage identity={auth.identity} onUnauthorized={onUnauthorized} />)
+              pane('knowledge', <KnowledgePage identity={auth.identity} onUnauthorized={onUnauthorized} citationRequest={citationRequest} onCitationConsumed={() => setCitationRequest(null)} />)
             ) : null}
             {visited.has('library') ? (
               pane('library', <LibraryPage identity={auth.identity} onUnauthorized={onUnauthorized} onAddToTask={addTaskContext} />)

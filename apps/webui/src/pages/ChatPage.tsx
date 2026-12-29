@@ -2,7 +2,7 @@
  * 对话工作台 —— assistant-ui 消息界面 + AG-UI 标准事件流。
  * 会话导航由工作台外壳统一管理，这里只维护当前线程和待审批操作。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ShieldCheck, Plus, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import { useAuiState, useComposerRuntime } from '@assistant-ui/react';
 
@@ -27,7 +27,8 @@ import { AppSelector } from '../components/AppSelector';
 import { ChatModelSelector } from '../components/ChatModelSelector';
 import { SkillPicker } from '../components/SkillPicker';
 import { PendingApprovals } from '../components/chat/PendingApprovals';
-import { RunActivityPanel } from '../components/chat/RunActivityPanel';
+// 右侧任务动态面板按需加载：默认折叠时不把审批/活动明细组件打进聊天首屏。
+const RunActivityPanel = lazy(() => import('../components/chat/RunActivityPanel').then((m) => ({ default: m.RunActivityPanel })));
 import { PageHead } from '../components/ui';
 import { Thread } from '../components/assistant-ui/thread';
 import {
@@ -392,13 +393,15 @@ export function ChatPage({
         </section>
 
         {runPanelOpen ? (
-          <RunActivityPanel
-            approvals={visibleApprovals}
-            identity={identity}
-            deciding={deciding}
-            onDecide={(id, decision) => void decide(id, decision)}
-            modelLabel={selectedModel || defaultModel || undefined}
-          />
+          <Suspense fallback={<div className="text-muted-foreground p-3 text-xs">任务动态加载中…</div>}>
+            <RunActivityPanel
+              approvals={visibleApprovals}
+              identity={identity}
+              deciding={deciding}
+              onDecide={(id, decision) => void decide(id, decision)}
+              modelLabel={selectedModel || defaultModel || undefined}
+            />
+          </Suspense>
         ) : null}
       </div>
     </AgentRuntimeProvider>

@@ -142,6 +142,36 @@ async function main() {
       return label.includes('上传文档') || Boolean(active.closest('[aria-label="主导航"]'));
     }, dialogId);
     check('关闭后焦点归还到触发按钮或导航区', focusRestored);
+
+    // —— 扩面：新增知识文档对话框与命令面板 ——
+    await page.getByRole('button', { name: '新增文档', exact: true }).click();
+    const createDialog = page.getByRole('dialog');
+    await createDialog.getByRole('heading', { name: '新增知识文档', exact: true }).waitFor({ timeout: 10000 });
+    const createForm = await createDialog.evaluate((root) => {
+      const controls = [...root.querySelectorAll('input, select, textarea')];
+      const missing = controls.filter((el) => {
+        const id = el.getAttribute('id');
+        return !(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby') || (id && root.querySelector(`label[for="${CSS.escape(id)}"]`)) || el.closest('label'));
+      }).length;
+      return { total: controls.length, missing };
+    });
+    check('新增知识文档对话框表单控件都有关联标签（3+ 个）', createForm.total >= 4 && createForm.missing === 0, `控件 ${createForm.total} / 缺失 ${createForm.missing}`);
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+    check('Escape 可关闭新增知识文档对话框', (await page.getByRole('dialog').count()) === 0);
+
+    await page.keyboard.press('Control+k');
+    const palette = page.getByRole('dialog');
+    await palette.getByText('搜索页面或操作…').waitFor({ timeout: 10000 }).catch(async () => {
+      await page.waitForSelector('[role="dialog"] input', { timeout: 10000 });
+    });
+    check('命令面板可通过快捷键打开且输入框有可访问名', await palette.evaluate((root) => {
+      const input = root.querySelector('input');
+      return Boolean(input && (input.getAttribute('aria-label') || root.getAttribute('aria-label') === '命令面板'));
+    }));
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+    check('Escape 可关闭命令面板', (await page.getByRole('dialog').count()) === 0);
   } finally {
     await browser.close();
   }
