@@ -3,11 +3,11 @@
   "mode": "offline",
   "engine": "local-bm25",
   "topK": 5,
-  "cases": 19,
-  "hits": 19,
+  "cases": 25,
+  "hits": 25,
   "hitAtK": 1,
   "recallAtK": 1,
-  "pageHits": 19,
-  "pageTotal": 19,
+  "pageHits": 25,
+  "pageTotal": 25,
   "pageAccuracy": 1
 }
