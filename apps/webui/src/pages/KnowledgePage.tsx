@@ -517,6 +517,8 @@ export function KnowledgePage({
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedHitKey, setSelectedHitKey] = useState<string | null>(null);
+  const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(new Set());
+  const [bulkDeleting, setBulkDeleting] = useState(false);
   const [detailSource, setDetailSource] = useState<'list' | 'search'>('list');
   const [detail, setDetail] = useState<KnowledgeDoc | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -832,6 +834,27 @@ export function KnowledgePage({
     }
     if (failed > 0) setUploadError('部分文件未提交成功，请查看列表中的原因后重试或移除。');
   }, [uploadQueue, uploadTitle, uploadDeptId, uploadSensitivity, uploadDocVersion, uploadEffectiveDate, toast, updateQueueItem]);
+
+  const bulkDelete = useCallback(async (): Promise<void> => {
+    const ids = [...selectedDocIds];
+    if (ids.length === 0) return;
+    if (!window.confirm(`确认为选中的 ${ids.length} 篇文档提交删除审批？\n审批通过后才会真正移除；每篇生成一张审批单。`)) return;
+    setBulkDeleting(true);
+    let ok = 0;
+    let fail = 0;
+    for (const id of ids) {
+      try {
+        await deleteKnowledgeDoc(id);
+        ok += 1;
+      } catch {
+        fail += 1;
+      }
+    }
+    setSelectedDocIds(new Set());
+    setBulkDeleting(false);
+    if (selectedId && ids.includes(selectedId)) closeDetail();
+    toast.push(`批量删除审批：成功提交 ${ok} 篇${fail > 0 ? `，失败 ${fail} 篇` : ''}`, fail > 0 ? 'warning' : 'success');
+  }, [selectedDocIds, selectedId, closeDetail, toast]);
 
   const submitDelete = useCallback(
     async (doc: KnowledgeSummary): Promise<void> => {
@@ -1154,12 +1177,38 @@ export function KnowledgePage({
               />
             ) : (
               <>
+                {canWrite && selectedDocIds.size > 0 ? (
+                  <div className="border-border bg-muted/20 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
+                    <span>已选 {selectedDocIds.size} 篇文档</span>
+                    <div className="flex items-center gap-2">
+                      <button type="button" className="btn btn-ghost btn-sm min-h-7" onClick={() => setSelectedDocIds(new Set())}>取消选择</button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm min-h-7 text-destructive hover:text-destructive"
+                        disabled={bulkDeleting}
+                        onClick={() => void bulkDelete()}
+                      >
+                        {bulkDeleting ? '批量提交中…' : `批量删除（${selectedDocIds.size}）`}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
                 {/* 窄屏不再另做一套卡片视图 —— 与资料空间 / 技能 / 审计 / 工具目录页统一：
                     同一张表，窄屏由 .table-wrap 横向滚动。 */}
                 <div className="table-wrap">
                   <table className="table">
                     <thead>
                       <tr>
+                        {canWrite ? (
+                          <th className="w-8">
+                            <input
+                              type="checkbox"
+                              aria-label="全选本页知识文档"
+                              checked={docs.length > 0 && docs.every((doc) => selectedDocIds.has(doc.id))}
+                              onChange={(event) => setSelectedDocIds(event.target.checked ? new Set(docs.map((doc) => doc.id)) : new Set())}
+                            />
+                          </th>
+                        ) : null}
                         <th>标题</th>
                         <th>部门</th>
                         <th>密级</th>
@@ -1171,6 +1220,23 @@ export function KnowledgePage({
                       {docs.map((doc) => (
                         <Fragment key={doc.id}>
                           <tr className={`row-clickable ${selectedId === doc.id && detailSource === 'list' ? 'row-expanded' : ''}`}>
+                            {canWrite ? (
+                              <td>
+                                <input
+                                  type="checkbox"
+                                  aria-label={`选择文档 ${doc.title}`}
+                                  checked={selectedDocIds.has(doc.id)}
+                                  onChange={(event) => {
+                                    setSelectedDocIds((prev) => {
+                                      const next = new Set(prev);
+                                      if (event.target.checked) next.add(doc.id);
+                                      else next.delete(doc.id);
+                                      return next;
+                                    });
+                                  }}
+                                />
+                              </td>
+                            ) : null}
                             <td>
                               {/* 标题按钮补 `min-h-6`（24px）：单行文字只有 20px 高，够不到触控下限 */}
                               <button type="button" className="max-w-64 min-h-6 text-start font-medium hover:text-primary" onClick={() => void openDetail(doc.id)} aria-expanded={selectedId === doc.id && detailSource === 'list'}>
@@ -1215,7 +1281,7 @@ export function KnowledgePage({
                         </tr>
                         {selectedId === doc.id && detailSource === 'list' ? (
                           <tr className="row-detail">
-                            <td colSpan={5}>{inlineDetail(doc.id, 'list')}</td>
+                            <td colSpan={canWrite ? 6 : 5}>{inlineDetail(doc.id, 'list')}</td>
                           </tr>
                         ) : null}
                       </Fragment>

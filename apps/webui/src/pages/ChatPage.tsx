@@ -27,6 +27,7 @@ import { AppSelector } from '../components/AppSelector';
 import { ChatModelSelector } from '../components/ChatModelSelector';
 import { SkillPicker } from '../components/SkillPicker';
 import { PendingApprovals } from '../components/chat/PendingApprovals';
+import { ArtifactDrawer } from '../components/chat/ArtifactDrawer';
 // 右侧任务动态面板按需加载：默认折叠时不把审批/活动明细组件打进聊天首屏。
 const RunActivityPanel = lazy(() => import('../components/chat/RunActivityPanel').then((m) => ({ default: m.RunActivityPanel })));
 import { PageHead } from '../components/ui';
@@ -117,6 +118,7 @@ export function ChatPage({
   const [appsLoading, setAppsLoading] = useState(false);
   // 本会话**常驻**的技能 —— 服务端记在会话上，每轮自动带正文。
   const [pinnedSkillIds, setPinnedSkillIds] = useState<string[]>([]);
+  const [artifactOpen, setArtifactOpen] = useState(false);
   const [runPanelOpen, setRunPanelOpen] = useState(true);
   const selectedModel = modelSelections.get(activeId) ?? '';
 
@@ -302,6 +304,7 @@ export function ChatPage({
     >
       {taskContextRequest && onConsumeTaskContext ? <TaskContextBridge request={taskContextRequest} onConsumed={onConsumeTaskContext} /> : null}
       <SessionActivity onSettled={onSessionSettled} />
+      <ArtifactDrawer open={artifactOpen} onOpenChange={setArtifactOpen} />
       <div className="chat-shell flex h-full min-h-0 w-full">
         <section className="chat-main flex min-w-0 flex-1 flex-col">
           {/* 页头直接复用 PageHead —— 与各管理页同一个组件，标题、说明文字、
@@ -317,6 +320,9 @@ export function ChatPage({
                   <button type="button" className="btn btn-ghost" onClick={onNewSession}>
                     <Plus className="size-4" aria-hidden="true" />
                     新建工作任务
+                  </button>
+                  <button type="button" className="btn btn-ghost" onClick={() => setArtifactOpen(true)}>
+                    产物与引用
                   </button>
                   {runPanelOpen ? (
                     <button
