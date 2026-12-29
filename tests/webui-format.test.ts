@@ -11,6 +11,7 @@ import {
   stripUploadExtension,
   uploadKindOf,
 } from '../apps/webui/src/format';
+import { splitCitationText } from '../apps/webui/src/citation';
 
 /**
  * 共享展示格式的门禁 —— 密级色调与时间解析都收口在 `apps/webui/src/format.ts`，
@@ -128,5 +129,17 @@ describe('本地时间文本解析', () => {
     expect(localDateTimeToIso('2026-12-12 25:00')).toBeUndefined();
     // 只给日期不算合法输入：按规范会被当成 UTC 零点，与其余本地时间输入不同源
     expect(localDateTimeToIso('2026-12-12')).toBeUndefined();
+  });
+});
+
+describe('对话回答引用解析', () => {
+  it('识别 [文件名, p.N] 引用并保留普通文本，非法页码/超长标题按普通文本', () => {
+    const segments = splitCitationText('依据[差旅制度, p.2]与[员工手册, p.12]，详见[x, p.0]。');
+    expect(segments.filter((item) => item.kind === 'citation').map((item) => [item.title, item.pageNo])).toEqual([
+      ['差旅制度', 2],
+      ['员工手册', 12],
+    ]);
+    expect(segments.map((item) => item.text).join('')).toBe('依据[差旅制度, p.2]与[员工手册, p.12]，详见[x, p.0]。');
+    expect(splitCitationText('无引用文本')).toEqual([{ kind: 'text', text: '无引用文本' }]);
   });
 });

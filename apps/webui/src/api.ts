@@ -1106,6 +1106,64 @@ export interface KnowledgeParsedUploadMeta {
   docVersion?: string;
   /** 生效日期（可选，YYYY-MM-DD；检索时可据此过滤） */
   effectiveDate?: string;
+  /** 上传进度回调（0–100，XMLHttpRequest.upload.onprogress） */
+  onProgress?: (percent: number) => void;
+}
+
+/** 上传二进制并回报进度/支持取消（XHR 才能拿到 upload.onprogress）。 */
+function uploadRawWithProgress<T>(
+  path: string,
+  body: BodyInit,
+  options: { onProgress?: (percent: number) => void; signal?: AbortSignal } = {},
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', `${GATEWAY_URL}${path}`);
+    xhr.setRequestHeader('Accept', 'application/json');
+    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    const token = getToken();
+    if (token) xhr.setRequestHeader('Authorization', `Bearer ${token}`);
+    const onAbort = (): void => xhr.abort();
+    if (options.signal) {
+      if (options.signal.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'));
+        return;
+      }
+      options.signal.addEventListener('abort', onAbort, { once: true });
+    }
+    const cleanup = (): void => options.signal?.removeEventListener('abort', onAbort);
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && options.onProgress) {
+        options.onProgress(Math.min(100, Math.round((event.loaded / event.total) * 100)));
+      }
+    };
+    xhr.onerror = () => {
+      cleanup();
+      reject(new ApiError('网络请求失败，请确认网关与 Agent 服务已启动', 0));
+    };
+    xhr.onabort = () => {
+      cleanup();
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    xhr.onload = () => {
+      cleanup();
+      let payload: unknown = xhr.responseText;
+      if (xhr.responseText) {
+        try {
+          payload = JSON.parse(xhr.responseText);
+        } catch {
+          // keep plain text
+        }
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        const { message, code } = extractError(payload, xhr.status);
+        reject(new ApiError(message, xhr.status, code));
+        return;
+      }
+      resolve(payload as T);
+    };
+    xhr.send(body as XMLHttpRequestBodyInit | null);
+  });
 }
 
 async function uploadKnowledgeParsed(
@@ -1122,10 +1180,10 @@ async function uploadKnowledgeParsed(
   });
   if (meta.docVersion?.trim()) query.set('docVersion', meta.docVersion.trim());
   if (meta.effectiveDate?.trim()) query.set('effectiveDate', meta.effectiveDate.trim());
-  const payload = await requestRaw<{ data: KnowledgePdfUploadTicket }>(
-    GATEWAY_URL,
+  const payload = await uploadRawWithProgress<{ data: KnowledgePdfUploadTicket }>(
     `/v1/knowledge/${endpoint}?${query.toString()}`,
-    { method: 'POST', body: file, signal },
+    file,
+    { onProgress: meta.onProgress, signal },
   );
   return payload.data;
 }
