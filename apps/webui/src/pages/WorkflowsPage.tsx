@@ -4,7 +4,7 @@
  * 子视图（列表 / 编辑器 / 运行详情）由 hash 路由决定，见 workflow/router.ts。
  * 本组件同时是三个视图的容器，因此放在 pages/ 下由 App.tsx 懒加载一次。
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Inbox, LayoutTemplate, Plus, RefreshCw, Trash2, Upload, Workflow as WorkflowIcon } from 'lucide-react';
 import { ApiError, errorMessage, listApps, type AppOption } from '../api';
 import type { Identity } from '../types';
@@ -36,9 +36,10 @@ import type {
   WorkflowSummary,
   WorkflowVisibility,
 } from '../workflow/types';
-import { WorkflowEditorPage } from './WorkflowEditorPage';
-import { WorkflowRunPage } from './WorkflowRunPage';
-import { WorkflowTemplatesPage } from './WorkflowTemplatesPage';
+// 子视图按需加载：列表页首屏不需要把 ReactFlow 画布与运行详情一起打进来。
+const WorkflowEditorPage = lazy(() => import('./WorkflowEditorPage').then((m) => ({ default: m.WorkflowEditorPage })));
+const WorkflowRunPage = lazy(() => import('./WorkflowRunPage').then((m) => ({ default: m.WorkflowRunPage })));
+const WorkflowTemplatesPage = lazy(() => import('./WorkflowTemplatesPage').then((m) => ({ default: m.WorkflowTemplatesPage })));
 
 /**
  * 待审收件箱的页大小。
@@ -87,23 +88,29 @@ export function WorkflowsPage({ identity, onUnauthorized }: WorkflowsPageProps) 
 
   if (route.kind === 'templates') {
     return (
-      <WorkflowTemplatesPage identity={identity} onUnauthorized={onUnauthorized} />
+      <Suspense fallback={<Loading text="模板库加载中…" />}>
+        <WorkflowTemplatesPage identity={identity} onUnauthorized={onUnauthorized} />
+      </Suspense>
     );
   }
   if (route.kind === 'editor') {
     return (
-      <WorkflowEditorPage workflowId={route.workflowId} identity={identity} onUnauthorized={onUnauthorized} />
+      <Suspense fallback={<Loading text="工作流编辑器加载中…" />}>
+        <WorkflowEditorPage workflowId={route.workflowId} identity={identity} onUnauthorized={onUnauthorized} />
+      </Suspense>
     );
   }
   if (route.kind === 'run') {
     return (
-      <WorkflowRunPage
-        key={route.runId}
-        workflowId={route.workflowId}
-        runId={route.runId}
-        identity={identity}
-        onUnauthorized={onUnauthorized}
-      />
+      <Suspense fallback={<Loading text="运行详情加载中…" />}>
+        <WorkflowRunPage
+          key={route.runId}
+          workflowId={route.workflowId}
+          runId={route.runId}
+          identity={identity}
+          onUnauthorized={onUnauthorized}
+        />
+      </Suspense>
     );
   }
   return <WorkflowList onUnauthorized={onUnauthorized} identity={identity} />;

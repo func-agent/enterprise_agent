@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { approvalStatusLabel, auditStatusLabel, localDateTimeToIso, sensitivityTone } from '../apps/webui/src/format';
+import {
+  approvalStatusLabel,
+  auditStatusLabel,
+  knowledgeApprovalSummary,
+  localDateTimeToIso,
+  parsedPageLabel,
+  parsedSourceType,
+  sensitivityTone,
+  stripUploadExtension,
+  uploadKindOf,
+} from '../apps/webui/src/format';
 
 /**
  * 共享展示格式的门禁 —— 密级色调与时间解析都收口在 `apps/webui/src/format.ts`，
@@ -31,6 +41,48 @@ describe('审批状态中文展示', () => {
     expect(auditStatusLabel('error')).toBe('失败');
     expect(auditStatusLabel('blocked')).toBe('已拦截');
     expect(auditStatusLabel('unknown')).toBe('unknown');
+  });
+});
+
+describe('知识库来源与上传格式纯函数', () => {
+  it('来源识别 / 页码文案 / 上传类型与标题去后缀', () => {
+    expect(parsedSourceType('docx')).toBe('docx');
+    expect(parsedSourceType('text')).toBeNull();
+    expect(parsedPageLabel('xlsx', 2)).toBe('第 2 个工作表');
+    expect(parsedPageLabel('pptx', 3)).toBe('第 3 张幻灯片');
+    expect(parsedPageLabel(null, 1)).toBe('第 1 页');
+    expect(uploadKindOf('制度.DOCX')).toBe('docx');
+    expect(uploadKindOf('旧制度.doc')).toBe('legacy');
+    expect(uploadKindOf('图片.png')).toBe('unsupported');
+    expect(stripUploadExtension('2026制度.xlsx')).toBe('2026制度');
+    expect(stripUploadExtension('无扩展名')).toBe('无扩展名');
+  });
+});
+
+describe('知识库审批语义摘要', () => {
+  it('解析型 Office 入库展示来源/页口径/分块/版本/生效日期，非知识库工具返回 null', () => {
+    const summary = knowledgeApprovalSummary('knowledge.upsert_pdf_document', {
+      title: '费用报销制度',
+      sourceType: 'xlsx',
+      sourceName: '费用制度.xlsx',
+      deptId: 'dept-finance',
+      sensitivity: 'internal',
+      pageCount: 2,
+      chunkCount: 7,
+      docVersion: 'v3.0',
+      effectiveDate: '2026-08-01',
+      parseQuality: 'low',
+    });
+    expect(summary?.title).toBe('知识库文档入库（Excel）');
+    expect(summary?.fields).toContain('来源：Excel');
+    expect(summary?.fields).toContain('工作表数：2');
+    expect(summary?.fields).toContain('分块数：7');
+    expect(summary?.fields).toContain('版本：v3.0');
+    expect(summary?.fields).toContain('生效日期：2026-08-01');
+    expect(summary?.fields).toContain('解析质量：一般（建议核对正文）');
+    expect(knowledgeApprovalSummary('knowledge.delete_document', { id: 'doc-1', title: '旧制度' }))
+      .toEqual({ title: '知识库文档删除', fields: ['标题：旧制度', '文档 ID：doc-1'] });
+    expect(knowledgeApprovalSummary('shell.exec', { cmd: 'ls' })).toBeNull();
   });
 });
 

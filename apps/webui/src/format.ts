@@ -1,3 +1,5 @@
+import type { KnowledgeSourceType } from './types';
+
 /** 展示层格式化工具 */
 
 const ROLE_LABEL: Record<string, string> = {
@@ -90,6 +92,69 @@ export function formatDateTime(iso: string): string {
  * 按规范当成 UTC 零点，和其余「本地时间」输入混在一起会出现 8 小时的偏差；
  * 而且 `'2026-13-45'` 会被 Date 滚成下一年，看起来像个合法日期。
  */
+export type ParsedSourceType = Exclude<KnowledgeSourceType, 'text'>;
+
+export const PARSED_SOURCE_LABEL: Record<ParsedSourceType, string> = {
+  pdf: 'PDF',
+  docx: 'Word',
+  xlsx: 'Excel',
+  pptx: 'PPT',
+};
+
+export const PARSED_SOURCE_UNIT: Record<ParsedSourceType, string> = {
+  pdf: '页',
+  docx: '页',
+  xlsx: '表',
+  pptx: '页',
+};
+
+export const PARSED_SOURCE_COUNT_LABEL: Record<ParsedSourceType, string> = {
+  pdf: '页数 / 分块数',
+  docx: '页数 / 分块数',
+  xlsx: '工作表数 / 分块数',
+  pptx: '幻灯片数 / 分块数',
+};
+
+export const PARSED_SOURCE_COUNT_TEXT: Record<ParsedSourceType, (count: number) => string> = {
+  pdf: (count) => `${count} 页`,
+  docx: (count) => `${count} 页`,
+  xlsx: (count) => `${count} 个工作表`,
+  pptx: (count) => `${count} 张幻灯片`,
+};
+
+/** 文件选择器接受的类型：PDF + OOXML（Word / Excel / PPT） */
+export const UPLOAD_ACCEPT =
+  'application/pdf,.pdf,'
+  + 'application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,'
+  + 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xlsx,'
+  + 'application/vnd.openxmlformats-officedocument.presentationml.presentation,.pptx';
+
+export const UPLOAD_EXTENSION_LABEL = 'PDF / Word（.docx）/ Excel（.xlsx）/ PPT（.pptx）';
+
+export function parsedSourceType(value: string | undefined | null): ParsedSourceType | null {
+  return value === 'pdf' || value === 'docx' || value === 'xlsx' || value === 'pptx' ? value : null;
+}
+
+export type UploadKind = ParsedSourceType | 'legacy' | 'unsupported';
+
+export function uploadKindOf(fileName: string): UploadKind {
+  const ext = fileName.toLowerCase().split('.').pop() ?? '';
+  if (ext === 'pdf' || ext === 'docx' || ext === 'xlsx' || ext === 'pptx') return ext;
+  if (ext === 'doc' || ext === 'xls' || ext === 'ppt') return 'legacy';
+  return 'unsupported';
+}
+
+export function stripUploadExtension(name: string): string {
+  return name.replace(/\.(pdf|docx|xlsx|pptx)$/i, '');
+}
+
+export function parsedPageLabel(type: ParsedSourceType | null, pageNo: number): string {
+  if (type === 'xlsx') return `第 ${pageNo} 个工作表`;
+  if (type === 'pptx') return `第 ${pageNo} 张幻灯片`;
+  return `第 ${pageNo} 页`;
+}
+
+
 const LOCAL_DATE_TIME = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?$/;
 
 export function localDateTimeToIso(value: string): string | undefined {
@@ -169,4 +234,65 @@ export function prettyJson(value: unknown): string {
 export function truncate(text: string, max: number): string {
   if (text.length <= max) return text;
   return `${text.slice(0, max)}…`;
+}
+
+const APPROVAL_SOURCE_LABEL: Record<string, string> = {
+  pdf: 'PDF',
+  docx: 'Word',
+  xlsx: 'Excel',
+  pptx: 'PPT',
+};
+
+function approvalSourceUnit(sourceType: string): string {
+  if (sourceType === 'xlsx') return '工作表';
+  if (sourceType === 'pptx') return '张幻灯片';
+  return '页';
+}
+
+/**
+ * 知识库写操作审批的语义摘要 —— 把 raw args 里最容易看漏的元数据
+ * （来源类型 / 页数 / 分块 / 版本 / 生效日期 / 来源文件）摊给审批人看。
+ * 非知识库工具返回 null，由调用方保留原始参数展示。
+ */
+export function knowledgeApprovalSummary(
+  tool: string,
+  args: Record<string, unknown>,
+): { title: string; fields: string[] } | null {
+  if (!tool.startsWith('knowledge.')) return null;
+  if (tool === 'knowledge.upsert_pdf_document') {
+    const sourceType = String(args.sourceType ?? 'pdf');
+    const label = APPROVAL_SOURCE_LABEL[sourceType] ?? sourceType.toUpperCase();
+    const fields: string[] = [];
+    if (typeof args.title === 'string' && args.title.trim()) fields.push(`标题：${args.title}`);
+    fields.push(`来源：${label}`);
+    if (typeof args.deptId === 'string' && args.deptId) fields.push(`归属部门：${args.deptId}`);
+    if (typeof args.sensitivity === 'string' && args.sensitivity) fields.push(`密级：${args.sensitivity}`);
+    if (typeof args.pageCount === 'number') fields.push(`${approvalSourceUnit(sourceType)}数：${args.pageCount}`);
+    if (typeof args.chunkCount === 'number') fields.push(`分块数：${args.chunkCount}`);
+    if (typeof args.sourceName === 'string' && args.sourceName) fields.push(`来源文件：${args.sourceName}`);
+    if (typeof args.docVersion === 'string' && args.docVersion) fields.push(`版本：${args.docVersion}`);
+    if (typeof args.effectiveDate === 'string' && args.effectiveDate) fields.push(`生效日期：${args.effectiveDate}`);
+    if (args.parseQuality === 'low') fields.push('解析质量：一般（建议核对正文）');
+    return { title: `知识库文档入库（${label}）`, fields };
+  }
+  if (tool === 'knowledge.upsert_document') {
+    const fields: string[] = [];
+    if (typeof args.title === 'string' && args.title) fields.push(`标题：${args.title}`);
+    if (typeof args.deptId === 'string' && args.deptId) fields.push(`归属部门：${args.deptId}`);
+    if (typeof args.sensitivity === 'string' && args.sensitivity) fields.push(`密级：${args.sensitivity}`);
+    return { title: '知识库纯文本文档写入', fields };
+  }
+  if (tool === 'knowledge.delete_document') {
+    const fields: string[] = [];
+    if (typeof args.title === 'string' && args.title) fields.push(`标题：${args.title}`);
+    if (typeof args.id === 'string' && args.id) fields.push(`文档 ID：${args.id}`);
+    return { title: '知识库文档删除', fields };
+  }
+  if (tool === 'knowledge.reindex_pdf_document') {
+    const fields: string[] = [];
+    if (typeof args.id === 'string' && args.id) fields.push(`文档 ID：${args.id}`);
+    if (typeof args.parser === 'string' && args.parser) fields.push(`解析器：${args.parser}`);
+    return { title: '知识库文档重新索引', fields };
+  }
+  return null;
 }

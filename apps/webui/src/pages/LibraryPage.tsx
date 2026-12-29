@@ -16,7 +16,7 @@ import {
   Upload,
   Users,
 } from 'lucide-react';
-import { isPdfLibraryItem, isTextLibraryItem } from '@eap/platform-core/types';
+import { isOfficeLibraryItem, isPdfLibraryItem, isTextLibraryItem } from '@eap/platform-core/types';
 import { ApiError, errorMessage } from '../api';
 import {
   createLibraryItem,
@@ -536,16 +536,24 @@ export function LibraryPage({
       setVersionsLoading(false);
     }
     const pdfFile = item.kind === 'file' && isPdfLibraryItem(item);
-    if (item.kind === 'link' || (item.kind === 'file' && !isTextLibraryItem(item) && !pdfFile && !IMAGE_MIME_TYPES.has(item.mimeType?.toLowerCase() ?? ''))) {
+    const officeFile = item.kind === 'file' && isOfficeLibraryItem(item);
+    if (item.kind === 'link' || (item.kind === 'file' && !isTextLibraryItem(item) && !pdfFile && !officeFile && !IMAGE_MIME_TYPES.has(item.mimeType?.toLowerCase() ?? ''))) {
       setDetailLoading(false);
       return;
     }
     setDetailLoading(true);
     try {
-      const blob = await downloadLibraryFile(item.id);
-      if (detailRequest.current !== requestId) return;
-      if (IMAGE_MIME_TYPES.has(item.mimeType?.toLowerCase() ?? '') || pdfFile) setPreviewUrl(URL.createObjectURL(blob));
-      else setDetailText(await blob.text());
+      if (officeFile) {
+        // Office 只读文本预览：复用加入工作任务同一条解析链路（不下载整文件到前端）
+        const context = await getLibraryTaskContext(item.id);
+        if (detailRequest.current !== requestId) return;
+        setDetailText(context.content);
+      } else {
+        const blob = await downloadLibraryFile(item.id);
+        if (detailRequest.current !== requestId) return;
+        if (IMAGE_MIME_TYPES.has(item.mimeType?.toLowerCase() ?? '') || pdfFile) setPreviewUrl(URL.createObjectURL(blob));
+        else setDetailText(await blob.text());
+      }
     } catch (err) {
       if (detailRequest.current === requestId) setDetailError(errorMessage(err));
       handleError(err);
@@ -1343,7 +1351,7 @@ export function LibraryPage({
                               ) : (
                                 <>
                                   {item.kind === 'file' ? <button type="button" className="btn btn-ghost btn-sm min-h-6" title="下载文件" aria-label={`下载 ${item.name}`} disabled={busy !== null} onClick={() => void download(item)}><Download aria-hidden="true" className="size-3.5" /></button> : null}
-                                  {item.kind !== 'folder' ? <button type="button" className="btn btn-ghost btn-sm min-h-6" title={item.kind === 'link' || isTextLibraryItem(item) || isPdfLibraryItem(item) ? '添加到工作任务' : '当前文件格式暂不支持加入任务'} aria-label={`添加 ${item.name} 到工作任务`} disabled={busy !== null || (item.kind === 'file' && !isTextLibraryItem(item) && !isPdfLibraryItem(item))} onClick={() => void addToTask(item)}><MessageSquarePlus aria-hidden="true" className="size-3.5" /></button> : null}
+                                  {item.kind !== 'folder' ? <button type="button" className="btn btn-ghost btn-sm min-h-6" title={item.kind === 'link' || isTextLibraryItem(item) || isPdfLibraryItem(item) || isOfficeLibraryItem(item) ? '添加到工作任务' : '当前文件格式暂不支持加入任务'} aria-label={`添加 ${item.name} 到工作任务`} disabled={busy !== null || (item.kind === 'file' && !isTextLibraryItem(item) && !isPdfLibraryItem(item) && !isOfficeLibraryItem(item))} onClick={() => void addToTask(item)}><MessageSquarePlus aria-hidden="true" className="size-3.5" /></button> : null}
                                   {view === 'team' && item.kind === 'folder' && (identity.role === 'admin' || identity.role === 'platform-admin') ? (
                                     <button type="button" className="btn btn-ghost btn-sm min-h-6" title="目录成员权限（向下继承）" aria-label={`目录权限 ${item.name}`} disabled={busy !== null} onClick={() => void openFolderMembersDialog(item)}><Users aria-hidden="true" className="size-3.5" /></button>
                                   ) : null}
@@ -1406,8 +1414,8 @@ export function LibraryPage({
               {selected.kind === 'link' ? <a className="text-primary break-all text-sm underline-offset-2 hover:underline" href={selected.url} target="_blank" rel="noopener noreferrer">{selected.url}</a> : null}
               {detailLoading ? <Loading text="文件预览加载中…" /> : null}
               {detailError ? <div className="inline-error mb-0" role="alert">{detailError}</div> : null}
-              {!detailLoading && selected.kind === 'file' && isTextLibraryItem(selected) ? (
-                editingContent ? <Textarea className="h-96 resize-y font-mono leading-6" value={editDraft} onChange={(event) => setEditDraft(event.target.value)} aria-label="文件正文编辑" /> : <pre className="border-border bg-muted/30 max-h-96 overflow-y-auto rounded-lg border p-3 text-sm leading-6 whitespace-pre-wrap break-words">{detailText || '（空文件）'}</pre>
+              {!detailLoading && selected.kind === 'file' && (isTextLibraryItem(selected) || isOfficeLibraryItem(selected)) ? (
+                editingContent ? <Textarea className="h-96 resize-y font-mono leading-6" value={editDraft} onChange={(event) => setEditDraft(event.target.value)} aria-label="文件正文编辑" /> : <pre className="border-border bg-muted/30 max-h-96 overflow-y-auto rounded-lg border p-3 text-sm leading-6 whitespace-pre-wrap break-words">{detailText || (isOfficeLibraryItem(selected) ? '（未解析出可预览文本）' : '（空文件）')}</pre>
               ) : null}
               {!detailLoading && previewUrl && selected.kind === 'file' && isPdfLibraryItem(selected) ? (
                 <div className="flex flex-col gap-2">
@@ -1443,7 +1451,7 @@ export function LibraryPage({
                 </div>
               ) : null}
               {!detailLoading && previewUrl && !(selected.kind === 'file' && isPdfLibraryItem(selected)) ? <img className="mx-auto max-h-96 max-w-full object-contain" src={previewUrl} alt={selected.name} /> : null}
-              {!detailLoading && selected.kind === 'file' && !isTextLibraryItem(selected) && !isPdfLibraryItem(selected) && !previewUrl && !detailError ? <EmptyState compact text="该文件类型暂不支持预览" hint="可下载文件后查看；文本文件可加入工作任务。" /> : null}
+              {!detailLoading && selected.kind === 'file' && !isTextLibraryItem(selected) && !isPdfLibraryItem(selected) && !isOfficeLibraryItem(selected) && !previewUrl && !detailError ? <EmptyState compact text="该文件类型暂不支持预览" hint="可下载文件后查看；文本、PDF 与 Office 文件可加入工作任务。" /> : null}
               {selected.kind === 'file' ? (
                 <div className="border-border rounded-lg border p-3">
                   <div className="mb-2 flex items-center justify-between gap-2">
@@ -1597,7 +1605,7 @@ export function LibraryPage({
                 </div>
               ) : null}
               <DialogFooter>
-                {(selected.kind === 'link' || isTextLibraryItem(selected) || isPdfLibraryItem(selected)) ? <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => void addToTask(selected)}><MessageSquarePlus aria-hidden="true" className="size-4" />添加到工作任务</button> : null}
+                {(selected.kind === 'link' || isTextLibraryItem(selected) || isPdfLibraryItem(selected) || isOfficeLibraryItem(selected)) ? <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => void addToTask(selected)}><MessageSquarePlus aria-hidden="true" className="size-4" />添加到工作任务</button> : null}
                 {selected.kind === 'file' ? <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => void download(selected)}><Download aria-hidden="true" className="size-4" />下载</button> : null}
                 {selected.canEdit && selected.kind === 'file' && isTextLibraryItem(selected) ? editingContent ? <><button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => setEditingContent(false)}>取消编辑</button><button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => void saveContent()}>{busy === 'content' ? '保存中…' : '保存内容'}</button></> : <button type="button" className="btn btn-ghost" disabled={busy !== null} onClick={() => { setEditDraft(detailText); setEditingContent(true); }}><Pencil aria-hidden="true" className="size-4" />编辑正文</button> : null}
               </DialogFooter>
