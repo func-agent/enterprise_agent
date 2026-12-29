@@ -12,6 +12,8 @@ const ROOT = resolve(__dirname, '..');
 const scrape = readFileSync(resolve(ROOT, 'docs/examples/prometheus-eap.yml'), 'utf8');
 const rules = readFileSync(resolve(ROOT, 'docs/examples/prometheus-eap-rules.yml'), 'utf8');
 const adminSource = readFileSync(resolve(ROOT, 'packages/gateway/src/routes/admin.ts'), 'utf8');
+const parseMetricsSource = readFileSync(resolve(ROOT, 'packages/gateway/src/knowledge/parse-metrics.ts'), 'utf8');
+const metricsSource = `${adminSource}\n${parseMetricsSource}`;
 
 describe('Prometheus 示例与 /metrics 契约', () => {
   it('抓取配置指向 /metrics 并声明 Bearer 令牌文件，告警规则含关键告警', () => {
@@ -27,6 +29,9 @@ describe('Prometheus 示例与 /metrics 契约', () => {
       'EapStorageOrphanGcStale',
       'EapOrphanGcDeleteSpike',
       'EapUnhandledRejections',
+      'EapKnowledgeParseBusy',
+      'EapKnowledgeParseQueueWaitHigh',
+      'EapKnowledgeParseFailuresHigh',
     ]) {
       expect(rules).toContain(`alert: ${alert}`);
     }
@@ -37,7 +42,7 @@ describe('Prometheus 示例与 /metrics 契约', () => {
     for (const match of rules.matchAll(/\beap_[a-z0-9_]+/g)) referenced.add(match[0]);
     expect(referenced.size).toBeGreaterThan(3);
     for (const metric of referenced) {
-      expect(adminSource, `告警引用的 ${metric} 在 admin.ts /metrics 中不存在`).toContain(metric);
+      expect(metricsSource, `告警引用的 ${metric} 在 /metrics 实现（admin.ts 或 parse-metrics.ts）中不存在`).toContain(metric);
     }
     // 阈值/边界类 gauge 也要真实暴露，运维才能核对告警阈值与配置漂移
     for (const metric of [

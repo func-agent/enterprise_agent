@@ -4,6 +4,7 @@
  */
 export {
   ExternalBaselineService,
+  createExternalBaselineMiddleware,
   fetchKeycloakUserForBaseline,
   type BaselineUserState,
   type ExternalBaselineDeps,

@@ -964,3 +964,15 @@ describe('知识库解析 Prometheus 指标', () => {
     resetKnowledgeParseMetrics();
   });
 });
+
+describe('Office 安全拦截（宏格式）', () => {
+  it('拒绝 .docm/.xlsm/.pptm 扩展名与内嵌 vbaProject.bin 的文档', () => {
+    const docx = makeDocx([{ text: '这是一段足够长的正文内容，用于验证宏格式安全拦截不会误伤正常文档解析流程。' }]);
+    expect(() => parseOfficeFile(docx, LIMITS, 'policy.docm')).toThrowError(/含宏/);
+    const withVba = makeZip({
+      'word/document.xml': '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>正文</w:t></w:r></w:p></w:body></w:document>',
+      'word/vbaProject.bin': Buffer.from([1, 2, 3]),
+    });
+    expect(() => parseOfficeFile(withVba, LIMITS, 'policy.docx')).toThrowError(/vbaProject/);
+  });
+});

@@ -33,7 +33,7 @@ import {
 } from '../packages/platform-core/src/index.js';
 import { AuthService } from '../packages/auth-middleware/src/index.js';
 import { KeycloakUserService, revokeUserAuthorization } from '../packages/gateway/src/identity/user-admin.js';
-import { ExternalBaselineService, type BaselineUserState } from '../packages/gateway/src/identity/baseline.js';
+import { ExternalBaselineService, createExternalBaselineMiddleware, type BaselineUserState } from '@eap/auth-middleware';
 
 // —— 1. 判定逻辑（纯函数）——
 
@@ -639,5 +639,28 @@ describe('外部用户自动建立撤权基线（C6 阶段 C 前置）', () => {
     });
     await expect(service.ensure(identity)).resolves.toBe(false);
     expect(ensured).toEqual([]);
+  });
+});
+
+describe('外部基线鉴权后中间件', () => {
+  it('无身份直接放行；有身份等待 ensure 完成后调用 next（失败也不阻断）', async () => {
+    const calls: string[] = [];
+    const service = new ExternalBaselineService({
+      getAuthEpoch: async () => undefined,
+      ensureAuthEpoch: async () => { calls.push('ensure'); },
+      fetchUser: async () => ({
+        enabled: true, role: 'employee', tenantId: 't-ext', deptId: 'dept-a', deptIds: ['dept-a'], sensitivity: 'internal',
+      }),
+    });
+    const middleware = createExternalBaselineMiddleware(service);
+    await new Promise<void>((resolve) => {
+      middleware({}, undefined, (err) => { calls.push(err ? 'next-error' : 'next-ok'); resolve(); });
+    });
+    await new Promise<void>((resolve) => {
+      middleware({
+        identity: { tenantId: 't-ext', userId: 'u-mw', role: 'employee', deptId: 'dept-a', scopes: [], sensitivity: 'internal', claims: {} },
+      }, undefined, (err) => { calls.push(err ? 'next-error' : 'next-id'); resolve(); });
+    });
+    expect(calls).toEqual(['next-ok', 'ensure', 'next-id']);
   });
 });

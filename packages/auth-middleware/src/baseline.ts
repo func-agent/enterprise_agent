@@ -201,3 +201,15 @@ export async function fetchKeycloakUserForBaseline(
     sensitivity: attr('sensitivity') || 'internal',
   };
 }
+
+/** 鉴权后中间件：无身份直接放行；有身份先确保基线已建立再继续（失败不影响请求）。 */
+export function createExternalBaselineMiddleware(service: ExternalBaselineService) {
+  return (req: { identity?: Identity }, _res: unknown, next: (err?: unknown) => void): void => {
+    const identity = req.identity;
+    if (!identity) {
+      next();
+      return;
+    }
+    void service.ensure(identity).finally(() => next());
+  };
+}
