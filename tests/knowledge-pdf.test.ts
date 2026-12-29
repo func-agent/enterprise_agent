@@ -15,7 +15,6 @@ import { ParseBusyError, ParseGate } from '../packages/gateway/src/knowledge/par
 import { recordKnowledgeParse, renderKnowledgeParseMetrics, resetKnowledgeParseMetrics } from '../packages/gateway/src/knowledge/parse-metrics.js';
 import { parseOfficeFileIsolated, resolveOfficeWorkerPath } from '../packages/gateway/src/knowledge/office-parse.js';
 import { RedisParseGate } from '../packages/gateway/src/knowledge/parse-redis-gate.js';
-import { SqliteMetadataStore } from '../packages/platform-core/src/store/metadata.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
