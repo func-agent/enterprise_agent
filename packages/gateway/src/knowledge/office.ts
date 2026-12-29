@@ -47,6 +47,7 @@ export type OfficeErrorCode =
   | 'not_office'
   | 'office_too_large'
   | 'office_legacy_format'
+  | 'office_macro_format'
   | 'office_encrypted'
   | 'office_too_many_pages'
   | 'office_no_text'
@@ -1020,6 +1021,12 @@ export function parseOfficeFile(
       '仅支持 .docx / .xlsx / .pptx；请将旧版 .doc/.xls/.ppt 另存为对应 OOXML 格式后上传',
     );
   }
+  if (extension === 'docm' || extension === 'xlsm' || extension === 'pptm') {
+    throw new OfficeParseError(
+      'office_macro_format',
+      '不支持含宏的 Office 格式（.docm/.xlsm/.pptm）；请另存为 .docx/.xlsx/.pptx 后上传',
+    );
+  }
   if (buf.length < 4 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
     throw new OfficeParseError('not_office', '不是受支持的 Office 文档（需为 .docx / .xlsx / .pptx）');
   }
@@ -1030,6 +1037,12 @@ export function parseOfficeFile(
   } catch (err) {
     if (err instanceof OfficeParseError) throw err;
     throw new OfficeParseError('office_parse_failed', 'Office 文档解析失败（ZIP 容器损坏）');
+  }
+  if (archive.has('word/vbaProject.bin') || archive.has('xl/vbaProject.bin') || archive.has('ppt/vbaProject.bin')) {
+    throw new OfficeParseError(
+      'office_macro_format',
+      '文档内包含宏工程（vbaProject.bin），出于安全考虑已拒绝解析',
+    );
   }
   let sourceType: OfficeSourceType;
   let document: ParsedDocument;

@@ -14,7 +14,7 @@ import { authRoutes } from './routes/auth.js';
 import { knowledgeRoutes } from './routes/knowledge.js';
 import { libraryRoutes } from './routes/library.js';
 import { gatewayErrorHandler } from './error-handler.js';
-import { ExternalBaselineService } from './identity/baseline.js';
+import { ExternalBaselineService, createExternalBaselineMiddleware } from './identity/baseline.js';
 import { KeycloakUserError } from './identity/user-admin.js';
 
 const log = createLogger('gateway:server');
@@ -133,14 +133,7 @@ export function createServer(ctx: AppContext) {
         }
       },
     });
-    app.use((req: Request, _res: Response, next: NextFunction) => {
-      const identity = req.identity;
-      if (!identity) {
-        next();
-        return;
-      }
-      void baseline.ensure(identity).finally(() => next());
-    });
+    app.use(createExternalBaselineMiddleware(baseline));
   }
 
   app.use(chatRoutes(ctx));

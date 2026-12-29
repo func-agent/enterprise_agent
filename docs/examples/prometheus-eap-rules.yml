@@ -72,3 +72,35 @@ groups:
         annotations:
           summary: "EAP 网关出现未处理 Promise rejection"
           description: "排查网关日志中的「未处理的 Promise rejection」并关联请求 traceId。"
+
+  - name: eap-knowledge-parse
+    rules:
+      - alert: EapKnowledgeParseBusy
+        expr: increase(eap_knowledge_parse_total{result="busy"}[10m]) > 0
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "知识库上传解析出现排队满/排队超时（parse_busy）"
+          description: "核对 KNOWLEDGE_PARSE_CONCURRENCY / QUEUE_LIMIT / QUEUE_TIMEOUT_MS 与网关解析排队日志；错误码 parse_busy 已计入审计 knowledge.*.parse_failed。"
+
+      - alert: EapKnowledgeParseQueueWaitHigh
+        expr: (eap_knowledge_parse_queue_wait_ms_max > 10000) and (eap_knowledge_parse_queue_wait_ms_count > 0)
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "知识库解析排队等待超过 10 秒"
+          description: "单次解析排队时间过高，可能导致上传等待；检查并发配置、外部解析器（Docling/MinerU）耗时与 CPU 负载。"
+
+      - alert: EapKnowledgeParseFailuresHigh
+        expr: increase(eap_knowledge_parse_total{result="failed"}[15m]) >= 5
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "知识库解析 15 分钟内失败 5 次以上"
+          description: "按 kind 指标确认是 PDF 还是 Office 失败，并核对知识库解析失败审计中的 code/bytes/parser。"

@@ -603,7 +603,7 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
   标题占位符转二级标题，`buChar` / `buAutoNum` 转列表项，其余段落保留。
 - **错误码**：`not_office`、`office_too_large`（413）、`office_legacy_format`（旧版 `.doc/.xls/.ppt`）、
   `office_encrypted`（加密 ZIP 或加密 OLE 容器）、`office_too_many_pages`、`office_no_text`、
-  `office_too_long`、`office_parse_failed`。空文档或有效文本少于 50 字符按 `office_no_text` 拒绝。
+  `office_too_long`、`office_macro_format`（含宏格式/内嵌 vbaProject.bin）/ `office_parse_failed`。空文档或有效文本少于 50 字符按 `office_no_text` 拒绝。
 
 ### 13.2 复用链路与接口
 

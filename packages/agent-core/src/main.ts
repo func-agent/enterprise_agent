@@ -15,7 +15,7 @@ import {
   type MetadataStore,
   uuid,
 } from '@eap/platform-core';
-import { authMiddleware, requireIdentity, AuthService, ExternalBaselineService, fetchKeycloakUserForBaseline} from '@eap/auth-middleware';
+import { authMiddleware, requireIdentity, AuthService, ExternalBaselineService, createExternalBaselineMiddleware, fetchKeycloakUserForBaseline } from '@eap/auth-middleware';
 import { GatewayClient, GatewayRequestError, publicErrorText } from './gateway-client.js';
 import { Toolkit } from './toolkit.js';
 import { HitlManager } from './hitl.js';
@@ -141,14 +141,7 @@ async function main() {
       ensureAuthEpoch: (tenantId, userId, fingerprint) => store.ensureAuthEpoch(tenantId, userId, fingerprint),
       fetchUser: (userId) => fetchKeycloakUserForBaseline(userId),
     });
-    app.use((req: Request, _res: Response, next: NextFunction) => {
-      const identity = req.identity;
-      if (!identity) {
-        next();
-        return;
-      }
-      void baseline.ensure(identity).finally(() => next());
-    });
+    app.use(createExternalBaselineMiddleware(baseline));
   }
 
   /** 工具目录 */
