@@ -50,6 +50,43 @@ export interface KnowledgePageImageRecord {
   createdAt: string;
 }
 
+export interface KnowledgeDocVersionSummary {
+  id: string;
+  tenantId: string;
+  docId: string;
+  versionNo: number;
+  title: string;
+  sourceType?: string;
+  docVersion?: string;
+  effectiveDate?: string;
+  contentLength: number;
+  createdBy?: string;
+  createdAt: string;
+}
+
+export interface KnowledgeDocVersion extends KnowledgeDocVersionSummary {
+  /** JSON 快照：{ doc: KnowledgeDoc; chunks: KnowledgeChunkRecord[] } */
+  snapshot: string;
+}
+
+export function knowledgeDocVersionFromRow(row: Record<string, unknown>): KnowledgeDocVersion {
+  const str = (value: unknown): string | undefined => value === null || value === undefined ? undefined : String(value);
+  return {
+    id: String(row.id ?? ''),
+    tenantId: String(row.tenant_id ?? ''),
+    docId: String(row.doc_id ?? ''),
+    versionNo: Number(row.version_no ?? 0),
+    title: String(row.title ?? ''),
+    sourceType: str(row.source_type),
+    docVersion: str(row.doc_version),
+    effectiveDate: str(row.effective_date),
+    contentLength: Number(row.content_length ?? 0),
+    createdBy: str(row.created_by),
+    createdAt: String(row.created_at ?? ''),
+    snapshot: String(row.snapshot ?? '{}'),
+  };
+}
+
 export interface KnowledgeDocStaging {
   id: string;
   tenantId: string;
@@ -112,6 +149,23 @@ CREATE TABLE IF NOT EXISTS knowledge_page_images (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_kpage_doc ON knowledge_page_images(tenant_id, doc_id, page_no);
+
+CREATE TABLE IF NOT EXISTS knowledge_doc_versions (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  version_no INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  source_type TEXT,
+  doc_version TEXT,
+  effective_date TEXT,
+  content_length INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  UNIQUE (tenant_id, doc_id, version_no)
+);
+CREATE INDEX IF NOT EXISTS idx_kversions_doc ON knowledge_doc_versions(tenant_id, doc_id, version_no);
 `;
 
 export const KNOWLEDGE_PDF_POSTGRES_DDL = `
@@ -161,6 +215,23 @@ CREATE TABLE IF NOT EXISTS knowledge_page_images (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_kpage_doc ON knowledge_page_images(tenant_id, doc_id, page_no);
+
+CREATE TABLE IF NOT EXISTS knowledge_doc_versions (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  version_no INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  source_type TEXT,
+  doc_version TEXT,
+  effective_date TEXT,
+  content_length INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  UNIQUE (tenant_id, doc_id, version_no)
+);
+CREATE INDEX IF NOT EXISTS idx_kversions_doc ON knowledge_doc_versions(tenant_id, doc_id, version_no);
 `;
 
 /** 两端通用：把数据库行映射成 KnowledgeChunkRecord */

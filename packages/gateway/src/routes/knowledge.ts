@@ -760,6 +760,167 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     res.send(body);
   }));
 
+  // —— 知识库文档历史版本（覆盖写入前快照）+ 版本对比/回滚（回滚走审批）——
+  router.get('/v1/knowledge/docs/:id/versions', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const id = String(req.params.id);
+    const raw = await ctx.store.getKnowledgeDoc(identity.tenantId, id);
+    const doc = raw && isDocVisible(raw, identity) ? raw : undefined;
+    if (!doc) {
+      res.status(404).json({ error: 'not_found', message: '文档不存在或无权查看' });
+      return;
+    }
+    const versions = await ctx.store.listKnowledgeDocVersions(identity.tenantId, id);
+    res.json({ data: versions });
+  }));
+
+  router.get('/v1/knowledge/docs/:id/versions/:versionId', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const id = String(req.params.id);
+    const raw = await ctx.store.getKnowledgeDoc(identity.tenantId, id);
+    const doc = raw && isDocVisible(raw, identity) ? raw : undefined;
+    if (!doc) {
+      res.status(404).json({ error: 'not_found', message: '文档不存在或无权查看' });
+      return;
+    }
+    const version = await ctx.store.getKnowledgeDocVersion(identity.tenantId, id, String(req.params.versionId));
+    if (!version) {
+      res.status(404).json({ error: 'not_found', message: '历史版本不存在' });
+      return;
+    }
+    let snapshot: { doc?: { content?: string; title?: string; sourceType?: string; docVersion?: string; effectiveDate?: string; deptId?: string; sensitivity?: string }; chunks?: unknown[] } = {};
+    try {
+      snapshot = JSON.parse(version.snapshot);
+    } catch {
+      snapshot = {};
+    }
+    res.json({
+      data: {
+        id: version.id,
+        docId: version.docId,
+        versionNo: version.versionNo,
+        title: version.title,
+        sourceType: version.sourceType ?? 'text',
+        docVersion: version.docVersion ?? null,
+        effectiveDate: version.effectiveDate ?? null,
+        contentLength: version.contentLength,
+        createdBy: version.createdBy ?? null,
+        createdAt: version.createdAt,
+        content: String(snapshot.doc?.content ?? ''),
+        chunkCount: Array.isArray(snapshot.chunks) ? snapshot.chunks.length : 0,
+      },
+    });
+  }));
+
+  router.post('/v1/knowledge/docs/:id/versions/:versionId/restore', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertWriter(req, res)) return;
+    const identity = requireIdentity(req);
+    const id = String(req.params.id);
+    const raw = await ctx.store.getKnowledgeDoc(identity.tenantId, id);
+    const doc = raw && isDocVisible(raw, identity) ? raw : undefined;
+    if (!doc) {
+      res.status(404).json({ error: 'not_found', message: '文档不存在或无权查看' });
+      return;
+    }
+    const version = await ctx.store.getKnowledgeDocVersion(identity.tenantId, id, String(req.params.versionId));
+    if (!version) {
+      res.status(404).json({ error: 'not_found', message: '历史版本不存在' });
+      return;
+    }
+    let snapshot: {
+      doc?: {
+        content?: string; title?: string; deptId?: string; sensitivity?: string;
+        sourceType?: string; sourceMime?: string; sourceName?: string; sourceSize?: number;
+        sourceSha256?: string; sourceObjectKey?: string; pageCount?: number; parseQuality?: 'ok' | 'low';
+        parseVersion?: string; docVersion?: string; effectiveDate?: string;
+      };
+      chunks?: Array<Record<string, unknown>>;
+    };
+    try {
+      snapshot = JSON.parse(version.snapshot);
+    } catch {
+      res.status(422).json({ error: 'version_corrupted', message: '历史版本快照损坏，无法回滚' });
+      return;
+    }
+    const snapDoc = snapshot.doc ?? {};
+    const snapChunks = Array.isArray(snapshot.chunks) ? snapshot.chunks : [];
+    const title = String(snapDoc.title ?? version.title ?? doc.title);
+    const deptId = String(snapDoc.deptId ?? doc.deptId);
+    const sensitivity = String(snapDoc.sensitivity ?? doc.sensitivity);
+    const sourceType = String(snapDoc.sourceType ?? doc.sourceType ?? 'text');
+    if (sourceType === 'text' || snapChunks.length === 0) {
+      await requestWrite(
+        req,
+        res,
+        KB_UPSERT_TOOL,
+        { id, title, content: String(snapDoc.content ?? ''), deptId, sensitivity },
+        `控制台回滚知识库文档《${title}》到 v${version.versionNo}`,
+      );
+      return;
+    }
+    const stagingId = uuid();
+    const now = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + config.knowledge.stagingTtlHours * 3600_000).toISOString();
+    const objectKey = doc.sourceObjectKey ?? snapDoc.sourceObjectKey ?? `knowledge/${encodeURIComponent(identity.tenantId)}/${id}/version-restore`;
+    const payload = JSON.stringify({
+      markdown: String(snapDoc.content ?? ''),
+      pageCount: snapDoc.pageCount ?? doc.pageCount ?? 1,
+      parseQuality: snapDoc.parseQuality ?? 'ok',
+      parseVersion: snapDoc.parseVersion ?? 'version-restore',
+      chunks: snapChunks.map((chunk) => ({ ...chunk, tenantId: identity.tenantId, docId: id })),
+    });
+    await ctx.store.createKnowledgeStaging({
+      id: stagingId,
+      tenantId: identity.tenantId,
+      docId: id,
+      payload,
+      payloadChars: String(snapDoc.content ?? '').length,
+      sha256: String(snapDoc.sourceSha256 ?? doc.sourceSha256 ?? ''),
+      objectKey,
+      createdBy: identity.userId,
+      createdAt: now,
+      expiresAt,
+    });
+    const chunkCount = snapChunks.filter((chunk) => String(chunk.level) === 'child').length;
+    await requestWrite(
+      req,
+      res,
+      KB_UPSERT_PDF_TOOL,
+      {
+        stagingId,
+        id,
+        title,
+        deptId,
+        sensitivity,
+        sourceName: String(snapDoc.sourceName ?? doc.sourceName ?? `${title}.${sourceType}`),
+        sourceSize: snapDoc.sourceSize ?? doc.sourceSize ?? 0,
+        sourceSha256: snapDoc.sourceSha256 ?? doc.sourceSha256 ?? '',
+        sourceObjectKey: objectKey,
+        sourceType,
+        sourceMime: snapDoc.sourceMime ?? doc.sourceMime ?? 'application/octet-stream',
+        pageCount: snapDoc.pageCount ?? doc.pageCount ?? 1,
+        chunkCount,
+        charCount: String(snapDoc.content ?? '').length,
+        parseVersion: snapDoc.parseVersion ?? 'version-restore',
+        parseQuality: snapDoc.parseQuality ?? 'ok',
+        ...(snapDoc.docVersion ? { docVersion: snapDoc.docVersion } : {}),
+        ...(snapDoc.effectiveDate ? { effectiveDate: snapDoc.effectiveDate } : {}),
+      },
+      `控制台回滚知识库文档《${title}》到 v${version.versionNo}`,
+      {
+        stagingId,
+        docId: id,
+        pageCount: snapDoc.pageCount ?? doc.pageCount ?? 1,
+        chunkCount,
+        charCount: String(snapDoc.content ?? '').length,
+        parseQuality: snapDoc.parseQuality ?? 'ok',
+        warnings: [],
+        sourceType,
+        restoredFromVersion: version.versionNo,
+      },
+    );
+  }));
+
   // —— 原 PDF 查看（权限与详情同一口径；inline 给浏览器内置 PDF 阅读器）——
   router.get('/v1/knowledge/docs/:id/pdf', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);

@@ -24,6 +24,9 @@ import {
   errorMessage,
   isAbortError,
   getKnowledgeDoc,
+  getKnowledgeDocVersion,
+  listKnowledgeDocVersions,
+  restoreKnowledgeDocVersion,
   getKnowledgePageImageBlob,
   getKnowledgePdfBlob,
   getKnowledgeSourceBlob,
@@ -32,7 +35,8 @@ import {
   uploadKnowledgeOffice,
   uploadKnowledgePdf,
 } from '../api';
-import type { Identity, KnowledgeDoc, KnowledgeSearchResult, KnowledgeSummary } from '../types';
+import type { Identity, KnowledgeDoc, KnowledgeDocVersionSummary, KnowledgeSearchResult, KnowledgeSummary } from '../types';
+import { diffLines } from '../library';
 import {
   focusChunkIndex,
   formatDateTime,
@@ -133,6 +137,12 @@ function DocumentDetail({
   canWrite,
   ownerName,
   focus,
+  versions = [],
+  versionCompare,
+  versionBusy = false,
+  onCompareVersion,
+  onRestoreVersion,
+  onCloseVersionCompare,
   onClose,
   onDelete,
 }: {
@@ -142,6 +152,12 @@ function DocumentDetail({
   canWrite: boolean;
   ownerName: string;
   focus?: KnowledgeFocusTarget | null;
+  versions?: KnowledgeDocVersionSummary[];
+  versionCompare?: { versionNo: number; content: string } | null;
+  versionBusy?: boolean;
+  onCompareVersion?: (version: KnowledgeDocVersionSummary) => void;
+  onRestoreVersion?: (version: KnowledgeDocVersionSummary) => void;
+  onCloseVersionCompare?: () => void;
   onClose: () => void;
   onDelete: (doc: KnowledgeDoc) => void;
 }) {
@@ -360,6 +376,67 @@ function DocumentDetail({
             )}
           </div>
 
+          <div className="border-border rounded-lg border p-3" aria-label="历史版本">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <h3 className="text-xs font-medium">历史版本（{versions.length}）</h3>
+              {versionCompare && onCloseVersionCompare ? (
+                <button type="button" className="btn btn-ghost btn-sm min-h-6" onClick={onCloseVersionCompare}>关闭对比</button>
+              ) : null}
+            </div>
+            {versionCompare ? (
+              <div className="border-border bg-muted/20 max-h-64 overflow-auto rounded-md border p-2 text-xs" aria-label="版本对比结果">
+                <p className="mb-1 font-medium">v{versionCompare.versionNo} → 当前版本</p>
+                {diffLines(versionCompare.content, detail.content).map((row, index) => (
+                  <div
+                    key={index}
+                    className={
+                      row.type === 'added'
+                        ? 'bg-success/10 text-success whitespace-pre-wrap'
+                        : row.type === 'removed'
+                          ? 'bg-destructive/10 text-destructive whitespace-pre-wrap'
+                          : 'text-muted-foreground whitespace-pre-wrap'
+                    }
+                  >
+                    {row.type === 'added' ? '+' : row.type === 'removed' ? '-' : ' '} {row.text || ' '}
+                  </div>
+                ))}
+              </div>
+            ) : versions.length === 0 ? (
+              <p className="text-muted-foreground text-xs">暂无历史版本；文档被覆盖写入时会保留旧版快照。</p>
+            ) : (
+              <ul className="flex flex-col gap-1.5">
+                {versions.map((version) => (
+                  <li key={version.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span>
+                      v{version.versionNo} · {version.title} · {version.contentLength} 字 · {formatDateTime(version.createdAt)}
+                      {version.docVersion ? ` · ${version.docVersion}` : ''}
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm min-h-6"
+                        disabled={versionBusy}
+                        onClick={() => onCompareVersion?.(version)}
+                      >
+                        对比
+                      </button>
+                      {canWrite ? (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm min-h-6"
+                          disabled={versionBusy}
+                          onClick={() => onRestoreVersion?.(version)}
+                        >
+                          回滚
+                        </button>
+                      ) : null}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
           {canWrite ? (
             <button type="button" className="btn btn-ghost btn-sm self-end text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => onDelete(detail)}>
               <Trash2 className="size-4" aria-hidden="true" />删除文档
@@ -523,6 +600,9 @@ export function KnowledgePage({
   const [detail, setDetail] = useState<KnowledgeDoc | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [focusTarget, setFocusTarget] = useState<KnowledgeFocusTarget | null>(null);
+  const [detailVersions, setDetailVersions] = useState<KnowledgeDocVersionSummary[]>([]);
+  const [versionCompare, setVersionCompare] = useState<{ versionNo: number; content: string } | null>(null);
+  const [versionBusy, setVersionBusy] = useState(false);
   const userNames = useUserNames([detail?.ownerId]);
   const detailRequest = useRef(0);
 
@@ -607,6 +687,8 @@ export function KnowledgePage({
     setDetail(null);
     setDetailLoading(false);
     setFocusTarget(null);
+    setDetailVersions([]);
+    setVersionCompare(null);
   }, []);
 
   useEffect(() => {
@@ -630,9 +712,16 @@ export function KnowledgePage({
       setFocusTarget(focus ? { ...focus, nonce: Date.now() } : null);
       setDetailLoading(true);
       setDetail(null);
+      setDetailVersions([]);
+      setVersionCompare(null);
       try {
         const doc = await getKnowledgeDoc(id, { includeChunks: true });
-        if (requestId === detailRequest.current) setDetail(doc);
+        if (requestId === detailRequest.current) {
+          setDetail(doc);
+          void listKnowledgeDocVersions(id)
+            .then((rows) => { if (requestId === detailRequest.current) setDetailVersions(rows); })
+            .catch(() => undefined);
+        }
       } catch (err) {
         if (requestId !== detailRequest.current) return;
         toast.push(errorMessage(err), 'error');
@@ -856,6 +945,33 @@ export function KnowledgePage({
     toast.push(`批量删除审批：成功提交 ${ok} 篇${fail > 0 ? `，失败 ${fail} 篇` : ''}`, fail > 0 ? 'warning' : 'success');
   }, [selectedDocIds, selectedId, closeDetail, toast]);
 
+  const compareVersion = useCallback(async (version: KnowledgeDocVersionSummary): Promise<void> => {
+    if (!detail) return;
+    setVersionBusy(true);
+    try {
+      const snapshot = await getKnowledgeDocVersion(detail.id, version.id);
+      setVersionCompare({ versionNo: version.versionNo, content: snapshot.content });
+    } catch (err) {
+      toast.push(errorMessage(err), 'error');
+    } finally {
+      setVersionBusy(false);
+    }
+  }, [detail, toast]);
+
+  const restoreVersion = useCallback(async (version: KnowledgeDocVersionSummary): Promise<void> => {
+    if (!detail) return;
+    if (!window.confirm(`确认把《${detail.title}》回滚到 v${version.versionNo}？\n回滚同样需要审批，通过后才会覆盖当前版本，且当前内容会先保留为新快照。`)) return;
+    setVersionBusy(true);
+    try {
+      const ticket = await restoreKnowledgeDocVersion(detail.id, version.id);
+      toast.push(`已提交版本回滚审批（${ticket.approvalId.slice(0, 8)}…）：目标 v${version.versionNo}`, 'success');
+    } catch (err) {
+      toast.push(errorMessage(err), 'error');
+    } finally {
+      setVersionBusy(false);
+    }
+  }, [detail, toast]);
+
   const submitDelete = useCallback(
     async (doc: KnowledgeSummary): Promise<void> => {
       if (!window.confirm(`确认删除《${doc.title}》？\n删除同样需要审批，通过后才会真正移除；来源附件与分块索引会一并清理。`)) return;
@@ -900,6 +1016,12 @@ export function KnowledgePage({
         canWrite={canWrite}
         ownerName={detail ? displayUserName(userNames, detail.ownerId) : '—'}
         focus={focusTarget}
+        versions={detailVersions}
+        versionCompare={versionCompare}
+        versionBusy={versionBusy}
+        onCompareVersion={(version) => void compareVersion(version)}
+        onRestoreVersion={(version) => void restoreVersion(version)}
+        onCloseVersionCompare={() => setVersionCompare(null)}
         onClose={closeDetail}
         onDelete={(doc) => void submitDelete(doc)}
       />

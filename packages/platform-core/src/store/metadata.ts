@@ -3,6 +3,7 @@
  *
  * 生产用 Postgres，开发/单机 POC 用 SQLite，接口一致，通过 STORE_KIND 切换。
  */
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import Database from 'better-sqlite3';
@@ -61,6 +62,9 @@ import {
   type KnowledgeChunkRecord,
   type KnowledgeDocStaging,
   type KnowledgePageImageRecord,
+  knowledgeDocVersionFromRow,
+  type KnowledgeDocVersion,
+  type KnowledgeDocVersionSummary,
 } from './knowledge-pdf.js';
 import {
   SQLITE_WORKFLOW_SCHEMA,
@@ -581,6 +585,15 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
   getKnowledgeChunksByIds(tenantId: string, ids: string[]): Promise<KnowledgeChunkRecord[]>;
   listAllKnowledgeChunks(tenantId: string): Promise<KnowledgeChunkRecord[]>;
   createKnowledgeStaging(s: KnowledgeDocStaging): Promise<void>;
+  /** 写入前把文档当前状态 + 分块保存为历史版本快照 */
+  snapshotKnowledgeDocVersion(
+    tenantId: string,
+    doc: KnowledgeDoc,
+    chunks: KnowledgeChunkRecord[],
+    createdBy?: string,
+  ): Promise<import('./knowledge-pdf.js').KnowledgeDocVersionSummary>;
+  listKnowledgeDocVersions(tenantId: string, docId: string): Promise<import('./knowledge-pdf.js').KnowledgeDocVersionSummary[]>;
+  getKnowledgeDocVersion(tenantId: string, docId: string, versionId: string): Promise<import('./knowledge-pdf.js').KnowledgeDocVersion | undefined>;
   getKnowledgeStaging(tenantId: string, id: string): Promise<KnowledgeDocStaging | undefined>;
   deleteKnowledgeStaging(tenantId: string, id: string): Promise<boolean>;
   deleteExpiredKnowledgeStaging(nowIso: string): Promise<number>;
@@ -2872,6 +2885,49 @@ export class SqliteMetadataStore implements MetadataStore {
          VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(s.id, s.tenantId, s.docId, s.payload, s.payloadChars, s.sha256, s.objectKey, s.createdBy, s.approvalId ?? null, s.createdAt, s.expiresAt);
+  }
+
+
+  async snapshotKnowledgeDocVersion(
+    tenantId: string,
+    doc: KnowledgeDoc,
+    chunks: KnowledgeChunkRecord[],
+    createdBy?: string,
+  ): Promise<KnowledgeDocVersionSummary> {
+    const now = new Date().toISOString();
+    const id = randomUUID();
+    const maxRow = this.db
+      .prepare('SELECT COALESCE(MAX(version_no), 0) AS m FROM knowledge_doc_versions WHERE tenant_id=? AND doc_id=?')
+      .get(tenantId, doc.id) as { m: number } | undefined;
+    const versionNo = Number(maxRow?.m ?? 0) + 1;
+    this.db
+      .prepare(
+        `INSERT INTO knowledge_doc_versions (id,tenant_id,doc_id,version_no,title,source_type,doc_version,effective_date,content_length,created_by,created_at,snapshot)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      )
+      .run(id, tenantId, doc.id, versionNo, doc.title, doc.sourceType ?? 'text', doc.docVersion ?? null, doc.effectiveDate ?? null, doc.content.length, createdBy ?? null, now, JSON.stringify({ doc, chunks }));
+    return {
+      id, tenantId, docId: doc.id, versionNo, title: doc.title, sourceType: doc.sourceType ?? 'text',
+      docVersion: doc.docVersion, effectiveDate: doc.effectiveDate, contentLength: doc.content.length,
+      createdBy, createdAt: now,
+    };
+  }
+
+  async listKnowledgeDocVersions(tenantId: string, docId: string): Promise<KnowledgeDocVersionSummary[]> {
+    const rows = this.db
+      .prepare('SELECT id,tenant_id,doc_id,version_no,title,source_type,doc_version,effective_date,content_length,created_by,created_at FROM knowledge_doc_versions WHERE tenant_id=? AND doc_id=? ORDER BY version_no DESC')
+      .all(tenantId, docId) as Record<string, unknown>[];
+    return rows.map((row) => {
+      const { snapshot: _snapshot, ...summary } = knowledgeDocVersionFromRow(row);
+      return summary;
+    });
+  }
+
+  async getKnowledgeDocVersion(tenantId: string, docId: string, versionId: string): Promise<KnowledgeDocVersion | undefined> {
+    const row = this.db
+      .prepare('SELECT * FROM knowledge_doc_versions WHERE tenant_id=? AND doc_id=? AND id=?')
+      .get(tenantId, docId, versionId) as Record<string, unknown> | undefined;
+    return row ? knowledgeDocVersionFromRow(row) : undefined;
   }
 
   async listReferencedObjectKeys(): Promise<string[]> {

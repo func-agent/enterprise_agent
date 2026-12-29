@@ -511,6 +511,24 @@ export interface KnowledgeChunkView {
 }
 
 /** 知识库文档详情（含正文） */
+export interface KnowledgeDocVersionSummary {
+  id: string;
+  docId: string;
+  versionNo: number;
+  title: string;
+  sourceType?: string;
+  docVersion?: string | null;
+  effectiveDate?: string | null;
+  contentLength: number;
+  createdBy?: string | null;
+  createdAt: string;
+}
+
+export interface KnowledgeDocVersionDetail extends KnowledgeDocVersionSummary {
+  content: string;
+  chunkCount: number;
+}
+
 export interface KnowledgeDoc extends KnowledgeSummary {
   /** Contextual 上下文生成进度（子块口径）与最近一次后台任务状态 */
   contextual?: {

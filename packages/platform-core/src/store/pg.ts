@@ -4,6 +4,7 @@
  * 与 SqliteMetadataStore 接口完全一致，通过 STORE_KIND=postgres 切换。
  * Schema 与 SQLite 版保持同构，差异仅在类型与占位符。
  */
+import { randomUUID } from 'node:crypto';
 import { Pool, type PoolClient, type QueryConfig } from 'pg';
 import { config } from '../config.js';
 import { approvalAssignmentOf } from '../types.js';
@@ -132,6 +133,9 @@ import {
   type KnowledgeChunkRecord,
   type KnowledgeDocStaging,
   type KnowledgePageImageRecord,
+  knowledgeDocVersionFromRow,
+  type KnowledgeDocVersion,
+  type KnowledgeDocVersionSummary,
 } from './knowledge-pdf.js';
 import {
   SKILL_TRIGGER_POSTGRES_DDL,
@@ -2571,6 +2575,51 @@ export class PgMetadataStore implements MetadataStore {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
       [s.id, s.tenantId, s.docId, s.payload, s.payloadChars, s.sha256, s.objectKey, s.createdBy, s.approvalId ?? null, s.createdAt, s.expiresAt],
     );
+  }
+
+
+  async snapshotKnowledgeDocVersion(
+    tenantId: string,
+    doc: KnowledgeDoc,
+    chunks: KnowledgeChunkRecord[],
+    createdBy?: string,
+  ): Promise<KnowledgeDocVersionSummary> {
+    const now = new Date().toISOString();
+    const id = randomUUID();
+    const maxRows = await this.pool.query(
+      'SELECT COALESCE(MAX(version_no), 0) AS m FROM knowledge_doc_versions WHERE tenant_id=$1 AND doc_id=$2',
+      [tenantId, doc.id],
+    );
+    const versionNo = Number((maxRows.rows[0] as { m?: number } | undefined)?.m ?? 0) + 1;
+    await this.pool.query(
+      `INSERT INTO knowledge_doc_versions (id,tenant_id,doc_id,version_no,title,source_type,doc_version,effective_date,content_length,created_by,created_at,snapshot)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [id, tenantId, doc.id, versionNo, doc.title, doc.sourceType ?? 'text', doc.docVersion ?? null, doc.effectiveDate ?? null, doc.content.length, createdBy ?? null, now, JSON.stringify({ doc, chunks })],
+    );
+    return {
+      id, tenantId, docId: doc.id, versionNo, title: doc.title, sourceType: doc.sourceType ?? 'text',
+      docVersion: doc.docVersion, effectiveDate: doc.effectiveDate, contentLength: doc.content.length,
+      createdBy, createdAt: now,
+    };
+  }
+
+  async listKnowledgeDocVersions(tenantId: string, docId: string): Promise<KnowledgeDocVersionSummary[]> {
+    const rows = await this.pool.query(
+      'SELECT id,tenant_id,doc_id,version_no,title,source_type,doc_version,effective_date,content_length,created_by,created_at FROM knowledge_doc_versions WHERE tenant_id=$1 AND doc_id=$2 ORDER BY version_no DESC',
+      [tenantId, docId],
+    );
+    return rows.rows.map((row: Record<string, unknown>) => {
+      const { snapshot: _snapshot, ...summary } = knowledgeDocVersionFromRow(row);
+      return summary;
+    });
+  }
+
+  async getKnowledgeDocVersion(tenantId: string, docId: string, versionId: string): Promise<KnowledgeDocVersion | undefined> {
+    const rows = await this.pool.query(
+      'SELECT * FROM knowledge_doc_versions WHERE tenant_id=$1 AND doc_id=$2 AND id=$3',
+      [tenantId, docId, versionId],
+    );
+    return rows.rows[0] ? knowledgeDocVersionFromRow(rows.rows[0]) : undefined;
   }
 
   async listReferencedObjectKeys(): Promise<string[]> {

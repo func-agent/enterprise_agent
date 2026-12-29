@@ -15,6 +15,10 @@ import { ParseBusyError, ParseGate } from '../packages/gateway/src/knowledge/par
 import { recordKnowledgeParse, renderKnowledgeParseMetrics, resetKnowledgeParseMetrics } from '../packages/gateway/src/knowledge/parse-metrics.js';
 import { parseOfficeFileIsolated, resolveOfficeWorkerPath } from '../packages/gateway/src/knowledge/office-parse.js';
 import { RedisParseGate } from '../packages/gateway/src/knowledge/parse-redis-gate.js';
+import { SqliteMetadataStore } from '../packages/platform-core/src/store/metadata.js';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1031,6 +1035,32 @@ describe('Office worker 线程解析与 Redis 分布式闸门', () => {
       await expect(gate.run(async () => 'again')).resolves.toBe('again');
     } finally {
       await gate.close();
+    }
+  });
+});
+
+describe('知识库文档版本快照', () => {
+  it('覆盖前保存快照，版本列表倒序且快照可读', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'eap-kv-'));
+    try {
+      const store = new SqliteMetadataStore(join(dir, 'meta.db'));
+      await store.init();
+      const base = {
+        id: 'doc-v', tenantId: 't-v', deptId: 'dept-a', title: '制度旧版', content: '旧版正文内容',
+        sensitivity: 'internal' as const, ownerId: 'u1', updatedAt: '2026-01-01T00:00:00.000Z', sourceType: 'text' as const,
+      };
+      await store.upsertKnowledgeDoc(base);
+      await store.snapshotKnowledgeDocVersion('t-v', base, [], 'u1');
+      const next = { ...base, title: '制度新版', content: '新版正文内容', updatedAt: '2026-01-02T00:00:00.000Z' };
+      await store.upsertKnowledgeDoc(next);
+      await store.snapshotKnowledgeDocVersion('t-v', next, [], 'u2');
+      const versions = await store.listKnowledgeDocVersions('t-v', 'doc-v');
+      expect(versions.map((v) => v.versionNo)).toEqual([2, 1]);
+      const old = await store.getKnowledgeDocVersion('t-v', 'doc-v', versions[1]!.id);
+      expect(old?.snapshot).toContain('旧版正文内容');
+      expect(old?.title).toBe('制度旧版');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

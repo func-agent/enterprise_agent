@@ -21,6 +21,8 @@ import type {
   VirtualModel,
   AgentModel,
   KnowledgeDoc,
+  KnowledgeDocVersionDetail,
+  KnowledgeDocVersionSummary,
   KnowledgeSearchResult,
   KnowledgeSummary,
   KnowledgeWriteTicket,
@@ -1051,6 +1053,44 @@ export async function getKnowledgeDoc(
     GATEWAY_URL,
     `/v1/knowledge/docs/${encodeURIComponent(id)}${query}`,
     { signal: options.signal },
+  );
+  return payload.data;
+}
+
+/** 列出知识库文档的历史版本（覆盖写入前的快照） */
+export async function listKnowledgeDocVersions(id: string, signal?: AbortSignal): Promise<KnowledgeDocVersionSummary[]> {
+  const payload = await request<{ data: KnowledgeDocVersionSummary[] }>(
+    GATEWAY_URL,
+    `/v1/knowledge/docs/${encodeURIComponent(id)}/versions`,
+    { signal },
+  );
+  return payload.data;
+}
+
+/** 取某个历史版本的内容快照（用于版本对比） */
+export async function getKnowledgeDocVersion(
+  id: string,
+  versionId: string,
+  signal?: AbortSignal,
+): Promise<KnowledgeDocVersionDetail> {
+  const payload = await request<{ data: KnowledgeDocVersionDetail }>(
+    GATEWAY_URL,
+    `/v1/knowledge/docs/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}`,
+    { signal },
+  );
+  return payload.data;
+}
+
+/** 回滚知识库文档到历史版本（审批制：返回审批单，通过后才生效） */
+export async function restoreKnowledgeDocVersion(
+  id: string,
+  versionId: string,
+  signal?: AbortSignal,
+): Promise<KnowledgeWriteTicket> {
+  const payload = await request<{ data: KnowledgeWriteTicket }>(
+    GATEWAY_URL,
+    `/v1/knowledge/docs/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/restore`,
+    { method: 'POST', signal },
   );
   return payload.data;
 }

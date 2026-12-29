@@ -895,6 +895,10 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           ownerId: ctx.user_id,
           updatedAt: new Date().toISOString(),
         };
+        const priorText = await store.getKnowledgeDoc(ctx.tenant_id, id);
+        if (priorText) {
+          await store.snapshotKnowledgeDocVersion(ctx.tenant_id, priorText, [], ctx.user_id);
+        }
         const written = await store.upsertKnowledgeDoc(doc);
         if (!written) return errorResult(`文档 ${id} 属于其他租户，拒绝覆盖。`);
         // 同步到 Infinity 检索引擎（不可用时忽略，本地检索仍生效）
@@ -1038,6 +1042,11 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           ...(docVersion ? { docVersion } : {}),
           ...(effectiveDate ? { effectiveDate } : {}),
         };
+        const priorDoc = await store.getKnowledgeDoc(ctx.tenant_id, id);
+        if (priorDoc) {
+          const priorChunks = await store.listKnowledgeChunks(ctx.tenant_id, id);
+          await store.snapshotKnowledgeDocVersion(ctx.tenant_id, priorDoc, priorChunks, ctx.user_id);
+        }
         const written = await store.upsertKnowledgeDocWithChunks(doc, chunks);
         if (!written) return errorResult(`文档 ${id} 属于其他租户，拒绝覆盖。`);
 
