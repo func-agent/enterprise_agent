@@ -46,6 +46,16 @@ function missingTestRefs(docText: string, diskFiles: readonly string[]): string[
   return [...missing].sort();
 }
 
+/**
+ * 从 §六 汇总表里解析「✅ | **N 个测试文件**」的声明数。
+ * 这一行长期靠人工同步，历史上多次落后于磁盘（如 132 / 137 / 138）；
+ * 解析失败返回 undefined，由用例显式判红而不是静默跳过。
+ */
+function summaryTestFileCount(guardsText: string): number | undefined {
+  const match = /^\|\s*✅\s*\|\s*\*\*(\d+)\s*个测试文件\*\*/m.exec(guardsText);
+  return match ? Number(match[1]) : undefined;
+}
+
 interface GuardsSectionCount {
   name: string;
   declared: number | undefined;
@@ -93,6 +103,22 @@ describe('guards.md 测试登记与实际测试文件一致', () => {
   it('反向：guards.md 提到的测试文件都必须真实存在（不许文档死链）', () => {
     const stale = staleRegisteredTests(guardsText, diskFiles);
     expect(stale, `guards.md 引用了不存在的测试文件：${stale.join(', ')}`).toEqual([]);
+  });
+
+  it('§六 汇总表「N 个测试文件」与磁盘实际测试文件数一致', () => {
+    const declared = summaryTestFileCount(guardsText);
+    expect(declared, 'docs/guards.md §六 汇总行缺少「**N 个测试文件**」').toBeDefined();
+    expect(declared, `docs/guards.md §六 写 ${declared} 个测试文件、磁盘实际 ${diskFiles.length} 个`)
+      .toBe(diskFiles.length);
+  });
+
+  it('反向自检：汇总行数字写错会被同一个函数抓出来', () => {
+    const sample = '| ✅ | **138 个测试文件** + 1 个 CI 配置项 | 见 §一 |';
+    expect(summaryTestFileCount(sample)).toBe(138);
+    const broken = sample.replace('138', '132');
+    expect(summaryTestFileCount(broken)).toBe(132);
+    expect(summaryTestFileCount(broken)).not.toBe(138);
+    expect(summaryTestFileCount('| ✅ | **若干测试文件** | x |')).toBeUndefined();
   });
 
   it('§三 每个小节标题里的「N 个」与表内 tests/ 行数一致', () => {
