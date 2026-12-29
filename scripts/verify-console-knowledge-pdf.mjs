@@ -271,6 +271,15 @@ async function main() {
       ],
     },
   ]));
+  const cancelTitle = `E2E-取消上传-${ts}`;
+  const cancelPath = resolve(ROOT, `.cache/cancel-upload-${ts}.pdf`);
+  writeFileSync(cancelPath, makePdf([['取消上传测试文档', '这是一份用于验证上传进度与取消上传流程的测试 PDF 文档内容。']]));
+  const batchAName = `batch-a-${ts}.pdf`;
+  const batchBName = `batch-b-${ts}.pdf`;
+  const batchAPath = resolve(ROOT, `.cache/${batchAName}`);
+  const batchBPath = resolve(ROOT, `.cache/${batchBName}`);
+  writeFileSync(batchAPath, makePdf([['批量上传文档 A', '这是批量上传队列中的第一份测试文档内容，用于验证多文件选择与队列展示。']]));
+  writeFileSync(batchBPath, makePdf([['批量上传文档 B', '这是批量上传队列中的第二份测试文档内容，用于验证多文件选择与队列展示。']]));
   const pptxTitle = `E2E-PPT-培训课件-${ts}`;
   const pptxFileName = `training-deck-${ts}.pptx`;
   const pptxPath = resolve(ROOT, `.cache/${pptxFileName}`);
@@ -587,12 +596,42 @@ async function main() {
       await page.getByRole('button', { name: '刷新', exact: true }).click();
       await page.waitForTimeout(1000);
     }
+
+    // 8) 上传进度 / 取消上传 / 多文件队列
+    await page.getByRole('button', { name: '上传文档', exact: true }).click();
+    await page.waitForSelector('h2:has-text("上传文档")', { timeout: 10000 });
+    await page.route('**/v1/knowledge/pdf?*', async (route) => {
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 1500));
+      await route.continue().catch(() => {});
+    });
+    await page.setInputFiles('input[aria-label="选择文档文件"]', cancelPath);
+    await page.fill('#knowledge-upload-title', cancelTitle);
+    await page.getByRole('button', { name: '上传并提交审批', exact: true }).click();
+    const progressOk = await page.waitForSelector('[role="progressbar"]', { timeout: 5000 }).then(() => true).catch(() => false);
+    check('上传中显示进度条', progressOk);
+    await page.getByRole('button', { name: '取消上传', exact: true }).click();
+    await page.waitForFunction(() => document.body.innerText.includes('已取消'), null, { timeout: 10000 }).catch(() => {});
+    const queueText = await page.locator('[aria-label="待上传文件列表"]').innerText();
+    check('取消上传后队列项标记已取消', queueText.includes('已取消'));
+    await page.unroute('**/v1/knowledge/pdf?*');
+    await page.getByRole('button', { name: `移除 ${cancelPath.split('/').pop()}`, exact: true }).click();
+    await page.setInputFiles('input[aria-label="选择文档文件"]', [batchAPath, batchBPath]);
+    const batchText = await page.locator('[aria-label="待上传文件列表"]').innerText();
+    check('多选文件进入队列并显示 2 项',
+      batchText.includes(batchAName) && batchText.includes(batchBName)
+      && (await page.getByRole('button', { name: '上传并提交审批（2 个）', exact: true }).count()) > 0,
+      batchText.replace(/\s+/g, ' ').slice(0, 110));
+    await page.getByRole('dialog').getByRole('button', { name: '取消', exact: true }).click();
+    await page.waitForSelector('h2:has-text("上传文档")', { state: 'detached', timeout: 10000 }).catch(() => {});
   } finally {
     await browser.close();
     rmSync(pdfPath, { force: true });
     rmSync(docxPath, { force: true });
     rmSync(xlsxPath, { force: true });
     rmSync(pptxPath, { force: true });
+    rmSync(cancelPath, { force: true });
+    rmSync(batchAPath, { force: true });
+    rmSync(batchBPath, { force: true });
   }
 
   if (failures > 0) {

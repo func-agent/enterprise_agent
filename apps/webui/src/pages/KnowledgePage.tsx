@@ -769,6 +769,7 @@ export function KnowledgePage({
     setUploading(true);
     setUploadError(null);
     let failed = 0;
+    let cancelledCount = 0;
     try {
       for (const item of pending) {
         const kind = uploadKindOf(item.file.name);
@@ -806,6 +807,7 @@ export function KnowledgePage({
           );
         } catch (err) {
           if (isAbortError(err)) {
+            cancelledCount += 1;
             updateQueueItem(item.id, { status: 'cancelled', error: '已取消上传' });
             toast.push(`已取消上传：${item.file.name}`, 'info');
           } else {
@@ -819,7 +821,7 @@ export function KnowledgePage({
     } finally {
       setUploading(false);
     }
-    if (failed === 0 && uploadControllers.current.size === 0) {
+    if (failed === 0 && cancelledCount === 0 && uploadControllers.current.size === 0) {
       setUploadOpen(false);
       setUploadQueue([]);
       setUploadTitle('');
@@ -827,7 +829,7 @@ export function KnowledgePage({
       setUploadEffectiveDate('');
       return;
     }
-    setUploadError('部分文件未提交成功，请查看列表中的原因后重试或移除。');
+    if (failed > 0) setUploadError('部分文件未提交成功，请查看列表中的原因后重试或移除。');
   }, [uploadQueue, uploadTitle, uploadDeptId, uploadSensitivity, uploadDocVersion, uploadEffectiveDate, toast, updateQueueItem]);
 
   const submitDelete = useCallback(
@@ -1232,7 +1234,17 @@ export function KnowledgePage({
           ) : null}
       </Panel>
 
-      <Dialog open={uploadOpen} onOpenChange={(open) => { if (!uploading) setUploadOpen(open); }}>
+      <Dialog
+        open={uploadOpen}
+        onOpenChange={(open) => {
+          if (uploading) return;
+          setUploadOpen(open);
+          if (!open) {
+            setUploadQueue([]);
+            setUploadError(null);
+          }
+        }}
+      >
         <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl" showCloseButton={!uploading}>
           <DialogHeader>
             <DialogTitle>上传文档</DialogTitle>

@@ -33,6 +33,7 @@ FULL=(
   scripts/verify-console-ui-v2.mjs
   scripts/verify-console-touch-targets.mjs
   scripts/verify-console-a11y.mjs
+  scripts/verify-console-perf.mjs
 )
 
 case "$SUITE" in
