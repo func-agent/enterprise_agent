@@ -30,3 +30,44 @@ export function splitCitationText(text: string): CitationSegment[] {
   if (cursor < text.length) segments.push({ kind: 'text', text: text.slice(cursor) });
   return segments.length > 0 ? segments : [{ kind: 'text', text }];
 }
+
+export interface ChatCitationArtifact {
+  title: string;
+  pageNo: number;
+}
+
+export interface ChatArtifacts {
+  citations: ChatCitationArtifact[];
+  files: string[];
+}
+
+/** 从 assistant-ui 线程消息里收集可点击引用与附件文件名（产物抽屉用）。 */
+export function collectChatArtifacts(value: unknown): ChatArtifacts {
+  const citations = new Map<string, ChatCitationArtifact>();
+  const files = new Set<string>();
+  const seen = new WeakSet<object>();
+  const walk = (node: unknown): void => {
+    if (typeof node === 'string') {
+      for (const segment of splitCitationText(node)) {
+        if (segment.kind === 'citation' && segment.title && segment.pageNo) {
+          citations.set(`${segment.title}\u0000${segment.pageNo}`, { title: segment.title, pageNo: segment.pageNo });
+        }
+      }
+      return;
+    }
+    if (!node || typeof node !== 'object') return;
+    if (seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) walk(item);
+      return;
+    }
+    const record = node as Record<string, unknown>;
+    if ((record.type === 'file' || record.type === 'image') && typeof record.filename === 'string' && record.filename.trim()) {
+      files.add(record.filename.trim());
+    }
+    for (const child of Object.values(record)) walk(child);
+  };
+  walk(value);
+  return { citations: [...citations.values()], files: [...files] };
+}

@@ -612,6 +612,12 @@ export const config = {
     parseQueueLimit: positiveInt('KNOWLEDGE_PARSE_QUEUE_LIMIT', 8),
     /** 解析排队超时（毫秒） */
     parseQueueTimeoutMs: positiveInt('KNOWLEDGE_PARSE_QUEUE_TIMEOUT_MS', 15_000),
+    /** 可选 Redis URL：配置后解析闸门跨副本共享并发名额（不可用时降级进程内） */
+    parseRedisUrl: env('KNOWLEDGE_PARSE_REDIS_URL', ''),
+    /** Office 解析放到 worker_threads 执行（避免大文档阻塞事件循环） */
+    officeWorkerEnabled: bool('KNOWLEDGE_OFFICE_WORKER', true),
+    /** Office worker 解析超时（毫秒） */
+    officeWorkerTimeoutMs: positiveInt('KNOWLEDGE_OFFICE_WORKER_TIMEOUT_MS', 30_000),
     /** child 目标大小（保守 token，1 字符 ≈ 1 token） */
     chunkTargetTokens: positiveInt('KNOWLEDGE_CHUNK_TARGET_TOKENS', 400),
     /** parent 目标大小 */

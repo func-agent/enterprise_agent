@@ -11,7 +11,7 @@ import {
   stripUploadExtension,
   uploadKindOf,
 } from '../apps/webui/src/format';
-import { splitCitationText } from '../apps/webui/src/citation';
+import { collectChatArtifacts, splitCitationText } from '../apps/webui/src/citation';
 import { splitSearchHighlight } from '../apps/webui/src/format';
 
 /**
@@ -151,5 +151,21 @@ describe('检索命中关键词高亮', () => {
     expect(segments.filter((s) => s.match).map((s) => s.text)).toEqual(['Leave', 'approval']);
     expect(segments.map((s) => s.text).join('')).toBe('Annual Leave 年假 approval 流程');
     expect(splitSearchHighlight('无匹配', '不存在')).toEqual([{ text: '无匹配', match: false }]);
+  });
+});
+
+describe('聊天产物抽屉数据收集', () => {
+  it('从嵌套消息中收集去重引用与附件名', () => {
+    const result = collectChatArtifacts({
+      messages: [
+        { content: [{ type: 'text', text: '依据[制度A, p.2]与[制度A, p.2]，另见[手册, p.5]' }] },
+        { content: [{ type: 'file', filename: '报告.docx' }, { type: 'image', filename: '截图.png' }] },
+      ],
+    });
+    expect(result.citations).toEqual([
+      { title: '制度A', pageNo: 2 },
+      { title: '手册', pageNo: 5 },
+    ]);
+    expect(result.files).toEqual(['报告.docx', '截图.png']);
   });
 });

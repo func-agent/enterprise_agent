@@ -40,6 +40,8 @@ import {
 } from '../knowledge/office.js';
 import { parsePdfWithFallback } from '../knowledge/parsers.js';
 import { ParseBusyError, ParseGate } from '../knowledge/parse-gate.js';
+import { RedisParseGate } from '../knowledge/parse-redis-gate.js';
+import { parseOfficeFileIsolated } from '../knowledge/office-parse.js';
 import { recordKnowledgeParse } from '../knowledge/parse-metrics.js';
 import { chunkParsedDocument, materializeChunks } from '../knowledge/chunk.js';
 import { generateChunkContexts, generateChunkContextsWithChat } from '../knowledge/contextual.js';
@@ -898,11 +900,19 @@ export function knowledgeRoutes(ctx: AppContext): Router {
   router.use('/v1/knowledge/pdf', rawUpload);
   router.use('/v1/knowledge/office', rawUpload);
   // 解析并发闸门：多个大文件同时上传时不把 CPU / 外部解析器打满；排队有长度与超时上限。
-  const parseGate = new ParseGate({
+  const localParseGate = new ParseGate({
     maxConcurrent: config.knowledge.parseConcurrency,
     maxQueue: config.knowledge.parseQueueLimit,
     queueTimeoutMs: config.knowledge.parseQueueTimeoutMs,
   });
+  const parseGate: Pick<ParseGate, 'run'> = config.knowledge.parseRedisUrl
+    ? new RedisParseGate({
+      url: config.knowledge.parseRedisUrl,
+      maxConcurrent: config.knowledge.parseConcurrency,
+      queueTimeoutMs: config.knowledge.parseQueueTimeoutMs,
+      fallback: localParseGate,
+    })
+    : localParseGate;
 
   const handleParsedUpload = async (kind: 'pdf' | 'office', req: Request, res: Response): Promise<void> => {
     if (kind === 'pdf' && !config.knowledge.pdfEnabled) {
@@ -976,7 +986,10 @@ export function knowledgeRoutes(ctx: AppContext): Router {
             );
             return { parsed: pdf, sourceType: 'pdf', sourceMime: 'application/pdf', extension: 'pdf' };
           }
-          const office = parseOfficeFile(buf, limits, sourceName);
+          const office = await parseOfficeFileIsolated(buf, limits, sourceName, {
+            worker: config.knowledge.officeWorkerEnabled,
+            timeoutMs: config.knowledge.officeWorkerTimeoutMs,
+          });
           return {
             parsed: office.document,
             sourceType: office.sourceType,
