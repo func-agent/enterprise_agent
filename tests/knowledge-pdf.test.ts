@@ -13,6 +13,8 @@ import { SqliteMetadataStore, uuid, type KnowledgeChunkRecord } from '@eap/platf
 import { createKnowledgeTools, hitPageLabel, renderHits } from '../packages/mcp-hub/src/servers/knowledge.js';
 import { ParseBusyError, ParseGate } from '../packages/gateway/src/knowledge/parse-gate.js';
 import { recordKnowledgeParse, renderKnowledgeParseMetrics, resetKnowledgeParseMetrics } from '../packages/gateway/src/knowledge/parse-metrics.js';
+import { parseOfficeFileIsolated, resolveOfficeWorkerPath } from '../packages/gateway/src/knowledge/office-parse.js';
+import { RedisParseGate } from '../packages/gateway/src/knowledge/parse-redis-gate.js';
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -974,5 +976,61 @@ describe('Office 安全拦截（宏格式）', () => {
       'word/vbaProject.bin': Buffer.from([1, 2, 3]),
     });
     expect(() => parseOfficeFile(withVba, LIMITS, 'policy.docx')).toThrowError(/vbaProject/);
+  });
+});
+
+describe('Office worker 线程解析与 Redis 分布式闸门', () => {
+  it('Office 解析走 worker 线程（构建产物存在时 threadId>0）且结果与同步一致', async () => {
+    const docx = makeDocx([
+      { text: 'Worker 线程解析测试文档标题', style: 'Title' },
+      { text: '这是一段足够长的正文内容，用于验证 Office 解析在独立 worker 线程中执行并返回正确的结构化结果。', pageBreak: true },
+      { text: '第二页内容：验证分页信息在 worker 序列化后仍然保留。' },
+    ]);
+    const sync = parseOfficeFile(docx, LIMITS, 'worker.docx');
+    const isolated = await parseOfficeFileIsolated(docx, LIMITS, 'worker.docx', { worker: true, timeoutMs: 5000 });
+    expect(isolated.sourceType).toBe(sync.sourceType);
+    expect(isolated.document.pageCount).toBe(2);
+    expect(isolated.document.markdown).toBe(sync.document.markdown);
+    if (resolveOfficeWorkerPath()) {
+      expect(typeof isolated.workerThreadId).toBe('number');
+      expect(isolated.workerThreadId).toBeGreaterThan(0);
+    }
+  });
+
+  it('Redis 分布式闸门限制跨副本并发并释放租约', async () => {
+    const url = process.env.WORKFLOW_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379';
+    const fallback = new ParseGate({ maxConcurrent: 2, maxQueue: 4, queueTimeoutMs: 2000 });
+    const gate = new RedisParseGate({
+      url,
+      maxConcurrent: 1,
+      queueTimeoutMs: 4000,
+      keyPrefix: `eap:test:parse:${Date.now()}`,
+      fallback,
+    });
+    try {
+      const order: string[] = [];
+      let releaseFirst!: () => void;
+      const first = gate.run(async () => {
+        order.push('start-1');
+        await new Promise<void>((resolve) => { releaseFirst = resolve; });
+        order.push('end-1');
+        return 1;
+      });
+      const second = gate.run(async () => {
+        order.push('start-2');
+        return 2;
+      });
+      const deadline = Date.now() + 2000;
+      while (order.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      expect(order).toEqual(['start-1']);
+      releaseFirst();
+      await expect(Promise.all([first, second])).resolves.toEqual([1, 2]);
+      expect(order).toEqual(['start-1', 'end-1', 'start-2']);
+      await expect(gate.run(async () => 'again')).resolves.toBe('again');
+    } finally {
+      await gate.close();
+    }
   });
 });
