@@ -77,6 +77,70 @@ async function cleanup(page, marker) {
   }
 }
 
+
+function libraryCrc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i += 1) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function libraryStoredZip(entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, raw] of Object.entries(entries)) {
+    const data = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, 'utf8');
+    const nameBuf = Buffer.from(name, 'utf8');
+    const crc = libraryCrc32(data);
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    nameBuf.copy(local, 30);
+    locals.push(local, data);
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+    centrals.push(central);
+    offset += local.length + data.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(centrals.length, 8);
+  eocd.writeUInt16LE(centrals.length, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, eocd]);
+}
+
+function makeLibraryDocx() {
+  const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const cell = (text) => `<w:tc><w:tcPr/><w:p><w:r><w:t>${text}</w:t></w:r></w:p></w:tc>`;
+  const body = `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>资料空间 Office 制度预览文档</w:t></w:r></w:p>`
+    + `<w:p><w:r><w:t>这是一段足够长的 Word 正文内容，用于验证资料空间 Office 结构化预览、标题与表格渲染效果。</w:t></w:r></w:p>`
+    + `<w:tbl><w:tr>${cell('项目')}${cell('内容')}</w:tr><w:tr>${cell('审批时限')}${cell('表格单元格内容')}</w:tr></w:tbl>`;
+  return libraryStoredZip({
+    'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${ns}><w:body>${body}<w:sectPr/></w:body></w:document>`,
+    'word/styles.xml': `<?xml version="1.0" encoding="UTF-8"?><w:styles ${ns}><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style></w:styles>`,
+  });
+}
+
 const marker = `library-${Date.now().toString(36)}`;
 const folderName = `${marker}-目录`;
 const documentName = `${marker}-周报.md`;
@@ -348,6 +412,31 @@ try {
   await pdfDetail.waitFor({ state: 'detached', timeout: 10000 });
   await clearSearch(demo);
   console.log('通过：PDF 上传、类型显示、加入任务可用、详情内嵌预览与历史版本切换');
+
+  // Office 资料：上传 → 结构化预览（标题/正文/表格）→ 关闭
+  await clearSearch(demo);
+  const officeName = `${marker}-Office.docx`;
+  await demo.getByRole('button', { name: '上传文件', exact: true }).click();
+  await demo.locator('input[type="file"]').setInputFiles({
+    name: officeName,
+    mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    buffer: makeLibraryDocx(),
+  });
+  await demo.getByRole('button', { name: '开始上传', exact: true }).click();
+  await search(demo, officeName);
+  const officeRow = demo.locator('tbody tr').filter({ hasText: officeName });
+  await officeRow.waitFor();
+  await officeRow.locator('button').filter({ hasText: officeName }).first().click();
+  const officePreview = demo.locator('[data-office-preview="docx"]');
+  await officePreview.waitFor({ timeout: 10000 });
+  const officePreviewText = await officePreview.innerText();
+  assert(officePreviewText.includes('资料空间 Office 制度预览文档') && officePreviewText.includes('表格单元格内容'),
+    'Office 预览应渲染标题、正文与表格单元格内容');
+  assert((await officePreview.locator('table').count()) > 0, 'Office 预览应把表格渲染为 table 元素');
+  await demo.keyboard.press('Escape');
+  await officePreview.waitFor({ state: 'detached', timeout: 10000 }).catch(() => {});
+  await clearSearch(demo);
+  console.log('通过：Office 资料上传、结构化预览与表格渲染');
 
   await demo.getByRole('button', { name: '新建资料', exact: true }).click();
   await demo.getByLabel('类型', { exact: true }).selectOption('link');

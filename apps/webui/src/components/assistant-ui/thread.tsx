@@ -113,6 +113,7 @@ export const Thread: FC<{ modelSelector?: ReactNode; skillSelector?: ReactNode; 
             <ThreadScrollToBottom />
             {/* 空会话：欢迎区与示例卡和输入框作为同一组整体居中，缩放/矮屏下一起滚动不分离 */}
             {isEmpty ? <ThreadWelcome /> : null}
+            {!isEmpty ? <ThreadFollowUps /> : null}
             <Composer modelSelector={modelSelector} skillSelector={skillSelector} appSelector={appSelector} />
           </ThreadPrimitive.ViewportFooter>
         </div>
@@ -177,6 +178,29 @@ const TASK_STARTERS = [
     icon: FileText,
   },
 ];
+
+
+const FOLLOW_UP_PROMPTS = [
+  { label: '总结以上要点', prompt: '请总结以上回答的要点，并列出可执行的下一步。' },
+  { label: '列出关键待办', prompt: '请把上面的结论整理成待办清单，标注负责人或优先级（如无法确定请说明）。' },
+  { label: '补充制度依据', prompt: '请补充相关制度或文档依据，并标注引用出处与页码。' },
+];
+
+const ThreadFollowUps: FC = () => {
+  const running = useAuiState((s) => s.thread.isRunning);
+  if (running) return null;
+  return (
+    <div className="aui-thread-followups flex flex-wrap gap-2 px-1" aria-label="追问建议">
+      {FOLLOW_UP_PROMPTS.map((item) => (
+        <ThreadPrimitive.Suggestion key={item.label} prompt={item.prompt} send asChild>
+          <button type="button" className="btn btn-ghost btn-sm min-h-6 text-xs">
+            {item.label}
+          </button>
+        </ThreadPrimitive.Suggestion>
+      ))}
+    </div>
+  );
+};
 
 const ThreadWelcome: FC = () => {
   return (

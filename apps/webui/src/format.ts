@@ -320,3 +320,30 @@ export function focusChunkIndex(
   }
   return -1;
 }
+
+export interface SearchHighlightSegment {
+  text: string;
+  match: boolean;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** 检索命中片段关键词高亮：按空白拆词、忽略大小写匹配，保留原文大小写。 */
+export function splitSearchHighlight(text: string, query: string): SearchHighlightSegment[] {
+  const terms = [...new Set(query.trim().split(/\s+/).filter((term) => term.length > 0))]
+    .sort((a, b) => b.length - a.length);
+  if (!text || terms.length === 0) return [{ text, match: false }];
+  const pattern = new RegExp(`(${terms.map(escapeRegExp).join('|')})`, 'gi');
+  const segments: SearchHighlightSegment[] = [];
+  let cursor = 0;
+  for (const match of text.matchAll(pattern)) {
+    const index = match.index ?? 0;
+    if (index > cursor) segments.push({ text: text.slice(cursor, index), match: false });
+    segments.push({ text: match[0], match: true });
+    cursor = index + match[0].length;
+  }
+  if (cursor < text.length) segments.push({ text: text.slice(cursor), match: false });
+  return segments.length > 0 ? segments : [{ text, match: false }];
+}

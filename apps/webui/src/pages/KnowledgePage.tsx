@@ -43,6 +43,7 @@ import {
   PARSED_SOURCE_LABEL,
   PARSED_SOURCE_UNIT,
   sensitivityTone,
+  splitSearchHighlight,
   stripUploadExtension,
   UPLOAD_ACCEPT,
   UPLOAD_EXTENSION_LABEL,
@@ -1042,7 +1043,11 @@ export function KnowledgePage({
                               {hit.pageNo ? `${parsedPageLabel(parsedSourceType(hit.sourceType), hit.pageNo)}${hit.sectionPath ? ` · ${hit.sectionPath}` : ''} · ` : ''}
                               {hit.docVersion ? `版本 ${hit.docVersion} · ` : ''}
                               {hit.effectiveDate ? `生效 ${hit.effectiveDate} · ` : ''}
-                              {hit.snippet}
+                              {splitSearchHighlight(hit.snippet, query).map((segment, index) =>
+                                segment.match
+                                  ? <mark key={index} className="bg-primary/15 text-foreground rounded px-0.5">{segment.text}</mark>
+                                  : <Fragment key={index}>{segment.text}</Fragment>,
+                              )}
                             </div>
                             {hit.context && hit.context !== hit.snippet ? (
                               <details className="text-muted-foreground mt-1 text-xs">

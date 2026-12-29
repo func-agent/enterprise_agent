@@ -12,6 +12,7 @@ import {
   uploadKindOf,
 } from '../apps/webui/src/format';
 import { splitCitationText } from '../apps/webui/src/citation';
+import { splitSearchHighlight } from '../apps/webui/src/format';
 
 /**
  * 共享展示格式的门禁 —— 密级色调与时间解析都收口在 `apps/webui/src/format.ts`，
@@ -141,5 +142,14 @@ describe('对话回答引用解析', () => {
     ]);
     expect(segments.map((item) => item.text).join('')).toBe('依据[差旅制度, p.2]与[员工手册, p.12]，详见[x, p.0]。');
     expect(splitCitationText('无引用文本')).toEqual([{ kind: 'text', text: '无引用文本' }]);
+  });
+});
+
+describe('检索命中关键词高亮', () => {
+  it('按空白拆词并忽略大小写，保留原文大小写', () => {
+    const segments = splitSearchHighlight('Annual Leave 年假 approval 流程', 'leave approval');
+    expect(segments.filter((s) => s.match).map((s) => s.text)).toEqual(['Leave', 'approval']);
+    expect(segments.map((s) => s.text).join('')).toBe('Annual Leave 年假 approval 流程');
+    expect(splitSearchHighlight('无匹配', '不存在')).toEqual([{ text: '无匹配', match: false }]);
   });
 });
