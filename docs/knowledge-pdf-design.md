@@ -619,8 +619,12 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
   审计（带 `queuedMs`），成功解析审计与日志同样记录 `queuedMs`；PDF 外部解析器与 Office 本地解析共用该闸门。
 - **引用与资料空间**：检索命中返回 `sourceType`，人读位置文案按来源区分 `第 N 页` / `第 N 个工作表` /
   `第 N 张幻灯片`（引用方括号维持 `[标题, p.N]` 契约）；资料空间 Office 支持只读文本预览、加入工作任务
-  （`GET /v1/library/items/:id/task-context`，独立 LRU 缓存/并发闸门，429 `office_parse_busy`）与正文搜索
-  （`content-search`，Office 与 PDF 各自最多读取 20 个）。
+  （`GET /v1/library/items/:id/task-context`，独立 LRU 缓存/并发闸门，429 `office_parse_busy`；响应带
+  `sourceType` 与按页拆分的 `pages` Markdown，控制台按工作表/幻灯片分页并渲染标题/列表/表格，Office 版本对比
+  也复用该文本）与正文搜索（`content-search`，Office 与 PDF 各自最多读取 20 个）。
+- **引用直达原件（2026-12-29）**：控制台检索结果点击命中会携带 `pageNo` / `chunkId` / `sourceType` 打开详情：
+  PDF 原页图自动翻到对应页、分块列表自动展开并滚动到匹配块；Office 显示「引用定位」提示（第 N 个工作表/幻灯片/
+  页）并可继续下载原件。
 - **开关**：`KNOWLEDGE_OFFICE_ENABLED`（默认 `true`；关闭时 `POST /v1/knowledge/office` 返回
   `404 knowledge_office_disabled`），已同步 `.env.example`、Compose 与 Helm values。
 - **审计**：上传/解析审计按类型区分：`knowledge.office.upload.requested`、
@@ -640,5 +644,5 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
 - `tests/library-api.test.ts` 与 `tests/library-ui.test.ts`：资料空间 Office 识别/预览/加入任务/正文搜索/忙时 429/损坏 422。
 - `scripts/eval-knowledge-pdf.mjs --offline`：黄金集新增生成的 Word/Excel/PPT 夹具 3 份、6 条用例（共 7 份文档 25 条用例，
   基线 `tests/fixtures/knowledge/baseline.offline.json` 已更新为 25/25）。
-- `scripts/verify-console-knowledge-pdf.mjs`：浏览器端到端覆盖 PDF + Word + Excel + PPT（**47 项**：Word 13 项、Excel/PPT 各 6 项，
+- `scripts/verify-console-knowledge-pdf.mjs`：浏览器端到端覆盖 PDF + Word + Excel + PPT（**48 项**：Word 14 项含引用定位、Excel/PPT 各 6 项，
   含上传、审批载荷、列表徽标、详情口径与下载按钮、原件下载接口、检索命中、删除审批清理）。
