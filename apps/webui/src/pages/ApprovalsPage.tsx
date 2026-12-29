@@ -186,6 +186,7 @@ export function ApprovalsPage({
                   <label className="flex items-center gap-2">
                     <input
                       type="checkbox"
+                      className="accent-primary"
                       aria-label="全选本页审批"
                       checked={items.length > 0 && items.every((item) => selected.has(item.id))}
                       onChange={(event) => setSelected(event.target.checked ? new Set(items.map((item) => item.id)) : new Set())}
@@ -230,7 +231,7 @@ export function ApprovalsPage({
                     <div key={approval.id} className="flex items-start gap-2">
                       <input
                         type="checkbox"
-                        className="mt-4"
+                        className="accent-primary mt-4"
                         aria-label={`选择审批 ${approval.id}`}
                         checked={selected.has(approval.id)}
                         onChange={(event) => {

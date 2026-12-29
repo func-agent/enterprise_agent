@@ -1203,6 +1203,7 @@ export function KnowledgePage({
                           <th className="w-8">
                             <input
                               type="checkbox"
+                              className="accent-primary"
                               aria-label="全选本页知识文档"
                               checked={docs.length > 0 && docs.every((doc) => selectedDocIds.has(doc.id))}
                               onChange={(event) => setSelectedDocIds(event.target.checked ? new Set(docs.map((doc) => doc.id)) : new Set())}
@@ -1224,6 +1225,7 @@ export function KnowledgePage({
                               <td>
                                 <input
                                   type="checkbox"
+                                  className="accent-primary"
                                   aria-label={`选择文档 ${doc.title}`}
                                   checked={selectedDocIds.has(doc.id)}
                                   onChange={(event) => {
