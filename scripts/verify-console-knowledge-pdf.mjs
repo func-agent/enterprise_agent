@@ -502,6 +502,15 @@ async function main() {
       officeResultText.includes(officeTitle) && officeResultText.includes('版本 v3.0') && officeResultText.includes('生效 2026-07-01'),
       officeResultText.replace(/\s+/g, ' ').slice(0, 160));
 
+    // 引用直达：点击检索命中标题 → 打开详情并显示「引用定位」提示
+    await resultsLocator.locator('button', { hasText: officeTitle }).first().click();
+    await page.waitForSelector('[data-focus-notice]', { timeout: 10000 });
+    const focusNotice = await page.locator('[data-focus-notice]').innerText();
+    check('检索命中点击后详情显示引用定位（页码/定位提示）',
+      focusNotice.includes('引用定位') && /已定位到第 \d+ (页|张幻灯片)/.test(focusNotice),
+      focusNotice.replace(/\s+/g, ' '));
+    await page.getByRole('button', { name: '关闭文档详情' }).click();
+
     await page.locator(`button[aria-label="删除 ${officeTitle}"]`).first().click();
     const officeDeletePending = await waitPending(adminToken, (a) => a.tool === 'knowledge.delete_document' && a.args?.id === officeDocId);
     check('Office 删除同样生成审批单', Boolean(officeDeletePending));

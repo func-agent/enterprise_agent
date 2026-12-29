@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   approvalStatusLabel,
   auditStatusLabel,
+  focusChunkIndex,
   knowledgeApprovalSummary,
   localDateTimeToIso,
   parsedPageLabel,
@@ -56,6 +57,21 @@ describe('知识库来源与上传格式纯函数', () => {
     expect(uploadKindOf('图片.png')).toBe('unsupported');
     expect(stripUploadExtension('2026制度.xlsx')).toBe('2026制度');
     expect(stripUploadExtension('无扩展名')).toBe('无扩展名');
+  });
+});
+
+describe('知识库引用定位', () => {
+  it('优先按 chunkId 命中，其次按页码找第一个子块，无目标返回 -1', () => {
+    const chunks = [
+      { id: 'c1', pageNo: 1 },
+      { id: 'c2', pageNo: 2 },
+      { id: 'c3', pageNo: 2 },
+    ];
+    expect(focusChunkIndex(chunks, { chunkId: 'c3', pageNo: 1 })).toBe(2);
+    expect(focusChunkIndex(chunks, { chunkId: 'missing', pageNo: 2 })).toBe(1);
+    expect(focusChunkIndex(chunks, { pageNo: 9 })).toBe(-1);
+    expect(focusChunkIndex(undefined, { pageNo: 1 })).toBe(-1);
+    expect(focusChunkIndex(chunks, null)).toBe(-1);
   });
 });
 

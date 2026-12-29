@@ -37,7 +37,7 @@ import type { AppContext } from '../context.js';
 import { PdfParseError } from '../knowledge/pdf.js';
 import { OfficeParseError } from '../knowledge/office.js';
 import { PdfTaskBusyError, PdfTaskTextError, pdfTaskTextService } from '../library/pdf-task-text.js';
-import { OfficeTaskTextBusyError, officeTaskTextService } from '../library/office-task-text.js';
+import { OfficeTaskTextBusyError, officeTaskTextService, type OfficePreview } from '../library/office-task-text.js';
 
 const log = createLogger('gateway:route:library');
 const NAME_PATTERN = /^[^/\\\0\r\n]+$/;
@@ -1510,6 +1510,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     }
     const effectiveItem = { name: item.name, mimeType: effectiveMime };
     let content: string;
+    let officePreview: OfficePreview | undefined;
     if (item.kind === 'link') {
       content = `资料名称：${item.name}\n网页链接：${item.url ?? ''}`;
     } else if (item.kind === 'file' && objectKey && isTextLibraryItem(effectiveItem)) {
@@ -1535,8 +1536,9 @@ export function libraryRoutes(ctx: AppContext): Router {
     } else if (item.kind === 'file' && objectKey && isOfficeLibraryItem(effectiveItem)) {
       const buf = await ctx.objects.get(objectKey);
       try {
-        const text = await officeTaskTextService.extract(objectKey, buf, item.name);
-        content = `资料名称：${item.name}\n${text}`;
+        const extracted = await officeTaskTextService.extractWithPreview(objectKey, buf, item.name);
+        content = `资料名称：${item.name}\n${extracted.text}`;
+        officePreview = extracted.preview;
       } catch (err) {
         if (err instanceof OfficeTaskTextBusyError) {
           throw new LibraryHttpError(429, 'office_parse_busy', err.message);
@@ -1560,6 +1562,10 @@ export function libraryRoutes(ctx: AppContext): Router {
         item: libraryItemView(identity, item, acl),
         content: truncated ? content.slice(0, config.library.taskContextChars) : content,
         truncated,
+        ...(officePreview ? {
+          sourceType: officePreview.sourceType,
+          pages: officePreview.pages,
+        } : {}),
       },
     });
   }));

@@ -1,0 +1,160 @@
+/**
+ * 控制台可访问性验收（需要 Keycloak + 轻栈/全栈，不在默认 CI，纳入 full 套件）。
+ *
+ * 覆盖：
+ *   - 登录后主导航地标与可访问名；
+ *   - 知识库「上传文档」对话框：role=dialog/aria-modal、初始焦点落入对话框、
+ *     Tab/Shift+Tab 焦点循环不逃逸、表单控件都有关联标签或 aria-label、
+ *     对话框内按钮都有可访问名、Escape 关闭并归还焦点；
+ *   - Toast 容器 role=status + aria-live=polite；
+ *   - 当前页可见按钮不出现「无文字/无 aria-label/无 title」的无名按钮。
+ *
+ * 用法：node scripts/verify-console-a11y.mjs [控制台地址]
+ */
+import { requiredPasswordFor } from './demo-credentials.mjs';
+import { chromium } from 'playwright';
+import { existsSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const LIB_DIR = resolve(ROOT, '.cache/chromium-libs');
+if (existsSync(LIB_DIR) && !process.env.LD_LIBRARY_PATH?.includes(LIB_DIR)) {
+  process.env.LD_LIBRARY_PATH = `${LIB_DIR}:${process.env.LD_LIBRARY_PATH ?? ''}`;
+}
+const BROWSER_ENV = { ...process.env };
+delete BROWSER_ENV.DISPLAY;
+
+const CONSOLE_URL = process.argv[2] ?? process.env.EAP_CONSOLE_URL ?? 'http://127.0.0.1:5173';
+const ADMIN_USER = process.env.EAP_ADMIN_USER ?? 'eap-admin';
+
+let failures = 0;
+function check(name, ok, detail = '') {
+  if (!ok) failures += 1;
+  console.log(`  ${ok ? '✅' : '❌'} ${name}${detail ? ` —— ${detail}` : ''}`);
+}
+
+async function login(page, username) {
+  await page.goto(CONSOLE_URL, { waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('.login-card', { timeout: 20000 });
+  await page.locator('button', { hasText: '使用企业账号登录' }).first().click();
+  await page.waitForURL(/protocol\/openid-connect\/auth/, { timeout: 20000 });
+  await page.fill('#username', username);
+  await page.fill('#password', requiredPasswordFor(username));
+  await Promise.all([page.waitForURL(/\/auth\/callback/, { timeout: 25000 }), page.click('#kc-login')]);
+  await page.waitForSelector('.app-shell', { timeout: 25000 });
+}
+
+async function main() {
+  const browser = await chromium.launch({ headless: true, channel: 'chromium', env: BROWSER_ENV });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  try {
+    await login(page, ADMIN_USER);
+
+    const nav = page.locator('[aria-label="主导航"]');
+    check('登录后存在「主导航」地标', (await nav.count()) > 0);
+    check('主导航内按钮都有可访问名', await page.evaluate(() => {
+      const root = document.querySelector('[aria-label="主导航"]');
+      if (!root) return false;
+      const buttons = [...root.querySelectorAll('button,[role="button"]')].filter((el) => (el).offsetParent !== null);
+      return buttons.every((el) => {
+        const name = (el.getAttribute('aria-label') ?? el.getAttribute('title') ?? el.textContent ?? '').trim();
+        return name.length > 0;
+      });
+    }));
+
+    check('Toast 容器声明 role=status + aria-live=polite', await page.locator('[role="status"][aria-live="polite"]').count() > 0);
+
+    await page.getByRole('button', { name: '知识库', exact: true }).click();
+    await page.waitForSelector('h1:has-text("知识库")', { timeout: 15000 });
+
+    const namelessButtons = await page.evaluate(() => {
+      const buttons = [...document.querySelectorAll('main button, [role="main"] button, button')]
+        .filter((el) => (el).offsetParent !== null && !el.closest('[role="dialog"]'));
+      return buttons.filter((el) => {
+        const name = (el.getAttribute('aria-label') ?? el.getAttribute('title') ?? el.textContent ?? '').trim();
+        return name.length === 0;
+      }).length;
+    });
+    check('知识库页可见按钮都有可访问名', namelessButtons === 0, `无名按钮 ${namelessButtons} 个`);
+
+    const uploadButton = page.getByRole('button', { name: '上传文档', exact: true });
+    await uploadButton.focus();
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('heading', { name: '上传文档', exact: true }).waitFor({ timeout: 10000 });
+    await page.waitForTimeout(250);
+
+    check('对话框具备 role=dialog 且标注 aria-modal', await dialog.evaluate((el) => el.getAttribute('role') === 'dialog' && el.getAttribute('aria-modal') === 'true'));
+
+    const initialFocusInside = await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')));
+    check('打开后初始焦点落在对话框内', initialFocusInside);
+
+    let focusStayedInside = true;
+    for (let i = 0; i < 15; i += 1) {
+      await page.keyboard.press('Tab');
+      const inside = await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')));
+      if (!inside) {
+        focusStayedInside = false;
+        break;
+      }
+    }
+    check('Tab 焦点在对话框内循环不逃逸', focusStayedInside);
+    let shiftStayedInside = true;
+    for (let i = 0; i < 6; i += 1) {
+      await page.keyboard.press('Shift+Tab');
+      const inside = await page.evaluate(() => Boolean(document.activeElement?.closest('[role="dialog"]')));
+      if (!inside) {
+        shiftStayedInside = false;
+        break;
+      }
+    }
+    check('Shift+Tab 反向焦点同样不逃逸', shiftStayedInside);
+
+    const formLabels = await dialog.evaluate((root) => {
+      const controls = [...root.querySelectorAll('input, select, textarea')];
+      const missing = controls.filter((el) => {
+        const id = el.getAttribute('id');
+        const hasAria = Boolean(el.getAttribute('aria-label') || el.getAttribute('aria-labelledby'));
+        const hasLabel = Boolean(id && root.querySelector(`label[for="${CSS.escape(id)}"]`));
+        const wrapped = Boolean(el.closest('label'));
+        return !hasAria && !hasLabel && !wrapped;
+      }).length;
+      return { total: controls.length, missing };
+    });
+    check('对话框表单控件都有关联标签或 aria-label', formLabels.total > 0 && formLabels.missing === 0, `控件 ${formLabels.total} 个 / 缺失 ${formLabels.missing}`);
+
+    const namelessDialogButtons = await dialog.evaluate((root) => [...root.querySelectorAll('button')].filter((el) => {
+      const name = (el.getAttribute('aria-label') ?? el.getAttribute('title') ?? el.textContent ?? '').trim();
+      return name.length === 0;
+    }).length);
+    check('对话框内按钮都有可访问名', namelessDialogButtons === 0, `无名按钮 ${namelessDialogButtons} 个`);
+
+    const dialogId = await dialog.getAttribute('id');
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+    check('Escape 可关闭对话框', (await page.getByRole('dialog').count()) === 0);
+    const focusRestored = await page.evaluate((previousDialogId) => {
+      const active = document.activeElement;
+      if (!active) return false;
+      if (previousDialogId && active.closest?.(`#${CSS.escape(previousDialogId)}`)) return false;
+      const label = (active.getAttribute('aria-label') ?? active.textContent ?? '').trim();
+      return label.includes('上传文档') || Boolean(active.closest('[aria-label="主导航"]'));
+    }, dialogId);
+    check('关闭后焦点归还到触发按钮或导航区', focusRestored);
+  } finally {
+    await browser.close();
+  }
+  console.log('\n════════════════════════════════════════════════════');
+  if (failures === 0) {
+    console.log(' ✅ 可访问性验收通过');
+    process.exit(0);
+  }
+  console.log(` ❌ 可访问性验收失败：${failures} 项`);
+  process.exit(1);
+}
+
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

@@ -33,6 +33,7 @@ import {
 } from '../api';
 import type { Identity, KnowledgeDoc, KnowledgeSearchResult, KnowledgeSummary } from '../types';
 import {
+  focusChunkIndex,
   formatDateTime,
   parsedPageLabel,
   parsedSourceType,
@@ -45,6 +46,7 @@ import {
   UPLOAD_ACCEPT,
   UPLOAD_EXTENSION_LABEL,
   uploadKindOf,
+  type KnowledgeFocusTarget,
 } from '../format';
 import {
   Badge,
@@ -119,6 +121,7 @@ function DocumentDetail({
   loading,
   canWrite,
   ownerName,
+  focus,
   onClose,
   onDelete,
 }: {
@@ -127,10 +130,22 @@ function DocumentDetail({
   loading: boolean;
   canWrite: boolean;
   ownerName: string;
+  focus?: KnowledgeFocusTarget | null;
   onClose: () => void;
   onDelete: (doc: KnowledgeDoc) => void;
 }) {
   const sourceType = parsedSourceType(detail?.source?.type);
+  const matchedChunkIndex = focusChunkIndex(detail?.chunks, focus);
+
+  useEffect(() => {
+    if (!focus || !detail) return;
+    const chunkId = focus.chunkId
+      ?? (matchedChunkIndex >= 0 ? detail.chunks?.[matchedChunkIndex]?.id : undefined);
+    if (!chunkId) return;
+    const target = document.getElementById(`knowledge-chunk-${chunkId}`);
+    target?.scrollIntoView({ block: 'nearest' });
+  }, [focus, detail, matchedChunkIndex]);
+
   return (
     <section className="flex flex-col gap-4" aria-label="文档详情" data-detail-for={selectedId}>
       <div className="flex items-center justify-between gap-3">
@@ -154,6 +169,19 @@ function DocumentDetail({
               <span className="text-muted-foreground text-xs">{detail.deptId}</span>
             </div>
             <h2 className="mt-2 text-base leading-snug font-semibold">{detail.title}</h2>
+            {focus && (focus.pageNo != null || focus.chunkId) ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs" data-focus-notice>
+                <Badge tone="primary">引用定位</Badge>
+                <span>
+                  {focus.pageNo != null
+                    ? `已定位到${parsedPageLabel(parsedSourceType(focus.sourceType ?? detail.source?.type), focus.pageNo)}`
+                    : '已定位到引用章节'}
+                </span>
+                {sourceType && sourceType !== 'pdf' ? (
+                  <span className="text-muted-foreground">可下载原件查看对应位置</span>
+                ) : null}
+              </div>
+            ) : null}
             {sourceType ? (
               <button
                 type="button"
@@ -269,7 +297,12 @@ function DocumentDetail({
           </DetailGrid>
 
           {detail.pageImages && detail.pageImages.length > 0 ? (
-            <PageImagePreview docId={detail.id} pages={detail.pageImages} />
+            <PageImagePreview
+              docId={detail.id}
+              pages={detail.pageImages}
+              focusPageNo={focus?.pageNo ?? null}
+              focusNonce={focus?.nonce}
+            />
           ) : null}
 
           {detail.source?.parseQuality === 'low' ? (
@@ -293,8 +326,12 @@ function DocumentDetail({
                 {detail.chunks.map((chunk, index) => (
                   <details
                     key={chunk.id}
-                    className="border-border bg-muted/30 rounded-lg border p-3"
-                    open={index === 0}
+                    id={`knowledge-chunk-${chunk.id}`}
+                    data-page-no={chunk.pageNo ?? undefined}
+                    className={`border-border bg-muted/30 rounded-lg border p-3 ${
+                      index === matchedChunkIndex ? 'border-primary/60 ring-primary/30 ring-1' : ''
+                    }`}
+                    open={index === 0 || index === matchedChunkIndex}
                   >
                     <summary className="text-xs font-medium">
                       {chunk.pageNo ? parsedPageLabel(sourceType, chunk.pageNo) : '正文'}
@@ -332,15 +369,28 @@ function DocumentDetail({
 function PageImagePreview({
   docId,
   pages,
+  focusPageNo,
+  focusNonce,
 }: {
   docId: string;
   pages: Array<{ pageNo: number; hasEmbedding: boolean }>;
+  focusPageNo?: number | null;
+  focusNonce?: number;
 }) {
   const [index, setIndex] = useState(0);
   const [url, setUrl] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const figureRef = useRef<HTMLElement | null>(null);
   const current = pages[Math.min(index, pages.length - 1)]!;
+
+  // 引用直达：命中带页码时把原页图翻到对应页并滚动到可见区域。
+  useEffect(() => {
+    if (focusPageNo == null) return;
+    const target = pages.findIndex((page) => page.pageNo === focusPageNo);
+    if (target >= 0) setIndex(target);
+    figureRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [focusPageNo, focusNonce, pages]);
 
   useEffect(() => {
     let active = true;
@@ -399,7 +449,7 @@ function PageImagePreview({
           下一页
         </button>
       </div>
-      <figure className="border-border bg-muted/20 w-full max-w-[280px] overflow-hidden rounded-lg border p-2">
+      <figure ref={figureRef} className="border-border bg-muted/20 w-full max-w-[280px] overflow-hidden rounded-lg border p-2">
         {error ? (
           <p className="text-destructive text-xs" role="alert">{error}</p>
         ) : busy || !url ? (
@@ -451,9 +501,11 @@ export function KnowledgePage({
   const [pagination, setPagination] = useState({ page: 1, pageSize: 10, total: 0, totalPages: 0 });
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedHitKey, setSelectedHitKey] = useState<string | null>(null);
   const [detailSource, setDetailSource] = useState<'list' | 'search'>('list');
   const [detail, setDetail] = useState<KnowledgeDoc | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
+  const [focusTarget, setFocusTarget] = useState<KnowledgeFocusTarget | null>(null);
   const userNames = useUserNames([detail?.ownerId]);
   const detailRequest = useRef(0);
 
@@ -531,8 +583,10 @@ export function KnowledgePage({
   const closeDetail = useCallback((): void => {
     detailRequest.current += 1;
     setSelectedId(null);
+    setSelectedHitKey(null);
     setDetail(null);
     setDetailLoading(false);
+    setFocusTarget(null);
   }, []);
 
   useEffect(() => {
@@ -544,10 +598,16 @@ export function KnowledgePage({
   ]);
 
   const openDetail = useCallback(
-    async (id: string, source: 'list' | 'search' = 'list'): Promise<void> => {
+    async (
+      id: string,
+      source: 'list' | 'search' = 'list',
+      focus?: { pageNo?: number | null; chunkId?: string | null; sourceType?: KnowledgeFocusTarget['sourceType'] },
+    ): Promise<void> => {
       const requestId = ++detailRequest.current;
       setSelectedId(id);
+      if (source === 'list') setSelectedHitKey(null);
       setDetailSource(source);
+      setFocusTarget(focus ? { ...focus, nonce: Date.now() } : null);
       setDetailLoading(true);
       setDetail(null);
       try {
@@ -705,6 +765,7 @@ export function KnowledgePage({
         loading={detailLoading}
         canWrite={canWrite}
         ownerName={detail ? displayUserName(userNames, detail.ownerId) : '—'}
+        focus={focusTarget}
         onClose={closeDetail}
         onDelete={(doc) => void submitDelete(doc)}
       />
@@ -844,15 +905,26 @@ export function KnowledgePage({
                     </tr>
                   </thead>
                   <tbody>
-                    {searchResult.hits.map((hit) => (
-                      <Fragment key={hit.docId}>
-                        <tr className={`row-clickable ${selectedId === hit.docId && detailSource === 'search' ? 'row-expanded' : ''}`}>
+                    {searchResult.hits.map((hit, hitIndex) => {
+                      const hitKey = `${hit.docId}:${hit.chunkId ?? hit.chunkIndex ?? hitIndex}`;
+                      const hitSelected = selectedId === hit.docId && detailSource === 'search' && selectedHitKey === hitKey;
+                      return (
+                      <Fragment key={hitKey}>
+                        <tr className={`row-clickable ${hitSelected ? 'row-expanded' : ''}`}>
                           <td>
                             <button
                               type="button"
                               className="max-w-64 text-start font-medium hover:text-primary"
-                              onClick={() => void openDetail(hit.docId, 'search')}
-                              aria-expanded={selectedId === hit.docId && detailSource === 'search'}
+                              onClick={() => {
+                                setSelectedHitKey(hitKey);
+                                void openDetail(hit.docId, 'search', {
+                                  pageNo: hit.pageNo ?? null,
+                                  chunkId: hit.chunkId ?? null,
+                                  sourceType: hit.sourceType,
+                                });
+                              }}
+                              title={hit.pageNo ? `打开详情并定位到${parsedPageLabel(parsedSourceType(hit.sourceType), hit.pageNo)}` : '打开详情并定位引用'}
+                              aria-expanded={hitSelected}
                             >
                               <span className="line-clamp-2">{hit.title}</span>
                             </button>
@@ -877,13 +949,14 @@ export function KnowledgePage({
                           </td>
                           <td className="td-nowrap text-end tabular-nums">{hit.score}</td>
                         </tr>
-                        {selectedId === hit.docId && detailSource === 'search' ? (
+                        {hitSelected ? (
                           <tr className="row-detail">
                             <td colSpan={4}>{inlineDetail(hit.docId, 'search')}</td>
                           </tr>
                         ) : null}
                       </Fragment>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

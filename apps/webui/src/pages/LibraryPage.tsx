@@ -68,6 +68,7 @@ import type {
   TaskContextRequest,
 } from '../types';
 import { formatBytes, formatDateTime, sensitivityLabel, sensitivityTone } from '../format';
+import { parseOfficeMarkdown, type OfficeMarkdownBlock } from '../library-format';
 import { availableSensitivities, buildLibraryTree, buildTrashCleanupCsv, countTrashExpiringSoon, diffLines, latestHistoricalVersion, libraryAccessSummary, libraryDescendantIds, libraryItemPath, pairDiffRows, parseMemberBatch, selectableBatchRestoreIds, trashRemainingDays, type CharDiffSegment, type LineDiffRow } from '../library';
 import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { displayUserName, useUserNames } from '../useUserNames';
@@ -189,6 +190,92 @@ function DiffRowsView({ rows, compact = false }: { rows: LineDiffRow[]; compact?
   );
 }
 
+function OfficeMarkdownBlockView({ block }: { block: OfficeMarkdownBlock }) {
+  if (block.kind === 'heading') {
+    const className = block.level <= 1
+      ? 'mt-3 mb-1.5 text-base font-semibold first:mt-0'
+      : block.level === 2
+        ? 'mt-3 mb-1 text-sm font-semibold first:mt-0'
+        : 'mt-2 mb-1 text-sm font-medium first:mt-0';
+    return <p className={className}>{block.text}</p>;
+  }
+  if (block.kind === 'list') {
+    return (
+      <ul className="my-2 list-disc space-y-1 ps-5">
+        {block.items.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}
+      </ul>
+    );
+  }
+  if (block.kind === 'table') {
+    return (
+      <div className="table-wrap my-2">
+        <table className="table">
+          <thead>
+            <tr>{block.headers.map((header, index) => <th key={`${index}-${header}`}>{header}</th>)}</tr>
+          </thead>
+          <tbody>
+            {block.rows.map((row, rowIndex) => (
+              <tr key={rowIndex}>
+                {row.map((cell, cellIndex) => <td key={cellIndex} className="whitespace-pre-wrap">{cell}</td>)}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    );
+  }
+  return <p className="my-1.5 whitespace-pre-wrap">{block.text}</p>;
+}
+
+function OfficePreviewView({
+  preview,
+  pageNo,
+  onPageChange,
+}: {
+  preview: {
+    sourceType: 'docx' | 'xlsx' | 'pptx';
+    pages: Array<{ pageNo: number; markdown: string; headings: string[] }>;
+  };
+  pageNo: number;
+  onPageChange: (pageNo: number) => void;
+}) {
+  const active = preview.pages.find((page) => page.pageNo === pageNo) ?? preview.pages[0];
+  const blocks = parseOfficeMarkdown(active?.markdown ?? '');
+  const unit = preview.sourceType === 'xlsx' ? '工作表' : preview.sourceType === 'pptx' ? '幻灯片' : '页';
+  return (
+    <div className="flex flex-col gap-2" data-office-preview={preview.sourceType}>
+      {preview.pages.length > 1 ? (
+        <div className="flex flex-wrap gap-1" role="tablist" aria-label="Office 预览分页">
+          {preview.pages.map((page) => (
+            <button
+              key={page.pageNo}
+              type="button"
+              role="tab"
+              aria-selected={page.pageNo === active?.pageNo}
+              className={`btn btn-sm min-h-6 ${page.pageNo === active?.pageNo ? 'btn-primary' : 'btn-ghost'}`}
+              onClick={() => onPageChange(page.pageNo)}
+            >
+              第 {page.pageNo} {unit}
+              {page.headings[0] ? ` · ${page.headings[0]}` : ''}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <div
+        className="border-border bg-muted/20 max-h-96 overflow-y-auto rounded-lg border p-3 text-sm leading-6"
+        role="tabpanel"
+        aria-label={active ? `第 ${active.pageNo} ${unit}` : 'Office 预览'}
+      >
+        {blocks.length === 0 ? (
+          <p className="text-muted-foreground text-xs">（本页无可预览文本）</p>
+        ) : (
+          blocks.map((block, index) => <OfficeMarkdownBlockView key={index} block={block} />)
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function LibraryPage({
   identity,
   onUnauthorized,
@@ -305,6 +392,11 @@ export function LibraryPage({
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailText, setDetailText] = useState('');
+  const [officePreview, setOfficePreview] = useState<{
+    sourceType: 'docx' | 'xlsx' | 'pptx';
+    pages: Array<{ pageNo: number; markdown: string; headings: string[] }>;
+  } | null>(null);
+  const [officePageNo, setOfficePageNo] = useState(1);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [editingContent, setEditingContent] = useState(false);
   const [editDraft, setEditDraft] = useState('');
@@ -501,6 +593,8 @@ export function LibraryPage({
     setDetailOpen(true);
     setDetailError(null);
     setDetailText('');
+    setOfficePreview(null);
+    setOfficePageNo(1);
     setPreviewUrl(null);
     setPreviewVersion(null);
     setPdfCompare(null);
@@ -544,10 +638,14 @@ export function LibraryPage({
     setDetailLoading(true);
     try {
       if (officeFile) {
-        // Office 只读文本预览：复用加入工作任务同一条解析链路（不下载整文件到前端）
+        // Office 只读预览：复用加入工作任务同一条解析链路（不下载整文件到前端）
         const context = await getLibraryTaskContext(item.id);
         if (detailRequest.current !== requestId) return;
         setDetailText(context.content);
+        if (context.sourceType && context.pages && context.pages.length > 0) {
+          setOfficePreview({ sourceType: context.sourceType, pages: context.pages });
+          setOfficePageNo(context.pages[0]!.pageNo);
+        }
       } else {
         const blob = await downloadLibraryFile(item.id);
         if (detailRequest.current !== requestId) return;
@@ -730,8 +828,13 @@ export function LibraryPage({
     setCompareError(null);
     setCompareLoading(true);
     try {
-      const blob = await downloadLibraryFile(item.id, false, version);
-      const text = await blob.text();
+      let text: string;
+      if (isOfficeLibraryItem(item)) {
+        text = (await getLibraryTaskContext(item.id, version)).content;
+      } else {
+        const blob = await downloadLibraryFile(item.id, false, version);
+        text = await blob.text();
+      }
       if (detailRequest.current !== requestId) return;
       setCompareOldText(text);
     } catch (err) {
@@ -1414,8 +1517,19 @@ export function LibraryPage({
               {selected.kind === 'link' ? <a className="text-primary break-all text-sm underline-offset-2 hover:underline" href={selected.url} target="_blank" rel="noopener noreferrer">{selected.url}</a> : null}
               {detailLoading ? <Loading text="文件预览加载中…" /> : null}
               {detailError ? <div className="inline-error mb-0" role="alert">{detailError}</div> : null}
-              {!detailLoading && selected.kind === 'file' && (isTextLibraryItem(selected) || isOfficeLibraryItem(selected)) ? (
-                editingContent ? <Textarea className="h-96 resize-y font-mono leading-6" value={editDraft} onChange={(event) => setEditDraft(event.target.value)} aria-label="文件正文编辑" /> : <pre className="border-border bg-muted/30 max-h-96 overflow-y-auto rounded-lg border p-3 text-sm leading-6 whitespace-pre-wrap break-words">{detailText || (isOfficeLibraryItem(selected) ? '（未解析出可预览文本）' : '（空文件）')}</pre>
+              {!detailLoading && selected.kind === 'file' && isTextLibraryItem(selected) ? (
+                editingContent ? <Textarea className="h-96 resize-y font-mono leading-6" value={editDraft} onChange={(event) => setEditDraft(event.target.value)} aria-label="文件正文编辑" /> : <pre className="border-border bg-muted/30 max-h-96 overflow-y-auto rounded-lg border p-3 text-sm leading-6 whitespace-pre-wrap break-words">{detailText || '（空文件）'}</pre>
+              ) : null}
+              {!detailLoading && selected.kind === 'file' && isOfficeLibraryItem(selected) ? (
+                officePreview ? (
+                  <OfficePreviewView
+                    preview={officePreview}
+                    pageNo={officePageNo}
+                    onPageChange={setOfficePageNo}
+                  />
+                ) : (
+                  <pre className="border-border bg-muted/30 max-h-96 overflow-y-auto rounded-lg border p-3 text-sm leading-6 whitespace-pre-wrap break-words">{detailText || '（未解析出可预览文本）'}</pre>
+                )
               ) : null}
               {!detailLoading && previewUrl && selected.kind === 'file' && isPdfLibraryItem(selected) ? (
                 <div className="flex flex-col gap-2">
@@ -1474,7 +1588,7 @@ export function LibraryPage({
                           </span>
                           {!version.current ? (
                             <span className="flex flex-wrap items-center gap-1">
-                              {isTextLibraryItem(selected) ? (
+                              {isTextLibraryItem(selected) || isOfficeLibraryItem(selected) ? (
                                 <button
                                   type="button"
                                   className="btn btn-ghost btn-sm min-h-6"

@@ -2,12 +2,13 @@
  * 资料空间 Office（Word / Excel / PPT）加入工作任务与只读预览的文本抽取服务。
  *
  * 与 pdf-task-text.ts 同构：
- *   1. 按对象存储 key 缓存抽取文本（内容版本唯一）；
+ *   1. 按对象存储 key 缓存抽取文本与结构化分页预览（内容版本唯一）；
  *   2. 限制并发解析数（默认 2）与排队上限（默认 8），超过抛 OfficeTaskTextBusyError（429）；
  *   3. 解析失败按网关统一错误码返回（如 office_encrypted / office_no_text），不缓存失败结果。
  */
 import { config } from '@eap/platform-core';
-import { parseOfficeFile } from '../knowledge/office.js';
+import { elementsToMarkdown } from '../knowledge/pdf.js';
+import { parseOfficeFile, type OfficeSourceType } from '../knowledge/office.js';
 
 export class OfficeTaskTextBusyError extends Error {
   constructor() {
@@ -16,10 +17,27 @@ export class OfficeTaskTextBusyError extends Error {
   }
 }
 
-type ParseFn = (buf: Buffer, fileName: string) => string;
+export interface OfficePreviewPage {
+  pageNo: number;
+  markdown: string;
+  headings: string[];
+}
 
-/** 默认解析实现：与知识库共用 parseOfficeFile 与同一组限额。 */
-function defaultParseOfficeText(buf: Buffer, fileName: string): string {
+export interface OfficePreview {
+  sourceType: OfficeSourceType;
+  pageCount: number;
+  pages: OfficePreviewPage[];
+}
+
+export interface OfficeExtractedDocument {
+  text: string;
+  preview: OfficePreview;
+}
+
+type ParseFn = (buf: Buffer, fileName: string) => OfficeExtractedDocument;
+
+/** 默认解析实现：与知识库共用 parseOfficeFile 与同一组限额，并按页生成结构化 Markdown。 */
+function defaultParseOffice(buf: Buffer, fileName: string): OfficeExtractedDocument {
   const parsed = parseOfficeFile(
     buf,
     {
@@ -30,9 +48,22 @@ function defaultParseOfficeText(buf: Buffer, fileName: string): string {
     },
     fileName,
   );
+  const pageCount = Math.max(1, parsed.document.pageCount);
+  const pages: OfficePreviewPage[] = [];
+  for (let pageNo = 1; pageNo <= pageCount; pageNo += 1) {
+    const elements = parsed.document.elements.filter((element) => element.page === pageNo);
+    pages.push({
+      pageNo,
+      markdown: elementsToMarkdown(elements),
+      headings: elements.filter((element) => element.type === 'heading').map((element) => element.text),
+    });
+  }
   const text = (parsed.document.markdown ?? '').trim()
-    || parsed.document.elements.map((element) => element.text).join('\n').trim();
-  return text;
+    || pages.map((page) => page.markdown).join('\n\n').trim();
+  return {
+    text,
+    preview: { sourceType: parsed.sourceType, pageCount, pages },
+  };
 }
 
 export interface OfficeTaskTextServiceOptions {
@@ -46,7 +77,7 @@ export interface OfficeTaskTextServiceOptions {
 }
 
 export class OfficeTaskTextService {
-  private readonly cache = new Map<string, { text: string; expiresAt: number }>();
+  private readonly cache = new Map<string, { doc: OfficeExtractedDocument; expiresAt: number }>();
   private readonly maxEntries: number;
   private readonly ttlMs: number;
   private readonly maxChars: number;
@@ -64,31 +95,40 @@ export class OfficeTaskTextService {
     this.maxConcurrent = Math.max(1, options.maxConcurrent ?? 2);
     this.maxQueue = Math.max(0, options.maxQueue ?? 8);
     this.now = options.now ?? (() => Date.now());
-    this.parse = options.parse ?? defaultParseOfficeText;
+    this.parse = options.parse ?? defaultParseOffice;
   }
 
+  /** 只要纯文本（正文搜索 / 加入工作任务等）。 */
   async extract(objectKey: string, buf: Buffer, fileName: string): Promise<string> {
+    return (await this.extractWithPreview(objectKey, buf, fileName)).text;
+  }
+
+  /** 同时返回文本与按页（工作表/幻灯片）结构化预览。 */
+  async extractWithPreview(objectKey: string, buf: Buffer, fileName: string): Promise<OfficeExtractedDocument> {
     const cached = this.readCache(objectKey);
     if (cached !== undefined) return cached;
     await this.acquire();
     try {
       const again = this.readCache(objectKey);
       if (again !== undefined) return again;
-      const text = this.parse(buf, fileName);
-      const clipped = text.slice(0, this.maxChars);
-      this.cache.set(objectKey, { text: clipped, expiresAt: this.now() + this.ttlMs });
+      const parsed = this.parse(buf, fileName);
+      const doc: OfficeExtractedDocument = {
+        text: parsed.text.slice(0, this.maxChars),
+        preview: parsed.preview,
+      };
+      this.cache.set(objectKey, { doc, expiresAt: this.now() + this.ttlMs });
       while (this.cache.size > this.maxEntries) {
         const oldest = this.cache.keys().next().value;
         if (oldest === undefined) break;
         this.cache.delete(oldest);
       }
-      return clipped;
+      return doc;
     } finally {
       this.release();
     }
   }
 
-  private readCache(objectKey: string): string | undefined {
+  private readCache(objectKey: string): OfficeExtractedDocument | undefined {
     const entry = this.cache.get(objectKey);
     if (!entry) return undefined;
     if (entry.expiresAt <= this.now()) {
@@ -97,7 +137,7 @@ export class OfficeTaskTextService {
     }
     this.cache.delete(objectKey);
     this.cache.set(objectKey, entry);
-    return entry.text;
+    return entry.doc;
   }
 
   private async acquire(): Promise<void> {

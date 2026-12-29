@@ -3,6 +3,7 @@ import { isOfficeLibraryItem, isPdfLibraryItem, isTextLibraryItem, officeLibrary
 import { restoreLibraryItemVersionsBatch, updateLibraryItem, uploadLibraryFile } from '../apps/webui/src/api/library';
 import { canAccessTab } from '../apps/webui/src/components/AppSidebar';
 import { formatBytes } from '../apps/webui/src/format';
+import { parseOfficeMarkdown } from '../apps/webui/src/library-format';
 import {
   availableSensitivities,
   buildLibraryTree,
@@ -397,5 +398,31 @@ describe('回收站到期提醒与待清理清单导出', () => {
     expect(buildTrashCleanupCsv([tricky], 0, now).split('\r\n')[1]).toBe(
       '"报表, ""终版""",text/markdown,internal,12,2026-12-25T00:00:00.000Z,,u-1',
     );
+  });
+});
+
+describe('资料空间 Office Markdown 预览解析', () => {
+  it('解析标题、列表、段落与 Markdown 表格（含转义竖线）', () => {
+    const blocks = parseOfficeMarkdown([
+      '# 费用限额表',
+      '',
+      '差旅住宿费按城市级别执行上限标准。',
+      '',
+      '- 一线城市 600 元',
+      '- 二线城市 450 元',
+      '',
+      '| 城市 | 上限 |',
+      '| --- | --- |',
+      '| 一线 | 600 |',
+      '| 说明 | a\\|b |',
+    ].join('\n'));
+    expect(blocks.map((block) => block.kind)).toEqual(['heading', 'paragraph', 'list', 'table']);
+    expect(blocks[0]).toEqual({ kind: 'heading', level: 1, text: '费用限额表' });
+    expect(blocks[2]).toEqual({ kind: 'list', items: ['一线城市 600 元', '二线城市 450 元'] });
+    expect(blocks[3]).toEqual({
+      kind: 'table',
+      headers: ['城市', '上限'],
+      rows: [['一线', '600'], ['说明', 'a|b']],
+    });
   });
 });

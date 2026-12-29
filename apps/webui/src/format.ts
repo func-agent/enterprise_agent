@@ -296,3 +296,27 @@ export function knowledgeApprovalSummary(
   }
   return null;
 }
+
+/** 知识库「引用直达」定位目标：命中页码/分块 + 事件序号（重复点击也能触发定位）。 */
+export interface KnowledgeFocusTarget {
+  pageNo?: number | null;
+  chunkId?: string | null;
+  sourceType?: KnowledgeSourceType;
+  nonce: number;
+}
+
+/** 在分块列表里找引用定位目标：优先 chunkId，其次同页码的第一个子块。 */
+export function focusChunkIndex(
+  chunks: Array<{ id: string; pageNo?: number | null }> | undefined,
+  focus: Pick<KnowledgeFocusTarget, 'chunkId' | 'pageNo'> | null | undefined,
+): number {
+  if (!chunks || !focus) return -1;
+  if (focus.chunkId) {
+    const byId = chunks.findIndex((chunk) => chunk.id === focus.chunkId);
+    if (byId >= 0) return byId;
+  }
+  if (focus.pageNo != null) {
+    return chunks.findIndex((chunk) => chunk.pageNo === focus.pageNo);
+  }
+  return -1;
+}
