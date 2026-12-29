@@ -43,6 +43,13 @@ function offendingSpecifiers(content: string): string[] {
   return hits;
 }
 
+/** 单 JS chunk 体积预算（500KB，压缩前）—— 防止分包回退到单块巨石。 */
+const MAX_JS_CHUNK_BYTES = 500 * 1024;
+
+function isChunkOverBudget(bytes: number): boolean {
+  return bytes > MAX_JS_CHUNK_BYTES;
+}
+
 describe('webui 构建产物', () => {
   it('产物目录存在（CI 里 build 在 test 之前，不允许缺产物）', async () => {
     let exists = true;
@@ -76,6 +83,30 @@ describe('webui 构建产物', () => {
       }
     }
     expect(offenders).toEqual([]);
+  });
+
+  it('单个 JS chunk 不超过 500KB（分包不退回巨石）', async () => {
+    let exists = true;
+    try {
+      await stat(DIST_DIR);
+    } catch {
+      exists = false;
+    }
+    if (!exists) return;
+    const files = await readdir(DIST_DIR, { recursive: true } as { recursive: true });
+    const oversized: string[] = [];
+    let count = 0;
+    for (const file of files) {
+      if (!String(file).endsWith('.js')) continue;
+      count += 1;
+      const info = await stat(new URL(String(file), DIST_DIR));
+      if (isChunkOverBudget(info.size)) oversized.push(`${file} ${(info.size / 1024).toFixed(1)}KB`);
+      // 轻量化自检：xlsx 等大块不应重新塞回初始入口（仅占位断言，不绑定具体 hash 名）。
+    }
+    expect(count).toBeGreaterThan(0);
+    expect(oversized).toEqual([]);
+    expect(isChunkOverBudget(MAX_JS_CHUNK_BYTES + 1)).toBe(true);
+    expect(isChunkOverBudget(MAX_JS_CHUNK_BYTES)).toBe(false);
   });
 
   it('判据自检：能抓住真正的 node: 引用，也不误伤压缩后的对象属性', () => {
