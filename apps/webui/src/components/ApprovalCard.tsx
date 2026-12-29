@@ -6,7 +6,7 @@
  */
 import { useEffect, useState } from 'react';
 import type { Approval, Identity } from '../types';
-import { approvalStatusLabel, auditStatusLabel, formatDateTime, prettyJson } from '../format';
+import { approvalStatusLabel, auditStatusLabel, formatDateTime, knowledgeApprovalSummary, prettyJson } from '../format';
 import { ADMIN_ROLES, APPROVER_ROLES, canDecideApproval } from '../permissions';
 import { Badge, EmptyState, ErrorNotice, JsonBlock, Loading } from './ui';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from './ui/dialog';
@@ -170,6 +170,7 @@ export function ApprovalCard({
   const [comment, setComment] = useState('');
   const assignment = approval.args.assignment as { commentRequired?: boolean } | undefined;
   const commentRequired = assignment?.commentRequired === true;
+  const knowledgeSummary = knowledgeApprovalSummary(approval.tool, approval.args);
   // 坏掉的会签单（没有具名审批人）：投不了票，但**必须让人看见**，
   // 否则它静静躺在审批中心里，没人知道有这么一张卡死的单子。
   const assignmentIssue = approval.assignmentIssue;
@@ -237,6 +238,17 @@ export function ApprovalCard({
             </div>
           ) : null}
         </div>
+      ) : null}
+
+      {knowledgeSummary ? (
+        <section className="border-border bg-muted/30 mb-3 rounded-md border px-3 py-2" aria-label="知识库操作摘要">
+          <h3 className="mb-1.5 text-xs font-semibold">{knowledgeSummary.title}</h3>
+          {knowledgeSummary.fields.length > 0 ? (
+            <ul className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-xs">
+              {knowledgeSummary.fields.map((field) => <li key={field}>{field}</li>)}
+            </ul>
+          ) : null}
+        </section>
       ) : null}
 
       <div className="mb-3">

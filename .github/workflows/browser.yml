@@ -4,6 +4,7 @@ name: Browser E2E (可选)
 # 触发方式：
 #   · Actions → Browser E2E (可选) → Run workflow（选 smoke / full）
 #   · PR 上由维护者打 `browser-smoke` 标签（等价 smoke）
+#   · 每日定时（schedule，UTC 18:00 ≈ 北京时间 02:00）自动跑 full，避免只在人工触发时才验证
 # 轻栈 = Keycloak 容器 + 网关（临时 SQLite/文件对象存储）+ agent-core（Redis + Temporal 开发 CLI）
 #        + 控制台 vite preview；四个演示账号使用固定测试口令（仅本次 job 生效）。
 on:
@@ -19,6 +20,8 @@ on:
           - full
   pull_request:
     types: [labeled]
+  schedule:
+    - cron: '0 18 * * *'
 
 concurrency:
   group: browser-${{ github.ref }}-${{ github.event_name }}
@@ -29,8 +32,8 @@ permissions:
 
 jobs:
   browser:
-    name: browser (${{ inputs.suite || 'smoke' }})
-    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'browser-smoke'
+    name: browser (${{ inputs.suite || (github.event_name == 'schedule' && 'full' || 'smoke') }})
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || github.event.label.name == 'browser-smoke'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     services:
@@ -80,7 +83,7 @@ jobs:
           .cache/temporal/temporal --version
       - name: 启动最小栈并运行浏览器套件
         env:
-          SUITE: ${{ inputs.suite || 'smoke' }}
+          SUITE: ${{ inputs.suite || (github.event_name == 'schedule' && 'full' || 'smoke') }}
         run: |
           mkdir -p "$EAP_CI_DIR"
           nohup .cache/temporal/temporal server start-dev --ip 127.0.0.1 --port 7233 --ui-port 8233 --headless --db-filename "$EAP_CI_DIR/temporal.db" > "$EAP_CI_DIR/temporal.log" 2>&1 &

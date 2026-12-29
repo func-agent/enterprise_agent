@@ -50,6 +50,34 @@ describe('审批操作显示权限', () => {
     expect(html).not.toContain('>驳回<');
   });
 
+  it('知识库入审批单展示语义摘要（来源类型/页数口径/版本），原始参数仍可查看', () => {
+    const approval: Approval = {
+      ...pendingApproval,
+      tool: 'knowledge.upsert_pdf_document',
+      args: {
+        id: 'doc-1',
+        title: '培训课件',
+        sourceType: 'pptx',
+        sourceName: '入职培训.pptx',
+        deptId: 'dept-hr',
+        sensitivity: 'internal',
+        pageCount: 3,
+        chunkCount: 12,
+        docVersion: 'v1.0',
+        effectiveDate: '2026-08-01',
+        parseQuality: 'low',
+      },
+    };
+    const html = renderCard({ ...requester, role: 'manager' }, approval);
+    expect(html).toContain('知识库操作摘要');
+    expect(html).toContain('知识库文档入库（PPT）');
+    expect(html).toContain('幻灯片数：3');
+    expect(html).toContain('分块数：12');
+    expect(html).toContain('版本：v1.0');
+    expect(html).toContain('生效日期：2026-08-01');
+    expect(html).toContain('调用参数');
+  });
+
   it('审批角色可以处理其他用户发起的待审批单', () => {
     for (const role of ['manager', 'admin', 'platform-admin']) {
       const identity = { ...requester, role };

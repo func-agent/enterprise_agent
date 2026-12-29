@@ -606,6 +606,12 @@ export const config = {
     maxPdfChars: positiveInt('KNOWLEDGE_MAX_PDF_CHARS', 2_000_000),
     /** 子块数量上限 */
     maxChunks: positiveInt('KNOWLEDGE_MAX_CHUNKS', 5000),
+    /** 同时解析的知识库上传数量上限（PDF / Office 共用解析闸门） */
+    parseConcurrency: positiveInt('KNOWLEDGE_PARSE_CONCURRENCY', 2),
+    /** 解析排队队列长度上限（超过返回 503 parse_busy） */
+    parseQueueLimit: positiveInt('KNOWLEDGE_PARSE_QUEUE_LIMIT', 8),
+    /** 解析排队超时（毫秒） */
+    parseQueueTimeoutMs: positiveInt('KNOWLEDGE_PARSE_QUEUE_TIMEOUT_MS', 15_000),
     /** child 目标大小（保守 token，1 字符 ≈ 1 token） */
     chunkTargetTokens: positiveInt('KNOWLEDGE_CHUNK_TARGET_TOKENS', 400),
     /** parent 目标大小 */

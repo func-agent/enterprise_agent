@@ -1,5 +1,5 @@
 {
-  "description": "离线黄金集：直接解析本地 PDF 夹具并建内存 SQLite BM25 索引评测（node scripts/eval-knowledge-pdf.mjs --offline），不需要在线栈；覆盖中文制度（差旅报销 / 年假考勤）、真实双栏版面与书签大纲夹具共 4 份文档 19 条用例，外加加密 PDF 解析失败断言",
+  "description": "离线黄金集：直接解析本地 PDF 夹具与生成的最小 Office（Word/Excel/PPT）OOXML 夹具并建内存 SQLite BM25 索引评测（node scripts/eval-knowledge-pdf.mjs --offline），不需要在线栈；覆盖中文制度（差旅报销 / 年假考勤）、真实双栏版面、书签大纲共 4 份 PDF 夹具 + 3 份 Office 夹具（Word 两页 / Excel 两工作表 / PPT 两页）共 7 份文档 25 条用例，外加加密 PDF 解析失败断言",
   "documents": [
     {
       "id": "cn-policy",
@@ -30,6 +30,30 @@
       "docTitle": "带书签大纲样例",
       "fixture": "tests/fixtures/knowledge/outlined.pdf",
       "docVersion": "v1.0"
+    },
+    {
+      "id": "office-docx",
+      "title": "Office 制度样例（Word）",
+      "docTitle": "Office 制度样例（Word）",
+      "generated": "docx",
+      "docVersion": "v1.0",
+      "effectiveDate": "2026-08-01"
+    },
+    {
+      "id": "office-xlsx",
+      "title": "Office 费用表（Excel）",
+      "docTitle": "Office 费用表（Excel）",
+      "generated": "xlsx",
+      "docVersion": "v1.0",
+      "effectiveDate": "2026-08-01"
+    },
+    {
+      "id": "office-pptx",
+      "title": "Office 培训课件（PPT）",
+      "docTitle": "Office 培训课件（PPT）",
+      "generated": "pptx",
+      "docVersion": "v1.0",
+      "effectiveDate": "2026-08-01"
     }
   ],
   "cases": [
@@ -201,6 +225,60 @@
         {
           "docTitle": "带书签大纲样例",
           "page": 1
+        }
+      ]
+    },
+    {
+      "query": "员工出差结束后 五个工作日 报销申请 部门负责人审批",
+      "expect": [
+        {
+          "docTitle": "Office 制度样例（Word）",
+          "page": 1
+        }
+      ]
+    },
+    {
+      "query": "补充规定 财务部 负责解释 二零二六年八月一日 施行",
+      "expect": [
+        {
+          "docTitle": "Office 制度样例（Word）",
+          "page": 2
+        }
+      ]
+    },
+    {
+      "query": "一线城市 住宿上限 600元 差旅住宿费",
+      "expect": [
+        {
+          "docTitle": "Office 费用表（Excel）",
+          "page": 1
+        }
+      ]
+    },
+    {
+      "query": "超过5000元 财务复核 分管领导批准",
+      "expect": [
+        {
+          "docTitle": "Office 费用表（Excel）",
+          "page": 2
+        }
+      ]
+    },
+    {
+      "query": "上传文档 PDF Word Excel PPT 生成审批单",
+      "expect": [
+        {
+          "docTitle": "Office 培训课件（PPT）",
+          "page": 1
+        }
+      ]
+    },
+    {
+      "query": "检索命中 章节路径 页码 引用格式 文档标题",
+      "expect": [
+        {
+          "docTitle": "Office 培训课件（PPT）",
+          "page": 2
         }
       ]
     }

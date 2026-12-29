@@ -584,6 +584,9 @@ priorityClassName: ""
 knowledgePdf:
   enabled: true
   officeEnabled: true      # Office（.docx/.xlsx/.pptx）上传解析开关
+  parseConcurrency: 2      # PDF / Office 同时解析上限
+  parseQueueLimit: 8       # 解析排队长度上限
+  parseQueueTimeoutMs: 15000
   parser: local            # local | docling | mineru（外部解析器需配对应的 url）
   doclingUrl: ""
   mineruUrl: ""

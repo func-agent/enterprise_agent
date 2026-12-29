@@ -273,7 +273,7 @@ CREATE INDEX IF NOT EXISTS idx_kstaging_tenant ON knowledge_doc_staging(tenant_i
   - `401/403`：未登录 / 非管理员 / 身份属性未确认
   - `413`：`pdf_too_large`
   - `422`：`not_pdf`、`pdf_encrypted`、`pdf_no_text_layer`、`pdf_too_many_pages`、`pdf_too_long`、`pdf_parse_failed`
-- 限额与开关（`packages/platform-core/src/config.ts` 的 knowledge 段，`.env.example` 登记）：`KNOWLEDGE_MAX_PDF_BYTES`（默认 20MB）、`KNOWLEDGE_MAX_PDF_PAGES`（默认 200）、`KNOWLEDGE_MAX_PDF_CHARS`（默认 2,000,000）、`KNOWLEDGE_MAX_CHUNKS`（5000）、`KNOWLEDGE_CHUNK_TARGET_TOKENS`（400）、`KNOWLEDGE_PARENT_TARGET_TOKENS`（1500）、`KNOWLEDGE_STAGING_TTL_HOURS`（24）、`KNOWLEDGE_PDF_ENABLED`（默认开）、`KNOWLEDGE_OFFICE_ENABLED`（默认开，Word / Excel / PPT 上传解析开关）、`KNOWLEDGE_PDF_PARSER`（P0 `local`；M4 起 `docling`，可显式 `mineru`）、`KNOWLEDGE_PDF_DOCLING_URL`、`KNOWLEDGE_PDF_MINERU_URL`、`KNOWLEDGE_PDF_PARSER_TIMEOUT_MS`、`KNOWLEDGE_CONTEXTUAL_CHUNKS`（P1 默认关）、`KNOWLEDGE_RERANK_ENABLED`（P1 默认关）、`KNOWLEDGE_RERANK_URL`（TEI 独立实例）；上传接口可选 query `parser=docling|mineru|local`（不填用全局默认）。
+- 限额与开关（`packages/platform-core/src/config.ts` 的 knowledge 段，`.env.example` 登记）：`KNOWLEDGE_MAX_PDF_BYTES`（默认 20MB）、`KNOWLEDGE_MAX_PDF_PAGES`（默认 200）、`KNOWLEDGE_MAX_PDF_CHARS`（默认 2,000,000）、`KNOWLEDGE_MAX_CHUNKS`（5000）、`KNOWLEDGE_CHUNK_TARGET_TOKENS`（400）、`KNOWLEDGE_PARENT_TARGET_TOKENS`（1500）、`KNOWLEDGE_STAGING_TTL_HOURS`（24）、`KNOWLEDGE_PDF_ENABLED`（默认开）、`KNOWLEDGE_OFFICE_ENABLED`（默认开，Word / Excel / PPT 上传解析开关）、`KNOWLEDGE_PARSE_CONCURRENCY`（2，PDF/Office 同时解析上限）、`KNOWLEDGE_PARSE_QUEUE_LIMIT`（8，解析排队上限）、`KNOWLEDGE_PARSE_QUEUE_TIMEOUT_MS`（15000，排队超时）、`KNOWLEDGE_PDF_PARSER`（P0 `local`；M4 起 `docling`，可显式 `mineru`）、`KNOWLEDGE_PDF_DOCLING_URL`、`KNOWLEDGE_PDF_MINERU_URL`、`KNOWLEDGE_PDF_PARSER_TIMEOUT_MS`、`KNOWLEDGE_CONTEXTUAL_CHUNKS`（P1 默认关）、`KNOWLEDGE_RERANK_ENABLED`（P1 默认关）、`KNOWLEDGE_RERANK_URL`（TEI 独立实例）；上传接口可选 query `parser=docling|mineru|local`（不填用全局默认）。
 
 **扩展 `GET /v1/knowledge/docs/:id`**
 
@@ -614,6 +614,13 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
 - **接口**：新增 `POST /v1/knowledge/office`（与 `/v1/knowledge/pdf` 相同的 raw body + query 元信息与校验规则）；
   新增 `GET /v1/knowledge/docs/:id/source` 统一下载原件（`Content-Disposition: attachment`、
   `filename*=UTF-8''…`、`X-Content-Type-Options: nosniff`）；原 `/v1/knowledge/docs/:id/pdf` 仅服务 PDF（非 PDF 404）。
+- **解析并发闸门**：`packages/gateway/src/knowledge/parse-gate.ts` 在解析阶段限制同时解析数（默认 2）、
+  队列长度（默认 8）与排队超时（默认 15s）；队列满/超时统一返回 `503 parse_busy` 并写 `knowledge.*.parse_failed`
+  审计（带 `queuedMs`），成功解析审计与日志同样记录 `queuedMs`；PDF 外部解析器与 Office 本地解析共用该闸门。
+- **引用与资料空间**：检索命中返回 `sourceType`，人读位置文案按来源区分 `第 N 页` / `第 N 个工作表` /
+  `第 N 张幻灯片`（引用方括号维持 `[标题, p.N]` 契约）；资料空间 Office 支持只读文本预览、加入工作任务
+  （`GET /v1/library/items/:id/task-context`，独立 LRU 缓存/并发闸门，429 `office_parse_busy`）与正文搜索
+  （`content-search`，Office 与 PDF 各自最多读取 20 个）。
 - **开关**：`KNOWLEDGE_OFFICE_ENABLED`（默认 `true`；关闭时 `POST /v1/knowledge/office` 返回
   `404 knowledge_office_disabled`），已同步 `.env.example`、Compose 与 Helm values。
 - **审计**：上传/解析审计按类型区分：`knowledge.office.upload.requested`、
@@ -624,10 +631,14 @@ M1–M3 合计约 **6–9 人日**（不含 M4 与 OCR 服务部署）。
 
 ### 13.3 判据
 
-- `tests/knowledge-pdf.test.ts`（Office 5 用例）：docx 标题/列表/表格/分页、styles.xml 标题识别、xlsx 多表与各类单元格、
-  pptx 幻灯片顺序与列表、全部错误分类。
-- `tests/knowledge-pdf-api.test.ts`（Office 4 用例）：管理员上传 docx 202 + 审批 args 元数据含 `sourceType/sourceMime`
+- `tests/knowledge-pdf.test.ts`（37 用例，含 Office 9 例 + ParseGate 3 例）：docx 标题/列表/表格/分页/文本框与页眉页脚忽略、
+  styles.xml 标题识别、xlsx 多表/各类单元格/空表跳过与错误值、pptx 幻灯片顺序/列表/组合形状/表格/备注忽略、命中引用文案
+  按来源类型区分、全部错误分类；解析并发闸门排队顺序/队列满/超时与释放不泄漏。
+- `tests/knowledge-pdf-api.test.ts`（19 用例，含 Office 4 例）：管理员上传 docx 202 + 审批 args 元数据含 `sourceType/sourceMime`
   且不含正文、错误分类/权限/开关关闭、`/source` 下载 attachment + 正确 MIME + nosniff（`/pdf` 对 Office 404）、
   审批驳回清理 staging 与原件对象。
-- `scripts/verify-console-knowledge-pdf.mjs`：浏览器端到端覆盖 PDF + Office（新增 13 项 Office 断言：上传、审批载荷、
-  列表徽标、详情元信息与下载按钮、原件下载接口、检索命中、删除审批清理）。
+- `tests/library-api.test.ts` 与 `tests/library-ui.test.ts`：资料空间 Office 识别/预览/加入任务/正文搜索/忙时 429/损坏 422。
+- `scripts/eval-knowledge-pdf.mjs --offline`：黄金集新增生成的 Word/Excel/PPT 夹具 3 份、6 条用例（共 7 份文档 25 条用例，
+  基线 `tests/fixtures/knowledge/baseline.offline.json` 已更新为 25/25）。
+- `scripts/verify-console-knowledge-pdf.mjs`：浏览器端到端覆盖 PDF + Word + Excel + PPT（**47 项**：Word 13 项、Excel/PPT 各 6 项，
+  含上传、审批载荷、列表徽标、详情口径与下载按钮、原件下载接口、检索命中、删除审批清理）。

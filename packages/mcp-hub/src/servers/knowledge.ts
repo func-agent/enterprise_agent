@@ -197,16 +197,16 @@ function normalizeDateArg(value: unknown): string | undefined {
   return /^\d{4}-\d{2}-\d{2}$/.test(text) ? text : undefined;
 }
 
-/** 按 docId 批量取文档元数据（版本 / 生效日期）—— 只为给命中补字段与过滤，不搬正文。 */
+/** 按 docId 批量取文档元数据（来源类型 / 版本 / 生效日期）—— 只为给命中补字段与过滤，不搬正文。 */
 async function knowledgeDocMeta(
   store: MetadataStore,
   tenantId: string,
   docIds: readonly string[],
-): Promise<Map<string, { docVersion?: string; effectiveDate?: string }>> {
-  const out = new Map<string, { docVersion?: string; effectiveDate?: string }>();
+): Promise<Map<string, { sourceType?: string; docVersion?: string; effectiveDate?: string }>> {
+  const out = new Map<string, { sourceType?: string; docVersion?: string; effectiveDate?: string }>();
   for (const docId of new Set(docIds)) {
     const doc = await store.getKnowledgeDoc(tenantId, docId).catch(() => undefined);
-    if (doc) out.set(docId, { docVersion: doc.docVersion, effectiveDate: doc.effectiveDate });
+    if (doc) out.set(docId, { sourceType: doc.sourceType, docVersion: doc.docVersion, effectiveDate: doc.effectiveDate });
   }
   return out;
 }
@@ -334,6 +334,7 @@ async function visualPageHits(
     pageNo: item.row.pageNo,
     pageEnd: item.row.pageNo,
     chunkType: 'page_image',
+    sourceType: item.doc.sourceType ?? 'text',
     source: 'visual',
   }));
 }
@@ -381,6 +382,8 @@ interface KnowledgeHit {
   pageNo?: number | null;
   pageEnd?: number | null;
   chunkType?: string;
+  /** 文档来源类型（text / pdf / docx / xlsx / pptx），用于命中页码文案与引用展示 */
+  sourceType?: string | null;
   /** 父块正文（供生成侧使用；text 文档为空） */
   context?: string;
   /** 命中来源：text / visual / both（融合后才有） */
@@ -628,6 +631,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
                 pageNo: hit.pageNo,
                 pageEnd: hit.pageEnd,
                 chunkType: hit.chunkType,
+                sourceType: metaByDoc.get(hit.docId)?.sourceType ?? 'text',
                 docVersion: metaByDoc.get(hit.docId)?.docVersion ?? null,
                 effectiveDate: metaByDoc.get(hit.docId)?.effectiveDate ?? null,
               }));
@@ -763,6 +767,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           pageNo: x.candidate.pageNo,
           pageEnd: x.candidate.pageEnd,
           chunkType: x.candidate.chunkType,
+          sourceType: x.candidate.doc.sourceType ?? 'text',
           docVersion: x.candidate.doc.docVersion ?? null,
           effectiveDate: x.candidate.doc.effectiveDate ?? null,
         }));
@@ -804,7 +809,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
               (d) =>
                 `${d.id} | ${d.title} | 部门 ${d.deptId} | 密级 ${d.sensitivity}` +
                 (d.sourceType && d.sourceType !== 'text'
-                  ? ` | ${PARSED_SOURCE_LABEL[d.sourceType] ?? d.sourceType} ${d.pageCount ?? '?'} 页`
+                  ? ` | ${PARSED_SOURCE_LABEL[d.sourceType] ?? d.sourceType} ${d.pageCount ?? '?'} ${parsedPageUnit(d.sourceType)}`
                   : ''),
             )
             .join('\n') || '暂无文档',
@@ -1116,6 +1121,20 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
   ];
 }
 
+/** 解析型来源的页口径单位：xlsx 为工作表、pptx 为幻灯片，其余沿用页。 */
+function parsedPageUnit(sourceType?: string | null): string {
+  if (sourceType === 'xlsx') return '个工作表';
+  if (sourceType === 'pptx') return '张幻灯片';
+  return '页';
+}
+
+/** 命中页位置的人读文案（按来源类型区分页 / 工作表 / 幻灯片）。 */
+export function hitPageLabel(sourceType: string | null | undefined, pageNo: number): string {
+  if (sourceType === 'xlsx') return `第 ${pageNo} 个工作表`;
+  if (sourceType === 'pptx') return `第 ${pageNo} 张幻灯片`;
+  return `第 ${pageNo} 页`;
+}
+
 /** 命中结果统一渲染 —— 带来源标注（含页码引用），便于 Agent 溯源 */
 export function renderHits(
   hits: {
@@ -1126,13 +1145,15 @@ export function renderHits(
     snippet: string;
     pageNo?: number | null;
     sectionPath?: string | null;
+    sourceType?: string | null;
     context?: string;
   }[],
 ): string {
   if (!hits.length) return '未检索到权限范围内的文档。';
   return hits
     .map((h, i) => {
-      const page = h.pageNo ? `，第 ${h.pageNo} 页 [${h.title}, p.${h.pageNo}]` : '';
+      // 引用方括号维持 p.N 约定（下游引用解析依赖该格式），人读位置按来源类型区分。
+      const page = h.pageNo ? `，${hitPageLabel(h.sourceType, h.pageNo)} [${h.title}, p.${h.pageNo}]` : '';
       const section = h.sectionPath ? `，章节「${h.sectionPath}」` : '';
       return `[${i + 1}] 《${h.title}》${page}（来源 ${h.docId}${section}，密级 ${h.sensitivity}，得分 ${h.score}）\n${h.context ?? h.snippet}`;
     })

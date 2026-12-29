@@ -543,6 +543,8 @@ export interface KnowledgeHit {
   pageNo?: number | null;
   pageEnd?: number | null;
   chunkType?: string;
+  /** 文档来源类型（text / pdf / docx / xlsx / pptx），用于命中页码文案 */
+  sourceType?: KnowledgeSourceType;
   /** 父块正文（PDF 文档命中时为上下文） */
   context?: string;
   /** 文档版本 / 生效日期（检索命中带出） */

@@ -28,6 +28,8 @@
     "build:web": "npm --workspace apps/webui run build",
     "dev:web": "npm --workspace apps/webui run dev",
     "test": "vitest run",
+    "test:fast": "vitest run --exclude tests/storage-migration-legacy.test.ts --exclude tests/storage-migration-backup.test.ts",
+    "test:slow": "vitest run tests/storage-migration-legacy.test.ts tests/storage-migration-backup.test.ts",
     "test:watch": "vitest",
     "e2e": "./scripts/e2e-check.sh",
     "token": "tsx scripts/issue-token.ts",

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { PdfTaskBusyError, pdfTaskTextService } from '../packages/gateway/src/library/pdf-task-text.js';
+import { OfficeTaskTextBusyError, officeTaskTextService } from '../packages/gateway/src/library/office-task-text.js';
+import { makeDocx } from './helpers/make-office.js';
 import express from 'express';
 import type { AddressInfo } from 'node:net';
 import {
@@ -1141,5 +1143,41 @@ describe('资料空间接口', () => {
     const failed = await call(`/v1/library/items/${broken.id}/task-context`);
     expect(failed.status).toBe(422);
     expect(((await failed.json()) as { error: string }).error).toMatch(/pdf/i);
+  });
+
+  it('Office 可加入工作任务与正文搜索（抽取文本），不可解析 Office 返回 422，忙时 429', async () => {
+    const docxBytes = makeDocx([
+      { text: '资料空间 Office 预览与任务上下文测试文档', style: 'Title' },
+      { text: '这是一段足够长的 Word 正文内容，用于验证资料空间能够抽取 Office 文本、支持正文搜索并加入工作任务。' },
+    ]);
+    const docx = await createFile('制度说明.docx', docxBytes, {
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+    const response = await call(`/v1/library/items/${docx.id}/task-context`);
+    expect(response.status).toBe(200);
+    const body = ((await response.json()) as { data: { content: string; truncated: boolean } }).data;
+    expect(body.content).toContain('资料名称：制度说明.docx');
+    expect(body.content).toContain('资料空间 Office 预览与任务上下文测试文档');
+    expect(body.truncated).toBe(false);
+
+    const search = await call(`/v1/library/content-search?q=${encodeURIComponent('Office 预览')}`);
+    expect(search.status).toBe(200);
+    const searchBody = ((await search.json()) as { data: { items: Array<{ item: LibraryItemView; snippet: string }>; matched: number } }).data;
+    expect(searchBody.matched).toBe(1);
+    expect(searchBody.items[0]?.item.id).toBe(docx.id);
+    expect(searchBody.items[0]?.snippet).toContain('Office 预览');
+
+    const busySpy = vi.spyOn(officeTaskTextService, 'extract').mockRejectedValueOnce(new OfficeTaskTextBusyError());
+    const busy = await call(`/v1/library/items/${docx.id}/task-context`);
+    busySpy.mockRestore();
+    expect(busy.status).toBe(429);
+    expect(((await busy.json()) as { error: string }).error).toBe('office_parse_busy');
+
+    const broken = await createFile('损坏文档.docx', Buffer.from('not an office file'), {
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+    const failed = await call(`/v1/library/items/${broken.id}/task-context`);
+    expect(failed.status).toBe(422);
+    expect(((await failed.json()) as { error: string }).error).toBe('not_office');
   });
 });

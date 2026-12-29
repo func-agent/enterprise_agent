@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isPdfLibraryItem, isTextLibraryItem } from '@eap/platform-core/types';
+import { isOfficeLibraryItem, isPdfLibraryItem, isTextLibraryItem, officeLibraryKind } from '@eap/platform-core/types';
 import { restoreLibraryItemVersionsBatch, updateLibraryItem, uploadLibraryFile } from '../apps/webui/src/api/library';
 import { canAccessTab } from '../apps/webui/src/components/AppSidebar';
 import { formatBytes } from '../apps/webui/src/format';
@@ -272,6 +272,18 @@ describe('资料空间 PDF 识别', () => {
     expect(isPdfLibraryItem({ name: '扫描件.pdf', mimeType: 'application/octet-stream' })).toBe(true);
     expect(isPdfLibraryItem({ name: '页面.pdf', mimeType: 'text/html' })).toBe(false);
     expect(isPdfLibraryItem({ name: '说明.md', mimeType: 'text/markdown' })).toBe(false);
+  });
+});
+
+describe('资料空间 Office 识别', () => {
+  it('按 MIME 或扩展名识别 docx/xlsx/pptx，声明为其它类型的同名文件不误判', () => {
+    expect(officeLibraryKind({ name: '制度.docx', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' })).toBe('docx');
+    expect(officeLibraryKind({ name: '预算.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })).toBe('xlsx');
+    expect(officeLibraryKind({ name: '汇报.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' })).toBe('pptx');
+    expect(officeLibraryKind({ name: '制度.docx', mimeType: 'application/octet-stream' })).toBe('docx');
+    expect(officeLibraryKind({ name: '页面.docx', mimeType: 'text/html' })).toBeNull();
+    expect(isOfficeLibraryItem({ name: '说明.md', mimeType: 'text/markdown' })).toBe(false);
+    expect(isOfficeLibraryItem({ name: '制度.pdf', mimeType: 'application/pdf' })).toBe(false);
   });
 });
 

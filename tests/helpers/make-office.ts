@@ -100,11 +100,18 @@ export interface DocxParagraph {
   list?: boolean;
   /** 段落后插入显式分页符 */
   pageBreak?: boolean;
+  /** 段落内文本框内容（w:drawing/wps:txbx/w:txbxContent） */
+  textbox?: string[];
 }
 
 export function makeDocx(
   paragraphs: DocxParagraph[],
-  options: { table?: string[][]; stylesXml?: string } = {},
+  options: {
+    table?: string[][];
+    stylesXml?: string;
+    headerText?: string;
+    footerText?: string;
+  } = {},
 ): Buffer {
   const ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
   const paraXml = (p: DocxParagraph): string => {
@@ -113,8 +120,17 @@ export function makeDocx(
     if (p.list) pPrParts.push('<w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr>');
     const pPr = pPrParts.length ? `<w:pPr>${pPrParts.join('')}</w:pPr>` : '';
     const body = `<w:r><w:t xml:space="preserve">${escapeXml(p.text)}</w:t></w:r>`;
+    const textboxXml = p.textbox && p.textbox.length > 0
+      ? `<w:r><w:drawing><wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">`
+        + '<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData>'
+        + '<wps:wsp xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"><wps:txbx><w:txbxContent>'
+        + p.textbox
+          .map((line) => `<w:p><w:r><w:t xml:space="preserve">${escapeXml(line)}</w:t></w:r></w:p>`)
+          .join('')
+        + '</w:txbxContent></wps:txbx></wps:wsp></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>'
+      : '';
     const brk = p.pageBreak ? '<w:r><w:br w:type="page"/></w:r>' : '';
-    return `<w:p>${pPr}${body}${brk}</w:p>`;
+    return `<w:p>${pPr}${body}${textboxXml}${brk}</w:p>`;
   };
   const tableXml = options.table
     ? `<w:tbl>${options.table
@@ -131,18 +147,27 @@ export function makeDocx(
   <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:pPr><w:outlineLvl w:val="0"/></w:pPr></w:style>
   <w:style w:type="paragraph" w:styleId="Heading2"><w:name w:val="heading 2"/><w:pPr><w:outlineLvl w:val="1"/></w:pPr></w:style>
 </w:styles>`;
-  return makeZip({
+  const entries: Record<string, string> = {
     'word/document.xml': documentXml,
     'word/styles.xml': stylesXml,
     '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"/>',
-  });
+  };
+  if (options.headerText !== undefined) {
+    entries['word/header1.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:hdr ${ns}><w:p><w:r><w:t xml:space="preserve">${escapeXml(options.headerText)}</w:t></w:r></w:p></w:hdr>`;
+  }
+  if (options.footerText !== undefined) {
+    entries['word/footer1.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr ${ns}><w:p><w:r><w:t xml:space="preserve">${escapeXml(options.footerText)}</w:t></w:r></w:p></w:ftr>`;
+  }
+  return makeZip(entries);
 }
 
 export type XlsxCell =
   | string
   | number
   | boolean
-  | { value: string; inline?: boolean; formula?: string };
+  | { value: string; inline?: boolean; formula?: string; error?: boolean };
 
 export interface XlsxSheet {
   name: string;
@@ -187,7 +212,8 @@ export function makeXlsx(sheets: XlsxSheet[]): Buffer {
               return `<c r="${ref}" t="inlineStr"><is><t>${escapeXml(cell.value)}</t></is></c>`;
             }
             const formula = cell.formula ? `<f>${escapeXml(cell.formula)}</f>` : '';
-            return `<c r="${ref}">${formula}<v>${escapeXml(cell.value)}</v></c>`;
+            const errorType = cell.error ? ' t="e"' : '';
+            return `<c r="${ref}"${errorType}>${formula}<v>${escapeXml(cell.value)}</v></c>`;
           })
           .join('');
         return `<row r="${rIndex + 1}">${cellsXml}</row>`;
@@ -227,6 +253,12 @@ export interface PptxSlide {
   title?: string;
   bullets?: string[];
   paragraphs?: string[];
+  /** 组合形状里的正文段落（p:grpSp/p:sp） */
+  group?: string[];
+  /** 表格（p:graphicFrame/a:tbl） */
+  table?: string[][];
+  /** 演讲者备注（独立 notesSlide 文件，解析器不应把备注当正文） */
+  notes?: string;
 }
 
 export function makePptx(slides: PptxSlide[]): Buffer {
@@ -270,9 +302,36 @@ export function makePptx(slides: PptxSlide[]): Buffer {
         + `<p:txBody><a:bodyPr/><a:lstStyle/>${bodyParagraphs.join('')}</p:txBody></p:sp>`,
       );
     }
+    if (slide.group && slide.group.length > 0) {
+      const groupBody = slide.group
+        .map((line) => `<a:p><a:r><a:t>${escapeXml(line)}</a:t></a:r></a:p>`)
+        .join('');
+      shapes.push(
+        `<p:grpSp><p:nvGrpSpPr><p:cNvPr id="${index * 10 + 4}" name="Group"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>`
+        + `<p:sp><p:nvSpPr><p:cNvPr id="${index * 10 + 5}" name="GroupText"/><p:cNvSpPr/><p:nvPr/></p:nvPr></p:nvSpPr>`
+        + `<p:txBody><a:bodyPr/><a:lstStyle/>${groupBody}</p:txBody></p:sp></p:grpSp>`,
+      );
+    }
+    if (slide.table && slide.table.length > 0) {
+      const rows = slide.table
+        .map((row) => `<a:tr h="370840">${row
+          .map((cell) => `<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${escapeXml(cell)}</a:t></a:r></a:p></a:txBody></a:tc>`)
+          .join('')}</a:tr>`)
+        .join('');
+      shapes.push(
+        `<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="${index * 10 + 6}" name="Table"/><p:cNvGraphicFramePr/><p:nvPr/></p:nvGraphicFramePr>`
+        + '<p:xfrm/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table">'
+        + `<a:tbl><a:tblPr/><a:tblGrid/>${rows}</a:tbl></a:graphicData></a:graphic></p:graphicFrame>`,
+      );
+    }
     const slideXml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld ${pNs} ${aNs} ${rNs}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${shapes.join('')}</p:spTree></p:cSld></p:sld>`;
     entries[`ppt/slides/slide${index + 1}.xml`] = slideXml;
+    if (slide.notes) {
+      entries[`ppt/notesSlides/notesSlide${index + 1}.xml`] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<p:notes ${pNs} ${aNs} ${rNs}><p:cSld><p:spTree><p:sp><p:nvSpPr><p:cNvPr id="2" name="Notes"/><p:cNvSpPr/><p:nvPr/></p:nvPr></p:nvSpPr>`
+        + `<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${escapeXml(slide.notes)}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:notes>`;
+    }
   });
   return makeZip(entries);
 }

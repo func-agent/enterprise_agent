@@ -139,6 +139,46 @@ function makeDocx(paragraphs) {
   });
 }
 
+function makeXlsx(sheets) {
+  const entries = {};
+  sheets.forEach((sheet, index) => {
+    const rowsXml = sheet.rows.map((row, r) => `<row r="${r + 1}">${row.map((cell, c) => {
+      const ref = `${String.fromCharCode(65 + c)}${r + 1}`;
+      const text = String(cell);
+      if (/^\d+$/.test(text)) return `<c r="${ref}"><v>${text}</v></c>`;
+      return `<c r="${ref}" t="inlineStr"><is><t>${esc(text)}</t></is></c>`;
+    }).join('')}</row>`).join('');
+    entries[`xl/worksheets/sheet${index + 1}.xml`] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowsXml}</sheetData></worksheet>`;
+  });
+  entries['xl/workbook.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${sheets.map((sheet, index) => `<sheet name="${esc(sheet.name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join('')}</sheets></workbook>`;
+  entries['xl/_rels/workbook.xml.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${sheets.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join('')}</Relationships>`;
+  return makeStoredZip(entries);
+}
+
+function makePptx(slides) {
+  const pNs = 'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+  const aNs = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"';
+  const rNs = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  const entries = {};
+  slides.forEach((slide, index) => {
+    const title = `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>${esc(slide.title)}</a:t></a:r></a:p></p:txBody></p:sp>`;
+    const body = `<p:sp><p:nvSpPr><p:cNvPr id="3" name="Content"/><p:cNvSpPr/><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:txBody><a:bodyPr/><a:lstStyle/>${slide.bullets.map((line) => `<a:p><a:pPr><a:buChar char="•"/></a:pPr><a:r><a:t>${esc(line)}</a:t></a:r></a:p>`).join('')}</p:txBody></p:sp>`;
+    entries[`ppt/slides/slide${index + 1}.xml`] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld ${pNs} ${aNs} ${rNs}><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>${title}${body}</p:spTree></p:cSld></p:sld>`;
+  });
+  entries['ppt/presentation.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation ${pNs} ${aNs} ${rNs}><p:sldIdLst>${slides.map((_, index) => `<p:sldId id="${256 + index}" r:id="rId${index + 1}"/>`).join('')}</p:sldIdLst></p:presentation>`;
+  entries['ppt/_rels/presentation.xml.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${slides.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${index + 1}.xml"/>`).join('')}</Relationships>`;
+  return makeStoredZip(entries);
+}
+
+function esc(value) {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 let failures = 0;
 function check(name, ok, detail = '') {
   if (!ok) failures += 1;
@@ -212,6 +252,38 @@ async function main() {
   const officeTitle = `E2E-Word-制度-${ts}`;
   const officeFileName = `office-policy-${ts}.docx`;
   const docxPath = resolve(ROOT, `.cache/${officeFileName}`);
+  const xlsxTitle = `E2E-Excel-费用表-${ts}`;
+  const xlsxFileName = `expense-policy-${ts}.xlsx`;
+  const xlsxPath = resolve(ROOT, `.cache/${xlsxFileName}`);
+  writeFileSync(xlsxPath, makeXlsx([
+    {
+      name: '费用限额表',
+      rows: [
+        ['城市级别', '住宿上限', '备注'],
+        ['一线城市', '600元', '差旅住宿费按城市级别执行上限标准，超标需要提前批准'],
+      ],
+    },
+    {
+      name: '审批权限表',
+      rows: [
+        ['金额区间', '审批人'],
+        ['超过5000元', '财务复核后由分管领导批准，并留存电子凭证归档'],
+      ],
+    },
+  ]));
+  const pptxTitle = `E2E-PPT-培训课件-${ts}`;
+  const pptxFileName = `training-deck-${ts}.pptx`;
+  const pptxPath = resolve(ROOT, `.cache/${pptxFileName}`);
+  writeFileSync(pptxPath, makePptx([
+    {
+      title: '知识库使用培训',
+      bullets: ['上传文档支持 PDF 与 Word、Excel、PPT 并生成审批单，审批通过后参与检索。'],
+    },
+    {
+      title: '检索与引用',
+      bullets: ['检索命中会显示章节路径与页码，引用格式包含文档标题与页码信息。'],
+    },
+  ]));
   writeFileSync(docxPath, makeDocx([
     { text: '员工差旅与报销管理制度（Office 验收）', style: 'Title' },
     { text: '第一章 报销标准', style: 'Heading1' },
@@ -438,10 +510,80 @@ async function main() {
     await page.getByRole('button', { name: '刷新', exact: true }).click();
     await page.waitForTimeout(1200);
     check('Office 删除后列表不再显示该文档', (await page.locator(`button[aria-label="删除 ${officeTitle}"]`).count()) === 0);
+
+    // 7) Excel / PPT 上传审批最小闭环（列表徽标 / 详情口径 / 原件接口 / 删除）
+    for (const spec of [
+      {
+        kind: 'xlsx',
+        title: xlsxTitle,
+        fileName: xlsxFileName,
+        path: xlsxPath,
+        badge: 'Excel · 2 表',
+        countLabel: '工作表数 / 分块数',
+        countText: '2 个工作表',
+        downloadLabel: '下载原文件（Excel）',
+        mime: 'spreadsheetml.sheet',
+      },
+      {
+        kind: 'pptx',
+        title: pptxTitle,
+        fileName: pptxFileName,
+        path: pptxPath,
+        badge: 'PPT · 2 页',
+        countLabel: '幻灯片数 / 分块数',
+        countText: '2 张幻灯片',
+        downloadLabel: '下载原文件（PPT）',
+        mime: 'presentationml.presentation',
+      },
+    ]) {
+      await page.getByRole('button', { name: '上传文档', exact: true }).click();
+      await page.waitForSelector('h2:has-text("上传文档")', { timeout: 10000 });
+      await page.setInputFiles('input[aria-label="选择文档文件"]', spec.path);
+      await page.fill('#knowledge-upload-title', spec.title);
+      await page.getByRole('button', { name: '上传并提交审批', exact: true }).click();
+      await page.waitForSelector('h2:has-text("上传文档")', { state: 'detached', timeout: 30000 }).catch(() => {});
+      const pending = await waitPending(adminToken, (a) => a.tool === 'knowledge.upsert_pdf_document' && a.args?.title === spec.title);
+      check(`${spec.kind} 上传生成审批单并解析出 2 页`,
+        pending?.args?.sourceType === spec.kind && pending?.args?.pageCount === 2 && pending?.args?.chunkCount > 0,
+        pending ? `${String(pending.id).slice(0, 8)} / 页 ${pending.args?.pageCount}` : '未找到待审批单');
+      const decided = await decide(pending?.id, opsToken);
+      check(`${spec.kind} 审批通过并执行写入`, decided.status === 200 && decided.body?.executed?.ok === true);
+      await page.getByRole('button', { name: '刷新', exact: true }).click();
+      await page.waitForSelector(`button:has-text("${spec.title}")`, { timeout: 15000 });
+      const rowText = await page.locator('tr', { hasText: spec.title }).first().innerText();
+      check(`${spec.kind} 列表徽标显示「${spec.badge}」`, rowText.includes(spec.badge),
+        rowText.replace(/\s+/g, ' ').slice(0, 90));
+      await page.locator(`button:has-text("${spec.title}")`).first().click();
+      await page.waitForSelector('[aria-label="文档详情"]', { timeout: 10000 });
+      await page.waitForTimeout(600);
+      const detailText = await page.locator('[aria-label="文档详情"]').innerText();
+      check(`${spec.kind} 详情按来源展示口径与下载按钮`,
+        detailText.includes(spec.countLabel) && detailText.includes(spec.countText)
+        && (await page.getByRole('button', { name: new RegExp(spec.downloadLabel) }).count()) > 0,
+        detailText.replace(/\s+/g, ' ').slice(0, 120));
+      const sourceRes = await fetch(`${GATEWAY_URL}/v1/knowledge/docs/${pending?.args?.id}/source`, {
+        headers: { Authorization: `Bearer ${adminToken}` },
+      });
+      check(`${spec.kind} 原件下载接口返回 attachment + 正确 MIME`,
+        sourceRes.status === 200
+        && (sourceRes.headers.get('content-type') ?? '').includes(spec.mime)
+        && (sourceRes.headers.get('content-disposition') ?? '').includes('attachment;'),
+        `HTTP ${sourceRes.status} ${sourceRes.headers.get('content-type') ?? ''}`);
+      await sourceRes.arrayBuffer();
+      await page.locator(`button[aria-label="删除 ${spec.title}"]`).first().click();
+      const delPending = await waitPending(adminToken, (a) => a.tool === 'knowledge.delete_document' && a.args?.id === pending?.args?.id);
+      const delDecided = await decide(delPending?.id, opsToken);
+      check(`${spec.kind} 删除审批通过并清理`,
+        Boolean(delPending) && delDecided.status === 200 && delDecided.body?.executed?.ok === true);
+      await page.getByRole('button', { name: '刷新', exact: true }).click();
+      await page.waitForTimeout(1000);
+    }
   } finally {
     await browser.close();
     rmSync(pdfPath, { force: true });
     rmSync(docxPath, { force: true });
+    rmSync(xlsxPath, { force: true });
+    rmSync(pptxPath, { force: true });
   }
 
   if (failures > 0) {

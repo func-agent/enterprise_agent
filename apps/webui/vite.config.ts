@@ -76,5 +76,29 @@ export default defineConfig({
     outDir: '../../dist/webui',
     emptyOutDir: true,
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        /**
+         * 把体积大且变动频率不同的第三方库拆开：
+         *   - React 运行时（长期缓存）
+         *   - 聊天/Markdown 渲染栈（assistant-ui / unified / remark）
+         *   - 工作流画布（@xyflow）
+         *   - Radix UI 与图标
+         * 业务页按路由懒加载，这里再拆 vendor 子块，避免 ChatPage 等单块过大。
+         */
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined;
+          // 只拆「独立的重量级渲染栈」，React 运行时/Radix 等交给 Rollup 自动共享，
+          // 避免把 React 与其生态拆成互相引用的两个 chunk 触发初始化顺序问题。
+          if (id.includes('@xyflow') || id.includes('/reactflow/')) return 'vendor-flow';
+          if (id.includes('@assistant-ui')) return 'vendor-assistant';
+          if (id.includes('remark-') || id.includes('/unified/')
+            || id.includes('/micromark') || id.includes('/mdast-') || id.includes('/hast-')
+            || id.includes('/unist-') || id.includes('/mdurl/') || id.includes('/markdown-')) return 'vendor-markdown';
+          if (id.includes('@ag-ui')) return 'vendor-ag-ui';
+          return undefined;
+        },
+      },
+    },
   },
 });

@@ -82,8 +82,10 @@ jobs:
           #    `postgres:<服务端主版本>` 同镜像里的客户端。
           (pg_dump --version && pg_restore --version) || \
             echo "PATH 上没有 pg_dump / pg_restore —— 演练会改用与服务端同版本的镜像客户端"
-      - run: npm test
-      # 知识库 PDF 离线黄金集（4 份夹具 / 19 条确定性样本 + 加密 PDF 失败断言；本地 BM25，不依赖在线栈/模型）
+      # 快测试套件：排除耗时最长的备份恢复/老库迁移演练（由 verify-heavy 并行 job 覆盖），
+      # 两个 job 合计仍跑完全部测试文件，不减少任何覆盖。
+      - run: npm run test:fast
+      # 知识库 PDF 离线黄金集（4 份 PDF + 3 份 Office 夹具 / 25 条确定性样本 + 加密 PDF 失败断言；本地 BM25，不依赖在线栈/模型）
       - name: 知识库 PDF 离线黄金集
         run: node scripts/eval-knowledge-pdf.mjs --offline --fail-on-regression
       # 启动期故障注入：错配必须失败即退出、Redis 不可达必须降级继续。
@@ -104,3 +106,54 @@ jobs:
       # 备份/恢复入口：计划模式只打印目标，不动数据
       - name: Backup/restore plan check
         run: bash scripts/backup.sh --plan
+
+  # 重型存储测试单独并行跑：老库迁移快照与备份恢复演练耗时长，
+  # 与 verify 的其余测试并行执行，缩短整体反馈时间；覆盖范围不减少
+  # （verify 用 test:fast 排除的正是本 job 的 test:slow 两个文件）。
+  verify-heavy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: ci-heavy-${{ github.ref }}
+      cancel-in-progress: true
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: eap_workflow_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d eap_workflow_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      WORKFLOW_TEST_POSTGRES_URL: postgres://postgres:postgres@127.0.0.1:5432/eap_workflow_test
+      WORKFLOW_TEST_REDIS_URL: redis://127.0.0.1:6379
+      EAP_REQUIRE_EXTERNAL_DEPS: 'true'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Check PostgreSQL client tools
+        run: |
+          (pg_dump --version && pg_restore --version) || \
+            echo "PATH 上没有 pg_dump / pg_restore —— 演练会改用与服务端同版本的镜像客户端"
+      - name: 重型存储测试（老库迁移 + 备份恢复演练）
+        run: npm run test:slow

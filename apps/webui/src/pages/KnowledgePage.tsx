@@ -31,8 +31,21 @@ import {
   uploadKnowledgeOffice,
   uploadKnowledgePdf,
 } from '../api';
-import type { Identity, KnowledgeDoc, KnowledgeSearchResult, KnowledgeSourceType, KnowledgeSummary } from '../types';
-import { formatDateTime, sensitivityTone } from '../format';
+import type { Identity, KnowledgeDoc, KnowledgeSearchResult, KnowledgeSummary } from '../types';
+import {
+  formatDateTime,
+  parsedPageLabel,
+  parsedSourceType,
+  PARSED_SOURCE_COUNT_LABEL,
+  PARSED_SOURCE_COUNT_TEXT,
+  PARSED_SOURCE_LABEL,
+  PARSED_SOURCE_UNIT,
+  sensitivityTone,
+  stripUploadExtension,
+  UPLOAD_ACCEPT,
+  UPLOAD_EXTENSION_LABEL,
+  uploadKindOf,
+} from '../format';
 import {
   Badge,
   DetailGrid,
@@ -82,68 +95,6 @@ const LIST_SORT_OPTIONS = [
 ] as const;
 
 type ListSortKey = (typeof LIST_SORT_OPTIONS)[number]['key'];
-
-type ParsedSourceType = Exclude<KnowledgeSourceType, 'text'>;
-
-const PARSED_SOURCE_LABEL: Record<ParsedSourceType, string> = {
-  pdf: 'PDF',
-  docx: 'Word',
-  xlsx: 'Excel',
-  pptx: 'PPT',
-};
-
-const PARSED_SOURCE_UNIT: Record<ParsedSourceType, string> = {
-  pdf: '页',
-  docx: '页',
-  xlsx: '表',
-  pptx: '页',
-};
-
-const PARSED_SOURCE_COUNT_LABEL: Record<ParsedSourceType, string> = {
-  pdf: '页数 / 分块数',
-  docx: '页数 / 分块数',
-  xlsx: '工作表数 / 分块数',
-  pptx: '幻灯片数 / 分块数',
-};
-
-const PARSED_SOURCE_COUNT_TEXT: Record<ParsedSourceType, (count: number) => string> = {
-  pdf: (count) => `${count} 页`,
-  docx: (count) => `${count} 页`,
-  xlsx: (count) => `${count} 个工作表`,
-  pptx: (count) => `${count} 张幻灯片`,
-};
-
-/** 文件选择器接受的类型：PDF + OOXML（Word / Excel / PPT） */
-const UPLOAD_ACCEPT =
-  'application/pdf,.pdf,'
-  + 'application/vnd.openxmlformats-officedocument.wordprocessingml.document,.docx,'
-  + 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,.xlsx,'
-  + 'application/vnd.openxmlformats-officedocument.presentationml.presentation,.pptx';
-
-const UPLOAD_EXTENSION_LABEL = 'PDF / Word（.docx）/ Excel（.xlsx）/ PPT（.pptx）';
-
-function parsedSourceType(value: string | undefined | null): ParsedSourceType | null {
-  return value === 'pdf' || value === 'docx' || value === 'xlsx' || value === 'pptx' ? value : null;
-}
-
-type UploadKind = ParsedSourceType | 'legacy' | 'unsupported';
-
-function uploadKindOf(fileName: string): UploadKind {
-  const ext = fileName.toLowerCase().split('.').pop() ?? '';
-  if (ext === 'pdf' || ext === 'docx' || ext === 'xlsx' || ext === 'pptx') return ext;
-  if (ext === 'doc' || ext === 'xls' || ext === 'ppt') return 'legacy';
-  return 'unsupported';
-}
-
-function stripUploadExtension(name: string): string {
-  return name.replace(/\.(pdf|docx|xlsx|pptx)$/i, '');
-}
-
-function parsedPageLabel(type: ParsedSourceType | null, pageNo: number): string {
-  if (type === 'xlsx') return `第 ${pageNo} 个工作表`;
-  if (type === 'pptx') return `第 ${pageNo} 张幻灯片`;
-  return `第 ${pageNo} 页`;
-}
 
 /** 列表项 Contextual 状态徽标：none 不展示（纯文本/尚未触发） */
 function contextualBadge(status: string | undefined): { tone: 'neutral' | 'success' | 'warning' | 'error'; text: string } | null {
@@ -906,7 +857,7 @@ export function KnowledgePage({
                               <span className="line-clamp-2">{hit.title}</span>
                             </button>
                             <div className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">
-                              {hit.pageNo ? `第 ${hit.pageNo} 页${hit.sectionPath ? ` · ${hit.sectionPath}` : ''} · ` : ''}
+                              {hit.pageNo ? `${parsedPageLabel(parsedSourceType(hit.sourceType), hit.pageNo)}${hit.sectionPath ? ` · ${hit.sectionPath}` : ''} · ` : ''}
                               {hit.docVersion ? `版本 ${hit.docVersion} · ` : ''}
                               {hit.effectiveDate ? `生效 ${hit.effectiveDate} · ` : ''}
                               {hit.snippet}
