@@ -1148,17 +1148,29 @@ describe('资料空间接口', () => {
   it('Office 可加入工作任务与正文搜索（抽取文本），不可解析 Office 返回 422，忙时 429', async () => {
     const docxBytes = makeDocx([
       { text: '资料空间 Office 预览与任务上下文测试文档', style: 'Title' },
-      { text: '这是一段足够长的 Word 正文内容，用于验证资料空间能够抽取 Office 文本、支持正文搜索并加入工作任务。' },
+      { text: '这是一段足够长的 Word 正文内容，用于验证资料空间能够抽取 Office 文本、支持正文搜索并加入工作任务。', pageBreak: true },
+      { text: '第二页内容：结构化预览应当按页切开，便于前端切换页码与比较历史版本。' },
     ]);
     const docx = await createFile('制度说明.docx', docxBytes, {
       mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     });
     const response = await call(`/v1/library/items/${docx.id}/task-context`);
     expect(response.status).toBe(200);
-    const body = ((await response.json()) as { data: { content: string; truncated: boolean } }).data;
+    const body = ((await response.json()) as {
+      data: {
+        content: string;
+        truncated: boolean;
+        sourceType?: string;
+        pages?: Array<{ pageNo: number; markdown: string; headings: string[] }>;
+      };
+    }).data;
     expect(body.content).toContain('资料名称：制度说明.docx');
     expect(body.content).toContain('资料空间 Office 预览与任务上下文测试文档');
     expect(body.truncated).toBe(false);
+    expect(body.sourceType).toBe('docx');
+    expect(body.pages?.map((page) => page.pageNo)).toEqual([1, 2]);
+    expect(body.pages?.[0]?.markdown).toContain('资料空间 Office 预览与任务上下文测试文档');
+    expect(body.pages?.[1]?.markdown).toContain('第二页内容');
 
     const search = await call(`/v1/library/content-search?q=${encodeURIComponent('Office 预览')}`);
     expect(search.status).toBe(200);
@@ -1167,7 +1179,7 @@ describe('资料空间接口', () => {
     expect(searchBody.items[0]?.item.id).toBe(docx.id);
     expect(searchBody.items[0]?.snippet).toContain('Office 预览');
 
-    const busySpy = vi.spyOn(officeTaskTextService, 'extract').mockRejectedValueOnce(new OfficeTaskTextBusyError());
+    const busySpy = vi.spyOn(officeTaskTextService, 'extractWithPreview').mockRejectedValueOnce(new OfficeTaskTextBusyError());
     const busy = await call(`/v1/library/items/${docx.id}/task-context`);
     busySpy.mockRestore();
     expect(busy.status).toBe(429);

@@ -641,6 +641,9 @@ export interface LibraryTaskContext {
   item: LibraryItemView;
   content: string;
   truncated: boolean;
+  /** Office 结构化预览：来源类型与按页（工作表/幻灯片）拆分后的 Markdown */
+  sourceType?: 'docx' | 'xlsx' | 'pptx';
+  pages?: Array<{ pageNo: number; markdown: string; headings: string[] }>;
 }
 
 /** 我的权限来源（`GET /v1/library/items/:id/access`）：解释有效权限来自哪条空间/目录继承。 */
