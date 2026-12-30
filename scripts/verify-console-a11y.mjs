@@ -65,6 +65,18 @@ async function main() {
 
     check('Toast 容器声明 role=status + aria-live=polite', await page.locator('[role="status"][aria-live="polite"]').count() > 0);
 
+    // —— 聊天页：产物与引用抽屉 ——
+    await page.getByRole('button', { name: '产物与引用', exact: true }).click();
+    const artifactDialog = page.getByRole('dialog');
+    await artifactDialog.getByRole('heading', { name: '产物与引用', exact: true }).waitFor({ timeout: 10000 });
+    check('产物与引用抽屉可打开且带 aria-modal', await artifactDialog.evaluate((el) => el.getAttribute('role') === 'dialog' && el.getAttribute('aria-modal') === 'true'));
+    check('产物与引用抽屉含知识引用/附件分区',
+      (await artifactDialog.locator('[data-artifact-drawer]').innerText()).includes('知识引用')
+      && (await artifactDialog.locator('[data-artifact-drawer]').innerText()).includes('附件'));
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+    check('Escape 可关闭产物与引用抽屉', (await page.getByRole('dialog').count()) === 0);
+
     await page.getByRole('button', { name: '知识库', exact: true }).click();
     await page.waitForSelector('h1:has-text("知识库")', { timeout: 15000 });
 
@@ -77,6 +89,21 @@ async function main() {
       }).length;
     });
     check('知识库页可见按钮都有可访问名', namelessButtons === 0, `无名按钮 ${namelessButtons} 个`);
+    const h1Count = await page.evaluate(() => [...document.querySelectorAll('h1')].filter((el) => el.offsetParent !== null).length);
+    check('知识库页可见 h1 恰好一个', h1Count === 1, `可见 h1 ${h1Count} 个`);
+    const headingJumps = await page.evaluate(() => {
+      const levels = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6')]
+        .filter((el) => el.offsetParent !== null)
+        .map((el) => Number(el.tagName.slice(1)));
+      let jumps = 0;
+      for (let i = 1; i < levels.length; i += 1) {
+        if (levels[i] - levels[i - 1] > 1) jumps += 1;
+      }
+      return jumps;
+    });
+    check('标题层级不跳级（不出现 h2→h4 之类）', headingJumps === 0, `跳级 ${headingJumps} 处`);
+    const missingAlt = await page.evaluate(() => [...document.images].filter((img) => !img.hasAttribute('alt')).length);
+    check('可见图片均有 alt 属性', missingAlt === 0, `缺 alt ${missingAlt} 个`);
 
     const uploadButton = page.getByRole('button', { name: '上传文档', exact: true });
     await uploadButton.focus();
