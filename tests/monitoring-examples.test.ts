@@ -93,3 +93,19 @@ describe('Grafana 看板示例', () => {
     expect(exprs.join('\n')).toContain('eap_knowledge_parse_duration_ms_bucket');
   });
 });
+
+describe('HTTP 请求指标', () => {
+  it('按方法/路由/状态类累计并输出耗时直方图', async () => {
+    const { renderHttpMetrics, recordHttpRequest, resetHttpMetrics } = await import('../packages/gateway/src/http-metrics.js');
+    resetHttpMetrics();
+    recordHttpRequest('GET', '/v1/knowledge/docs', 200, 30);
+    recordHttpRequest('POST', '/v1/knowledge/docs', 201, 600);
+    recordHttpRequest('GET', '/v1/knowledge/docs', 503, 200);
+    const text = renderHttpMetrics().join('\n');
+    expect(text).toContain('eap_http_requests_total{method="GET",route="/v1/knowledge/docs",status="2xx"} 1');
+    expect(text).toContain('eap_http_requests_total{method="GET",route="/v1/knowledge/docs",status="5xx"} 1');
+    expect(text).toContain('eap_http_request_duration_ms_count{method="POST",route="/v1/knowledge/docs"} 1');
+    expect(text).toContain('eap_http_request_duration_ms_sum{method="POST",route="/v1/knowledge/docs"} 600');
+    resetHttpMetrics();
+  });
+});

@@ -15,6 +15,7 @@ import { knowledgeRoutes } from './routes/knowledge.js';
 import { libraryRoutes } from './routes/library.js';
 import { gatewayErrorHandler } from './error-handler.js';
 import { ExternalBaselineService, createExternalBaselineMiddleware } from './identity/baseline.js';
+import { recordHttpRequest } from './http-metrics.js';
 import { KeycloakUserError } from './identity/user-admin.js';
 
 const log = createLogger('gateway:server');
@@ -26,6 +27,15 @@ export function createServer(ctx: AppContext) {
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
     res.setHeader('X-Frame-Options', 'DENY');
+    next();
+  });
+  app.use((req, res, next) => {
+    const startedAt = Date.now();
+    res.on('finish', () => {
+      const route = (req.route as { path?: string } | undefined)?.path
+        ?? (req.baseUrl ? `${req.baseUrl}` : '');
+      recordHttpRequest(req.method, route, res.statusCode, Date.now() - startedAt);
+    });
     next();
   });
   app.disable('x-powered-by');

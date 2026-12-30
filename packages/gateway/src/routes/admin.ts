@@ -4,6 +4,7 @@
  */
 import { Router, type Request, type Response } from 'express';
 import { renderKnowledgeParseMetrics } from '../knowledge/parse-metrics.js';
+import { renderHttpMetrics } from '../http-metrics.js';
 import {
   ADMIN_ROLES,
   APPROVER_ROLES,
@@ -1727,6 +1728,7 @@ export function adminRoutes(ctx: AppContext): Router {
       '# TYPE eap_storage_orphan_gc_deleted_total counter',
       `eap_storage_orphan_gc_deleted_total ${counters.orphanGc.deletedTotal}`,
       ...renderKnowledgeParseMetrics(),
+      ...renderHttpMetrics(),
     ];
     res.type('text/plain').send(metrics.join('\n'));
   }));

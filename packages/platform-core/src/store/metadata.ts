@@ -2969,6 +2969,16 @@ export class SqliteMetadataStore implements MetadataStore {
         .prepare('DELETE FROM knowledge_doc_versions WHERE tenant_id=? AND doc_id=? AND version_no <= ?')
         .run(tenantId, doc.id, versionNo - 20);
     }
+    const MAX_VERSION_BYTES = 20 * 1024 * 1024;
+    for (;;) {
+      const stats = this.db
+        .prepare('SELECT COALESCE(SUM(length(CAST(snapshot AS BLOB))), 0) AS bytes, COUNT(*) AS n FROM knowledge_doc_versions WHERE tenant_id=? AND doc_id=?')
+        .get(tenantId, doc.id) as { bytes: number; n: number };
+      if (stats.bytes <= MAX_VERSION_BYTES || stats.n <= 1) break;
+      this.db
+        .prepare('DELETE FROM knowledge_doc_versions WHERE id = (SELECT id FROM knowledge_doc_versions WHERE tenant_id=? AND doc_id=? ORDER BY version_no ASC LIMIT 1)')
+        .run(tenantId, doc.id);
+    }
     return {
       id, tenantId, docId: doc.id, versionNo, title: doc.title, sourceType: doc.sourceType ?? 'text',
       docVersion: doc.docVersion, effectiveDate: doc.effectiveDate, contentLength: doc.content.length,

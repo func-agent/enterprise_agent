@@ -159,3 +159,5 @@ jobs:
             echo "PATH 上没有 pg_dump / pg_restore —— 演练会改用与服务端同版本的镜像客户端"
       - name: 重型存储测试（老库迁移 + 备份恢复演练）
         run: npm run test:slow
+      - name: 核对文档慢测用例数
+        run: node scripts/check-doc-test-counts.mjs test-results-slow-legacy-a.json test-results-slow-legacy-b.json test-results-slow-backup-a.json test-results-slow-backup-b.json

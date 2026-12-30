@@ -7,13 +7,18 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname);
-const reportPath = process.argv.find((arg) => arg.endsWith('.json')) ?? 'test-results-fast.json';
+const reportPaths = process.argv.filter((arg) => arg.endsWith('.json'));
+if (reportPaths.length === 0) reportPaths.push('test-results-fast.json');
 const writeMode = process.argv.includes('--write');
-const report = JSON.parse(readFileSync(resolve(ROOT, reportPath), 'utf8'));
 const actual = new Map();
-for (const file of report.testResults ?? []) {
-  const rel = String(file.name).replace(`${ROOT}/`, '').replace(/\\/g, '/');
-  actual.set(rel, Array.isArray(file.assertionResults) ? file.assertionResults.length : 0);
+for (const reportPath of reportPaths) {
+  const report = JSON.parse(readFileSync(resolve(ROOT, reportPath), 'utf8'));
+  for (const file of report.testResults ?? []) {
+    const rel = String(file.name).replace(`${ROOT}/`, '').replace(/\\/g, '/');
+    const count = Array.isArray(file.assertionResults) ? file.assertionResults.length : 0;
+    // 慢测分片同一文件会各自上报（含 skipped 的完整用例清单），取最大值即文件全量用例数。
+    actual.set(rel, Math.max(actual.get(rel) ?? 0, count));
+  }
 }
 const docsPath = resolve(ROOT, 'docs/guards.md');
 let docs = readFileSync(docsPath, 'utf8');

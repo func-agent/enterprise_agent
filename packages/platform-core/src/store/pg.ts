@@ -2638,6 +2638,21 @@ export class PgMetadataStore implements MetadataStore {
         [tenantId, doc.id, versionNo - 20],
       );
     }
+    // 体积上限（单文档历史快照合计 20MB）：超出时从最旧版本淘汰（至少保留当前 1 版）。
+    const MAX_VERSION_BYTES = 20 * 1024 * 1024;
+    for (;;) {
+      const stats = await this.pool.query(
+        'SELECT COALESCE(SUM(octet_length(snapshot)), 0)::bigint AS bytes, COUNT(*)::int AS n FROM knowledge_doc_versions WHERE tenant_id=$1 AND doc_id=$2',
+        [tenantId, doc.id],
+      );
+      const bytes = Number(stats.rows[0]?.bytes ?? 0);
+      const n = Number(stats.rows[0]?.n ?? 0);
+      if (bytes <= MAX_VERSION_BYTES || n <= 1) break;
+      await this.pool.query(
+        'DELETE FROM knowledge_doc_versions WHERE id = (SELECT id FROM knowledge_doc_versions WHERE tenant_id=$1 AND doc_id=$2 ORDER BY version_no ASC LIMIT 1)',
+        [tenantId, doc.id],
+      );
+    }
     return {
       id, tenantId, docId: doc.id, versionNo, title: doc.title, sourceType: doc.sourceType ?? 'text',
       docVersion: doc.docVersion, effectiveDate: doc.effectiveDate, contentLength: doc.content.length,

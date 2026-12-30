@@ -22,7 +22,8 @@ const children = [];
 let failed = 0;
 for (const shard of shards) {
   const label = shard.env.EAP_LEGACY_SHARD ? `legacy-${shard.env.EAP_LEGACY_SHARD}` : `backup-${shard.env.EAP_BACKUP_SHARD}`;
-  const child = spawn(process.execPath, [VITEST, 'run', shard.file], {
+  const reportFile = `test-results-slow-${label}.json`;
+  const child = spawn(process.execPath, [VITEST, 'run', shard.file, '--reporter=default', '--reporter=json', `--outputFile.json=${reportFile}`], {
     cwd: ROOT,
     env: { ...process.env, ...shard.env },
     stdio: ['ignore', 'pipe', 'pipe'],
