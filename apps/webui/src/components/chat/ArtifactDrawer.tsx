@@ -10,6 +10,33 @@ export function ArtifactDrawer({ open, onOpenChange }: { open: boolean; onOpenCh
   const messages = useAuiState((state) => state.thread.messages);
   const artifacts = collectChatArtifacts(messages);
   const [copied, setCopied] = useState(false);
+  const exportArtifacts = (format: 'markdown' | 'json'): void => {
+    const markdown = [
+      `# 产物与引用（${artifacts.citations.length} 引用 / ${artifacts.files.length} 附件 / ${artifacts.links.length} 链接 / ${artifacts.tools.length} 工具）`,
+      '',
+      '## 知识引用',
+      ...(artifacts.citations.length ? artifacts.citations.map((c) => `- [${c.title}, p.${c.pageNo}]`) : ['- 无']),
+      '',
+      '## 附件',
+      ...(artifacts.files.length ? artifacts.files.map((f) => `- ${f}`) : ['- 无']),
+      '',
+      '## 链接',
+      ...(artifacts.links.length ? artifacts.links.map((l) => `- ${l}`) : ['- 无']),
+      '',
+      '## 工具调用',
+      ...(artifacts.tools.length ? artifacts.tools.map((t) => `- ${t}`) : ['- 无']),
+    ].join('\n');
+    const content = format === 'json' ? JSON.stringify(artifacts, null, 2) : markdown;
+    const blob = new Blob([content], { type: format === 'json' ? 'application/json' : 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `artifacts.${format === 'json' ? 'json' : 'md'}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
   const copyCitations = async (): Promise<void> => {
     const text = artifacts.citations.map((c) => `[${c.title}, p.${c.pageNo}]`).join('\n');
     try {
@@ -27,6 +54,10 @@ export function ArtifactDrawer({ open, onOpenChange }: { open: boolean; onOpenCh
           <DialogTitle>产物与引用</DialogTitle>
           <DialogDescription>当前工作任务中出现的知识引用与附件（点击引用可跳转知识库定位原文）。</DialogDescription>
         </DialogHeader>
+        <div className="flex flex-wrap gap-2">
+          <button type="button" className="btn btn-ghost btn-sm min-h-6 text-xs" onClick={() => exportArtifacts('markdown')}>导出 Markdown</button>
+          <button type="button" className="btn btn-ghost btn-sm min-h-6 text-xs" onClick={() => exportArtifacts('json')}>导出 JSON</button>
+        </div>
         <div className="flex flex-col gap-4" data-artifact-drawer>
           <section>
             <h3 className="mb-1.5 text-xs font-semibold">知识引用（{artifacts.citations.length}）</h3>

@@ -3,7 +3,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
-import { ApiError, assignApprovalUsers, decideApproval, errorMessage, listApprovalPage } from '../api';
+import { ApiError, assignApprovalUsers, batchDecideApprovals, decideApproval, errorMessage, listApprovalPage } from '../api';
 import type { Approval, Identity } from '../types';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { approvalStatusLabel } from '../format';
@@ -115,23 +115,19 @@ export function ApprovalsPage({
     const ids = [...selected];
     if (ids.length === 0) return;
     setBatchBusy(true);
-    let ok = 0;
-    let fail = 0;
-    for (const id of ids) {
-      try {
-        await decideApproval(id, decision);
-        ok += 1;
-      } catch {
-        fail += 1;
-      }
+    try {
+      const result = await batchDecideApprovals(ids, decision);
+      setSelected(new Set());
+      await load();
+      toast.push(
+        `批量${decision === 'approved' ? '通过' : '驳回'}：成功 ${result.decided} 项${result.failed > 0 ? `，失败 ${result.failed} 项` : ''}`,
+        result.failed > 0 ? 'warning' : 'success',
+      );
+    } catch (err) {
+      toast.push(errorMessage(err), 'error');
+    } finally {
+      setBatchBusy(false);
     }
-    setSelected(new Set());
-    setBatchBusy(false);
-    await load();
-    toast.push(
-      `批量${decision === 'approved' ? '通过' : '驳回'}：成功 ${ok} 项${fail > 0 ? `，失败 ${fail} 项` : ''}`,
-      fail > 0 ? 'warning' : 'success',
-    );
   };
 
   const decide = async (id: string, decision: 'approved' | 'rejected', comment?: string): Promise<void> => {

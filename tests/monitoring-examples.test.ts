@@ -32,6 +32,7 @@ describe('Prometheus 示例与 /metrics 契约', () => {
       'EapKnowledgeParseBusy',
       'EapKnowledgeParseQueueWaitHigh',
       'EapKnowledgeParseFailuresHigh',
+      'EapKnowledgeParseQueueActiveHigh',
     ]) {
       expect(rules).toContain(`alert: ${alert}`);
     }
@@ -88,5 +89,7 @@ describe('Grafana 看板示例', () => {
     const exprs = (dashboard.panels ?? []).flatMap((panel) => (panel.targets ?? []).map((t) => t.expr ?? ''));
     expect(exprs.join('\n')).toContain('eap_knowledge_parse_total');
     expect(exprs.join('\n')).toContain('eap_knowledge_parse_queue_wait_ms_max');
+    expect(exprs.join('\n')).toContain('eap_knowledge_parse_active');
+    expect(exprs.join('\n')).toContain('eap_knowledge_parse_duration_ms_bucket');
   });
 });

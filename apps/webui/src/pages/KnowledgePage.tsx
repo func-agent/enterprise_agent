@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   ApiError,
+  batchDeleteKnowledgeDocs,
   batchReindexKnowledgeDocs,
   createKnowledgeDoc,
   deleteKnowledgeDoc,
@@ -931,20 +932,16 @@ export function KnowledgePage({
     if (ids.length === 0) return;
     if (!window.confirm(`确认为选中的 ${ids.length} 篇文档提交删除审批？\n审批通过后才会真正移除；每篇生成一张审批单。`)) return;
     setBulkDeleting(true);
-    let ok = 0;
-    let fail = 0;
-    for (const id of ids) {
-      try {
-        await deleteKnowledgeDoc(id);
-        ok += 1;
-      } catch {
-        fail += 1;
-      }
+    try {
+      const result = await batchDeleteKnowledgeDocs(ids);
+      setSelectedDocIds(new Set());
+      if (selectedId && ids.includes(selectedId)) closeDetail();
+      toast.push(`批量删除审批：成功提交 ${result.created} 篇${result.failed > 0 ? `，失败 ${result.failed} 篇` : ''}`, result.failed > 0 ? 'warning' : 'success');
+    } catch (err) {
+      toast.push(errorMessage(err), 'error');
+    } finally {
+      setBulkDeleting(false);
     }
-    setSelectedDocIds(new Set());
-    setBulkDeleting(false);
-    if (selectedId && ids.includes(selectedId)) closeDetail();
-    toast.push(`批量删除审批：成功提交 ${ok} 篇${fail > 0 ? `，失败 ${fail} 篇` : ''}`, fail > 0 ? 'warning' : 'success');
   }, [selectedDocIds, selectedId, closeDetail, toast]);
 
   const compareVersion = useCallback(async (version: KnowledgeDocVersionSummary): Promise<void> => {
@@ -1205,7 +1202,17 @@ export function KnowledgePage({
                               <span className="line-clamp-2">{hit.title}</span>
                             </button>
                             <div className="text-muted-foreground mt-0.5 line-clamp-2 text-xs">
-                              {hit.pageNo ? `${parsedPageLabel(parsedSourceType(hit.sourceType), hit.pageNo)}${hit.sectionPath ? ` · ${hit.sectionPath}` : ''} · ` : ''}
+                              {hit.pageNo ? `${parsedPageLabel(parsedSourceType(hit.sourceType), hit.pageNo)} · ` : ''}
+                              {hit.sectionPath ? (
+                                <>
+                                  {splitSearchHighlight(hit.sectionPath, query).map((segment, index) =>
+                                    segment.match
+                                      ? <mark key={index} className="bg-primary/15 text-foreground rounded px-0.5">{segment.text}</mark>
+                                      : <Fragment key={index}>{segment.text}</Fragment>,
+                                  )}
+                                  {' · '}
+                                </>
+                              ) : null}
                               {hit.docVersion ? `版本 ${hit.docVersion} · ` : ''}
                               {hit.effectiveDate ? `生效 ${hit.effectiveDate} · ` : ''}
                               {splitSearchHighlight(hit.snippet, query).map((segment, index) =>
@@ -1534,6 +1541,16 @@ export function KnowledgePage({
                       ) : (
                         <Badge tone="neutral">待上传</Badge>
                       )}
+                      {!uploading && item.status !== 'done' ? (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm min-h-6"
+                          aria-label={`重试 ${item.file.name}`}
+                          onClick={() => void submitUpload()}
+                        >
+                          重试
+                        </button>
+                      ) : null}
                       {!uploading && item.status !== 'done' ? (
                         <button
                           type="button"

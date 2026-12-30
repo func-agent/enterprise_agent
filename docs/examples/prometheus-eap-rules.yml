@@ -104,3 +104,13 @@ groups:
         annotations:
           summary: "知识库解析 15 分钟内失败 5 次以上"
           description: "按 kind 指标确认是 PDF 还是 Office 失败，并核对知识库解析失败审计中的 code/bytes/parser。"
+
+      - alert: EapKnowledgeParseQueueActiveHigh
+        expr: eap_knowledge_parse_active >= 4 or eap_knowledge_parse_queued >= 4
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "知识库解析并发/排队积压（active 或 queued >= 4）"
+          description: "核对 KNOWLEDGE_PARSE_CONCURRENCY / QUEUE_LIMIT 与解析 worker/外部解析器容量。"

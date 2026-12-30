@@ -174,6 +174,24 @@ export interface MessageRecord {
   traceId?: string;
 }
 
+export interface KnowledgeDocSummaryRecord {
+  id: string;
+  tenantId: string;
+  deptId: string;
+  title: string;
+  sensitivity: 'confidential' | 'internal' | 'public';
+  ownerId: string;
+  updatedAt: string;
+  contentLength: number;
+  snippet: string;
+  sourceType?: 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx';
+  pageCount?: number | null;
+  parseQuality?: 'ok' | 'low' | null;
+  docVersion?: string | null;
+  effectiveDate?: string | null;
+  contextualStatus?: 'none' | 'running' | 'ok' | 'failed' | 'blocked';
+}
+
 export interface KnowledgeDoc {
   id: string;
   tenantId: string;
@@ -550,6 +568,8 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
    *   更宽会漏召回，更窄会误拒。不传 = 全量（**行为不变**）。
    */
   listKnowledgeDocs(tenantId: string, scope?: KnowledgeDocScope): Promise<KnowledgeDoc[]>;
+  /** 列表/摘要专用的 SQL 投影查询：不搬运正文全文，只返回长度与 120 字片段。 */
+  listKnowledgeSummaries(tenantId: string): Promise<KnowledgeDocSummaryRecord[]>;
   /**
    * 按 id 取单篇知识文档（租户内）。
    *
@@ -2736,6 +2756,7 @@ export class SqliteMetadataStore implements MetadataStore {
     if (changes === 1) {
       this.db.prepare('DELETE FROM knowledge_chunks WHERE tenant_id=? AND doc_id=?').run(tenantId, id);
       this.db.prepare('DELETE FROM knowledge_page_images WHERE tenant_id=? AND doc_id=?').run(tenantId, id);
+      this.db.prepare('DELETE FROM knowledge_doc_versions WHERE tenant_id=? AND doc_id=?').run(tenantId, id);
     }
     return changes === 1;
   }
@@ -2763,6 +2784,42 @@ export class SqliteMetadataStore implements MetadataStore {
       .prepare(`SELECT * FROM knowledge_docs WHERE ${where.join(' AND ')} ORDER BY updated_at DESC`)
       .all(...params) as any[];
     return rows.map((r) => knowledgeDocFromRow(r));
+  }
+
+
+  async listKnowledgeSummaries(tenantId: string): Promise<KnowledgeDocSummaryRecord[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT id,tenant_id,dept_id,title,sensitivity,owner_id,updated_at,
+                length(content) AS content_length, substr(content,1,120) AS snippet,
+                source_type,page_count,parse_quality,doc_version,effective_date,contextual_status
+         FROM knowledge_docs WHERE tenant_id=? ORDER BY updated_at DESC`,
+      )
+      .all(tenantId) as Record<string, unknown>[];
+    return rows.map((row) => {
+      const rawType = String(row.source_type ?? 'text');
+      const sourceType = rawType === 'pdf' || rawType === 'docx' || rawType === 'xlsx' || rawType === 'pptx' ? rawType : 'text';
+      return {
+        id: String(row.id ?? ''),
+        tenantId: String(row.tenant_id ?? ''),
+        deptId: String(row.dept_id ?? ''),
+        title: String(row.title ?? ''),
+        sensitivity: String(row.sensitivity ?? 'internal') as KnowledgeDoc['sensitivity'],
+        ownerId: String(row.owner_id ?? ''),
+        updatedAt: String(row.updated_at ?? ''),
+        contentLength: Number(row.content_length ?? 0),
+        snippet: String(row.snippet ?? ''),
+        sourceType,
+        pageCount: row.page_count === null || row.page_count === undefined ? null : Number(row.page_count),
+        parseQuality: row.parse_quality === 'ok' || row.parse_quality === 'low' ? row.parse_quality : null,
+        docVersion: row.doc_version === null || row.doc_version === undefined ? null : String(row.doc_version),
+        effectiveDate: row.effective_date === null || row.effective_date === undefined ? null : String(row.effective_date),
+        contextualStatus: (() => {
+          const raw = String(row.contextual_status ?? 'none');
+          return raw === 'running' || raw === 'ok' || raw === 'failed' || raw === 'blocked' ? raw : 'none';
+        })(),
+      };
+    });
   }
 
   async getKnowledgeDoc(tenantId: string, id: string): Promise<KnowledgeDoc | undefined> {
@@ -2906,6 +2963,12 @@ export class SqliteMetadataStore implements MetadataStore {
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
       .run(id, tenantId, doc.id, versionNo, doc.title, doc.sourceType ?? 'text', doc.docVersion ?? null, doc.effectiveDate ?? null, doc.content.length, createdBy ?? null, now, JSON.stringify({ doc, chunks }));
+    // 每个文档最多保留最近 20 个历史版本，避免快照表无限增长。
+    if (versionNo > 20) {
+      this.db
+        .prepare('DELETE FROM knowledge_doc_versions WHERE tenant_id=? AND doc_id=? AND version_no <= ?')
+        .run(tenantId, doc.id, versionNo - 20);
+    }
     return {
       id, tenantId, docId: doc.id, versionNo, title: doc.title, sourceType: doc.sourceType ?? 'text',
       docVersion: doc.docVersion, effectiveDate: doc.effectiveDate, contentLength: doc.content.length,

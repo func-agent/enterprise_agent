@@ -1,6 +1,6 @@
 /**
  * 控制台首屏性能预算验收（本地轻栈/全栈，纳入 full 套件）。
- * 预算：聊天首屏 JS 传输 <= 2.5MB 且 LCP <= 5000ms；知识库/资料空间按需增量 JS 各 <= 350KB/300KB 且 LCP <= 6000ms。
+ * 预算：聊天首屏 JS 传输 <= 1.5MB 且 LCP <= 5000ms；知识库/资料空间按需增量 JS 各 <= 350KB/300KB 且 LCP <= 6000ms。
  * 用法：node scripts/verify-console-perf.mjs [控制台地址]
  */
 import { requiredPasswordFor } from './demo-credentials.mjs';
@@ -18,8 +18,8 @@ const BROWSER_ENV = { ...process.env };
 delete BROWSER_ENV.DISPLAY;
 const CONSOLE_URL = process.argv[2] ?? process.env.EAP_CONSOLE_URL ?? 'http://127.0.0.1:5173';
 const ADMIN_USER = process.env.EAP_ADMIN_USER ?? 'eap-admin';
-const CHAT_JS_BUDGET = 2_500_000;
-const LCP_BUDGET = 5000;
+const CHAT_JS_BUDGET = 1_500_000;
+const LCP_BUDGET = 3500;
 
 let failures = 0;
 function check(name, ok, detail = '') {
@@ -63,26 +63,26 @@ async function main() {
     await login(page, ADMIN_USER);
     await page.waitForTimeout(1000);
     const chat = await metrics(page);
-    check('聊天首屏 JS 传输 <= 2.5MB', chat.jsBytes > 0 && chat.jsBytes <= CHAT_JS_BUDGET, `${(chat.jsBytes / 1024).toFixed(0)} KB`);
-    check('聊天首屏 LCP <= 5000ms', chat.lcp === 0 || chat.lcp <= LCP_BUDGET, `${chat.lcp.toFixed(0)} ms`);
+    check('聊天首屏 JS 传输 <= 1.5MB', chat.jsBytes > 0 && chat.jsBytes <= CHAT_JS_BUDGET, `${(chat.jsBytes / 1024).toFixed(0)} KB`);
+    check('聊天首屏 LCP <= 3500ms', chat.lcp === 0 || chat.lcp <= LCP_BUDGET, `${chat.lcp.toFixed(0)} ms`);
 
     const beforeKnowledge = chat.jsBytes;
     await page.getByRole('button', { name: '知识库', exact: true }).click();
     await page.waitForSelector('h1:has-text("知识库")', { timeout: 15000 });
     await page.waitForTimeout(600);
     const knowledge = await metrics(page);
-    check('知识库按需增量 JS <= 350KB', knowledge.jsBytes - beforeKnowledge <= 350_000,
+    check('知识库按需增量 JS <= 150KB', knowledge.jsBytes - beforeKnowledge <= 150_000,
       `+${((knowledge.jsBytes - beforeKnowledge) / 1024).toFixed(0)} KB`);
-    check('知识库首屏 LCP <= 6000ms', knowledge.lcp === 0 || knowledge.lcp <= 6000, `${knowledge.lcp.toFixed(0)} ms`);
+    check('知识库首屏 LCP <= 4000ms', knowledge.lcp === 0 || knowledge.lcp <= 4000, `${knowledge.lcp.toFixed(0)} ms`);
 
     const beforeLibrary = knowledge.jsBytes;
     await page.getByRole('button', { name: '资料空间', exact: true }).click();
     await page.waitForSelector('h1:has-text("资料空间")', { timeout: 15000 });
     await page.waitForTimeout(600);
     const library = await metrics(page);
-    check('资料空间按需增量 JS <= 300KB', library.jsBytes - beforeLibrary <= 300_000,
+    check('资料空间按需增量 JS <= 150KB', library.jsBytes - beforeLibrary <= 150_000,
       `+${((library.jsBytes - beforeLibrary) / 1024).toFixed(0)} KB`);
-    check('资料空间首屏 LCP <= 6000ms', library.lcp === 0 || library.lcp <= 6000, `${library.lcp.toFixed(0)} ms`);
+    check('资料空间首屏 LCP <= 4000ms', library.lcp === 0 || library.lcp <= 4000, `${library.lcp.toFixed(0)} ms`);
   } finally {
     await browser.close();
   }

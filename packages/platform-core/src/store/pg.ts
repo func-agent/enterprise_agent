@@ -37,6 +37,7 @@ import {
   type ApprovalAssignmentUpdateResult,
   type AuthEpochRecord,
   type KnowledgeDoc,
+  type KnowledgeDocSummaryRecord,
   type MessageRecord,
   type MetadataStore,
   type SessionRecord,
@@ -2406,6 +2407,7 @@ export class PgMetadataStore implements MetadataStore {
     if (result.rowCount === 1) {
       await this.pool.query('DELETE FROM knowledge_chunks WHERE tenant_id=$1 AND doc_id=$2', [tenantId, id]);
       await this.pool.query('DELETE FROM knowledge_page_images WHERE tenant_id=$1 AND doc_id=$2', [tenantId, id]);
+      await this.pool.query('DELETE FROM knowledge_doc_versions WHERE tenant_id=$1 AND doc_id=$2', [tenantId, id]);
     }
     return result.rowCount === 1;
   }
@@ -2433,6 +2435,40 @@ export class PgMetadataStore implements MetadataStore {
       params,
     );
     return r.rows.map((row) => knowledgeDocFromRow(row, new Date(row.updated_at).toISOString()));
+  }
+
+  async listKnowledgeSummaries(tenantId: string): Promise<KnowledgeDocSummaryRecord[]> {
+    const r = await this.pool.query(
+      `SELECT id,tenant_id,dept_id,title,sensitivity,owner_id,updated_at,
+              char_length(content) AS content_length, substr(content,1,120) AS snippet,
+              source_type,page_count,parse_quality,doc_version,effective_date,contextual_status
+       FROM knowledge_docs WHERE tenant_id=$1 ORDER BY updated_at DESC`,
+      [tenantId],
+    );
+    return r.rows.map((row: Record<string, unknown>) => {
+      const rawType = String(row.source_type ?? 'text');
+      const sourceType = rawType === 'pdf' || rawType === 'docx' || rawType === 'xlsx' || rawType === 'pptx' ? rawType : 'text';
+      return {
+        id: String(row.id ?? ''),
+        tenantId: String(row.tenant_id ?? ''),
+        deptId: String(row.dept_id ?? ''),
+        title: String(row.title ?? ''),
+        sensitivity: String(row.sensitivity ?? 'internal') as KnowledgeDoc['sensitivity'],
+        ownerId: String(row.owner_id ?? ''),
+        updatedAt: row.updated_at instanceof Date ? row.updated_at.toISOString() : String(row.updated_at ?? ''),
+        contentLength: Number(row.content_length ?? 0),
+        snippet: String(row.snippet ?? ''),
+        sourceType,
+        pageCount: row.page_count === null || row.page_count === undefined ? null : Number(row.page_count),
+        parseQuality: row.parse_quality === 'ok' || row.parse_quality === 'low' ? row.parse_quality : null,
+        docVersion: row.doc_version === null || row.doc_version === undefined ? null : String(row.doc_version),
+        effectiveDate: row.effective_date === null || row.effective_date === undefined ? null : String(row.effective_date),
+        contextualStatus: (() => {
+          const raw = String(row.contextual_status ?? 'none');
+          return raw === 'running' || raw === 'ok' || raw === 'failed' || raw === 'blocked' ? raw : 'none';
+        })(),
+      };
+    });
   }
 
   async getKnowledgeDoc(tenantId: string, id: string): Promise<KnowledgeDoc | undefined> {
@@ -2596,6 +2632,12 @@ export class PgMetadataStore implements MetadataStore {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
       [id, tenantId, doc.id, versionNo, doc.title, doc.sourceType ?? 'text', doc.docVersion ?? null, doc.effectiveDate ?? null, doc.content.length, createdBy ?? null, now, JSON.stringify({ doc, chunks })],
     );
+    if (versionNo > 20) {
+      await this.pool.query(
+        'DELETE FROM knowledge_doc_versions WHERE tenant_id=$1 AND doc_id=$2 AND version_no <= $3',
+        [tenantId, doc.id, versionNo - 20],
+      );
+    }
     return {
       id, tenantId, docId: doc.id, versionNo, title: doc.title, sourceType: doc.sourceType ?? 'text',
       docVersion: doc.docVersion, effectiveDate: doc.effectiveDate, contentLength: doc.content.length,
