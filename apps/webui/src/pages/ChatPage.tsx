@@ -31,7 +31,7 @@ import { ArtifactDrawer } from '../components/chat/ArtifactDrawer';
 // 右侧任务动态面板按需加载：默认折叠时不把审批/活动明细组件打进聊天首屏。
 const RunActivityPanel = lazy(() => import('../components/chat/RunActivityPanel').then((m) => ({ default: m.RunActivityPanel })));
 import { PageHead } from '../components/ui';
-import { Thread } from '../components/assistant-ui/thread';
+const Thread = lazy(() => import('../components/assistant-ui/thread').then((m) => ({ default: m.Thread })));
 import {
   AgentRuntimeProvider,
   useAgentThreadRegistry,
@@ -366,6 +366,7 @@ export function ChatPage({
             </div>
           ) : null}
           <div className="min-h-0 flex-1">
+            <Suspense fallback={<div className="text-muted-foreground flex h-full items-center justify-center p-6 text-sm">对话界面加载中…</div>}>
             <Thread
               appSelector={(
                 <AppSelector
@@ -395,6 +396,7 @@ export function ChatPage({
                 />
               )}
             />
+            </Suspense>
           </div>
         </section>
 

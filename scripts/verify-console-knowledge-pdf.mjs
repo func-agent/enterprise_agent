@@ -623,6 +623,19 @@ async function main() {
       batchText.replace(/\s+/g, ' ').slice(0, 110));
     await page.getByRole('dialog').getByRole('button', { name: '取消', exact: true }).click();
     await page.waitForSelector('h2:has-text("上传文档")', { state: 'detached', timeout: 10000 }).catch(() => {});
+
+    // 9) 批量工具栏（选择文档后出现批量重索引/批量删除与取消选择）
+    await page.getByRole('button', { name: '刷新', exact: true }).click();
+    await page.waitForTimeout(800);
+    const selectAll = page.locator('input[aria-label="全选本页知识文档"]');
+    check('知识库列表提供全选本页复选框', (await selectAll.count()) > 0);
+    if ((await selectAll.count()) > 0) {
+      await selectAll.first().check();
+      const toolbarOk = (await page.getByRole('button', { name: '批量重索引', exact: true }).count()) > 0
+        && (await page.getByRole('button', { name: /^批量删除/ }).count()) > 0;
+      check('选择文档后出现批量重索引与批量删除按钮', toolbarOk);
+      await page.getByRole('button', { name: '取消选择', exact: true }).click();
+    }
   } finally {
     await browser.close();
     rmSync(pdfPath, { force: true });
