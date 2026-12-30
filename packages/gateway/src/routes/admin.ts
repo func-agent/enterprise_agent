@@ -1161,6 +1161,119 @@ export function adminRoutes(ctx: AppContext): Router {
     res.json({ data: saved });
   }));
 
+  // —— 批量审批：一次请求处理多张待审批单（逐单校验、逐单执行知识库写入/清理，返回逐项结果）——
+  router.post('/v1/admin/approvals/batch-decide', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    if (!assertConfirmedIdentity(req, res)) return;
+    const decision = String(req.body?.decision ?? '');
+    if (!['approved', 'rejected'].includes(decision)) {
+      res.status(400).json({ error: 'decision 必须为 approved 或 rejected' });
+      return;
+    }
+    if (!APPROVER_ROLES.has(identity.role)) {
+      res.status(403).json({ error: 'forbidden', message: `当前角色 ${identity.role} 无审批权限` });
+      return;
+    }
+    const rawIds: unknown[] = Array.isArray((req.body as { ids?: unknown[] } | undefined)?.ids)
+      ? ((req.body as { ids?: unknown[] }).ids ?? [])
+      : [];
+    const ids: string[] = [...new Set(rawIds.map((v) => String(v ?? '').trim()).filter(Boolean))].slice(0, 50);
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'bad_request', message: '请提供 1-50 个审批单 ID' });
+      return;
+    }
+    const comment = typeof req.body?.comment === 'string' ? req.body.comment.trim().slice(0, 2000) : '';
+    const results: Array<{ id: string; ok: boolean; status?: string; error?: string; executed?: { ok: boolean; message: string } }> = [];
+    for (const id of ids) {
+      try {
+        const approval = await ctx.store.getApproval(id);
+        if (!approval || approval.tenantId !== identity.tenantId) {
+          results.push({ id, ok: false, error: 'not_found' });
+          continue;
+        }
+        if (approval.userId === identity.userId) {
+          results.push({ id, ok: false, error: 'self_approval_forbidden' });
+          continue;
+        }
+        if (approval.status !== 'pending') {
+          results.push({ id, ok: false, error: `already_${approval.status}` });
+          continue;
+        }
+        const workflowRun = await ctx.store.getWorkflowRun(approval.tenantId, approval.sessionId);
+        if (workflowRun && !['running', 'waiting_approval'].includes(workflowRun.status)) {
+          results.push({ id, ok: false, error: `workflow_run_${workflowRun.status}` });
+          continue;
+        }
+        const assignment = approvalAssignmentOf(approval);
+        if (assignment?.mode === 'all' && assignment.userIds.length === 0) {
+          results.push({ id, ok: false, error: 'approval_assignment_incomplete' });
+          continue;
+        }
+        if (!canAccessAssignedApproval(identity, approval)) {
+          results.push({ id, ok: false, error: 'approval_not_assigned' });
+          continue;
+        }
+        if (assignment?.commentRequired && !comment) {
+          results.push({ id, ok: false, error: 'approval_comment_required' });
+          continue;
+        }
+        if (assignment?.dueAt && Date.parse(assignment.dueAt) <= Date.now()) {
+          await ctx.store.transitionApproval(id, identity.tenantId, 'pending', {
+            status: 'expired', decidedAt: new Date().toISOString(),
+          });
+          results.push({ id, ok: false, error: 'approval_expired' });
+          continue;
+        }
+        const now = new Date().toISOString();
+        const vote = {
+          userId: identity.userId,
+          decision: decision as 'approved' | 'rejected',
+          ...(comment ? { comment } : {}),
+          at: now,
+        };
+        const { recorded, transitioned } = await ctx.store.recordApprovalVoteAndTransition(
+          identity.tenantId,
+          id,
+          'pending',
+          vote,
+          { decidedBy: identity.userId, decidedAt: now },
+        );
+        if (!recorded) { results.push({ id, ok: false, error: 'approval_vote_duplicate' }); continue; }
+        if (!transitioned) { results.push({ id, ok: false, error: 'approval_already_decided' }); continue; }
+        if (workflowRun) await notifyApprovalDecided(workflowRun.id, approval.id, req.rawToken);
+        const saved = await ctx.store.getApproval(id);
+        if (!saved) throw new Error('审批记票后读取失败');
+        const approvedCount = new Set((saved.votes ?? []).filter((item) => item.decision === 'approved').map((item) => item.userId)).size;
+        const required = approvalAssignmentOf(saved)?.requiredApprovals ?? 1;
+        const finalStatus = saved.status;
+        await auditAdmin(req, `approval.${decision}`, {
+          approvalId: id, tool: approval.tool, approvedCount, required, finalStatus, commentProvided: Boolean(comment), batch: true,
+        }).catch((error) => log.warn('批量审批审计写入失败，但决定已生效', { approvalId: id, error: String(error) }));
+        let executed: { ok: boolean; message: string } | undefined;
+        if (finalStatus !== 'approved' && !workflowRun && approval.tool === KB_UPSERT_PDF_TOOL) {
+          await cleanupRejectedKnowledgeStaging(ctx, approval).catch((error) => {
+            log.warn('批量审批未通过后的暂存清理失败', { approvalId: id, error: String(error) });
+          });
+        }
+        if (finalStatus === 'approved' && !workflowRun &&
+            (approval.tool === KB_UPSERT_TOOL || approval.tool === KB_DELETE_TOOL || approval.tool === KB_UPSERT_PDF_TOOL)) {
+          executed = await executeApprovedKnowledgeWrite(ctx, approval, identity.userId);
+          await auditAdmin(req, executed.ok ? 'knowledge.write.executed' : 'knowledge.write.failed', {
+            approvalId: id, tool: approval.tool, ok: executed.ok, message: executed.message, batch: true,
+          }).catch((error) => log.error('批量审批知识库写入审计失败', { approvalId: id, error: String(error) }));
+        }
+        results.push({ id, ok: true, status: finalStatus, ...(executed ? { executed } : {}) });
+      } catch (err) {
+        results.push({ id, ok: false, error: String(err).slice(0, 160) });
+      }
+    }
+    const decided = results.filter((r) => r.ok).length;
+    await auditAdmin(req, `approval.batch.${decision}`, {
+      total: ids.length, decided, failed: ids.length - decided, results: results.map((r) => ({ id: r.id, ok: r.ok, error: r.error })),
+    }).catch(() => undefined);
+    res.json({ data: { total: ids.length, decided, failed: ids.length - decided, results } });
+  }));
+
   router.post('/v1/admin/approvals/:id/decide', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     if (!assertConfirmedIdentity(req, res)) return;

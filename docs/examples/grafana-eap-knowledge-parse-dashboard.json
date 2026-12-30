@@ -71,6 +71,52 @@
         "w": 24,
         "h": 8
       }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "解析并发/排队",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "eap_knowledge_parse_active"
+        },
+        {
+          "refId": "B",
+          "expr": "eap_knowledge_parse_queued"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "解析耗时 P95（直方图）",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.95, sum by (le,kind) (rate(eap_knowledge_parse_duration_ms_bucket[5m])))"
+        }
+      ],
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      }
     }
   ]
 }

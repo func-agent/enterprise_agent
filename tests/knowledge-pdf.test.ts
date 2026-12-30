@@ -1098,3 +1098,44 @@ describe('Office 安全边界与上传限流', () => {
     expect(limiter.check('t:u1').allowed).toBe(true);
   });
 });
+
+describe('Office 解析模糊语料与版本保留/级联', () => {
+  it('畸形 ZIP/XML/超大实体声明等确定性语料只抛 OfficeParseError 不崩溃', () => {
+    const samples: Buffer[] = [
+      Buffer.alloc(0),
+      Buffer.from('PK\x03\x04'),
+      Buffer.from([0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
+      Buffer.from('<?xml version="1.0"?><!DOCTYPE x [<!ENTITY a "A".repeat(9999)><w:document/>'),
+      makeZip({ 'word/document.xml': '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>&xxe;</w:t></w:r></w:p></w:body></w:document>' }),
+    ];
+    for (const buf of samples) {
+      let thrown: unknown;
+      try { parseOfficeFile(buf, LIMITS, 'fuzz.docx'); } catch (err) { thrown = err; }
+      expect(thrown).toBeInstanceOf(OfficeParseError);
+    }
+  });
+
+  it('版本快照每个文档最多保留 20 版，删除文档时级联删除版本', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'eap-kv2-'));
+    try {
+      const store = new SqliteMetadataStore(join(dir, 'meta.db'));
+      await store.init();
+      const doc = {
+        id: 'doc-ret', tenantId: 't-ret', deptId: 'dept-a', title: 'v0', content: 'content',
+        sensitivity: 'internal' as const, ownerId: 'u1', updatedAt: '2026-01-01T00:00:00.000Z', sourceType: 'text' as const,
+      };
+      await store.upsertKnowledgeDoc(doc);
+      for (let i = 1; i <= 25; i += 1) {
+        await store.snapshotKnowledgeDocVersion('t-ret', { ...doc, title: `v${i}` }, []);
+      }
+      const versions = await store.listKnowledgeDocVersions('t-ret', 'doc-ret');
+      expect(versions).toHaveLength(20);
+      expect(versions[0]?.versionNo).toBe(25);
+      expect(versions[versions.length - 1]?.versionNo).toBe(6);
+      await store.deleteKnowledgeDoc('doc-ret', 't-ret');
+      expect(await store.listKnowledgeDocVersions('t-ret', 'doc-ret')).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

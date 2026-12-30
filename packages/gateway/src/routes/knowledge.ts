@@ -27,6 +27,7 @@ import {
   type ApprovalRequest,
   type Identity,
   type KnowledgeDoc,
+  type KnowledgeDocSummaryRecord,
   uuid,
 } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
@@ -84,7 +85,7 @@ export interface KnowledgeSummary {
 }
 
 /** 判断文档对某身份是否可见（密级优先，其次部门） */
-export function isDocVisible(doc: KnowledgeDoc, identity: Identity): boolean {
+export function isDocVisible(doc: Pick<KnowledgeDoc, 'tenantId' | 'deptId' | 'sensitivity'>, identity: Identity): boolean {
   if (doc.tenantId !== identity.tenantId) return false;
   // 未确认的身份不信任部门、角色或密级声明，只能读取全员可见的非涉密文档。
   if (identityIsRestricted(identity)) {
@@ -107,12 +108,15 @@ export function isDocVisible(doc: KnowledgeDoc, identity: Identity): boolean {
 }
 
 /** 按可见性过滤文档列表 */
-export function visibleDocs(docs: KnowledgeDoc[], identity: Identity): KnowledgeDoc[] {
+export function visibleDocs<T extends Pick<KnowledgeDoc, 'tenantId' | 'deptId' | 'sensitivity'>>(docs: T[], identity: Identity): T[] {
   return docs.filter((d) => isDocVisible(d, identity));
 }
 
 /** 列表项 → 摘要 */
-function toSummary(doc: KnowledgeDoc): KnowledgeSummary {
+function toSummary(doc: KnowledgeDoc | KnowledgeDocSummaryRecord): KnowledgeSummary {
+  const content = 'content' in doc ? doc.content : '';
+  const contentLength = 'contentLength' in doc && typeof doc.contentLength === 'number' ? doc.contentLength : content.length;
+  const snippet = 'snippet' in doc && typeof doc.snippet === 'string' ? doc.snippet : content.slice(0, 120);
   return {
     id: doc.id,
     title: doc.title,
@@ -120,8 +124,8 @@ function toSummary(doc: KnowledgeDoc): KnowledgeSummary {
     sensitivity: doc.sensitivity,
     ownerId: doc.ownerId,
     updatedAt: doc.updatedAt,
-    contentLength: doc.content.length,
-    snippet: doc.content.slice(0, 120),
+    contentLength,
+    snippet,
     sourceType: doc.sourceType ?? 'text',
     pageCount: doc.pageCount ?? null,
     parseQuality: doc.parseQuality ?? null,
@@ -527,7 +531,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     args: Record<string, unknown>,
     reason: string,
     extra: Record<string, unknown> = {},
-  ): Promise<{ approvalId: string }> => {
+  ): Promise<{ approvalId: string; data: Record<string, unknown> }> => {
     const identity = requireIdentity(req);
     const traceId = `knowledge-${uuid()}`;
     const authorizationEpoch = await snapshotApprovalAuthorizationEpoch(
@@ -573,35 +577,37 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       detail: { approvalId: approval.id, tool, args },
     });
     log.info('已生成知识库写操作审批单', { approvalId: approval.id, tool, user: identity.userId });
-    res.status(202).json({
-      data: {
-        approvalId: approval.id,
-        status: 'pending',
-        tool,
-        reason,
-        createdAt: approval.createdAt,
-        message: '已提交审批：需由另一位有审批权限的角色在「审批中心」通过后才会生效',
-        ...extra,
-      },
-    });
-    return { approvalId: approval.id };
+    const data = {
+      approvalId: approval.id,
+      status: 'pending',
+      tool,
+      reason,
+      createdAt: approval.createdAt,
+      message: '已提交审批：需由另一位有审批权限的角色在「审批中心」通过后才会生效',
+      ...extra,
+    };
+    if (!res.headersSent) res.status(202).json({ data });
+    return { approvalId: approval.id, data };
   };
 
   // —— 列表（支持按部门 / 密级 / 关键字 / 生效日期过滤，及排序）——
   router.get('/v1/knowledge/docs', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
-    const all = await ctx.store.listKnowledgeDocs(identity.tenantId);
+    const q = (req.query.q as string | undefined)?.trim();
+    // 无全文关键词过滤时走 SQL 投影查询：列表接口不搬运整篇正文。
+    const all: Array<KnowledgeDoc | KnowledgeDocSummaryRecord> = q
+      ? await ctx.store.listKnowledgeDocs(identity.tenantId)
+      : await ctx.store.listKnowledgeSummaries(identity.tenantId);
     let docs = visibleDocs(all, identity);
 
     const dept = req.query.dept_id as string | undefined;
     if (dept) docs = docs.filter((d) => d.deptId === dept);
     const sens = req.query.sensitivity as string | undefined;
     if (sens) docs = docs.filter((d) => d.sensitivity === sens);
-    const q = (req.query.q as string | undefined)?.trim();
     if (q) {
       const kw = q.toLowerCase();
       docs = docs.filter(
-        (d) => d.title.toLowerCase().includes(kw) || d.content.toLowerCase().includes(kw),
+        (d) => d.title.toLowerCase().includes(kw) || ('content' in d && d.content.toLowerCase().includes(kw)),
       );
     }
 
@@ -765,6 +771,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
   router.post('/v1/knowledge/batch/reindex', asyncHandler(async (req: Request, res: Response) => {
     if (!assertWriter(req, res)) return;
     const identity = requireIdentity(req);
+    if (!checkWriteRate(req, res, identity, 'batch-reindex')) return;
     const rawIds: unknown[] = Array.isArray((req.body as { ids?: unknown[] } | undefined)?.ids)
       ? ((req.body as { ids?: unknown[] }).ids ?? [])
       : [];
@@ -865,6 +872,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
   router.post('/v1/knowledge/docs/:id/versions/:versionId/restore', asyncHandler(async (req: Request, res: Response) => {
     if (!assertWriter(req, res)) return;
     const identity = requireIdentity(req);
+    if (!checkWriteRate(req, res, identity, 'version-restore')) return;
     const id = String(req.params.id);
     const raw = await ctx.store.getKnowledgeDoc(identity.tenantId, id);
     const doc = raw && isDocVisible(raw, identity) ? raw : undefined;
@@ -1007,6 +1015,58 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     res.send(body);
   }));
 
+  // —— 批量删除：一次请求为多篇文档生成删除审批单（逐篇校验可见范围，失败项不影响成功项）——
+  router.post('/v1/knowledge/batch/delete', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertWriter(req, res)) return;
+    const identity = requireIdentity(req);
+    if (!checkWriteRate(req, res, identity, 'batch-delete')) return;
+    const rawIds: unknown[] = Array.isArray((req.body as { ids?: unknown[] } | undefined)?.ids)
+      ? ((req.body as { ids?: unknown[] }).ids ?? [])
+      : [];
+    const ids: string[] = [...new Set(rawIds.map((v) => String(v ?? '').trim()).filter(Boolean))].slice(0, 50);
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'bad_request', message: '请提供 1-50 个文档 ID' });
+      return;
+    }
+    const results: Array<{ id: string; ok: boolean; approvalId?: string; error?: string }> = [];
+    for (const id of ids) {
+      const doc = await ctx.store.getKnowledgeDoc(identity.tenantId, id);
+      if (!doc) {
+        results.push({ id, ok: false, error: 'not_found' });
+        continue;
+      }
+      if (!isDocVisible(doc, identity)) {
+        results.push({ id, ok: false, error: 'forbidden' });
+        continue;
+      }
+      // 复用单篇删除的审批创建逻辑：构造一个轻量响应替身接收 202 载荷。
+      const collector = {
+        headersSent: false,
+        statusCode: 200,
+        payload: undefined as unknown,
+        status(code: number) { this.statusCode = code; return this; },
+        json(body: unknown) { this.payload = body; this.headersSent = true; return this; },
+      };
+      const response = collector as unknown as Response;
+      try {
+        const created = await requestWrite(req, response, KB_DELETE_TOOL, { id }, `控制台删除知识库文档《${doc.title}》`);
+        results.push({ id, ok: true, approvalId: created.approvalId });
+      } catch (err) {
+        results.push({ id, ok: false, error: String(err).slice(0, 120) });
+      }
+    }
+    const created = results.filter((r) => r.ok).length;
+    await ctx.audit.record({
+      kind: 'admin',
+      identity,
+      traceId: `knowledge-batch-delete-${uuid()}`,
+      status: created === ids.length ? 'ok' : 'error',
+      reason: 'knowledge.batch.delete',
+      detail: { total: ids.length, created, failed: ids.length - created },
+    }).catch(() => undefined);
+    res.status(202).json({ data: { total: ids.length, created, failed: ids.length - created, results } });
+  }));
+
   // —— 检索测试（走 knowledge MCP 的真实检索链路：Infinity + BM25）——
   router.post('/v1/knowledge/search', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
@@ -1127,6 +1187,13 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     })
     : localParseGate;
   const uploadLimiter = new UploadRateLimiter(config.knowledge.uploadRateLimitPerMinute);
+  const checkWriteRate = (req: Request, res: Response, identity: Identity, scope: string): boolean => {
+    const rate = uploadLimiter.check(`${identity.tenantId}:${identity.userId}:${scope}`);
+    if (rate.allowed) return true;
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil((rate.retryAfterMs ?? 1000) / 1000))));
+    res.status(429).json({ error: 'knowledge_write_rate_limited', message: '知识库写操作过于频繁，请稍后重试' });
+    return false;
+  };
 
   const handleParsedUpload = async (kind: 'pdf' | 'office', req: Request, res: Response): Promise<void> => {
     if (kind === 'pdf' && !config.knowledge.pdfEnabled) {
