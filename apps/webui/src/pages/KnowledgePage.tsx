@@ -143,6 +143,7 @@ function DocumentDetail({
   versionCompare,
   versionBusy = false,
   onCompareVersion,
+  onCompareVersions,
   onRestoreVersion,
   onCloseVersionCompare,
   onClose,
@@ -155,9 +156,10 @@ function DocumentDetail({
   ownerName: string;
   focus?: KnowledgeFocusTarget | null;
   versions?: KnowledgeDocVersionSummary[];
-  versionCompare?: { versionNo: number; content: string } | null;
+  versionCompare?: { leftLabel: string; rightLabel: string; leftContent: string; rightContent: string } | null;
   versionBusy?: boolean;
   onCompareVersion?: (version: KnowledgeDocVersionSummary) => void;
+  onCompareVersions?: (leftId: string, rightId: string) => void;
   onRestoreVersion?: (version: KnowledgeDocVersionSummary) => void;
   onCloseVersionCompare?: () => void;
   onClose: () => void;
@@ -165,6 +167,14 @@ function DocumentDetail({
 }) {
   const sourceType = parsedSourceType(detail?.source?.type);
   const matchedChunkIndex = focusChunkIndex(detail?.chunks, focus);
+  const [pairLeft, setPairLeft] = useState('current');
+  const [pairRight, setPairRight] = useState(versions[0]?.id ?? 'current');
+  useEffect(() => {
+    if (pairRight === 'current' && versions.length > 0) setPairRight(versions[0]!.id);
+    if (pairRight !== 'current' && versions.length > 0 && !versions.some((v) => v.id === pairRight)) {
+      setPairRight(versions[0]!.id);
+    }
+  }, [versions, pairRight]);
 
   useEffect(() => {
     if (!focus || !detail) return;
@@ -387,8 +397,8 @@ function DocumentDetail({
             </div>
             {versionCompare ? (
               <div className="border-border bg-muted/20 max-h-64 overflow-auto rounded-md border p-2 text-xs" aria-label="版本对比结果">
-                <p className="mb-1 font-medium">v{versionCompare.versionNo} → 当前版本</p>
-                {diffLines(versionCompare.content, detail.content).map((row, index) => (
+                <p className="mb-1 font-medium">{versionCompare.leftLabel} → {versionCompare.rightLabel}</p>
+                {diffLines(versionCompare.leftContent, versionCompare.rightContent).map((row, index) => (
                   <div
                     key={index}
                     className={
@@ -437,6 +447,41 @@ function DocumentDetail({
                 ))}
               </ul>
             )}
+            {versions.length > 1 && onCompareVersions ? (
+              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                <select
+                  aria-label="对比基准版本"
+                  className="border-border bg-background h-7 rounded border px-1.5"
+                  value={pairLeft}
+                  onChange={(event) => setPairLeft(event.target.value)}
+                >
+                  <option value="current">当前版本</option>
+                  {versions.map((version) => (
+                    <option key={version.id} value={version.id}>v{version.versionNo}</option>
+                  ))}
+                </select>
+                <span aria-hidden="true">→</span>
+                <select
+                  aria-label="对比目标版本"
+                  className="border-border bg-background h-7 rounded border px-1.5"
+                  value={pairRight}
+                  onChange={(event) => setPairRight(event.target.value)}
+                >
+                  <option value="current">当前版本</option>
+                  {versions.map((version) => (
+                    <option key={version.id} value={version.id}>v{version.versionNo}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm min-h-7"
+                  disabled={versionBusy || pairLeft === pairRight}
+                  onClick={() => onCompareVersions(pairLeft, pairRight)}
+                >
+                  对比任意两版
+                </button>
+              </div>
+            ) : null}
           </div>
 
           {canWrite ? (
@@ -604,7 +649,7 @@ export function KnowledgePage({
   const [detailLoading, setDetailLoading] = useState(false);
   const [focusTarget, setFocusTarget] = useState<KnowledgeFocusTarget | null>(null);
   const [detailVersions, setDetailVersions] = useState<KnowledgeDocVersionSummary[]>([]);
-  const [versionCompare, setVersionCompare] = useState<{ versionNo: number; content: string } | null>(null);
+  const [versionCompare, setVersionCompare] = useState<{ leftLabel: string; rightLabel: string; leftContent: string; rightContent: string } | null>(null);
   const [versionBusy, setVersionBusy] = useState(false);
   const userNames = useUserNames([detail?.ownerId]);
   const detailRequest = useRef(0);
@@ -949,13 +994,32 @@ export function KnowledgePage({
     setVersionBusy(true);
     try {
       const snapshot = await getKnowledgeDocVersion(detail.id, version.id);
-      setVersionCompare({ versionNo: version.versionNo, content: snapshot.content });
+      setVersionCompare({ leftLabel: `v${version.versionNo}`, rightLabel: '当前版本', leftContent: snapshot.content, rightContent: detail.content });
     } catch (err) {
       toast.push(errorMessage(err), 'error');
     } finally {
       setVersionBusy(false);
     }
   }, [detail, toast]);
+
+  const compareVersions = useCallback(async (leftId: string, rightId: string): Promise<void> => {
+    if (!detail) return;
+    setVersionBusy(true);
+    try {
+      const load = async (id: string): Promise<{ label: string; content: string }> => {
+        if (id === 'current') return { label: '当前版本', content: detail.content };
+        const version = detailVersions.find((v) => v.id === id);
+        const snapshot = await getKnowledgeDocVersion(detail.id, id);
+        return { label: version ? `v${version.versionNo}` : id, content: snapshot.content };
+      };
+      const [left, right] = await Promise.all([load(leftId), load(rightId)]);
+      setVersionCompare({ leftLabel: left.label, rightLabel: right.label, leftContent: left.content, rightContent: right.content });
+    } catch (err) {
+      toast.push(errorMessage(err), 'error');
+    } finally {
+      setVersionBusy(false);
+    }
+  }, [detail, detailVersions, toast]);
 
   const restoreVersion = useCallback(async (version: KnowledgeDocVersionSummary): Promise<void> => {
     if (!detail) return;
@@ -1037,6 +1101,7 @@ export function KnowledgePage({
         versionCompare={versionCompare}
         versionBusy={versionBusy}
         onCompareVersion={(version) => void compareVersion(version)}
+        onCompareVersions={(left, right) => void compareVersions(left, right)}
         onRestoreVersion={(version) => void restoreVersion(version)}
         onCloseVersionCompare={() => setVersionCompare(null)}
         onClose={closeDetail}

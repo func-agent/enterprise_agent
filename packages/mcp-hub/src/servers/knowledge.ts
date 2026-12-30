@@ -521,7 +521,12 @@ async function syncChunksToInfinity(
 }
 
 export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps = {}): McpToolDef[] {
-  return [
+  // 本地 BM25 结果短期缓存（同工具实例内，500ms TTL，写/删/重索引时立即清空）。
+  const bm25Cache = new Map<string, { at: number; result: ReturnType<typeof textResult> }>();
+  const BM25_CACHE_MS = 500;
+  const clearBm25Cache = (): void => { bm25Cache.clear(); };
+  const invalidateHandlers = new Set(['knowledge.upsert_document', 'knowledge.upsert_pdf_document', 'knowledge.delete_document', 'knowledge.reindex_pdf_document']);
+  const tools: McpToolDef[] = [
     {
       name: 'knowledge.search',
       title: '文档检索',
@@ -586,6 +591,15 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           sensitivity: ctx.sensitivity,
           restricted,
         });
+
+        const cacheKey = JSON.stringify([
+          ctx.tenant_id, ctx.user_id, ctx.sensitivity, restricted,
+          [...searchDepts].sort(), query, topK, effectiveAfter, effectiveBefore,
+        ]);
+        const cached = bm25Cache.get(cacheKey);
+        if (cached && Date.now() - cached.at <= BM25_CACHE_MS) {
+          return cached.result;
+        }
 
         // —— 优先走 Infinity 检索引擎：过滤条件直接下推到 SQL WHERE，
         //    比应用层过滤更强（见 5.2 禁止全库召回后再过滤）
@@ -776,7 +790,13 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         const visual = await visualPageHits(store, ctx, query, deps, searchDepts, restricted, topK);
         const fused = fuseVisualHits(hits, visual, topK);
 
-        return textResult(renderHits(fused), { count: fused.length, hits: fused, engine: 'local-bm25' });
+        const localResult = textResult(renderHits(fused), { count: fused.length, hits: fused, engine: 'local-bm25' });
+        bm25Cache.set(cacheKey, { at: Date.now(), result: localResult });
+        if (bm25Cache.size > 200) {
+          const oldest = bm25Cache.keys().next().value;
+          if (oldest !== undefined) bm25Cache.delete(oldest);
+        }
+        return localResult;
       },
     },
     {
@@ -1132,6 +1152,18 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
       },
     },
   ];
+  return tools.map((tool) => {
+    if (!invalidateHandlers.has(tool.name)) return tool;
+    return {
+      ...tool,
+      async handler(args: Record<string, unknown>) {
+        const result = await tool.handler(args);
+        clearBm25Cache();
+        return result;
+      },
+    } as McpToolDef;
+  });
+
 }
 
 /** 解析型来源的页口径单位：xlsx 为工作表、pptx 为幻灯片，其余沿用页。 */

@@ -31,8 +31,7 @@ import {
   groupPartByType,
   MessagePrimitive,
   ThreadPrimitive,
-  useAuiState,
-} from "@assistant-ui/react";
+  useAuiState, useComposerRuntime } from "@assistant-ui/react";
 import {
   ArrowDownIcon,
   ArrowUpIcon,
@@ -184,16 +183,21 @@ const TASK_STARTERS = [
 const ThreadFollowUps: FC = () => {
   const running = useAuiState((s) => s.thread.isRunning);
   const messages = useAuiState((s) => s.thread.messages);
+  const composer = useComposerRuntime();
   if (running) return null;
   const prompts = buildFollowUpPrompts(collectChatText(messages).slice(-2000));
   return (
     <div className="aui-thread-followups flex flex-wrap gap-2 px-1" aria-label="追问建议">
       {prompts.map((item) => (
-        <ThreadPrimitive.Suggestion key={item.label} prompt={item.prompt} send asChild>
-          <button type="button" className="btn btn-ghost btn-sm min-h-6 text-xs">
-            {item.label}
-          </button>
-        </ThreadPrimitive.Suggestion>
+        <button
+          key={item.label}
+          type="button"
+          className="btn btn-ghost btn-sm min-h-6 text-xs"
+          title="填入输入框，可编辑后发送"
+          onClick={() => composer.setText(item.prompt)}
+        >
+          {item.label}
+        </button>
       ))}
     </div>
   );

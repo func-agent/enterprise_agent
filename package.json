@@ -28,7 +28,7 @@
     "build:web": "npm --workspace apps/webui run build",
     "dev:web": "npm --workspace apps/webui run dev",
     "test": "vitest run",
-    "test:fast": "vitest run --exclude tests/storage-migration-legacy.test.ts --exclude tests/storage-migration-backup.test.ts",
+    "test:fast": "vitest run --exclude tests/storage-migration-legacy.test.ts --exclude tests/storage-migration-backup.test.ts --reporter=default --reporter=json --outputFile.json=test-results-fast.json",
     "test:slow": "node scripts/run-slow-tests.mjs",
     "test:watch": "vitest",
     "e2e": "./scripts/e2e-check.sh",

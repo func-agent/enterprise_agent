@@ -85,6 +85,8 @@ jobs:
       # 快测试套件：排除耗时最长的备份恢复/老库迁移演练（由 verify-heavy 并行 job 覆盖），
       # 两个 job 合计仍跑完全部测试文件，不减少任何覆盖。
       - run: npm run test:fast
+      - name: 核对文档逐文件用例数
+        run: node scripts/check-doc-test-counts.mjs test-results-fast.json
       # 知识库 PDF 离线黄金集（4 份 PDF + 3 份 Office 夹具 / 25 条确定性样本 + 加密 PDF 失败断言；本地 BM25，不依赖在线栈/模型）
       - name: 知识库 PDF 离线黄金集
         run: node scripts/eval-knowledge-pdf.mjs --offline --fail-on-regression

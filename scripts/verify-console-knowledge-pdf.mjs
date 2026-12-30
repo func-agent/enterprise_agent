@@ -601,7 +601,7 @@ async function main() {
     await page.getByRole('button', { name: '上传文档', exact: true }).click();
     await page.waitForSelector('h2:has-text("上传文档")', { timeout: 10000 });
     await page.route('**/v1/knowledge/pdf?*', async (route) => {
-      await new Promise((resolveDelay) => setTimeout(resolveDelay, 1500));
+      await new Promise((resolveDelay) => setTimeout(resolveDelay, 4000));
       await route.continue().catch(() => {});
     });
     await page.setInputFiles('input[aria-label="选择文档文件"]', cancelPath);

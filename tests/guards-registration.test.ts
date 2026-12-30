@@ -217,3 +217,61 @@ describe('文档中的浏览器脚本断言数机检', () => {
     expect(calls).not.toBe(wrong);
   });
 });
+
+describe('前后端接口契约', () => {
+  it('前端 API 模块里的 /v1 路径均在网关路由中登记', () => {
+    const routesDir = resolve(ROOT, 'packages/gateway/src/routes');
+    const routeSources = readdirSync(routesDir)
+      .filter((name) => name.endsWith('.ts'))
+      .map((name) => readFileSync(resolve(routesDir, name), 'utf8'))
+      .join('\n');
+    const routePaths: string[] = [];
+    for (const match of routeSources.matchAll(/router\.(?:get|post|put|delete|patch)\(\s*'(\/v1\/[^']+)'/g)) {
+      routePaths.push(match[1]!.split('?')[0]!.replace(/\/+$/, '') || '/');
+    }
+    for (const match of routeSources.matchAll(/router\.use\(\s*'(\/v1\/[^']+)'/g)) {
+      routePaths.push(`${match[1]!.replace(/\/+$/, '')}/*`);
+    }
+    const matchesRoute = (candidate: string): boolean => {
+      const cs = candidate.split('/');
+      return routePaths.some((route) => {
+        const rs = route.split('/');
+        if (rs.length !== cs.length) return false;
+        return cs.every((seg, idx) => seg === ':param' || rs[idx] === seg || rs[idx]?.startsWith(':'));
+      });
+    };
+    const apiFiles = [
+      ...readdirSync(resolve(ROOT, 'apps/webui/src/api')).filter((f) => f.endsWith('.ts')).map((f) => `api/${f}`),
+      'api.ts',
+    ];
+    const missing: string[] = [];
+    let checked = 0;
+    for (const file of apiFiles) {
+      const source = readFileSync(resolve(ROOT, 'apps/webui/src', file), 'utf8');
+      for (const match of source.matchAll(/['"`](\/v1\/[^'"`]*)['"`]/g)) {
+        let raw = match[1]!;
+        // 截掉紧跟其后的模板表达式（如 `${query}`）与静态 query
+        raw = raw.split('?')[0]!;
+        let out = '';
+        for (let i = 0; i < raw.length; i += 1) {
+          if (raw[i] === '$' && raw[i + 1] === '{') {
+            if (i === 0 || raw[i - 1] === '/') {
+              out += ':param';
+              const close = raw.indexOf('}', i);
+              if (close < 0) break;
+              i = close;
+              continue;
+            }
+            break;
+          }
+          out += raw[i];
+        }
+        const candidate = out.replace(/\/+$/, '') || '/v1';
+        checked += 1;
+        if (!matchesRoute(candidate)) missing.push(`${file}: ${match[1]}`);
+      }
+    }
+    expect(checked).toBeGreaterThan(30);
+    expect(missing, `以下前端 /v1 路径在网关路由中找不到对应登记：\n${missing.join('\n')}`).toEqual([]);
+  });
+});
