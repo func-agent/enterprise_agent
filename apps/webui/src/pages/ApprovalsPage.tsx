@@ -38,6 +38,7 @@ export function ApprovalsPage({
   const [deciding, setDeciding] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
+  const [batchFailures, setBatchFailures] = useState<Array<{ id: string; error?: string }>>([]);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
@@ -118,6 +119,7 @@ export function ApprovalsPage({
     try {
       const result = await batchDecideApprovals(ids, decision);
       setSelected(new Set());
+      setBatchFailures(result.results.filter((item) => !item.ok).map((item) => ({ id: item.id, error: item.error })));
       await load();
       toast.push(
         `批量${decision === 'approved' ? '通过' : '驳回'}：成功 ${result.decided} 项${result.failed > 0 ? `，失败 ${result.failed} 项` : ''}`,
@@ -207,6 +209,19 @@ export function ApprovalsPage({
                       批量驳回（{selected.size}）
                     </button>
                   </div>
+                </div>
+              ) : null}
+              {batchFailures.length > 0 ? (
+                <div className="border-destructive/40 bg-destructive/5 mb-3 rounded-lg border px-3 py-2 text-xs" role="alert" aria-label="批量审批失败明细">
+                  <div className="mb-1 flex items-center justify-between gap-2">
+                    <span className="text-destructive font-medium">上次批量操作有 {batchFailures.length} 项失败</span>
+                    <button type="button" className="btn btn-ghost btn-sm min-h-6" onClick={() => setBatchFailures([])}>关闭</button>
+                  </div>
+                  <ul className="flex flex-col gap-1">
+                    {batchFailures.map((item) => (
+                      <li key={item.id} className="break-all">{item.id}：{item.error ?? '未知原因'}</li>
+                    ))}
+                  </ul>
                 </div>
               ) : null}
               <div className="approval-list grid gap-3 lg:grid-cols-2">

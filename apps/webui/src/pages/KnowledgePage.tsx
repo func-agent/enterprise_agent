@@ -397,8 +397,17 @@ function DocumentDetail({
             </div>
             {versionCompare ? (
               <div className="border-border bg-muted/20 max-h-64 overflow-auto rounded-md border p-2 text-xs" aria-label="版本对比结果">
-                <p className="mb-1 font-medium">{versionCompare.leftLabel} → {versionCompare.rightLabel}</p>
-                {diffLines(versionCompare.leftContent, versionCompare.rightContent).map((row, index) => (
+                {(() => {
+                  const rows = diffLines(versionCompare.leftContent, versionCompare.rightContent);
+                  const added = rows.filter((r) => r.type === 'added').length;
+                  const removed = rows.filter((r) => r.type === 'removed').length;
+                  return (
+                    <>
+                      <p className="mb-1 font-medium">
+                        {versionCompare.leftLabel} → {versionCompare.rightLabel}
+                        <span className="text-muted-foreground ms-2 font-normal">（+{added} / -{removed} 行）</span>
+                      </p>
+                      {rows.map((row, index) => (
                   <div
                     key={index}
                     className={
@@ -409,9 +418,12 @@ function DocumentDetail({
                           : 'text-muted-foreground whitespace-pre-wrap'
                     }
                   >
-                    {row.type === 'added' ? '+' : row.type === 'removed' ? '-' : ' '} {row.text || ' '}
-                  </div>
-                ))}
+                        {row.type === 'added' ? '+' : row.type === 'removed' ? '-' : ' '} {row.text || ' '}
+                      </div>
+                      ))}
+                    </>
+                  );
+                })()}
               </div>
             ) : versions.length === 0 ? (
               <p className="text-muted-foreground text-xs">暂无历史版本；文档被覆盖写入时会保留旧版快照。</p>

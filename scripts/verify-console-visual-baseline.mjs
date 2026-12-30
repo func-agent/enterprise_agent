@@ -25,8 +25,10 @@ const ADMIN_USER = process.env.EAP_ADMIN_USER ?? 'eap-admin';
 const UPDATE = process.argv.includes('--update');
 const BASELINE_DIR = resolve(ROOT, 'tests/fixtures/visual-baseline');
 const DISABLE_ANIMATIONS = `
-  *, *::before, *::after { animation-duration: 0s !important; transition-duration: 0s !important; }
-  .app-ambient .login-orb, .login-orb { opacity: 1 !important; transform: none !important; }
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .app-ambient .login-orb, .login-orb { opacity: 0.42 !important; transform: none !important; animation: none !important; }
+  .login-grid { animation: none !important; }
+  input, textarea { caret-color: transparent !important; }
 `;
 
 let failures = 0;
@@ -39,7 +41,10 @@ const sha256 = (buf) => createHash('sha256').update(buf).digest('hex');
 async function login(page) {
   await page.goto(CONSOLE_URL, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.login-card', { timeout: 20000 });
+  await page.getByRole('button', { name: /使用企业账号登录/ }).first().waitFor({ timeout: 20000 });
   await page.addStyleTag({ content: DISABLE_ANIMATIONS });
+  await page.waitForLoadState('networkidle').catch(() => {});
+  await page.waitForTimeout(400);
 }
 
 async function main() {
@@ -50,7 +55,7 @@ async function main() {
     const loginBaseline = resolve(BASELINE_DIR, 'login.png');
     await login(page);
     await page.waitForTimeout(300);
-    const loginShot = await page.screenshot({ type: 'png' });
+    const loginShot = await page.locator('.login-card').screenshot({ type: 'png' });
     if (UPDATE) {
       mkdirSync(BASELINE_DIR, { recursive: true });
       writeFileSync(loginBaseline, loginShot);
@@ -86,6 +91,51 @@ async function main() {
       check('知识库上传对话框截图与基线一致', expected !== null && sha256(expected) === sha256(dialogShot),
         expected ? sha256(dialogShot).slice(0, 12) : '缺少基线，先运行 --update');
     }
+
+    // 命令面板截图（关闭动画/光标）
+    await page.keyboard.press('Escape');
+    await page.getByRole('dialog').waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+    await page.getByRole('button', { name: '工作任务', exact: true }).click().catch(() => {});
+    await page.waitForTimeout(200);
+    await page.keyboard.press('Control+k');
+    const palette = page.getByRole('dialog');
+    await palette.waitFor({ timeout: 10000 });
+    await page.addStyleTag({ content: DISABLE_ANIMATIONS });
+    await page.waitForTimeout(200);
+    const paletteShot = await palette.screenshot({ type: 'png' });
+    const paletteBaseline = resolve(BASELINE_DIR, 'command-palette.png');
+    if (UPDATE) {
+      mkdirSync(BASELINE_DIR, { recursive: true });
+      writeFileSync(paletteBaseline, paletteShot);
+      check('重建命令面板截图基线', true, `${(paletteShot.length / 1024).toFixed(0)} KB`);
+    } else {
+      const expected = existsSync(paletteBaseline) ? readFileSync(paletteBaseline) : null;
+      check('命令面板截图与基线一致', expected !== null && sha256(expected) === sha256(paletteShot),
+        expected ? sha256(paletteShot).slice(0, 12) : '缺少基线，先运行 --update');
+    }
+    await page.keyboard.press('Escape');
+
+    // 移动端登录页截图基线
+    const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });
+    await mobile.emulateMedia({ reducedMotion: 'reduce' });
+    await mobile.goto(CONSOLE_URL, { waitUntil: 'domcontentloaded' });
+    await mobile.waitForSelector('.login-card', { timeout: 20000 });
+    await mobile.getByRole('button', { name: /使用企业账号登录/ }).first().waitFor({ timeout: 20000 });
+    await mobile.addStyleTag({ content: DISABLE_ANIMATIONS });
+    await mobile.waitForLoadState('networkidle').catch(() => {});
+    await mobile.waitForTimeout(400);
+    const mobileShot = await mobile.locator('.login-card').screenshot({ type: 'png' });
+    const mobileBaseline = resolve(BASELINE_DIR, 'login-mobile.png');
+    if (UPDATE) {
+      mkdirSync(BASELINE_DIR, { recursive: true });
+      writeFileSync(mobileBaseline, mobileShot);
+      check('重建移动端登录页截图基线', true, `${(mobileShot.length / 1024).toFixed(0)} KB`);
+    } else {
+      const expected = existsSync(mobileBaseline) ? readFileSync(mobileBaseline) : null;
+      check('移动端登录页截图与基线一致', expected !== null && sha256(expected) === sha256(mobileShot),
+        expected ? sha256(mobileShot).slice(0, 12) : '缺少基线，先运行 --update');
+    }
+    await mobile.close();
   } finally {
     await browser.close();
   }

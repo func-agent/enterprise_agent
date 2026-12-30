@@ -48,3 +48,4 @@ AGENTS.local.md
 
 # vitest 快测 JSON 报告（逐文件用例数机检中间产物）
 test-results-fast.json
+test-results-slow-*.json

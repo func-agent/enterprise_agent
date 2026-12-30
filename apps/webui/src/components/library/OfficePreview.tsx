@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { parseOfficeMarkdown, type OfficeMarkdownBlock } from '../../library-format';
 
 export function OfficeMarkdownBlockView({ block }: { block: OfficeMarkdownBlock }) {
@@ -51,6 +52,16 @@ export function OfficePreviewView({
 }) {
   const active = preview.pages.find((page) => page.pageNo === pageNo) ?? preview.pages[0];
   const blocks = parseOfficeMarkdown(active?.markdown ?? '');
+  const [copied, setCopied] = useState(false);
+  const copyActive = async (): Promise<void> => {
+    try {
+      await navigator.clipboard.writeText(active?.markdown ?? '');
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
   const unit = preview.sourceType === 'xlsx' ? '工作表' : preview.sourceType === 'pptx' ? '幻灯片' : '页';
   return (
     <div className="flex flex-col gap-2" data-office-preview={preview.sourceType}>
@@ -71,6 +82,11 @@ export function OfficePreviewView({
           ))}
         </div>
       ) : null}
+      <div className="flex justify-end">
+        <button type="button" className="btn btn-ghost btn-sm min-h-6 text-xs" onClick={() => void copyActive()}>
+          {copied ? '已复制本页文本' : '复制本页文本'}
+        </button>
+      </div>
       <div
         className="border-border bg-muted/20 max-h-96 overflow-y-auto rounded-lg border p-3 text-sm leading-6"
         role="tabpanel"
