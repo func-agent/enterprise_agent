@@ -2,12 +2,12 @@
  * 审批中心 —— 人工确认（HITL）工单列表。
  */
 import { useCallback, useEffect, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
-import { ApiError, assignApprovalUsers, batchDecideApprovals, decideApproval, errorMessage, listApprovalPage } from '../api';
+import { Download, RefreshCw } from 'lucide-react';
+import { ApiError, assignApprovalUsers, batchDecideApprovals, decideApproval, downloadApprovalsCsv, errorMessage, listApprovalPage } from '../api';
 import type { Approval, Identity } from '../types';
 import { ApprovalCard } from '../components/ApprovalCard';
 import { approvalStatusLabel } from '../format';
-import { EmptyState, ForbiddenNotice, Loading, PageHead, PageShell, CursorPagination, Segmented } from '../components/ui';
+import { EmptyState, ErrorNotice, ForbiddenNotice, Loading, PageHead, PageShell, CursorPagination, Segmented } from '../components/ui';
 import { useToast } from '../components/Toast';
 import { useUserNames } from '../useUserNames';
 
@@ -39,6 +39,8 @@ export function ApprovalsPage({
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
   const [batchFailures, setBatchFailures] = useState<Array<{ id: string; error?: string }>>([]);
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
@@ -132,6 +134,19 @@ export function ApprovalsPage({
     }
   };
 
+  const exportCsv = async (): Promise<void> => {
+    setExporting(true);
+    setExportError(null);
+    try {
+      await downloadApprovalsCsv(filter);
+    } catch (err) {
+      setExportError(errorMessage(err));
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const decide = async (id: string, decision: 'approved' | 'rejected', comment?: string): Promise<void> => {
     setDeciding(id);
     try {
@@ -158,6 +173,15 @@ export function ApprovalsPage({
               value={filter}
               onChange={(value) => { setFilter(value); resetPages(); }}
             />
+            <button
+              type="button"
+              className="btn btn-ghost"
+              disabled={exporting}
+              onClick={() => void exportCsv()}
+              title="按当前状态筛选导出 CSV"
+            >
+              <Download className="size-4" />{exporting ? '导出中…' : '导出 CSV'}
+            </button>
             <button type="button" className="btn btn-ghost" onClick={() => void load()}>
               <RefreshCw className="size-4" />刷新
             </button>
@@ -171,6 +195,7 @@ export function ApprovalsPage({
           {error}
         </p>
       ) : null}
+      {exportError ? <ErrorNotice title="导出失败" message={exportError} /> : null}
       {loading ? <Loading text="审批列表加载中…" /> : null}
 
       {!loading && !forbidden && !error ? (

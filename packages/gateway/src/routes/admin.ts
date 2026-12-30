@@ -5,6 +5,7 @@
 import { Router, type Request, type Response } from 'express';
 import { renderKnowledgeParseMetrics } from '../knowledge/parse-metrics.js';
 import { renderHttpMetrics } from '../http-metrics.js';
+import { renderApprovalMetrics } from '../approval-metrics.js';
 import {
   ADMIN_ROLES,
   APPROVER_ROLES,
@@ -18,7 +19,9 @@ import {
   parseWorkflowCursor,
   approvalAssignmentOf,
   canAccessAssignedApproval,
+  type ApprovalRequest,
   type AuditEvent,
+  type TraceRecord,
   uuid,
 } from '@eap/platform-core';
 import type { AppContext } from '../context.js';
@@ -121,6 +124,75 @@ const toAuditCsv = (events: AuditEvent[]): string => {
   }
   return lines.join('\r\n');
 };
+
+/** Trace 导出表头 */
+const TRACE_CSV_HEADER = [
+  'trace_id', 'name', 'tenant_id', 'user_id', 'session_id', 'ts', 'model',
+  'prompt_tokens', 'completion_tokens', 'cost_usd', 'input', 'output', 'metadata',
+];
+
+/** Trace 记录数组 → CSV 文本（不可信字段转义 + 防公式注入） */
+const toTraceCsv = (traces: TraceRecord[]): string => {
+  const lines: string[] = [TRACE_CSV_HEADER.map(csvCell).join(',')];
+  for (const trace of traces) {
+    lines.push(
+      [
+        trace.traceId,
+        trace.name,
+        trace.tenantId,
+        trace.userId,
+        trace.sessionId,
+        trace.ts,
+        trace.model,
+        trace.promptTokens,
+        trace.completionTokens,
+        trace.costUsd,
+        trace.input !== undefined ? JSON.stringify(trace.input) : '',
+        trace.output !== undefined ? JSON.stringify(trace.output) : '',
+        JSON.stringify(trace.metadata ?? {}),
+      ]
+        .map(csvCell)
+        .join(','),
+    );
+  }
+  return lines.join('\r\n');
+};
+
+/** 审批导出表头 */
+const APPROVAL_CSV_HEADER = [
+  'id', 'status', 'tenant_id', 'user_id', 'session_id', 'trace_id', 'tool', 'reason',
+  'created_at', 'decided_at', 'decided_by', 'votes', 'args',
+];
+
+/** 审批记录数组 → CSV 文本（含票型明细与业务载荷） */
+const toApprovalCsv = (approvals: ApprovalRequest[]): string => {
+  const lines: string[] = [APPROVAL_CSV_HEADER.map(csvCell).join(',')];
+  for (const approval of approvals) {
+    lines.push(
+      [
+        approval.id,
+        approval.status,
+        approval.tenantId,
+        approval.userId,
+        approval.sessionId,
+        approval.traceId,
+        approval.tool,
+        approval.reason,
+        approval.createdAt,
+        approval.decidedAt,
+        approval.decidedBy,
+        JSON.stringify(approval.votes ?? []),
+        JSON.stringify(approval.args ?? {}),
+      ]
+        .map(csvCell)
+        .join(','),
+    );
+  }
+  return lines.join('\r\n');
+};
+
+/** 审批导出条数上限 */
+const APPROVAL_EXPORT_MAX_ROWS = 5000;
 
 /**
  * 通知 agent-core：这条审批已经定了，去把等待中的工作流叫醒。
@@ -1026,33 +1098,18 @@ export function adminRoutes(ctx: AppContext): Router {
   }));
 
   // —— HITL 审批
-  router.get('/v1/admin/approvals', asyncHandler(async (req: Request, res: Response) => {
-    const identity = requireIdentity(req);
+  /** 校验访问控制与通用过滤条件（列表与导出共用，保证「看到的 = 导出的」）。 */
+  const parseApprovalFilter = (
+    req: Request,
+    res: Response,
+    identity: ReturnType<typeof requireIdentity>,
+  ): { status?: string; userId?: string; access: { userId: string; roles: string[] } } | undefined => {
     const status = typeof req.query.status === 'string' && req.query.status ? req.query.status : undefined;
     if (status && !['pending', 'approved', 'executed', 'rejected', 'expired', 'cancelled'].includes(status)) {
       res.status(400).json({ error: 'invalid_status', message: '审批状态过滤值不合法' });
-      return;
+      return undefined;
     }
-    const limit = req.query.limit === undefined ? 50 : Number(req.query.limit);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
-      res.status(400).json({ error: 'invalid_pagination', message: 'limit 必须是 1–200 的整数' });
-      return;
-    }
-    const cursor = typeof req.query.cursor === 'string' && req.query.cursor ? req.query.cursor : undefined;
-    if (req.query.cursor !== undefined && !cursor) {
-      res.status(400).json({ error: 'invalid_pagination', message: 'cursor 必须是非空字符串' });
-      return;
-    }
-    if (cursor) {
-      try {
-        parseWorkflowCursor(cursor);
-      } catch {
-        res.status(400).json({ error: 'invalid_pagination', message: 'cursor 格式非法' });
-        return;
-      }
-    }
-    const filter = {
-      tenantId: identity.tenantId,
+    return {
       status,
       // 审批角色看本租户全部；普通用户只看自己发起的工单。
       // 对话页据此展示只读等待状态，审批操作仍由 decide 接口单独授权。
@@ -1060,6 +1117,83 @@ export function adminRoutes(ctx: AppContext): Router {
         ? (typeof req.query.user_id === 'string' ? req.query.user_id : undefined)
         : identity.userId,
       access: { userId: identity.userId, roles: [identity.role, ...identity.scopes] },
+    };
+  };
+
+  const parseApprovalCursor = (value: unknown, res: Response): { cursor?: string } | undefined => {
+    const cursor = typeof value === 'string' && value ? value : undefined;
+    if (value !== undefined && !cursor) {
+      res.status(400).json({ error: 'invalid_pagination', message: 'cursor 必须是非空字符串' });
+      return undefined;
+    }
+    if (cursor) {
+      try {
+        parseWorkflowCursor(cursor);
+      } catch {
+        res.status(400).json({ error: 'invalid_pagination', message: 'cursor 格式非法' });
+        return undefined;
+      }
+    }
+    return { cursor };
+  };
+
+  /**
+   * 审批导出 —— CSV（UTF-8 BOM，Excel 友好）。
+   * 过滤条件与权限判定与列表接口完全一致；limit 表示导出上限（默认 5000，最大 5000）。
+   */
+  router.get('/v1/admin/approvals/export', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const base = parseApprovalFilter(req, res, identity);
+    if (!base) return;
+    const cursorParsed = parseApprovalCursor(req.query.cursor, res);
+    if (!cursorParsed) return;
+    const rawLimit = queryText(req.query.limit);
+    let cap = APPROVAL_EXPORT_MAX_ROWS;
+    if (rawLimit !== undefined) {
+      const parsed = Number(rawLimit);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        res.status(400).json({ error: 'invalid_pagination', message: '导出 limit 必须是非负整数' });
+        return;
+      }
+      cap = Math.min(parsed, APPROVAL_EXPORT_MAX_ROWS);
+    }
+    const rows: ApprovalRequest[] = [];
+    let cursor = cursorParsed.cursor;
+    while (rows.length < cap) {
+      const pageSize = Math.min(200, cap - rows.length);
+      const page = await ctx.store.listApprovals({
+        tenantId: identity.tenantId,
+        ...base,
+        cursor,
+        limit: pageSize,
+      });
+      if (page.length === 0) break;
+      rows.push(...page);
+      if (page.length < pageSize) break;
+      const last = page[page.length - 1]!;
+      cursor = formatWorkflowCursor(last.createdAt, last.id);
+    }
+    const filename = `approvals-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(`\uFEFF${toApprovalCsv(rows)}`);
+  }));
+
+  router.get('/v1/admin/approvals', asyncHandler(async (req: Request, res: Response) => {
+    const identity = requireIdentity(req);
+    const filterBase = parseApprovalFilter(req, res, identity);
+    if (!filterBase) return;
+    const limit = req.query.limit === undefined ? 50 : Number(req.query.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      res.status(400).json({ error: 'invalid_pagination', message: 'limit 必须是 1–200 的整数' });
+      return;
+    }
+    const cursorParsed = parseApprovalCursor(req.query.cursor, res);
+    if (!cursorParsed) return;
+    const cursor = cursorParsed.cursor;
+    const filter = {
+      tenantId: identity.tenantId,
+      ...filterBase,
     };
     // 先按指派人过滤再分页：不可见记录不能占用当前用户的页大小或把老审批挤出列表。
     const rows = await ctx.store.listApprovals({ ...filter, cursor, limit: limit + 1 });
@@ -1435,24 +1569,48 @@ export function adminRoutes(ctx: AppContext): Router {
   }));
 
   // —— Trace
-  router.get('/v1/admin/traces', asyncHandler(async (req: Request, res: Response) => {
-    if (!assertAdmin(req, res)) return;
-    const identity = requireIdentity(req);
+  const parseTraceFilter = (
+    req: Request,
+    res: Response,
+    identity: ReturnType<typeof requireIdentity>,
+    defaultLimit: number,
+  ): { tenantId?: string; traceId?: string; limit: number } | undefined => {
     // tenant_id 只接受字符串（数组形态 `?tenant_id=a&tenant_id=b` 会让 PG 参数绑定报错）
     const tenantId =
       identity.role === 'platform-admin'
         ? queryText(req.query.tenant_id)
         : identity.tenantId;
     // limit 必须校验：NaN / 小数会让存储层报错（500），负数在 SQLite 上等于「不限制」
-    const limit = req.query.limit === undefined ? 100 : Number(req.query.limit);
+    const limit = req.query.limit === undefined ? defaultLimit : Number(req.query.limit);
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
       res.status(400).json({ error: 'invalid_pagination', message: 'limit 必须是 1–1000 的整数' });
-      return;
+      return undefined;
     }
     // 支持按 trace 精确定位：审计页点开一条 Trace 后要能只捞出这一条链路
     const traceId = queryText(req.query.trace_id);
+    return { tenantId, traceId, limit };
+  };
+
+  /** Trace 导出 —— CSV（UTF-8 BOM）；默认导出最近 1000 条（与存储层上限一致）。 */
+  router.get('/v1/admin/traces/export', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertAdmin(req, res)) return;
+    const identity = requireIdentity(req);
+    const filter = parseTraceFilter(req, res, identity, 1000);
+    if (!filter) return;
+    const rows = await ctx.store.listTraces(filter);
+    const filename = `traces-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.send(`\uFEFF${toTraceCsv(rows)}`);
+  }));
+
+  router.get('/v1/admin/traces', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertAdmin(req, res)) return;
+    const identity = requireIdentity(req);
+    const filter = parseTraceFilter(req, res, identity, 100);
+    if (!filter) return;
     res.json({
-      data: await ctx.store.listTraces({ tenantId, traceId, limit }),
+      data: await ctx.store.listTraces(filter),
     });
   }));
 
@@ -1634,6 +1792,7 @@ export function adminRoutes(ctx: AppContext): Router {
     if (!assertAdmin(req, res)) return;
     const month = new Date().toISOString().slice(0, 7);
     const platform = await ctx.store.getUsage('platform', config.platformId, month);
+    const approvalBacklog = await ctx.store.pendingApprovalStats();
     // 多副本一致：/metrics 反映控制台最新维护开关（10s TTL，避免每次抓取都打库）。
     await refreshMaintenanceOverrides(ctx.store).catch(() => undefined);
     const maintenance = getMaintenanceStatus();
@@ -1727,6 +1886,7 @@ export function adminRoutes(ctx: AppContext): Router {
       '# HELP eap_storage_orphan_gc_deleted_total 本进程孤儿 GC 删除的对象总数',
       '# TYPE eap_storage_orphan_gc_deleted_total counter',
       `eap_storage_orphan_gc_deleted_total ${counters.orphanGc.deletedTotal}`,
+      ...renderApprovalMetrics(approvalBacklog),
       ...renderKnowledgeParseMetrics(),
       ...renderHttpMetrics(),
     ];

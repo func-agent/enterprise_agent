@@ -14,6 +14,7 @@ let queueWaitMsMax = 0;
 let activeCount = 0;
 let queuedCount = 0;
 let degradedTotal = 0;
+let rateLimitDegradedTotal = 0;
 const durationBuckets = [100, 500, 1000, 2500, 5000, 15000, 30000, 60000, 120000];
 const durationData = new Map<string, { buckets: number[]; sum: number; count: number }>();
 
@@ -44,6 +45,10 @@ export function recordKnowledgeParseGateDegraded(): void {
   degradedTotal += 1;
 }
 
+export function recordKnowledgeRateLimitDegraded(): void {
+  rateLimitDegradedTotal += 1;
+}
+
 export function recordKnowledgeParseDuration(
   kind: ParseMetricKind,
   result: ParseMetricResult,
@@ -68,6 +73,7 @@ export function resetKnowledgeParseMetrics(): void {
   activeCount = 0;
   queuedCount = 0;
   degradedTotal = 0;
+  rateLimitDegradedTotal = 0;
   durationData.clear();
 }
 
@@ -100,6 +106,9 @@ export function renderKnowledgeParseMetrics(): string[] {
     '# HELP eap_knowledge_parse_gate_degraded_total Redis 解析闸门降级到进程内闸门的次数',
     '# TYPE eap_knowledge_parse_gate_degraded_total counter',
     `eap_knowledge_parse_gate_degraded_total ${degradedTotal}`,
+    '# HELP eap_knowledge_rate_limit_degraded_total Redis 上传/写限流降级到进程内限流的次数',
+    '# TYPE eap_knowledge_rate_limit_degraded_total counter',
+    `eap_knowledge_rate_limit_degraded_total ${rateLimitDegradedTotal}`,
     '# HELP eap_knowledge_parse_duration_ms 解析耗时直方图（毫秒）',
     '# TYPE eap_knowledge_parse_duration_ms histogram',
   );

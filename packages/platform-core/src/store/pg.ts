@@ -26,6 +26,31 @@ import type {
   WorkflowApprovalVote,
 } from '../types.js';
 import { evidenceCutoffIso, retentionCutoffIso, retentionCutoffMonth, type EvidenceRecord } from '../evidence.js';
+
+/** 审批表显式列投影（与 SQLite 侧同构；新增字段必须同步两处）。 */
+const APPROVAL_SELECT_COLUMNS =
+  'id, tenant_id, user_id, session_id, trace_id, tool, args, reason, status, created_at, decided_at, decided_by';
+
+function approvalFromPgRow(row: any, votes: WorkflowApprovalVote[]): ApprovalRequest {
+  const unpacked = unpackApprovalArgs(row.args);
+  return {
+    id: row.id,
+    tenantId: row.tenant_id,
+    userId: row.user_id,
+    sessionId: row.session_id,
+    traceId: row.trace_id,
+    tool: row.tool,
+    args: unpacked.args,
+    identityScope: unpacked.identityScope,
+    authorizationEpoch: unpacked.authorizationEpoch,
+    reason: row.reason,
+    status: row.status,
+    createdAt: new Date(row.created_at).toISOString(),
+    decidedAt: row.decided_at ? new Date(row.decided_at).toISOString() : undefined,
+    decidedBy: row.decided_by ?? undefined,
+    votes,
+  };
+}
 import { sensitivitiesUpTo, type KnowledgeDocScope } from '../knowledge.js';
 import {
   clampAuditLimit,
@@ -126,6 +151,7 @@ import {
   LIBRARY_FOLLOWUPS_POSTGRES_DDL,
 } from './library-followups.js';
 import { RUNTIME_SETTINGS_POSTGRES_DDL } from './runtime-settings.js';
+import { LIST_INDEXES_POSTGRES_DDL } from './list-indexes.js';
 import {
   KNOWLEDGE_PDF_POSTGRES_DDL,
   KNOWLEDGE_VERSIONS_POSTGRES_DDL,
@@ -431,6 +457,11 @@ export class PgMetadataStore implements MetadataStore {
         await addColumn('library_items', 'version', 'INTEGER NOT NULL DEFAULT 1');
         stage = 'library_trash_schema';
         await this.library.init(query);
+        stage = 'list_query_indexes';
+        for (const sql of LIST_INDEXES_POSTGRES_DDL.split(';')) {
+          const statement = sql.trim();
+          if (statement) await query(statement);
+        }
         stage = 'COMMIT';
         await query('COMMIT');
       } catch (error) {
@@ -949,27 +980,18 @@ export class PgMetadataStore implements MetadataStore {
   }
 
   async getApproval(id: string): Promise<ApprovalRequest | undefined> {
-    const r = await this.pool.query('SELECT * FROM approvals WHERE id=$1', [id]);
+    const r = await this.pool.query(`SELECT ${APPROVAL_SELECT_COLUMNS} FROM approvals WHERE id=$1`, [id]);
     if (!r.rows.length) return undefined;
-    const row = r.rows[0];
-    const unpacked = unpackApprovalArgs(row.args);
-    return {
-      id: row.id,
-      tenantId: row.tenant_id,
-      userId: row.user_id,
-      sessionId: row.session_id,
-      traceId: row.trace_id,
-      tool: row.tool,
-      args: unpacked.args,
-      identityScope: unpacked.identityScope,
-      authorizationEpoch: unpacked.authorizationEpoch,
-      reason: row.reason,
-      status: row.status,
-      createdAt: new Date(row.created_at).toISOString(),
-      decidedAt: row.decided_at ? new Date(row.decided_at).toISOString() : undefined,
-      decidedBy: row.decided_by ?? undefined,
-      votes: await this.listApprovalVotes(id),
-    };
+    return approvalFromPgRow(r.rows[0], await this.listApprovalVotes(id));
+  }
+
+  async pendingApprovalStats(): Promise<{ pending: number; oldestCreatedAt?: string }> {
+    const r = await this.pool.query(
+      "SELECT COUNT(*)::int AS pending, MIN(created_at) AS oldest FROM approvals WHERE status='pending'",
+    );
+    const row = r.rows[0] as { pending: number; oldest: Date | string | null } | undefined;
+    const oldest = row?.oldest ? new Date(row.oldest).toISOString() : undefined;
+    return { pending: Number(row?.pending ?? 0), ...(oldest ? { oldestCreatedAt: oldest } : {}) };
   }
 
   async listApprovals(filter: {
@@ -1023,15 +1045,30 @@ export class PgMetadataStore implements MetadataStore {
     const limit = filter.limit ?? 200;
     if (!Number.isInteger(limit) || limit < 1 || limit > 201) throw new TypeError('审批列表 limit 必须是 1–201 的整数');
     args.push(limit);
-    const sql = `SELECT id FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    const sql = `SELECT ${APPROVAL_SELECT_COLUMNS} FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
       ORDER BY created_at DESC, id DESC LIMIT $${args.length}`;
     const r = await this.pool.query(sql, args);
-    const out: ApprovalRequest[] = [];
-    for (const row of r.rows) {
-      const a = await this.getApproval(row.id);
-      if (a) out.push(a);
+    if (r.rows.length === 0) return [];
+    // 批量取票：一次 `approval_id = ANY(...)` 查询替代逐行 N+1。
+    const ids = r.rows.map((row) => String(row.id));
+    const voteResult = await this.pool.query(
+      `SELECT approval_id, user_id, decision, comment, at FROM approval_votes
+       WHERE approval_id = ANY($1::text[]) ORDER BY at, user_id`,
+      [ids],
+    );
+    const votesByApproval = new Map<string, WorkflowApprovalVote[]>();
+    for (const v of voteResult.rows) {
+      const approvalId = String(v.approval_id);
+      const list = votesByApproval.get(approvalId) ?? [];
+      list.push({
+        userId: v.user_id,
+        decision: v.decision,
+        comment: v.comment ?? undefined,
+        at: new Date(v.at).toISOString(),
+      });
+      votesByApproval.set(approvalId, list);
     }
-    return out;
+    return r.rows.map((row) => approvalFromPgRow(row, votesByApproval.get(String(row.id)) ?? []));
   }
 
   async appendAudit(e: AuditEvent): Promise<void> {
@@ -1069,7 +1106,9 @@ export class PgMetadataStore implements MetadataStore {
       args.push(filter.cursor.ts, filter.cursor.ts, filter.cursor.id);
     }
     args.push(clampAuditLimit(filter.limit));
-    const sql = `SELECT * FROM audit_events ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC, id DESC LIMIT $${args.length}`;
+    const sql = `SELECT id, ts, kind, tenant_id, user_id, role, dept_id, app_id, session_id, trace_id,
+      model, provider, tool, server_id, prompt_tokens, completion_tokens, cost_usd, status, reason, detail
+      FROM audit_events ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC, id DESC LIMIT $${args.length}`;
     const r = await this.pool.query(sql, args);
     return r.rows.map((row) => ({
       id: row.id,
@@ -1126,7 +1165,8 @@ export class PgMetadataStore implements MetadataStore {
     if (filter.traceId) { where.push(`trace_id=$${args.length + 1}`); args.push(filter.traceId); }
     args.push(limit);
     const r = await this.pool.query(
-      `SELECT * FROM traces ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC LIMIT $${args.length}`,
+      `SELECT trace_id, session_id, tenant_id, user_id, name, ts, input, output, prompt_tokens, completion_tokens, cost_usd, model, metadata
+       FROM traces ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC LIMIT $${args.length}`,
       args,
     );
     return r.rows.map((row) => ({

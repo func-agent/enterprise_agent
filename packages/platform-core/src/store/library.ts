@@ -164,6 +164,10 @@ export function libraryAccessWhere(
   return { sql: `${access} AND ${sensitivity}`, params };
 }
 
+/** 资料项表显式列投影（列表/单条共用；与 mapLibraryItemRow 字段一一对应）。 */
+export const LIBRARY_ITEM_COLUMNS =
+  'id, tenant_id, space, space_id, parent_id, kind, name, mime_type, size_bytes, object_key, url, sensitivity, owner_id, updated_by, created_at, updated_at, deleted_at, version';
+
 /** 转义 LIKE 通配符 —— 搜索词里的 `%` / `_` 不该被当成通配符。 */
 export function escapeLikePattern(value: string): string {
   return value.replace(/[\\%_]/g, (char) => `\\${char}`);
@@ -300,7 +304,7 @@ export class SqliteLibraryStore implements LibraryStore {
     const limit = Math.max(1, Math.min(options.limit ?? 50, 200));
     const offset = Math.max(0, options.offset ?? 0);
     const rows = this.db.prepare(
-      `SELECT * FROM library_items WHERE ${where}
+      `SELECT ${LIBRARY_ITEM_COLUMNS} FROM library_items WHERE ${where}
        ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`,
     ).all(...params, limit, offset) as Record<string, unknown>[];
     return { items: rows.map(mapLibraryItemRow), total };
@@ -309,7 +313,7 @@ export class SqliteLibraryStore implements LibraryStore {
   async listLibraryFolders(scope: LibraryAccessScope): Promise<LibraryItem[]> {
     const access = libraryAccessWhere(scope, () => '?');
     const rows = this.db.prepare(
-      `SELECT * FROM library_items WHERE tenant_id=? AND deleted_at IS NULL AND kind='folder' AND (${access.sql})
+      `SELECT ${LIBRARY_ITEM_COLUMNS} FROM library_items WHERE tenant_id=? AND deleted_at IS NULL AND kind='folder' AND (${access.sql})
        ORDER BY name ASC`,
     ).all(scope.tenantId, ...access.params) as Record<string, unknown>[];
     return rows.map(mapLibraryItemRow);
@@ -518,7 +522,7 @@ export class SqliteLibraryStore implements LibraryStore {
     const limit = Math.max(1, Math.min(options.limit ?? 50, 200));
     const offset = Math.max(0, options.offset ?? 0);
     const rows = this.db.prepare(
-      `SELECT * FROM library_items WHERE ${where} ORDER BY deleted_at DESC, id DESC LIMIT ? OFFSET ?`,
+      `SELECT ${LIBRARY_ITEM_COLUMNS} FROM library_items WHERE ${where} ORDER BY deleted_at DESC, id DESC LIMIT ? OFFSET ?`,
     ).all(...params, limit, offset) as Record<string, unknown>[];
     return { items: rows.map(mapLibraryItemRow), total };
   }
@@ -526,7 +530,7 @@ export class SqliteLibraryStore implements LibraryStore {
   async listExpiredLibraryTrash(cutoffIso: string, limit = 200): Promise<LibraryItem[]> {
     const capped = Math.max(1, Math.min(Math.trunc(limit), 500));
     const rows = this.db.prepare(
-      `SELECT * FROM library_items
+      `SELECT ${LIBRARY_ITEM_COLUMNS} FROM library_items
        WHERE deleted_at IS NOT NULL AND deleted_at < ?
        ORDER BY deleted_at ASC, id ASC LIMIT ?`,
     ).all(cutoffIso, capped) as Record<string, unknown>[];

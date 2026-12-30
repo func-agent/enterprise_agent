@@ -523,17 +523,14 @@ export async function fetchAuditTrace(traceId: string, signal?: AbortSignal): Pr
  * 走 fetch 而非 <a download>：管理接口要带 Authorization 头，普通链接带不了。
  * 后端已加 UTF-8 BOM，Excel 双击打开不乱码。
  */
-export async function downloadAuditCsv(query: AuditQuery = {}, signal?: AbortSignal): Promise<void> {
+async function downloadCsv(path: string, filenamePrefix: string, signal?: AbortSignal): Promise<void> {
   const headers = new Headers({ Accept: 'text/csv' });
   const token = getToken();
   if (token) headers.set('Authorization', `Bearer ${token}`);
 
   let response: Response;
   try {
-    response = await fetch(`${GATEWAY_URL}/v1/admin/audit/export${auditQueryString(query)}`, {
-      headers,
-      signal,
-    });
+    response = await fetch(`${GATEWAY_URL}${path}`, { headers, signal });
   } catch (err) {
     if (err instanceof DOMException && err.name === 'AbortError') throw err;
     throw new ApiError('网络请求失败，请确认网关服务已启动', 0);
@@ -555,11 +552,29 @@ export async function downloadAuditCsv(query: AuditQuery = {}, signal?: AbortSig
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = `audit-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.download = `${filenamePrefix}-${new Date().toISOString().slice(0, 10)}.csv`;
   document.body.appendChild(link);
   link.click();
   link.remove();
   URL.revokeObjectURL(url);
+}
+
+export async function downloadAuditCsv(query: AuditQuery = {}, signal?: AbortSignal): Promise<void> {
+  await downloadCsv(`/v1/admin/audit/export${auditQueryString(query)}`, 'audit', signal);
+}
+
+/** 导出 Trace 列表 CSV（默认最近 1000 条，与列表接口上限一致）。 */
+export async function downloadTracesCsv(signal?: AbortSignal): Promise<void> {
+  await downloadCsv('/v1/admin/traces/export', 'traces', signal);
+}
+
+/** 导出审批列表 CSV（按当前状态筛选，权限与列表一致）。 */
+export async function downloadApprovalsCsv(
+  status: 'pending' | 'approved' | 'executed' | 'rejected' | 'cancelled' | 'all' = 'pending',
+  signal?: AbortSignal,
+): Promise<void> {
+  const query = status === 'all' ? '' : `?status=${encodeURIComponent(status)}`;
+  await downloadCsv(`/v1/admin/approvals/export${query}`, 'approvals', signal);
 }
 
 export async function fetchTraces(signal?: AbortSignal): Promise<TraceRecord[]> {

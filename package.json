@@ -32,6 +32,7 @@
     "test:slow": "node scripts/run-slow-tests.mjs",
     "test:watch": "vitest",
     "e2e": "./scripts/e2e-check.sh",
+    "audit:dev": "node scripts/audit-dev-deps.mjs",
     "token": "tsx scripts/issue-token.ts",
     "test:full": "EAP_REQUIRE_EXTERNAL_DEPS=true vitest run"
   },

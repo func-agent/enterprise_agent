@@ -203,6 +203,45 @@ export function diffLines(oldText: string, newText: string): LineDiffRow[] {
   return rows;
 }
 
+export interface SideBySideDiffRow {
+  left: string | undefined;
+  right: string | undefined;
+  leftType: 'same' | 'removed' | 'empty';
+  rightType: 'same' | 'added' | 'empty';
+}
+
+/**
+ * 并排对比行：以 `diffLines` 的 LCS 结果为准，把连续删除/新增配对成左右两列。
+ * 删除多出的行右列为空（empty），新增多出的行左列为空（empty）。
+ */
+export function sideBySideDiff(oldText: string, newText: string): SideBySideDiffRow[] {
+  const removedQueue: string[] = [];
+  const rows: SideBySideDiffRow[] = [];
+  const flushRemoved = (): void => {
+    while (removedQueue.length > 0) {
+      rows.push({ left: removedQueue.shift(), right: undefined, leftType: 'removed', rightType: 'empty' });
+    }
+  };
+  for (const row of diffLines(oldText, newText)) {
+    if (row.type === 'same') {
+      flushRemoved();
+      rows.push({ left: row.text, right: row.text, leftType: 'same', rightType: 'same' });
+    } else if (row.type === 'removed') {
+      removedQueue.push(row.text);
+    } else {
+      const left = removedQueue.shift();
+      rows.push({
+        left,
+        right: row.text,
+        leftType: left === undefined ? 'empty' : 'removed',
+        rightType: 'added',
+      });
+    }
+  }
+  flushRemoved();
+  return rows;
+}
+
 export interface CharDiffSegment {
   type: 'same' | 'added' | 'removed';
   text: string;

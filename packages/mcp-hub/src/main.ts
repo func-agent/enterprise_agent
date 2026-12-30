@@ -12,8 +12,11 @@ import {
   assertInternalMcpAssertionConfigured,
   config,
   createLogger,
+  MemoryCache,
+  RedisCache,
   resolveInternalAssertionSecret,
   storeReplayGuard,
+  type Cache,
   type McpAssertionReplayGuard,
 } from '@eap/platform-core';
 import { startMcpHttpServer } from './server-base.js';
@@ -367,6 +370,16 @@ async function main() {
   // （对齐官方 AgentScope 的内置 Skill 工具）。
   // 开关走 platform-core 的 config（单一来源，别在各处各读一遍 env）。
   const skillAutoInvoke = config.agent.skillAutoInvoke;
+  // 知识库检索结果共享缓存（生产 Redis，多副本共享；不可用时降级进程内）。
+  let searchCache: Cache =
+    config.cache.kind === 'redis' ? new RedisCache(config.cache.redisUrl) : new MemoryCache();
+  try {
+    await searchCache.init();
+  } catch (err) {
+    log.warn('MCP Hub 检索缓存初始化失败，降级为进程内缓存', { error: String(err) });
+    searchCache = new MemoryCache('Redis 初始化失败，当前使用进程内缓存');
+    await searchCache.init();
+  }
   const servers = [
     await startMcpHttpServer({
       name: 'eap-knowledge',
@@ -379,6 +392,7 @@ async function main() {
           rerank: reranker,
           visual,
           rerankMaxCandidates: Number(process.env.KNOWLEDGE_RERANK_MAX_CANDIDATES ?? 20) || 20,
+          cache: searchCache,
         }),
         ...(skillAutoInvoke ? createSkillTools(store) : []),
       ],
@@ -425,6 +439,7 @@ async function main() {
         });
         srv.closeIdleConnections?.();
       })));
+      await searchCache.close();
       await store.close();
     } catch (err) {
       log.error('关停过程出错，强制退出', { error: String(err) });

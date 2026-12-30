@@ -11,6 +11,7 @@ import {
   countTrashExpiringSoon,
   diffChars,
   diffLines,
+  sideBySideDiff,
   latestHistoricalVersion,
   libraryAccessSummary,
   pairDiffRows,
@@ -424,5 +425,21 @@ describe('资料空间 Office Markdown 预览解析', () => {
       headers: ['城市', '上限'],
       rows: [['一线', '600'], ['说明', 'a|b']],
     });
+  });
+});
+
+describe('版本并排对比', () => {
+  it('sideBySideDiff 将替换行配对，新增/删除多余行另一侧留空', () => {
+    const rows = sideBySideDiff('a\nb\nc', 'a\nB\nc\nd');
+    expect(rows).toEqual([
+      { left: 'a', right: 'a', leftType: 'same', rightType: 'same' },
+      { left: 'b', right: 'B', leftType: 'removed', rightType: 'added' },
+      { left: 'c', right: 'c', leftType: 'same', rightType: 'same' },
+      { left: undefined, right: 'd', leftType: 'empty', rightType: 'added' },
+    ]);
+    expect(sideBySideDiff('x\ny    ', 'x')[1]).toEqual({
+      left: 'y    ', right: undefined, leftType: 'removed', rightType: 'empty',
+    });
+    expect(sideBySideDiff('', '')).toEqual([]);
   });
 });

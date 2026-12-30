@@ -2,7 +2,7 @@
   "uid": "eap-knowledge-parse",
   "title": "EAP 知识库解析与上传",
   "schemaVersion": 39,
-  "version": 1,
+  "version": 2,
   "refresh": "30s",
   "panels": [
     {
@@ -139,6 +139,31 @@
       "gridPos": {
         "x": 0,
         "y": 24,
+        "w": 24,
+        "h": 8
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "审批积压与最老等待",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "eap_approvals_pending"
+        },
+        {
+          "refId": "B",
+          "expr": "eap_approvals_pending_oldest_age_seconds"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 32,
         "w": 24,
         "h": 8
       }

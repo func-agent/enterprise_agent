@@ -54,6 +54,7 @@ import {
   LIBRARY_FOLLOWUPS_SQLITE_DDL,
 } from './library-followups.js';
 import { RUNTIME_SETTINGS_SQLITE_DDL } from './runtime-settings.js';
+import { LIST_INDEXES_SQLITE_DDL } from './list-indexes.js';
 import {
   KNOWLEDGE_PDF_SQLITE_DDL,
   KNOWLEDGE_VERSIONS_SQLITE_DDL,
@@ -313,6 +314,31 @@ export interface AuditListFilter {
  * （SQLite 里负数 LIMIT 等于「不限制」，PostgreSQL 直接报错，必须挡住）；
  * 0 保持 0（返回空列表，不改变既有语义）。
  */
+/** 审批表显式列投影（新字段必须同步这里与 PG 侧）。 */
+const APPROVAL_SELECT_COLUMNS =
+  'id, tenant_id, user_id, session_id, trace_id, tool, args, reason, status, created_at, decided_at, decided_by';
+
+function approvalFromRow(r: any, votes: WorkflowApprovalVote[]): ApprovalRequest {
+  const unpacked = unpackApprovalArgs(r.args);
+  return {
+    id: r.id,
+    tenantId: r.tenant_id,
+    userId: r.user_id,
+    sessionId: r.session_id,
+    traceId: r.trace_id,
+    tool: r.tool,
+    args: unpacked.args,
+    identityScope: unpacked.identityScope,
+    authorizationEpoch: unpacked.authorizationEpoch,
+    reason: r.reason,
+    status: r.status,
+    createdAt: r.created_at,
+    decidedAt: r.decided_at ?? undefined,
+    decidedBy: r.decided_by ?? undefined,
+    votes,
+  };
+}
+
 export function clampAuditLimit(limit: number | undefined, fallback = 100): number {
   if (limit === undefined || !Number.isFinite(limit)) return fallback;
   const n = Math.trunc(limit);
@@ -544,6 +570,8 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
     decision: { decidedBy: string; decidedAt: string },
   ): Promise<{ recorded: boolean; transitioned: boolean }>;
   listApprovalVotes(approvalId: string): Promise<WorkflowApprovalVote[]>;
+  /** 审批积压统计（全局，供 /metrics 暴露待处理数量与最老待审批时长）。 */
+  pendingApprovalStats(): Promise<{ pending: number; oldestCreatedAt?: string }>;
 
   // 审计
   appendAudit(e: AuditEvent): Promise<void>;
@@ -924,6 +952,8 @@ export class SqliteMetadataStore implements MetadataStore {
     this.db.exec(SQLITE_METADATA_SCHEMA);
     this.db.exec(SQLITE_LIBRARY_SCHEMA);
     this.library.init();
+    // 列表查询索引（迁移 0017 同口径）：必须在 library_items / approvals 等表建好之后执行。
+    this.db.exec(LIST_INDEXES_SQLITE_DDL);
     // 轻量迁移：新增列（老库兼容）。
     // 必须先查列是否存在再 ALTER：SQLite 在列已存在时抛 "duplicate column name"，
     // 直接 catch 会把其他真实错误一起吞掉，两端行为也会分裂。
@@ -1406,25 +1436,18 @@ export class SqliteMetadataStore implements MetadataStore {
   }
 
   async getApproval(id: string): Promise<ApprovalRequest | undefined> {
-    const r = this.db.prepare('SELECT * FROM approvals WHERE id=?').get(id) as any;
+    const r = this.db.prepare(`SELECT ${APPROVAL_SELECT_COLUMNS} FROM approvals WHERE id=?`).get(id) as any;
     if (!r) return undefined;
-    const unpacked = unpackApprovalArgs(r.args);
+    return approvalFromRow(r, await this.listApprovalVotes(id));
+  }
+
+  async pendingApprovalStats(): Promise<{ pending: number; oldestCreatedAt?: string }> {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS pending, MIN(created_at) AS oldest FROM approvals WHERE status='pending'")
+      .get() as { pending: number | bigint; oldest: string | null } | undefined;
     return {
-      id: r.id,
-      tenantId: r.tenant_id,
-      userId: r.user_id,
-      sessionId: r.session_id,
-      traceId: r.trace_id,
-      tool: r.tool,
-      args: unpacked.args,
-      identityScope: unpacked.identityScope,
-      authorizationEpoch: unpacked.authorizationEpoch,
-      reason: r.reason,
-      status: r.status,
-      createdAt: r.created_at,
-      decidedAt: r.decided_at ?? undefined,
-      decidedBy: r.decided_by ?? undefined,
-      votes: await this.listApprovalVotes(id),
+      pending: Number(row?.pending ?? 0),
+      ...(row?.oldest ? { oldestCreatedAt: String(row.oldest) } : {}),
     };
   }
 
@@ -1478,15 +1501,25 @@ export class SqliteMetadataStore implements MetadataStore {
     const limit = filter.limit ?? 200;
     if (!Number.isInteger(limit) || limit < 1 || limit > 201) throw new TypeError('审批列表 limit 必须是 1–201 的整数');
     args.push(limit);
-    const sql = `SELECT id, created_at FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
+    const sql = `SELECT ${APPROVAL_SELECT_COLUMNS} FROM approvals ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
       ORDER BY created_at DESC, id DESC LIMIT ?`;
     const rows = this.db.prepare(sql).all(...args) as any[];
-    const out: ApprovalRequest[] = [];
-    for (const r of rows) {
-      const a = await this.getApproval(r.id);
-      if (a) out.push(a);
+    if (rows.length === 0) return [];
+    // 批量取票：避免 N 条审批发 N 次 `getApproval` + N 次票查询（2N+1 次查询 → 2 次）。
+    const ids = rows.map((r) => String(r.id));
+    const placeholders = ids.map(() => '?').join(',');
+    const voteRows = this.db
+      .prepare(`SELECT approval_id, user_id, decision, comment, at FROM approval_votes
+        WHERE approval_id IN (${placeholders}) ORDER BY at, user_id`)
+      .all(...ids) as any[];
+    const votesByApproval = new Map<string, WorkflowApprovalVote[]>();
+    for (const v of voteRows) {
+      const approvalId = String(v.approval_id);
+      const list = votesByApproval.get(approvalId) ?? [];
+      list.push({ userId: v.user_id, decision: v.decision, comment: v.comment ?? undefined, at: v.at });
+      votesByApproval.set(approvalId, list);
     }
-    return out;
+    return rows.map((r) => approvalFromRow(r, votesByApproval.get(String(r.id)) ?? []));
   }
 
   async appendAudit(e: AuditEvent): Promise<void> {
@@ -1526,7 +1559,9 @@ export class SqliteMetadataStore implements MetadataStore {
       args.push(filter.cursor.ts, filter.cursor.ts, filter.cursor.id);
     }
     const limit = clampAuditLimit(filter.limit);
-    const sql = `SELECT * FROM audit_events ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC, id DESC LIMIT ${limit}`;
+    const sql = `SELECT id, ts, kind, tenant_id, user_id, role, dept_id, app_id, session_id, trace_id,
+      model, provider, tool, server_id, prompt_tokens, completion_tokens, cost_usd, status, reason, detail
+      FROM audit_events ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC, id DESC LIMIT ${limit}`;
     const rows = this.db.prepare(sql).all(...args) as any[];
     return rows.map((r) => ({
       id: r.id,
@@ -1580,7 +1615,8 @@ export class SqliteMetadataStore implements MetadataStore {
     const args: unknown[] = [];
     if (filter.tenantId) { where.push('tenant_id=?'); args.push(filter.tenantId); }
     if (filter.traceId) { where.push('trace_id=?'); args.push(filter.traceId); }
-    const sql = `SELECT * FROM traces ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC LIMIT ?`;
+    const sql = `SELECT trace_id, session_id, tenant_id, user_id, name, ts, input, output, prompt_tokens, completion_tokens, cost_usd, model, metadata
+      FROM traces ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC LIMIT ?`;
     const rows = this.db.prepare(sql).all(...args, limit) as any[];
     return rows.map((r) => ({
       traceId: r.trace_id,
