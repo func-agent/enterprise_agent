@@ -65,7 +65,9 @@ import { introspectSqliteSchema } from '../packages/platform-core/src/store/migr
 import type { MigrationError } from '../packages/platform-core/src/store/migrations/types.js';
 
 /** 结构演练用**独立数据库**（vitest 并行跑文件，共用会互相 DROP DATABASE）。 */
-const LEGACY_DB = 'eap_migration_legacy_test';
+const LEGACY_SHARD = process.env.EAP_LEGACY_SHARD ?? '';
+const LEGACY_DB = `eap_migration_legacy_test${LEGACY_SHARD ? `_${LEGACY_SHARD}` : ''}`;
+const LEGACY_SHARD_CASES: Record<string, number[]> = { a: [1, 2, 3], b: [4, 5] };
 
 function withDatabase(url: string, db: string): string {
   return url.replace(/\/[^/]*$/, `/${db}`);
@@ -329,7 +331,14 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
     }
   }, 60_000);
 
-  const skip = postgresAvailable ? it : it.skip;
+  let pgCaseNo = 0;
+  const skip = (name: string, fn: () => Promise<void>, timeout?: number): void => {
+    pgCaseNo += 1;
+    const enabled = postgresAvailable
+      && (!LEGACY_SHARD || (LEGACY_SHARD_CASES[LEGACY_SHARD] ?? []).includes(pgCaseNo));
+    const testFn = enabled ? it : it.skip;
+    testFn(name, fn, timeout);
+  };
 
   skip('现有 init() 造出来的库，结构与当前迁移清单 **零差异**', async () => {
     const url = withDatabase(POSTGRES_URL!, LEGACY_DB);

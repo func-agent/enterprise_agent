@@ -83,8 +83,10 @@ import type { MigrationError } from '../packages/platform-core/src/store/migrati
  *
  * ⚠ **源库与恢复库必须分开** —— 恢复进「同一个库」证明不了备份产物**可搬迁**。
  */
-const PG_SOURCE_DB = 'eap_migration_backup_source_test';
-const PG_RESTORE_DB = 'eap_migration_backup_restore_test';
+const BACKUP_SHARD = process.env.EAP_BACKUP_SHARD ?? '';
+const BACKUP_SHARD_CASES: Record<string, number[]> = { a: [1, 2], b: [3, 4] };
+const PG_SOURCE_DB = `eap_migration_backup_source_test${BACKUP_SHARD ? `_${BACKUP_SHARD}` : ''}`;
+const PG_RESTORE_DB = `eap_migration_backup_restore_test${BACKUP_SHARD ? `_${BACKUP_SHARD}` : ''}`;
 
 const POSTGRES_URL = process.env.WORKFLOW_TEST_POSTGRES_URL;
 const postgresAvailable = Boolean(POSTGRES_URL);
@@ -812,7 +814,14 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
     }
   }, HOOK_TIMEOUT_MS);
 
-  const skip = postgresAvailable ? it : it.skip;
+  let pgCaseNo = 0;
+  const skip = (name: string, fn: () => Promise<void>, timeout?: number): void => {
+    pgCaseNo += 1;
+    const enabled = postgresAvailable
+      && (!BACKUP_SHARD || (BACKUP_SHARD_CASES[BACKUP_SHARD] ?? []).includes(pgCaseNo));
+    const testFn = enabled ? it : it.skip;
+    testFn(name, fn, timeout);
+  };
 
   /** 用**现有的 init() 路径**造一个「生产形状」的库，再写一条种子数据。 */
   async function buildSourceDb(url: string): Promise<void> {

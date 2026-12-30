@@ -196,3 +196,24 @@ describe('guards.md 测试登记与实际测试文件一致', () => {
     expect(sectionRowCounts(broken).find((item) => item.name === '甲')?.rows).not.toBe(3);
   });
 });
+
+describe('文档中的浏览器脚本断言数机检', () => {
+  it('无循环计数的脚本：check( 调用数 = 文档声明项数（含反向自检）', () => {
+    const guardsText = readFileSync(resolve(ROOT, 'docs/guards.md'), 'utf8');
+    const samples = [
+      { file: 'scripts/verify-console-a11y.mjs', declared: 22 },
+      { file: 'scripts/verify-console-perf.mjs', declared: 6 },
+    ];
+    for (const sample of samples) {
+      const source = readFileSync(resolve(ROOT, sample.file), 'utf8');
+      const calls = (source.match(/\bcheck\(/g) ?? []).length - 1; // 减去函数定义 check(
+      expect(calls, `${sample.file} 的 check( 调用数应为 ${sample.declared}`).toBe(sample.declared);
+      expect(guardsText).toContain(`**${sample.declared} 项**`);
+    }
+    // 反向自检：声明数写错时能识别差异
+    const wrong = 22 + 1;
+    const source = readFileSync(resolve(ROOT, 'scripts/verify-console-a11y.mjs'), 'utf8');
+    const calls = (source.match(/\bcheck\(/g) ?? []).length - 1;
+    expect(calls).not.toBe(wrong);
+  });
+});
