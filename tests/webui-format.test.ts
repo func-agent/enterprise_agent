@@ -11,7 +11,7 @@ import {
   stripUploadExtension,
   uploadKindOf,
 } from '../apps/webui/src/format';
-import { collectChatArtifacts, splitCitationText } from '../apps/webui/src/citation';
+import { buildFollowUpPrompts, collectChatArtifacts, collectChatText, splitCitationText } from '../apps/webui/src/citation';
 import { splitSearchHighlight } from '../apps/webui/src/format';
 
 /**
@@ -167,5 +167,19 @@ describe('聊天产物抽屉数据收集', () => {
       { title: '手册', pageNo: 5 },
     ]);
     expect(result.files).toEqual(['报告.docx', '截图.png']);
+    expect(result.links).toEqual([]);
+    expect(collectChatArtifacts('访问 https://example.com/a?b=1 了解详情').links).toEqual(['https://example.com/a?b=1']);
+  });
+});
+
+describe('规则化 FollowUp 建议', () => {
+  it('根据回答文本命中步骤/数字/引用生成对应建议并补足 3 条', () => {
+    const prompts = buildFollowUpPrompts('步骤：\n1. 提交申请\n2. 部门审批，超过 5000 元需要财务复核，依据[差旅制度, p.2]。');
+    expect(prompts.map((p) => p.label)).toContain('整理成待办清单');
+    expect(prompts.map((p) => p.label)).toContain('生成对比表');
+    expect(prompts.map((p) => p.label)).toContain('展开制度依据');
+    expect(prompts).toHaveLength(3);
+    expect(buildFollowUpPrompts('好的。').length).toBeLessThanOrEqual(3);
+    expect(collectChatText({ a: ['x', { b: 'y' }] })).toContain('x');
   });
 });

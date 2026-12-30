@@ -18,7 +18,17 @@ export interface RedisParseGateOptions {
   queueTimeoutMs: number;
   keyPrefix?: string;
   fallback: ParseGate;
+  onDegraded?: (reason: string) => void;
 }
+
+const RENEW_LUA = `
+if redis.call('ZSCORE', KEYS[1], ARGV[1]) then
+  redis.call('ZADD', KEYS[1], tonumber(ARGV[2]), ARGV[1])
+  redis.call('PEXPIRE', KEYS[1], 60000)
+  return 1
+end
+return 0
+`;
 
 const ACQUIRE_LUA = `
 local now = tonumber(ARGV[1])
@@ -66,7 +76,7 @@ export class RedisParseGate {
     }
   }
 
-  async run<T>(task: () => T | Promise<T>, onStarted?: (queuedMs: number) => void): Promise<T> {
+  async run<T>(task: () => T | Promise<T>, onStarted?: (queuedMs: number) => void, onDegraded?: (reason: string) => void): Promise<T> {
     const startedAt = Date.now();
     const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     let acquired = false;
@@ -87,9 +97,16 @@ export class RedisParseGate {
         await new Promise((resolve) => setTimeout(resolve, 50));
       }
       onStarted?.(Date.now() - startedAt);
+      const renewTimer = setInterval(() => {
+        void client.eval(RENEW_LUA, {
+          keys: [this.key],
+          arguments: [token, String(Date.now() + this.leaseMs)],
+        }).catch(() => undefined);
+      }, Math.max(1000, Math.floor(this.leaseMs / 3)));
       try {
         return await task();
       } finally {
+        clearInterval(renewTimer);
         await client.eval("return redis.call('ZREM', KEYS[1], ARGV[1])", {
           keys: [this.key],
           arguments: [token],
@@ -99,7 +116,10 @@ export class RedisParseGate {
       if (err instanceof ParseBusyError) throw err;
       // Redis 不可用 / 协议错误：降级进程内闸门（已拿到租约但任务错的情况不重复执行）。
       if (acquired) throw err;
-      log.warn('Redis 解析闸门不可用，降级进程内闸门', { error: err instanceof Error ? err.message : String(err) });
+      const reason = err instanceof Error ? err.message : String(err);
+      log.warn('Redis 解析闸门不可用，降级进程内闸门', { error: reason });
+      this.options.onDegraded?.(reason);
+      onDegraded?.(reason);
       return this.options.fallback.run(task, onStarted);
     }
   }

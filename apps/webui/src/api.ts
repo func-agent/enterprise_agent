@@ -1095,6 +1095,17 @@ export async function restoreKnowledgeDocVersion(
   return payload.data;
 }
 
+/** 批量重索引知识库文档（内部索引刷新，不走审批；返回逐篇结果） */
+export async function batchReindexKnowledgeDocs(
+  ids: string[],
+  signal?: AbortSignal,
+): Promise<{ total: number; reindexed: number; failed: number; results: Array<{ id: string; ok: boolean; error?: string }> }> {
+  const payload = await request<{
+    data: { total: number; reindexed: number; failed: number; results: Array<{ id: string; ok: boolean; error?: string }> };
+  }>(GATEWAY_URL, '/v1/knowledge/batch/reindex', { method: 'POST', body: { ids }, signal });
+  return payload.data;
+}
+
 /** 取原 PDF 二进制（权限同详情；用于详情页「查看原 PDF」） */
 export async function getKnowledgePdfBlob(id: string, signal?: AbortSignal): Promise<Blob> {
   return requestRaw<Blob>(GATEWAY_URL, `/v1/knowledge/docs/${encodeURIComponent(id)}/pdf`, {

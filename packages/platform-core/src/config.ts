@@ -618,6 +618,10 @@ export const config = {
     officeWorkerEnabled: bool('KNOWLEDGE_OFFICE_WORKER', true),
     /** Office worker 解析超时（毫秒） */
     officeWorkerTimeoutMs: positiveInt('KNOWLEDGE_OFFICE_WORKER_TIMEOUT_MS', 30_000),
+    /** Office worker 池大小 */
+    officeWorkers: positiveInt('KNOWLEDGE_OFFICE_WORKERS', 2),
+    /** 每用户每分钟知识库上传次数上限（0 = 关闭） */
+    uploadRateLimitPerMinute: positiveInt('KNOWLEDGE_UPLOAD_RATE_LIMIT_PER_MINUTE', 60),
     /** child 目标大小（保守 token，1 字符 ≈ 1 token） */
     chunkTargetTokens: positiveInt('KNOWLEDGE_CHUNK_TARGET_TOKENS', 400),
     /** parent 目标大小 */

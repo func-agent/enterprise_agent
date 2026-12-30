@@ -3,11 +3,23 @@
  */
 import { useAuiState } from '@assistant-ui/react';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../ui/dialog';
+import { useState } from 'react';
 import { collectChatArtifacts } from '../../citation';
 
 export function ArtifactDrawer({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const messages = useAuiState((state) => state.thread.messages);
   const artifacts = collectChatArtifacts(messages);
+  const [copied, setCopied] = useState(false);
+  const copyCitations = async (): Promise<void> => {
+    const text = artifacts.citations.map((c) => `[${c.title}, p.${c.pageNo}]`).join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[80vh] overflow-y-auto sm:max-w-lg">
@@ -41,8 +53,35 @@ export function ArtifactDrawer({ open, onOpenChange }: { open: boolean; onOpenCh
               </ul>
             )}
           </section>
+          {artifacts.links.length > 0 ? (
+            <section>
+              <h3 className="mb-1.5 text-xs font-semibold">链接（{artifacts.links.length}）</h3>
+              <ul className="flex flex-col gap-1 text-xs">
+                {artifacts.links.map((link) => (
+                  <li key={link} className="break-all">
+                    <a href={link} target="_blank" rel="noopener noreferrer" className="text-primary underline underline-offset-2">{link}</a>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ) : null}
+          {artifacts.tools.length > 0 ? (
+            <section>
+              <h3 className="mb-1.5 text-xs font-semibold">工具调用（{artifacts.tools.length}）</h3>
+              <ul className="text-muted-foreground flex flex-wrap gap-1.5 text-xs">
+                {artifacts.tools.map((tool) => <li key={tool} className="border-border rounded border px-1.5 py-0.5">{tool}</li>)}
+              </ul>
+            </section>
+          ) : null}
           <section>
-            <h3 className="mb-1.5 text-xs font-semibold">附件（{artifacts.files.length}）</h3>
+            <div className="mb-1.5 flex items-center justify-between">
+              <h3 className="text-xs font-semibold">附件（{artifacts.files.length}）</h3>
+              {artifacts.citations.length > 0 ? (
+                <button type="button" className="btn btn-ghost btn-sm min-h-6 text-xs" onClick={() => void copyCitations()}>
+                  {copied ? '已复制引用' : '复制引用列表'}
+                </button>
+              ) : null}
+            </div>
             {artifacts.files.length === 0 ? (
               <p className="text-muted-foreground text-xs">当前会话没有附件。</p>
             ) : (

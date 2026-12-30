@@ -42,7 +42,8 @@ import { parsePdfWithFallback } from '../knowledge/parsers.js';
 import { ParseBusyError, ParseGate } from '../knowledge/parse-gate.js';
 import { RedisParseGate } from '../knowledge/parse-redis-gate.js';
 import { parseOfficeFileIsolated } from '../knowledge/office-parse.js';
-import { recordKnowledgeParse } from '../knowledge/parse-metrics.js';
+import { recordKnowledgeParse, recordKnowledgeParseDuration, recordKnowledgeParseGateDegraded, setKnowledgeParseQueue } from '../knowledge/parse-metrics.js';
+import { UploadRateLimiter } from '../knowledge/upload-rate-limit.js';
 import { chunkParsedDocument, materializeChunks } from '../knowledge/chunk.js';
 import { generateChunkContexts, generateChunkContextsWithChat } from '../knowledge/contextual.js';
 import { embedWithVisualService, renderPdfPageImages } from '../knowledge/page-images.js';
@@ -760,6 +761,55 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     res.send(body);
   }));
 
+  // —— 批量重索引（内部索引刷新，不走审批；逐篇校验可见范围并记审计）——
+  router.post('/v1/knowledge/batch/reindex', asyncHandler(async (req: Request, res: Response) => {
+    if (!assertWriter(req, res)) return;
+    const identity = requireIdentity(req);
+    const rawIds: unknown[] = Array.isArray((req.body as { ids?: unknown[] } | undefined)?.ids)
+      ? ((req.body as { ids?: unknown[] }).ids ?? [])
+      : [];
+    const ids: string[] = [...new Set(rawIds.map((value) => String(value ?? '').trim()).filter(Boolean))].slice(0, 50);
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'bad_request', message: '请提供 1-50 个文档 ID' });
+      return;
+    }
+    const results: Array<{ id: string; ok: boolean; error?: string }> = [];
+    let reindexed = 0;
+    for (const id of ids) {
+      const doc = await ctx.store.getKnowledgeDoc(identity.tenantId, id);
+      if (!doc || !isDocVisible(doc, identity)) {
+        results.push({ id, ok: false, error: 'not_found' });
+        continue;
+      }
+      try {
+        const result = await ctx.mcp.call({
+          identity,
+          serverId: 'knowledge',
+          toolName: KB_REINDEX_PDF_TOOL,
+          args: { id },
+          traceId: `knowledge-reindex-${uuid()}`,
+          sessionId: 'console',
+        });
+        const ok = Boolean((result as { ok?: boolean }).ok);
+        if (ok) reindexed += 1;
+        results.push({ id, ok, ...(ok ? {} : { error: String((result as { content?: string }).content ?? '').slice(0, 120) }) });
+      } catch (err) {
+        results.push({ id, ok: false, error: String(err).slice(0, 120) });
+      }
+    }
+    await ctx.audit
+      .record({
+        kind: 'admin',
+        identity,
+        traceId: `knowledge-batch-reindex-${uuid()}`,
+        status: reindexed === ids.length ? 'ok' : 'error',
+        reason: 'knowledge.batch.reindex',
+        detail: { total: ids.length, reindexed, failed: ids.length - reindexed },
+      })
+      .catch(() => undefined);
+    res.json({ data: { total: ids.length, reindexed, failed: ids.length - reindexed, results } });
+  }));
+
   // —— 知识库文档历史版本（覆盖写入前快照）+ 版本对比/回滚（回滚走审批）——
   router.get('/v1/knowledge/docs/:id/versions', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
@@ -1065,6 +1115,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     maxConcurrent: config.knowledge.parseConcurrency,
     maxQueue: config.knowledge.parseQueueLimit,
     queueTimeoutMs: config.knowledge.parseQueueTimeoutMs,
+    onChange: (snapshot) => setKnowledgeParseQueue(snapshot.active, snapshot.queued),
   });
   const parseGate: Pick<ParseGate, 'run'> = config.knowledge.parseRedisUrl
     ? new RedisParseGate({
@@ -1072,8 +1123,10 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       maxConcurrent: config.knowledge.parseConcurrency,
       queueTimeoutMs: config.knowledge.parseQueueTimeoutMs,
       fallback: localParseGate,
+      onDegraded: recordKnowledgeParseGateDegraded,
     })
     : localParseGate;
+  const uploadLimiter = new UploadRateLimiter(config.knowledge.uploadRateLimitPerMinute);
 
   const handleParsedUpload = async (kind: 'pdf' | 'office', req: Request, res: Response): Promise<void> => {
     if (kind === 'pdf' && !config.knowledge.pdfEnabled) {
@@ -1086,6 +1139,12 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     }
     if (!assertWriter(req, res)) return;
     const identity = requireIdentity(req);
+    const rate = uploadLimiter.check(`${identity.tenantId}:${identity.userId}`);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil((rate.retryAfterMs ?? 1000) / 1000))));
+      res.status(429).json({ error: 'knowledge_upload_rate_limited', message: '知识库上传过于频繁，请稍后重试' });
+      return;
+    }
     if (!Buffer.isBuffer(req.body)) {
       res.status(400).json({ error: 'bad_request', message: '文件正文必须使用 application/octet-stream 上传' });
       return;
@@ -1125,6 +1184,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     let sourceMime: string;
     let extension: string;
     let queuedMs = 0;
+    let gateDegraded: string | null = null;
     try {
       const token = await parseGate.run(
         async (): Promise<{
@@ -1150,6 +1210,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
           const office = await parseOfficeFileIsolated(buf, limits, sourceName, {
             worker: config.knowledge.officeWorkerEnabled,
             timeoutMs: config.knowledge.officeWorkerTimeoutMs,
+            maxWorkers: config.knowledge.officeWorkers,
           });
           return {
             parsed: office.document,
@@ -1161,6 +1222,9 @@ export function knowledgeRoutes(ctx: AppContext): Router {
         (waitMs) => {
           queuedMs = waitMs;
         },
+        (reason) => {
+          gateDegraded = reason;
+        },
       );
       parsed = token.parsed;
       sourceType = token.sourceType;
@@ -1170,6 +1234,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       if (err instanceof ParseBusyError) {
         recordKnowledgeParse(kind, 'busy', queuedMs);
         const latencyMs = Date.now() - parseStartedAt;
+        recordKnowledgeParseDuration(kind, 'busy', latencyMs);
         await ctx.audit
           .record({
             kind: 'admin',
@@ -1183,6 +1248,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
               bytes: buf.length,
               sourceName,
               queuedMs,
+              ...(gateDegraded ? { gateDegraded } : {}),
               latencyMs,
             },
           })
@@ -1198,6 +1264,8 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       }
       if (err instanceof PdfParseError || err instanceof OfficeParseError) {
         recordKnowledgeParse(kind, 'failed', queuedMs);
+        const failedLatencyMs = Date.now() - parseStartedAt;
+        recordKnowledgeParseDuration(kind, 'failed', failedLatencyMs);
         // 失败也留审计 + 延迟（哪类文件解析不了、卡了多久，是排障与选型的依据）。
         const latencyMs = Date.now() - parseStartedAt;
         const traceId = `knowledge-${kind}-${uuid()}`;
@@ -1218,6 +1286,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
               sourceName,
               parser: parserName,
               queuedMs,
+              ...(gateDegraded ? { gateDegraded } : {}),
               latencyMs,
             },
           })
@@ -1286,6 +1355,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
           warnings: parsed.warnings,
           bytes: buf.length,
           queuedMs,
+          ...(gateDegraded ? { gateDegraded } : {}),
           latencyMs: parseLatencyMs,
         },
       })

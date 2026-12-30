@@ -157,6 +157,9 @@ class ZipArchive {
         throw new OfficeParseError('office_encrypted', 'Office 文档已加密，请先移除密码保护后再上传');
       }
       if (!name || name.endsWith('/')) continue;
+      if (name.startsWith('/') || name.includes('\\') || name.split('/').some((seg) => seg === '..')) {
+        throw new OfficeParseError('office_parse_failed', `Office 文档包含非法路径条目（${name.slice(0, 80)}）`);
+      }
       if (uncompressedSize > MAX_ENTRY_BYTES) {
         throw new OfficeParseError('office_too_large', `Office 文档内部条目过大（${name}）`);
       }
@@ -1027,6 +1030,9 @@ export function parseOfficeFile(
       '不支持含宏的 Office 格式（.docm/.xlsm/.pptm）；请另存为 .docx/.xlsx/.pptx 后上传',
     );
   }
+  if (extension && extension !== 'docx' && extension !== 'xlsx' && extension !== 'pptx') {
+    throw new OfficeParseError('not_office', 'Office 文件扩展名必须是 .docx / .xlsx / .pptx，且与内容格式一致');
+  }
   if (buf.length < 4 || buf[0] !== 0x50 || buf[1] !== 0x4b) {
     throw new OfficeParseError('not_office', '不是受支持的 Office 文档（需为 .docx / .xlsx / .pptx）');
   }
@@ -1059,6 +1065,12 @@ export function parseOfficeFile(
     throw new OfficeParseError(
       'not_office',
       '压缩包不含 Word / Excel / PPT 内容，不是受支持的 Office 文档',
+    );
+  }
+  if (extension && extension !== sourceType) {
+    throw new OfficeParseError(
+      'not_office',
+      `Office 文件扩展名（.${extension}）与内容格式（${sourceType}）不一致，已拒绝解析`,
     );
   }
   return {

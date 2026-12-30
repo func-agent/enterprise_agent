@@ -27,6 +27,7 @@ export interface ParseGateOptions {
   queueTimeoutMs: number;
   /** 可注入时钟（测试用） */
   now?: () => number;
+  onChange?: (snapshot: ParseGateSnapshot) => void;
 }
 
 export interface ParseGateSnapshot {
@@ -50,12 +51,14 @@ export class ParseGate {
   private readonly maxQueue: number;
   private readonly queueTimeoutMs: number;
   private readonly now: () => number;
+  private readonly onChange?: (snapshot: ParseGateSnapshot) => void;
 
   constructor(options: ParseGateOptions) {
     this.maxConcurrent = Math.max(1, Math.trunc(options.maxConcurrent));
     this.maxQueue = Math.max(0, Math.trunc(options.maxQueue));
     this.queueTimeoutMs = Math.max(1, Math.trunc(options.queueTimeoutMs));
     this.now = options.now ?? (() => Date.now());
+    this.onChange = options.onChange;
   }
 
   snapshot(): ParseGateSnapshot {
@@ -72,13 +75,15 @@ export class ParseGate {
    * @param task 实际解析任务（可同步可异步，例如 Office 解析是同步的）
    * @param onStarted 任务开始执行时回调（拿到排队等待毫秒数，供审计）
    */
-  async run<T>(task: () => T | Promise<T>, onStarted?: (queuedMs: number) => void): Promise<T> {
+  async run<T>(task: () => T | Promise<T>, onStarted?: (queuedMs: number) => void, _onDegraded?: (reason: string) => void): Promise<T> {
     const queuedMs = await this.acquire();
+    this.onChange?.(this.snapshot());
     onStarted?.(queuedMs);
     try {
       return await task();
     } finally {
       this.release();
+      this.onChange?.(this.snapshot());
     }
   }
 
@@ -103,6 +108,7 @@ export class ParseGate {
         }, this.queueTimeoutMs),
       };
       this.queue.push(waiter);
+      this.onChange?.(this.snapshot());
     });
   }
 

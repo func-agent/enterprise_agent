@@ -39,12 +39,16 @@ export interface ChatCitationArtifact {
 export interface ChatArtifacts {
   citations: ChatCitationArtifact[];
   files: string[];
+  links: string[];
+  tools: string[];
 }
 
 /** 从 assistant-ui 线程消息里收集可点击引用与附件文件名（产物抽屉用）。 */
 export function collectChatArtifacts(value: unknown): ChatArtifacts {
   const citations = new Map<string, ChatCitationArtifact>();
   const files = new Set<string>();
+  const links = new Set<string>();
+  const tools = new Set<string>();
   const seen = new WeakSet<object>();
   const walk = (node: unknown): void => {
     if (typeof node === 'string') {
@@ -53,6 +57,7 @@ export function collectChatArtifacts(value: unknown): ChatArtifacts {
           citations.set(`${segment.title}\u0000${segment.pageNo}`, { title: segment.title, pageNo: segment.pageNo });
         }
       }
+      for (const match of node.matchAll(/https?:\/\/[^\s)\]">']+/g)) links.add(match[0]);
       return;
     }
     if (!node || typeof node !== 'object') return;
@@ -66,8 +71,55 @@ export function collectChatArtifacts(value: unknown): ChatArtifacts {
     if ((record.type === 'file' || record.type === 'image') && typeof record.filename === 'string' && record.filename.trim()) {
       files.add(record.filename.trim());
     }
+    if (typeof record.toolName === 'string' && record.toolName.trim()) tools.add(record.toolName.trim());
+    if (typeof record.name === 'string' && record.name.trim() && (record.type === 'tool-call' || record.type === 'toolCall')) {
+      tools.add(record.name.trim());
+    }
     for (const child of Object.values(record)) walk(child);
   };
   walk(value);
-  return { citations: [...citations.values()], files: [...files] };
+  return { citations: [...citations.values()], files: [...files], links: [...links], tools: [...tools] };
+}
+
+/** 递归抽取消息中的文本（用于规则化 FollowUp 建议）。 */
+export function collectChatText(value: unknown): string {
+  const parts: string[] = [];
+  const seen = new WeakSet<object>();
+  const walk = (node: unknown): void => {
+    if (typeof node === 'string') { parts.push(node); return; }
+    if (!node || typeof node !== 'object' || seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) { for (const item of node) walk(item); return; }
+    for (const child of Object.values(node as Record<string, unknown>)) walk(child);
+  };
+  walk(value);
+  return parts.join('\n');
+}
+
+export interface FollowUpPrompt {
+  label: string;
+  prompt: string;
+}
+
+/** 基于最后回答文本的规则化 FollowUp 建议（不调用模型）。 */
+export function buildFollowUpPrompts(lastAnswerText: string): FollowUpPrompt[] {
+  const text = lastAnswerText ?? '';
+  const prompts: FollowUpPrompt[] = [];
+  if (/\n\s*\d+[.、)]|步骤|首先|第一步/.test(text)) {
+    prompts.push({ label: '整理成待办清单', prompt: '请把上面的步骤整理成可执行的待办清单，标注顺序与注意事项。' });
+  }
+  if (/\d+%|\d+\s*(元|天|个工作日)|对比|表格/.test(text)) {
+    prompts.push({ label: '生成对比表', prompt: '请把上面的关键数字/要点整理成对比表格，便于审批与查阅。' });
+  }
+  if (CITATION_PATTERN.test(text)) {
+    CITATION_PATTERN.lastIndex = 0;
+    prompts.push({ label: '展开制度依据', prompt: '请展开说明引用条款的完整内容，并标注出处与页码。' });
+  }
+  if (prompts.length < 3) {
+    prompts.push({ label: '总结以上要点', prompt: '请总结以上回答的要点，并列出可执行的下一步。' });
+  }
+  if (prompts.length < 3) {
+    prompts.push({ label: '列出关键待办', prompt: '请把上面的结论整理成待办清单，标注负责人或优先级（如无法确定请说明）。' });
+  }
+  return prompts.slice(0, 3);
 }
