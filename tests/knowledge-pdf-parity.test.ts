@@ -15,9 +15,13 @@ import { describe, expect, it } from 'vitest';
 import {
   KNOWLEDGE_PDF_POSTGRES_DDL,
   KNOWLEDGE_PDF_SQLITE_DDL,
+  KNOWLEDGE_VERSIONS_POSTGRES_DDL,
+  KNOWLEDGE_VERSIONS_SQLITE_DDL,
 } from '../packages/platform-core/src/store/knowledge-pdf.js';
 import { SQL as POSTGRES_SQL } from '../packages/platform-core/src/store/migrations/0009_knowledge_pdf/postgres.js';
 import { SQL as SQLITE_SQL } from '../packages/platform-core/src/store/migrations/0009_knowledge_pdf/sqlite.js';
+import { SQL as VERSIONS_SQLITE_SQL } from '../packages/platform-core/src/store/migrations/0016_knowledge_doc_versions/sqlite.js';
+import { SQL as VERSIONS_POSTGRES_SQL } from '../packages/platform-core/src/store/migrations/0016_knowledge_doc_versions/postgres.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -74,6 +78,24 @@ describe('迁移 0009（知识库 PDF）与 init() 建表逐条一致', () => {
   it('迁移目录内的文件不 import 迁移目录之外的模块（自包含）', async () => {
     for (const name of ['sqlite.ts', 'postgres.ts', 'index.ts']) {
       const source = await readFile(resolve(ROOT, 'packages/platform-core/src/store/migrations/0009_knowledge_pdf', name), 'utf8');
+      expect(source).not.toMatch(/from '\.\.\/\.\.\//);
+      expect(source).not.toMatch(/from '@eap\//);
+    }
+  });
+});
+
+describe('迁移 0016（知识库版本快照）与 store 常量逐条一致', () => {
+  it('建表/建索引语句一致（SQLite / PostgreSQL）', () => {
+    expect(createStatements(VERSIONS_SQLITE_SQL)).toEqual(createStatements(KNOWLEDGE_VERSIONS_SQLITE_DDL));
+    expect(createStatements(VERSIONS_POSTGRES_SQL)).toEqual(createStatements(KNOWLEDGE_VERSIONS_POSTGRES_DDL));
+  });
+
+  it('迁移 0016 文件自包含（不 import 目录外模块）', async () => {
+    for (const name of ['sqlite.ts', 'postgres.ts', 'index.ts']) {
+      const source = await readFile(
+        resolve(ROOT, 'packages/platform-core/src/store/migrations/0016_knowledge_doc_versions', name),
+        'utf8',
+      );
       expect(source).not.toMatch(/from '\.\.\/\.\.\//);
       expect(source).not.toMatch(/from '@eap\//);
     }

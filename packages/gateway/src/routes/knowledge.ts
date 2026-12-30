@@ -45,6 +45,7 @@ import { RedisParseGate } from '../knowledge/parse-redis-gate.js';
 import { parseOfficeFileIsolated } from '../knowledge/office-parse.js';
 import { recordKnowledgeParse, recordKnowledgeParseDuration, recordKnowledgeParseGateDegraded, setKnowledgeParseQueue } from '../knowledge/parse-metrics.js';
 import { UploadRateLimiter } from '../knowledge/upload-rate-limit.js';
+import { mapWithConcurrency } from '../batch.js';
 import { chunkParsedDocument, materializeChunks } from '../knowledge/chunk.js';
 import { generateChunkContexts, generateChunkContextsWithChat } from '../knowledge/contextual.js';
 import { embedWithVisualService, renderPdfPageImages } from '../knowledge/page-images.js';
@@ -780,13 +781,10 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       res.status(400).json({ error: 'bad_request', message: '请提供 1-50 个文档 ID' });
       return;
     }
-    const results: Array<{ id: string; ok: boolean; error?: string }> = [];
-    let reindexed = 0;
-    for (const id of ids) {
+    const results = await mapWithConcurrency(ids, 4, async (id): Promise<{ id: string; ok: boolean; error?: string }> => {
       const doc = await ctx.store.getKnowledgeDoc(identity.tenantId, id);
       if (!doc || !isDocVisible(doc, identity)) {
-        results.push({ id, ok: false, error: 'not_found' });
-        continue;
+        return { id, ok: false, error: 'not_found' };
       }
       try {
         const result = await ctx.mcp.call({
@@ -798,12 +796,12 @@ export function knowledgeRoutes(ctx: AppContext): Router {
           sessionId: 'console',
         });
         const ok = Boolean((result as { ok?: boolean }).ok);
-        if (ok) reindexed += 1;
-        results.push({ id, ok, ...(ok ? {} : { error: String((result as { content?: string }).content ?? '').slice(0, 120) }) });
+        return { id, ok, ...(ok ? {} : { error: String((result as { content?: string }).content ?? '').slice(0, 120) }) };
       } catch (err) {
-        results.push({ id, ok: false, error: String(err).slice(0, 120) });
+        return { id, ok: false, error: String(err).slice(0, 120) };
       }
-    }
+    });
+    const reindexed = results.filter((r) => r.ok).length;
     await ctx.audit
       .record({
         kind: 'admin',
@@ -1028,18 +1026,10 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       res.status(400).json({ error: 'bad_request', message: '请提供 1-50 个文档 ID' });
       return;
     }
-    const results: Array<{ id: string; ok: boolean; approvalId?: string; error?: string }> = [];
-    for (const id of ids) {
+    const results = await mapWithConcurrency(ids, 4, async (id): Promise<{ id: string; ok: boolean; approvalId?: string; error?: string }> => {
       const doc = await ctx.store.getKnowledgeDoc(identity.tenantId, id);
-      if (!doc) {
-        results.push({ id, ok: false, error: 'not_found' });
-        continue;
-      }
-      if (!isDocVisible(doc, identity)) {
-        results.push({ id, ok: false, error: 'forbidden' });
-        continue;
-      }
-      // 复用单篇删除的审批创建逻辑：构造一个轻量响应替身接收 202 载荷。
+      if (!doc) return { id, ok: false, error: 'not_found' };
+      if (!isDocVisible(doc, identity)) return { id, ok: false, error: 'forbidden' };
       const collector = {
         headersSent: false,
         statusCode: 200,
@@ -1049,12 +1039,12 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       };
       const response = collector as unknown as Response;
       try {
-        const created = await requestWrite(req, response, KB_DELETE_TOOL, { id }, `控制台删除知识库文档《${doc.title}》`);
-        results.push({ id, ok: true, approvalId: created.approvalId });
+        const createdTicket = await requestWrite(req, response, KB_DELETE_TOOL, { id }, `控制台删除知识库文档《${doc.title}》`);
+        return { id, ok: true, approvalId: createdTicket.approvalId };
       } catch (err) {
-        results.push({ id, ok: false, error: String(err).slice(0, 120) });
+        return { id, ok: false, error: String(err).slice(0, 120) };
       }
-    }
+    });
     const created = results.filter((r) => r.ok).length;
     await ctx.audit.record({
       kind: 'admin',

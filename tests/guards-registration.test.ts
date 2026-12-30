@@ -201,7 +201,7 @@ describe('文档中的浏览器脚本断言数机检', () => {
   it('无循环计数的脚本：check( 调用数 = 文档声明项数（含反向自检）', () => {
     const guardsText = readFileSync(resolve(ROOT, 'docs/guards.md'), 'utf8');
     const samples = [
-      { file: 'scripts/verify-console-a11y.mjs', declared: 22 },
+      { file: 'scripts/verify-console-a11y.mjs', declared: 24 },
       { file: 'scripts/verify-console-perf.mjs', declared: 6 },
     ];
     for (const sample of samples) {
@@ -273,5 +273,31 @@ describe('前后端接口契约', () => {
     }
     expect(checked).toBeGreaterThan(30);
     expect(missing, `以下前端 /v1 路径在网关路由中找不到对应登记：\n${missing.join('\n')}`).toEqual([]);
+  });
+});
+
+describe('路由地图与路由唯一性', () => {
+  it('docs/route-map.md 覆盖网关全部 /v1 路由且无重复 method+path', () => {
+    const routesDir = resolve(ROOT, 'packages/gateway/src/routes');
+    const seen = new Set<string>();
+    const duplicates: string[] = [];
+    const allRoutes: string[] = [];
+    for (const file of readdirSync(routesDir).filter((name) => name.endsWith('.ts'))) {
+      const source = readFileSync(resolve(routesDir, file), 'utf8');
+      for (const match of source.matchAll(/router\.(get|post|put|patch|delete)\(\s*'(\/v1\/[^']+)'/g)) {
+        const key = `${match[1]!.toUpperCase()} ${match[2]}`;
+        if (seen.has(key)) duplicates.push(key);
+        seen.add(key);
+        allRoutes.push(key);
+      }
+    }
+    expect(duplicates).toEqual([]);
+    expect(allRoutes.length).toBeGreaterThan(50);
+    const mapText = readFileSync(resolve(ROOT, 'docs/route-map.md'), 'utf8');
+    const missing = allRoutes.filter((line) => {
+      const [method, route] = line.split(' ');
+      return !mapText.includes(`| ${method} | \`${route}\``);
+    });
+    expect(missing, `以下路由未出现在 docs/route-map.md（请运行 node scripts/generate-route-map.mjs）：\n${missing.join('\n')}`).toEqual([]);
   });
 });

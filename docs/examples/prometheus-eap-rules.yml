@@ -114,3 +114,15 @@ groups:
         annotations:
           summary: "知识库解析并发/排队积压（active 或 queued >= 4）"
           description: "核对 KNOWLEDGE_PARSE_CONCURRENCY / QUEUE_LIMIT 与解析 worker/外部解析器容量。"
+
+  - name: eap-http-gateway
+    rules:
+      - alert: EapHttp5xxRateHigh
+        expr: sum(rate(eap_http_requests_total{status="5xx"}[5m])) / clamp_min(sum(rate(eap_http_requests_total[5m])), 0.001) > 0.02
+        for: 5m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "网关 HTTP 5xx 比例超过 2%"
+          description: "检查网关错误日志与依赖健康（数据库/Redis/外部服务）；按 route 标签定位具体接口。"

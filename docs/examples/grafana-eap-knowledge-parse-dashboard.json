@@ -117,6 +117,31 @@
         "w": 12,
         "h": 8
       }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "HTTP 请求与耗时 P95",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (method,status) (rate(eap_http_requests_total[5m]))"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le,route) (rate(eap_http_request_duration_ms_bucket[5m])))"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 24,
+        "h": 8
+      }
     }
   ]
 }

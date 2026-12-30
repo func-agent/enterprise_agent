@@ -4,27 +4,18 @@
  * 所有页面都只经由本模块访问后端，避免请求细节散落在组件里。
  */
 import type {
-  AgentMessage,
-  AgentToolSpec,
   Approval,
   AuditEvent,
   AuthConfig,
   ExternalIdpEntry,
   ExternalIdpSettings,
   BudgetSummary,
-  ChatResponse,
   DevTokenResponse,
   GatewayTool,
-  McpServerHealth,
-  SessionSummary,
   TraceRecord,
   VirtualModel,
   AgentModel,
-  ProviderCredential,
   ModelConfigList,
-  ProviderDefinitionInput,
-  ProviderOption,
-  ProviderTestResult,
   ManagedTenant,
   UserDirectoryEntry,
   ManagedUser,
@@ -36,7 +27,7 @@ import type {
   SkillSummary,
 } from './types';
 
-import { AGENT_URL, ApiError, GATEWAY_URL, extractError, getToken, request, unwrap } from './api/http';
+import { ApiError, GATEWAY_URL, extractError, getToken, request, unwrap } from './api/http';
 export * from './api/http';
 
 /* ------------------------------------------------------------------ *
@@ -216,7 +207,7 @@ export async function listSkillCatalog(
 ): Promise<{ data: SkillSummary[]; prompt: string }> {
   // appId 透传给网关：应用级绑定的技能只在该应用下出现（不传 = 只看全局技能）
   const query = appId?.trim() ? `?appId=${encodeURIComponent(appId.trim())}` : '';
-  return request<{ data: SkillSummary[]; prompt: string }>(GATEWAY_URL, `/v1/skills/catalog${query}`, { signal });
+  return request<{ data: SkillSummary[]; prompt: string }>(GATEWAY_URL, `/v1/skills/catalog${query}`, { signal, cacheTtlMs: 3000 });
 }
 
 /** 当前租户启用中的应用（只读；控制台应用上下文选择用） */
@@ -231,7 +222,7 @@ export async function listApps(signal?: AbortSignal): Promise<AppOption[]> {
 }
 
 export async function listModels(signal?: AbortSignal): Promise<VirtualModel[]> {
-  return unwrap<VirtualModel[]>(await request(GATEWAY_URL, '/v1/models', { signal }));
+  return unwrap<VirtualModel[]>(await request(GATEWAY_URL, '/v1/models', { signal, cacheTtlMs: 3000 }));
 }
 
 export async function lookupUsers(ids: readonly string[], signal?: AbortSignal): Promise<UserDirectoryEntry[]> {
@@ -608,295 +599,6 @@ export async function deleteModelConfig(name: string, signal?: AbortSignal): Pro
   await request(GATEWAY_URL, `/v1/admin/models/${encodeURIComponent(name)}`, { method: 'DELETE', signal });
 }
 
-/* ------------------------------------------------------------------ *
- * 厂商凭证（商业大模型 key）
- * ------------------------------------------------------------------ */
-
-/** 凭证列表 + 主密钥是否已配置 */
-export interface ProviderCredentialList {
-  data: ProviderCredential[];
-  masterKeyConfigured: boolean;
-}
-
-/**
- * 读取厂商凭证视图。
- *
- * 只返回掩码与来源，**永不返回明文**。
- */
-export async function listProviderCredentials(signal?: AbortSignal): Promise<ProviderCredentialList> {
-  return request<ProviderCredentialList>(GATEWAY_URL, '/v1/admin/providers', { signal });
-}
-
-/** 写入厂商凭证（管理员）。写入后网关立即生效，无需重启。 */
-export async function setProviderCredential(
-  provider: string,
-  apiKey: string,
-  account = 'default',
-  signal?: AbortSignal,
-): Promise<ProviderCredential> {
-  const payload = await request<{ data: ProviderCredential }>(
-    GATEWAY_URL,
-    `/v1/admin/providers/${encodeURIComponent(provider)}`,
-    { method: 'PUT', body: { apiKey, account }, signal },
-  );
-  return payload.data;
-}
-
-/** 删除厂商凭证（管理员）。删除后回落到环境变量 / OAuth 凭证文件。 */
-export async function deleteProviderCredential(
-  provider: string,
-  account = 'default',
-  signal?: AbortSignal,
-): Promise<ProviderCredential> {
-  const payload = await request<{ data: ProviderCredential }>(
-    GATEWAY_URL,
-    `/v1/admin/providers/${encodeURIComponent(provider)}?account=${encodeURIComponent(account)}`,
-    { method: 'DELETE', signal },
-  );
-  return payload.data;
-}
-
-export async function createProviderDefinition(input: ProviderDefinitionInput): Promise<ProviderOption> {
-  const payload = await request<{ data: ProviderOption }>(GATEWAY_URL, '/v1/admin/provider-definitions', { method: 'POST', body: input });
-  return payload.data;
-}
-
-export async function updateProviderDefinition(name: string, input: ProviderDefinitionInput): Promise<ProviderOption> {
-  const payload = await request<{ data: ProviderOption }>(GATEWAY_URL, `/v1/admin/provider-definitions/${encodeURIComponent(name)}`, { method: 'PUT', body: input });
-  return payload.data;
-}
-
-export async function setProviderEnabled(name: string, enabled: boolean): Promise<ProviderOption> {
-  const payload = await request<{ data: ProviderOption }>(GATEWAY_URL, `/v1/admin/provider-definitions/${encodeURIComponent(name)}`, { method: 'PATCH', body: { enabled } });
-  return payload.data;
-}
-
-export async function deleteProviderDefinition(name: string): Promise<void> {
-  await request(GATEWAY_URL, `/v1/admin/provider-definitions/${encodeURIComponent(name)}`, { method: 'DELETE' });
-}
-
-export async function testProviderConnection(name: string, account = 'default'): Promise<ProviderTestResult> {
-  const payload = await request<{ data: ProviderTestResult }>(GATEWAY_URL, `/v1/admin/provider-definitions/${encodeURIComponent(name)}/test`, { method: 'POST', body: { account } });
-  return payload.data;
-}
-
-export async function fetchMcpHealth(signal?: AbortSignal): Promise<McpServerHealth[]> {
-  const payload = await request<{ servers: McpServerHealth[] }>(GATEWAY_URL, '/v1/mcp/health', { signal });
-  return payload.servers ?? [];
-}
-
 export * from './api/knowledge';
-
-/* ------------------------------------------------------------------ *
- * Agent（端口 8090）
- * ------------------------------------------------------------------ */
-
-export async function listSessions(signal?: AbortSignal): Promise<SessionSummary[]> {
-  return unwrap<SessionSummary[]>(await request(AGENT_URL, '/api/sessions', { signal }));
-}
-
-export async function listMessages(sessionId: string, signal?: AbortSignal): Promise<AgentMessage[]> {
-  return unwrap<AgentMessage[]>(
-    await request(AGENT_URL, `/api/sessions/${encodeURIComponent(sessionId)}/messages`, { signal }),
-  );
-}
-
-/**
- * 读取会话的**常驻技能**（本会话每轮都自动带正文）。
- */
-export async function getSessionSkillIds(sessionId: string, signal?: AbortSignal): Promise<string[]> {
-  const payload = await request<{ data?: { skillIds?: string[] } }>(
-    AGENT_URL,
-    `/api/sessions/${encodeURIComponent(sessionId)}/skills`,
-    { signal },
-  );
-  return payload.data?.skillIds ?? [];
-}
-
-/** 改会话的常驻技能（钉住 / 取消钉住）。 */
-export async function setSessionSkillIds(
-  sessionId: string,
-  skillIds: string[],
-  signal?: AbortSignal,
-): Promise<string[]> {
-  const payload = await request<{ data?: { skillIds?: string[] } }>(
-    AGENT_URL,
-    `/api/sessions/${encodeURIComponent(sessionId)}/skills`,
-    { method: 'PATCH', body: { skillIds }, signal },
-  );
-  return payload.data?.skillIds ?? [];
-}
-
-export async function deleteSession(sessionId: string, signal?: AbortSignal): Promise<void> {
-  await request<void>(AGENT_URL, `/api/sessions/${encodeURIComponent(sessionId)}`, { method: 'DELETE', signal });
-}
-
-export async function listAgentTools(signal?: AbortSignal): Promise<AgentToolSpec[]> {
-  return unwrap<AgentToolSpec[]>(await request(AGENT_URL, '/api/tools', { signal }));
-}
-
-export interface ChatInput {
-  message: string;
-  sessionId?: string;
-  appId?: string;
-  model?: string;
-}
-
-/**
- * 发起一次对话。
- *
- * 注意：后端 agent-core 读取的是 `sessionId` / `appId`（驼峰），
- * 而网关 OpenAI 兼容层读取 `session_id` / `app_id`（下划线）。
- * 此处同时下发两种写法，兼容两端实现。
- */
-export async function chat(input: ChatInput, signal?: AbortSignal): Promise<ChatResponse> {
-  const body: Record<string, unknown> = { message: input.message };
-  if (input.sessionId) {
-    body.sessionId = input.sessionId;
-    body.session_id = input.sessionId;
-  }
-  if (input.appId) {
-    body.appId = input.appId;
-    body.app_id = input.appId;
-  }
-  if (input.model) body.model = input.model;
-
-  return request<ChatResponse>(AGENT_URL, '/api/chat', { method: 'POST', body, signal });
-}
-
-/* ===== 对象存储孤儿巡检（平台管理员） ===== */
-
-export interface StorageOrphanScan {
-  prefix: string;
-  objectTotal: number;
-  referencedObjectCount: number;
-  orphanCount: number;
-  orphans: string[];
-  truncated: boolean;
-  ignoredPrefixes: string[];
-}
-
-export interface StorageOrphanPurgeResult {
-  dryRun: boolean;
-  matchedCount: number;
-  deleted: number;
-  remaining?: number;
-  wouldDelete?: string[];
-  deletedKeys?: string[];
-  skipped?: string[];
-}
-
-export async function fetchStorageOrphans(prefix?: string, signal?: AbortSignal): Promise<StorageOrphanScan> {
-  const query = prefix ? `?prefix=${encodeURIComponent(prefix)}` : '';
-  const payload = await request<{ data: StorageOrphanScan }>(
-    GATEWAY_URL,
-    `/v1/admin/storage/orphans${query}`,
-    { signal },
-  );
-  return payload.data;
-}
-
-export async function purgeStorageOrphans(
-  input: { keys?: string[]; prefix?: string; confirm?: boolean } = {},
-): Promise<StorageOrphanPurgeResult> {
-  const payload = await request<{ data: StorageOrphanPurgeResult }>(
-    GATEWAY_URL,
-    '/v1/admin/storage/orphans/purge',
-    { method: 'POST', body: input },
-  );
-  return payload.data;
-}
-
-
-/* ===== 后台维护状态（回收站保留期 / 孤儿自动 GC） ===== */
-
-export type OrphanGcMode = 'off' | 'observe' | 'apply';
-
-export interface MaintenanceStatusSnapshot {
-  trash: {
-    retentionDays: number;
-    configRetentionDays: number;
-    overrideRetentionDays?: number;
-    lastRun?: {
-      at: string; retentionDays: number; purged: number; objectsDeleted: number;
-      skipped: number; batches: number; cutoff?: string;
-    };
-  };
-  orphanGc: {
-    mode: OrphanGcMode;
-    configMode: OrphanGcMode;
-    overrideMode?: OrphanGcMode;
-    intervalMs: number;
-    allowPrefixes: string[];
-    minAgeMs: number;
-    maxDeletePerRun: number;
-    maxDeletePerTenant: number;
-    tenantAllowlist: string[];
-    alertThreshold: number;
-    lastRun?: {
-      at: string; mode: OrphanGcMode; objectTotal: number; referenced: number;
-      orphanCount: number; eligibleCount: number; deletedCount: number; alert: boolean;
-      skipped: Record<string, number>;
-    };
-  };
-}
-
-export interface MaintenanceSettingsUpdate {
-  orphanGcMode?: OrphanGcMode | null;
-  trashRetentionDays?: number | null;
-}
-
-export interface OrphanGcRunResult {
-  enabled: boolean;
-  mode: OrphanGcMode;
-  objectTotal: number;
-  referenced: number;
-  orphanCount: number;
-  eligibleCount: number;
-  deletedCount: number;
-  deletedKeys: string[];
-  alert: boolean;
-  sample: string[];
-  skipped: Record<string, number>;
-}
-
-export async function fetchStorageMaintenance(signal?: AbortSignal): Promise<MaintenanceStatusSnapshot> {
-  const payload = await request<{ data: MaintenanceStatusSnapshot }>(
-    GATEWAY_URL,
-    '/v1/admin/storage/maintenance',
-    { signal },
-  );
-  return payload.data;
-}
-
-/** 修改存储维护开关（二次确认由调用方对话框承担，请求固定携带 confirm: true）。 */
-export async function updateStorageMaintenanceSettings(
-  update: MaintenanceSettingsUpdate,
-): Promise<MaintenanceStatusSnapshot> {
-  const payload = await request<{ data: MaintenanceStatusSnapshot }>(
-    GATEWAY_URL,
-    '/v1/admin/storage/maintenance/settings',
-    { method: 'PUT', body: { ...update, confirm: true } },
-  );
-  return payload.data;
-}
-
-/** 清除控制台覆盖值，回落到环境变量/默认配置。 */
-export async function resetStorageMaintenanceSettings(): Promise<MaintenanceStatusSnapshot> {
-  const payload = await request<{ data: MaintenanceStatusSnapshot }>(
-    GATEWAY_URL,
-    '/v1/admin/storage/maintenance/settings',
-    { method: 'DELETE', body: { confirm: true } },
-  );
-  return payload.data;
-}
-
-/** 立即按当前生效模式运行一次孤儿 GC（apply 模式由调用方二次确认后传 confirm: true）。 */
-export async function runStorageOrphanGc(confirm = false): Promise<OrphanGcRunResult> {
-  const payload = await request<{ data: OrphanGcRunResult }>(
-    GATEWAY_URL,
-    '/v1/admin/storage/maintenance/orphan-gc/run',
-    { method: 'POST', body: { confirm } },
-  );
-  return payload.data;
-}
+export * from './api/providers';
+export * from './api/agent';

@@ -128,12 +128,14 @@ import {
 import { RUNTIME_SETTINGS_POSTGRES_DDL } from './runtime-settings.js';
 import {
   KNOWLEDGE_PDF_POSTGRES_DDL,
+  KNOWLEDGE_VERSIONS_POSTGRES_DDL,
   knowledgeChunkFromRow,
   knowledgePageImageFromRow,
   knowledgeStagingFromRow,
   type KnowledgeChunkRecord,
   type KnowledgeDocStaging,
   type KnowledgePageImageRecord,
+  encodeKnowledgeVersionSnapshot,
   knowledgeDocVersionFromRow,
   type KnowledgeDocVersion,
   type KnowledgeDocVersionSummary,
@@ -283,6 +285,7 @@ ${PG_WORKFLOW_BUDGET_SCHEMA}
 ${SKILL_POSTGRES_DDL}
 ${SKILL_TRIGGER_POSTGRES_DDL}
 ${KNOWLEDGE_PDF_POSTGRES_DDL}
+${KNOWLEDGE_VERSIONS_POSTGRES_DDL}
 ${LIBRARY_FOLLOWUPS_POSTGRES_DDL}
 ${RUNTIME_SETTINGS_POSTGRES_DDL}
 `;
@@ -2630,7 +2633,7 @@ export class PgMetadataStore implements MetadataStore {
     await this.pool.query(
       `INSERT INTO knowledge_doc_versions (id,tenant_id,doc_id,version_no,title,source_type,doc_version,effective_date,content_length,created_by,created_at,snapshot)
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
-      [id, tenantId, doc.id, versionNo, doc.title, doc.sourceType ?? 'text', doc.docVersion ?? null, doc.effectiveDate ?? null, doc.content.length, createdBy ?? null, now, JSON.stringify({ doc, chunks })],
+      [id, tenantId, doc.id, versionNo, doc.title, doc.sourceType ?? 'text', doc.docVersion ?? null, doc.effectiveDate ?? null, doc.content.length, createdBy ?? null, now, encodeKnowledgeVersionSnapshot(JSON.stringify({ doc, chunks }))],
     );
     if (versionNo > 20) {
       await this.pool.query(

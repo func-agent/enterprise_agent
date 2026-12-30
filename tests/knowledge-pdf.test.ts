@@ -1139,3 +1139,17 @@ describe('Office 解析模糊语料与版本保留/级联', () => {
     }
   });
 });
+
+describe('解析器确定性语料与安全头', () => {
+  it('固定种子随机字节不会让 Office/PDF 解析崩溃（只抛出结构化解析错误）', async () => {
+    let seed = 0x12345678;
+    const next = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed; };
+    for (let i = 0; i < 8; i += 1) {
+      const randomLength = 32 + (next() % 256);
+      const buf = Buffer.alloc(randomLength);
+      for (let j = 0; j < randomLength; j += 1) buf[j] = next() & 0xff;
+      expect(() => parseOfficeFile(buf, LIMITS, 'fuzz.docx')).toThrowError(OfficeParseError);
+      await expect(parsePdf(buf, LIMITS)).rejects.toBeInstanceOf(PdfParseError);
+    }
+  });
+});

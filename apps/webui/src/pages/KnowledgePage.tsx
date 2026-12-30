@@ -38,7 +38,7 @@ import {
   uploadKnowledgePdf,
 } from '../api';
 import type { Identity, KnowledgeDoc, KnowledgeDocVersionSummary, KnowledgeSearchResult, KnowledgeSummary } from '../types';
-import { diffLines } from '../library';
+import { KnowledgeVersionPanel } from '../components/knowledge/KnowledgeVersionPanel';
 import {
   focusChunkIndex,
   formatDateTime,
@@ -167,14 +167,6 @@ function DocumentDetail({
 }) {
   const sourceType = parsedSourceType(detail?.source?.type);
   const matchedChunkIndex = focusChunkIndex(detail?.chunks, focus);
-  const [pairLeft, setPairLeft] = useState('current');
-  const [pairRight, setPairRight] = useState(versions[0]?.id ?? 'current');
-  useEffect(() => {
-    if (pairRight === 'current' && versions.length > 0) setPairRight(versions[0]!.id);
-    if (pairRight !== 'current' && versions.length > 0 && !versions.some((v) => v.id === pairRight)) {
-      setPairRight(versions[0]!.id);
-    }
-  }, [versions, pairRight]);
 
   useEffect(() => {
     if (!focus || !detail) return;
@@ -388,113 +380,16 @@ function DocumentDetail({
             )}
           </div>
 
-          <div className="border-border rounded-lg border p-3" aria-label="历史版本">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <h3 className="text-xs font-medium">历史版本（{versions.length}）</h3>
-              {versionCompare && onCloseVersionCompare ? (
-                <button type="button" className="btn btn-ghost btn-sm min-h-6" onClick={onCloseVersionCompare}>关闭对比</button>
-              ) : null}
-            </div>
-            {versionCompare ? (
-              <div className="border-border bg-muted/20 max-h-64 overflow-auto rounded-md border p-2 text-xs" aria-label="版本对比结果">
-                {(() => {
-                  const rows = diffLines(versionCompare.leftContent, versionCompare.rightContent);
-                  const added = rows.filter((r) => r.type === 'added').length;
-                  const removed = rows.filter((r) => r.type === 'removed').length;
-                  return (
-                    <>
-                      <p className="mb-1 font-medium">
-                        {versionCompare.leftLabel} → {versionCompare.rightLabel}
-                        <span className="text-muted-foreground ms-2 font-normal">（+{added} / -{removed} 行）</span>
-                      </p>
-                      {rows.map((row, index) => (
-                  <div
-                    key={index}
-                    className={
-                      row.type === 'added'
-                        ? 'bg-success/10 text-success whitespace-pre-wrap'
-                        : row.type === 'removed'
-                          ? 'bg-destructive/10 text-destructive whitespace-pre-wrap'
-                          : 'text-muted-foreground whitespace-pre-wrap'
-                    }
-                  >
-                        {row.type === 'added' ? '+' : row.type === 'removed' ? '-' : ' '} {row.text || ' '}
-                      </div>
-                      ))}
-                    </>
-                  );
-                })()}
-              </div>
-            ) : versions.length === 0 ? (
-              <p className="text-muted-foreground text-xs">暂无历史版本；文档被覆盖写入时会保留旧版快照。</p>
-            ) : (
-              <ul className="flex flex-col gap-1.5">
-                {versions.map((version) => (
-                  <li key={version.id} className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span>
-                      v{version.versionNo} · {version.title} · {version.contentLength} 字 · {formatDateTime(version.createdAt)}
-                      {version.docVersion ? ` · ${version.docVersion}` : ''}
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm min-h-6"
-                        disabled={versionBusy}
-                        onClick={() => onCompareVersion?.(version)}
-                      >
-                        对比
-                      </button>
-                      {canWrite ? (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm min-h-6"
-                          disabled={versionBusy}
-                          onClick={() => onRestoreVersion?.(version)}
-                        >
-                          回滚
-                        </button>
-                      ) : null}
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {versions.length > 1 && onCompareVersions ? (
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
-                <select
-                  aria-label="对比基准版本"
-                  className="border-border bg-background h-7 rounded border px-1.5"
-                  value={pairLeft}
-                  onChange={(event) => setPairLeft(event.target.value)}
-                >
-                  <option value="current">当前版本</option>
-                  {versions.map((version) => (
-                    <option key={version.id} value={version.id}>v{version.versionNo}</option>
-                  ))}
-                </select>
-                <span aria-hidden="true">→</span>
-                <select
-                  aria-label="对比目标版本"
-                  className="border-border bg-background h-7 rounded border px-1.5"
-                  value={pairRight}
-                  onChange={(event) => setPairRight(event.target.value)}
-                >
-                  <option value="current">当前版本</option>
-                  {versions.map((version) => (
-                    <option key={version.id} value={version.id}>v{version.versionNo}</option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm min-h-7"
-                  disabled={versionBusy || pairLeft === pairRight}
-                  onClick={() => onCompareVersions(pairLeft, pairRight)}
-                >
-                  对比任意两版
-                </button>
-              </div>
-            ) : null}
-          </div>
+          <KnowledgeVersionPanel
+            versions={versions ?? []}
+            versionCompare={versionCompare ?? null}
+            versionBusy={versionBusy}
+            canWrite={canWrite}
+            onCompareVersion={onCompareVersion}
+            onCompareVersions={onCompareVersions}
+            onRestoreVersion={onRestoreVersion}
+            onCloseVersionCompare={onCloseVersionCompare}
+          />
 
           {canWrite ? (
             <button type="button" className="btn btn-ghost btn-sm self-end text-destructive hover:bg-destructive/10 hover:text-destructive" onClick={() => onDelete(detail)}>

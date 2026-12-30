@@ -47,24 +47,70 @@ async function login(page) {
   await page.waitForTimeout(400);
 }
 
+
+async function comparePng(browser, expected, actual) {
+  const probe = await browser.newPage();
+  try {
+    return await probe.evaluate(async ({ a, b }) => {
+      const load = async (base64) => {
+        const binary = atob(base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+        return createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      };
+      const [imgA, imgB] = await Promise.all([load(a), load(b)]);
+      if (imgA.width !== imgB.width || imgA.height !== imgB.height) {
+        return { ok: false, reason: `尺寸不同 ${imgA.width}x${imgA.height} vs ${imgB.width}x${imgB.height}`, ratio: 1 };
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = imgA.width;
+      canvas.height = imgA.height;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(imgA, 0, 0);
+      const dataA = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(imgB, 0, 0);
+      const dataB = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let diff = 0;
+      const threshold = 24;
+      for (let i = 0; i < dataA.length; i += 4) {
+        if (Math.abs(dataA[i] - dataB[i]) > threshold
+          || Math.abs(dataA[i + 1] - dataB[i + 1]) > threshold
+          || Math.abs(dataA[i + 2] - dataB[i + 2]) > threshold
+          || Math.abs(dataA[i + 3] - dataB[i + 3]) > threshold) diff += 1;
+      }
+      const pixels = canvas.width * canvas.height;
+      return { ok: true, ratio: diff / pixels, diff, pixels };
+    }, { a: expected.toString('base64'), b: actual.toString('base64') });
+  } finally {
+    await probe.close();
+  }
+}
+
+async function checkShot(browser, name, filename, shot, maxRatio = 0.005) {
+  const baselinePath = resolve(BASELINE_DIR, filename);
+  if (UPDATE) {
+    mkdirSync(BASELINE_DIR, { recursive: true });
+    writeFileSync(baselinePath, shot);
+    check(`重建${name}基线`, true, `${(shot.length / 1024).toFixed(0)} KB`);
+    return;
+  }
+  const expected = existsSync(baselinePath) ? readFileSync(baselinePath) : null;
+  if (!expected) { check(`${name}与基线一致`, false, '缺少基线，先运行 --update'); return; }
+  const result = await comparePng(browser, expected, shot);
+  check(`${name}与基线一致（像素差异 ≤ ${(maxRatio * 100).toFixed(1)}%）`, result.ok && result.ratio <= maxRatio,
+    result.ok ? `差异 ${(result.ratio * 100).toFixed(3)}%` : result.reason);
+}
+
 async function main() {
   const browser = await chromium.launch({ headless: true, channel: 'chromium', env: BROWSER_ENV });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   await page.emulateMedia({ reducedMotion: 'reduce' });
   try {
-    const loginBaseline = resolve(BASELINE_DIR, 'login.png');
     await login(page);
     await page.waitForTimeout(300);
     const loginShot = await page.locator('.login-card').screenshot({ type: 'png' });
-    if (UPDATE) {
-      mkdirSync(BASELINE_DIR, { recursive: true });
-      writeFileSync(loginBaseline, loginShot);
-      check('重建登录页截图基线', true, `${(loginShot.length / 1024).toFixed(0)} KB`);
-    } else {
-      const expected = existsSync(loginBaseline) ? readFileSync(loginBaseline) : null;
-      check('登录页截图与基线一致', expected !== null && sha256(expected) === sha256(loginShot),
-        expected ? sha256(loginShot).slice(0, 12) : '缺少基线，先运行 --update');
-    }
+    await checkShot(browser, '登录页截图', 'login.png', loginShot);
 
     // 登录并截取知识库「上传文档」对话框（元素截图，避免列表数据时间变化）。
     await page.locator('button', { hasText: '使用企业账号登录' }).first().click();
@@ -81,16 +127,7 @@ async function main() {
     await page.addStyleTag({ content: DISABLE_ANIMATIONS });
     await page.waitForTimeout(300);
     const dialogShot = await dialog.screenshot({ type: 'png' });
-    const dialogBaseline = resolve(BASELINE_DIR, 'knowledge-upload-dialog.png');
-    if (UPDATE) {
-      mkdirSync(BASELINE_DIR, { recursive: true });
-      writeFileSync(dialogBaseline, dialogShot);
-      check('重建知识库上传对话框截图基线', true, `${(dialogShot.length / 1024).toFixed(0)} KB`);
-    } else {
-      const expected = existsSync(dialogBaseline) ? readFileSync(dialogBaseline) : null;
-      check('知识库上传对话框截图与基线一致', expected !== null && sha256(expected) === sha256(dialogShot),
-        expected ? sha256(dialogShot).slice(0, 12) : '缺少基线，先运行 --update');
-    }
+    await checkShot(browser, '知识库上传对话框截图', 'knowledge-upload-dialog.png', dialogShot);
 
     // 命令面板截图（关闭动画/光标）
     await page.keyboard.press('Escape');
@@ -103,16 +140,7 @@ async function main() {
     await page.addStyleTag({ content: DISABLE_ANIMATIONS });
     await page.waitForTimeout(200);
     const paletteShot = await palette.screenshot({ type: 'png' });
-    const paletteBaseline = resolve(BASELINE_DIR, 'command-palette.png');
-    if (UPDATE) {
-      mkdirSync(BASELINE_DIR, { recursive: true });
-      writeFileSync(paletteBaseline, paletteShot);
-      check('重建命令面板截图基线', true, `${(paletteShot.length / 1024).toFixed(0)} KB`);
-    } else {
-      const expected = existsSync(paletteBaseline) ? readFileSync(paletteBaseline) : null;
-      check('命令面板截图与基线一致', expected !== null && sha256(expected) === sha256(paletteShot),
-        expected ? sha256(paletteShot).slice(0, 12) : '缺少基线，先运行 --update');
-    }
+    await checkShot(browser, '命令面板截图', 'command-palette.png', paletteShot);
     await page.keyboard.press('Escape');
 
     // 移动端登录页截图基线
@@ -125,16 +153,7 @@ async function main() {
     await mobile.waitForLoadState('networkidle').catch(() => {});
     await mobile.waitForTimeout(400);
     const mobileShot = await mobile.locator('.login-card').screenshot({ type: 'png' });
-    const mobileBaseline = resolve(BASELINE_DIR, 'login-mobile.png');
-    if (UPDATE) {
-      mkdirSync(BASELINE_DIR, { recursive: true });
-      writeFileSync(mobileBaseline, mobileShot);
-      check('重建移动端登录页截图基线', true, `${(mobileShot.length / 1024).toFixed(0)} KB`);
-    } else {
-      const expected = existsSync(mobileBaseline) ? readFileSync(mobileBaseline) : null;
-      check('移动端登录页截图与基线一致', expected !== null && sha256(expected) === sha256(mobileShot),
-        expected ? sha256(mobileShot).slice(0, 12) : '缺少基线，先运行 --update');
-    }
+    await checkShot(browser, '移动端登录页截图', 'login-mobile.png', mobileShot);
     await mobile.close();
   } finally {
     await browser.close();

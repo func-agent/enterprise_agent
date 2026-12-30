@@ -212,6 +212,8 @@ export function extractError(payload: unknown, status: number): { message: strin
 }
 
 export interface RequestOptions {
+  /** 仅 GET 生效：短 TTL 读缓存毫秒（任意非 GET 请求会清空全部读缓存） */
+  cacheTtlMs?: number;
   method?: string;
   body?: unknown;
   signal?: AbortSignal;
@@ -322,6 +324,7 @@ export function isAbortError(err: unknown): boolean {
 
 
 const inFlightGets = new Map<string, Promise<unknown>>();
+const getCache = new Map<string, { expiresAt: number; value: unknown }>();
 
 /**
  * 在 runRequest 之上做 GET 并发去重：同一时刻相同的 GET（URL + 当前令牌）
@@ -329,8 +332,14 @@ const inFlightGets = new Map<string, Promise<unknown>>();
  */
 export async function request<T>(base: string, path: string, options: RequestOptions = {}): Promise<T> {
   const method = (options.method ?? 'GET').toUpperCase();
+  if (method !== 'GET') getCache.clear();
   if (method === 'GET' && options.body === undefined && !options.signal) {
     const key = `${base}${path}|${getToken() ?? ''}`;
+    const ttl = options.cacheTtlMs ?? 0;
+    if (ttl > 0) {
+      const hit = getCache.get(key);
+      if (hit && hit.expiresAt > Date.now()) return hit.value as T;
+    }
     const existing = inFlightGets.get(key);
     if (existing) return existing as Promise<T>;
     const promise = runRequest<T>(base, path, options);
@@ -338,6 +347,12 @@ export async function request<T>(base: string, path: string, options: RequestOpt
     void promise.finally(() => {
       if (inFlightGets.get(key) === promise) inFlightGets.delete(key);
     }).catch(() => undefined);
+    if (ttl > 0) {
+      return promise.then((value) => {
+        getCache.set(key, { expiresAt: Date.now() + ttl, value });
+        return value;
+      });
+    }
     return promise;
   }
   return runRequest<T>(base, path, options);
