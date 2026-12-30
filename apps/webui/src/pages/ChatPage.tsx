@@ -3,7 +3,7 @@
  * 会话导航由工作台外壳统一管理，这里只维护当前线程和待审批操作。
  */
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ShieldCheck, Plus, PanelRightClose, PanelRightOpen } from 'lucide-react';
+import { ShieldCheck, Plus, PanelRightClose, PanelRightOpen, Download } from 'lucide-react';
 import { useAuiState, useComposerRuntime } from '@assistant-ui/react';
 
 import {
@@ -15,6 +15,7 @@ import {
   listMessages,
   listModelConfigs,
   listModels,
+  listSessions,
   listSkillCatalog,
   getSessionSkillIds,
   setSessionSkillIds,
@@ -31,6 +32,7 @@ import { ArtifactDrawer } from '../components/chat/ArtifactDrawer';
 // 右侧任务动态面板按需加载：默认折叠时不把审批/活动明细组件打进聊天首屏。
 const RunActivityPanel = lazy(() => import('../components/chat/RunActivityPanel').then((m) => ({ default: m.RunActivityPanel })));
 import { PageHead } from '../components/ui';
+import { buildSessionJson, buildSessionMarkdown, sessionExportFilename } from '../chat-export';
 const Thread = lazy(() => import('../components/assistant-ui/thread').then((m) => ({ default: m.Thread })));
 import {
   AgentRuntimeProvider,
@@ -96,6 +98,7 @@ export function ChatPage({
   onConsumeTaskContext?: () => void;
 }) {
   const toast = useToast();
+  const [exporting, setExporting] = useState<'markdown' | 'json' | null>(null);
   const [approvals, setApprovals] = useState<Approval[]>([]);
   const [deciding, setDeciding] = useState<string | null>(null);
   const canSelectModel = canViewAdminPages(identity);
@@ -250,6 +253,44 @@ export function ChatPage({
     return () => controller.abort();
   }, [canSelectModel, isActive, onUnauthorized, toast]);
 
+  const exportSession = useCallback(async (format: 'markdown' | 'json'): Promise<void> => {
+    if (!activeId || isDraftSession(activeId) || exporting) return;
+    setExporting(format);
+    try {
+      const [messages, sessions] = await Promise.all([
+        listMessages(activeId),
+        listSessions().catch(() => []),
+      ]);
+      const summary = sessions.find((item) => item.id === activeId);
+      const meta = {
+        id: activeId,
+        title: summary?.title,
+        createdAt: summary?.createdAt,
+        updatedAt: summary?.updatedAt,
+        exportedAt: new Date().toISOString(),
+      };
+      const text = format === 'markdown'
+        ? buildSessionMarkdown(meta, messages)
+        : buildSessionJson(meta, messages);
+      const blob = new Blob([text], {
+        type: format === 'markdown' ? 'text/markdown;charset=utf-8' : 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = sessionExportFilename(meta, format === 'markdown' ? 'md' : 'json');
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
+      else toast.push(`导出失败：${errorMessage(err)}`, 'error');
+    } finally {
+      setExporting(null);
+    }
+  }, [activeId, exporting, isDraftSession, onUnauthorized, toast]);
+
   const loadHistory = useCallback(async (sessionId: string): Promise<readonly ThreadMessageLike[]> => {
     if (isDraftSession(sessionId)) return [];
     const raw = await listMessages(sessionId);
@@ -323,6 +364,26 @@ export function ChatPage({
                   </button>
                   <button type="button" className="btn btn-ghost" onClick={() => setArtifactOpen(true)}>
                     产物与引用
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={exporting !== null || isDraftSession(activeId)}
+                    onClick={() => void exportSession('markdown')}
+                    title="导出当前会话为 Markdown"
+                  >
+                    <Download className="size-4" aria-hidden="true" />
+                    {exporting === 'markdown' ? '导出中…' : '导出 Markdown'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={exporting !== null || isDraftSession(activeId)}
+                    onClick={() => void exportSession('json')}
+                    title="导出当前会话为 JSON"
+                  >
+                    <Download className="size-4" aria-hidden="true" />
+                    {exporting === 'json' ? '导出中…' : '导出 JSON'}
                   </button>
                   {runPanelOpen ? (
                     <button

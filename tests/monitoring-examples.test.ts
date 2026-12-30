@@ -14,7 +14,8 @@ const rules = readFileSync(resolve(ROOT, 'docs/examples/prometheus-eap-rules.yml
 const adminSource = readFileSync(resolve(ROOT, 'packages/gateway/src/routes/admin.ts'), 'utf8');
 const parseMetricsSource = readFileSync(resolve(ROOT, 'packages/gateway/src/knowledge/parse-metrics.ts'), 'utf8');
 const httpMetricsSource = readFileSync(resolve(ROOT, 'packages/gateway/src/http-metrics.ts'), 'utf8');
-const metricsSource = `${adminSource}\n${parseMetricsSource}\n${httpMetricsSource}`;
+const approvalMetricsSource = readFileSync(resolve(ROOT, 'packages/gateway/src/approval-metrics.ts'), 'utf8');
+const metricsSource = `${adminSource}\n${parseMetricsSource}\n${httpMetricsSource}\n${approvalMetricsSource}`;
 
 describe('Prometheus 示例与 /metrics 契约', () => {
   it('抓取配置指向 /metrics 并声明 Bearer 令牌文件，告警规则含关键告警', () => {
@@ -35,6 +36,8 @@ describe('Prometheus 示例与 /metrics 契约', () => {
       'EapKnowledgeParseFailuresHigh',
       'EapKnowledgeParseQueueActiveHigh',
       'EapHttp5xxRateHigh',
+      'EapApprovalsPendingHigh',
+      'EapApprovalsPendingOldestHigh',
     ]) {
       expect(rules).toContain(`alert: ${alert}`);
     }
@@ -95,6 +98,8 @@ describe('Grafana 看板示例', () => {
     expect(exprs.join('\n')).toContain('eap_knowledge_parse_duration_ms_bucket');
     expect(exprs.join('\n')).toContain('eap_http_requests_total');
     expect(exprs.join('\n')).toContain('eap_http_request_duration_ms_bucket');
+    expect(exprs.join('\n')).toContain('eap_approvals_pending');
+    expect(exprs.join('\n')).toContain('eap_approvals_pending_oldest_age_seconds');
   });
 });
 
@@ -111,5 +116,34 @@ describe('HTTP 请求指标', () => {
     expect(text).toContain('eap_http_request_duration_ms_count{method="POST",route="/v1/knowledge/docs"} 1');
     expect(text).toContain('eap_http_request_duration_ms_sum{method="POST",route="/v1/knowledge/docs"} 600');
     resetHttpMetrics();
+  });
+});
+
+describe('审批积压指标', () => {
+  it('渲染待审批数量与最老等待秒数，并经 SQLite/PostgreSQL 存储统计一致', async () => {
+    const { renderApprovalMetrics, oldestPendingAgeSeconds } = await import('../packages/gateway/src/approval-metrics.js');
+    const now = Date.parse('2026-12-30T12:00:00.000Z');
+    expect(oldestPendingAgeSeconds(undefined, now)).toBe(0);
+    expect(oldestPendingAgeSeconds('2026-12-30T10:00:00.000Z', now)).toBe(7200);
+    const text = renderApprovalMetrics({ pending: 2, oldestCreatedAt: '2026-12-30T11:59:00.000Z' }, now).join('\n');
+    expect(text).toContain('eap_approvals_pending 2');
+    expect(text).toContain('eap_approvals_pending_oldest_age_seconds 60');
+    expect(text).toContain('# TYPE eap_approvals_pending gauge');
+
+    const { SqliteMetadataStore } = await import('@eap/platform-core');
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const base = {
+      tenantId: 't-metrics', userId: 'u1', sessionId: 's1', traceId: 'tr-1', tool: 'knowledge.upsert_document',
+      args: { id: 'd1' }, reason: 'test', status: 'pending' as const,
+      createdAt: '2026-12-30T10:00:00.000Z',
+    };
+    await store.createApproval({ ...base, id: 'apr-1' });
+    await store.createApproval({ ...base, id: 'apr-2', status: 'approved', createdAt: '2026-12-30T09:00:00.000Z' });
+    await store.createApproval({ ...base, id: 'apr-3', createdAt: '2026-12-30T11:00:00.000Z' });
+    const stats = await store.pendingApprovalStats();
+    expect(stats.pending).toBe(2);
+    expect(stats.oldestCreatedAt).toBe('2026-12-30T10:00:00.000Z');
+    await store.close();
   });
 });

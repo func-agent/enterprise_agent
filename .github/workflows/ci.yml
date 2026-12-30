@@ -63,6 +63,7 @@ jobs:
       # 测试目录曾经完全不受类型检查（写 `const n: number = 'str'` 也能过）。
       # 这一步把 `tests/` 纳入类型门禁。
       - run: npm run typecheck
+      - run: node scripts/generate-openapi.mjs --check
       # 真实备份 + 恢复演练（B6 第十一批）需要 PostgreSQL 官方客户端
       # （`pg_dump` / `pg_restore`）。
       #
@@ -94,6 +95,8 @@ jobs:
       # 探针跑的是 dist 产物，必须在 build 之后。
       - run: node scripts/probe-startup-failure.mjs
       - run: npm audit --omit=dev
+      # 开发依赖漏洞只报告不阻断（G-8）；advisory 端点抖动也不会把 verify 弄红。
+      - run: node scripts/audit-dev-deps.mjs
       - name: Validate Helm chart
         run: |
           helm lint deploy/helm

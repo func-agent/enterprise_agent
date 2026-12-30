@@ -614,6 +614,8 @@ export const config = {
     parseQueueTimeoutMs: positiveInt('KNOWLEDGE_PARSE_QUEUE_TIMEOUT_MS', 15_000),
     /** 可选 Redis URL：配置后解析闸门跨副本共享并发名额（不可用时降级进程内） */
     parseRedisUrl: env('KNOWLEDGE_PARSE_REDIS_URL', ''),
+    /** 可选 Redis URL：配置后上传/写限流跨副本共享滑动窗口（不可用时降级进程内） */
+    rateLimitRedisUrl: env('KNOWLEDGE_RATE_LIMIT_REDIS_URL', ''),
     /** Office 解析放到 worker_threads 执行（避免大文档阻塞事件循环） */
     officeWorkerEnabled: bool('KNOWLEDGE_OFFICE_WORKER', true),
     /** Office worker 解析超时（毫秒） */

@@ -5,6 +5,7 @@
  * 采用「召回前过滤 + BM25 混合打分」，确保权限过滤发生在检索阶段而非全库召回后过滤
  * （见 5.2 关键实现要点 —— 最高优先级）。
  */
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
   canViewKnowledgeDoc,
@@ -17,6 +18,7 @@ import {
   CLEARANCE,
   SqliteMetadataStore,
   uuid,
+  type Cache,
   type Identity,
   type KnowledgeChunkRecord,
   type MetadataStore,
@@ -449,6 +451,11 @@ export interface KnowledgeDeps {
   visual?: VisualClient;
   /** 重排候选上限（CPU 环境防重排过慢；默认 20，其余命中按原分排在后面） */
   rerankMaxCandidates?: number;
+  /**
+   * 可选共享缓存（RedisCache / MemoryCache）；配置后 BM25 结果跨副本共享，
+   * 通过每租户版本键实现写入后的精确失效（TTL 仍按 500ms 口径校验）。
+   */
+  cache?: Pick<Cache, 'get' | 'set' | 'incr'>;
 }
 
 /**
@@ -521,10 +528,21 @@ async function syncChunksToInfinity(
 }
 
 export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps = {}): McpToolDef[] {
-  // 本地 BM25 结果短期缓存（同工具实例内，500ms TTL，写/删/重索引时立即清空）。
+  // 本地 BM25 结果短期缓存（500ms TTL）；配置 deps.cache 后与共享缓存协同，
+  // 缓存键带每租户版本号，写/删/重索引递增版本号实现跨副本精确失效。
   const bm25Cache = new Map<string, { at: number; result: ReturnType<typeof textResult> }>();
   const BM25_CACHE_MS = 500;
-  const clearBm25Cache = (): void => { bm25Cache.clear(); };
+  const SEARCH_CACHE_PREFIX = 'eap:knowledge:search';
+  const versionKey = (tenantId: string): string => `${SEARCH_CACHE_PREFIX}:ver:${tenantId}`;
+  const clearBm25Cache = async (tenantId: string): Promise<void> => {
+    bm25Cache.clear();
+    if (!deps.cache) return;
+    try {
+      await deps.cache.incr(versionKey(tenantId));
+    } catch (err) {
+      log.warn('BM25 共享缓存版本递增失败，仅清理本地缓存', { error: String(err) });
+    }
+  };
   const invalidateHandlers = new Set(['knowledge.upsert_document', 'knowledge.upsert_pdf_document', 'knowledge.delete_document', 'knowledge.reindex_pdf_document']);
   const tools: McpToolDef[] = [
     {
@@ -596,9 +614,37 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           ctx.tenant_id, ctx.user_id, ctx.sensitivity, restricted,
           [...searchDepts].sort(), query, topK, effectiveAfter, effectiveBefore,
         ]);
-        const cached = bm25Cache.get(cacheKey);
+        let cacheVersion = 0;
+        if (deps.cache) {
+          try {
+            cacheVersion = Number(await deps.cache.get<number>(versionKey(ctx.tenant_id))) || 0;
+          } catch (err) {
+            log.warn('BM25 共享缓存版本读取失败，回退本地缓存', { error: String(err) });
+            cacheVersion = 0;
+          }
+        }
+        const localKey = `${cacheVersion}:${cacheKey}`;
+        const cached = bm25Cache.get(localKey);
         if (cached && Date.now() - cached.at <= BM25_CACHE_MS) {
           return cached.result;
+        }
+        const sharedKey = deps.cache
+          ? `${SEARCH_CACHE_PREFIX}:result:${ctx.tenant_id}:${cacheVersion}:${createHash('sha256').update(cacheKey).digest('hex')}`
+          : undefined;
+        if (deps.cache && sharedKey) {
+          try {
+            const shared = await deps.cache.get<{ at: number; result: ReturnType<typeof textResult> }>(sharedKey);
+            if (shared && Date.now() - shared.at <= BM25_CACHE_MS) {
+              bm25Cache.set(localKey, shared);
+              if (bm25Cache.size > 200) {
+                const oldest = bm25Cache.keys().next().value;
+                if (oldest !== undefined) bm25Cache.delete(oldest);
+              }
+              return shared.result;
+            }
+          } catch (err) {
+            log.warn('BM25 共享缓存读取失败，回退本地计算', { error: String(err) });
+          }
         }
 
         // —— 优先走 Infinity 检索引擎：过滤条件直接下推到 SQL WHERE，
@@ -791,10 +837,18 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         const fused = fuseVisualHits(hits, visual, topK);
 
         const localResult = textResult(renderHits(fused), { count: fused.length, hits: fused, engine: 'local-bm25' });
-        bm25Cache.set(cacheKey, { at: Date.now(), result: localResult });
+        const entry = { at: Date.now(), result: localResult };
+        bm25Cache.set(localKey, entry);
         if (bm25Cache.size > 200) {
           const oldest = bm25Cache.keys().next().value;
           if (oldest !== undefined) bm25Cache.delete(oldest);
+        }
+        if (deps.cache && sharedKey) {
+          try {
+            await deps.cache.set(sharedKey, entry, 1);
+          } catch (err) {
+            log.warn('BM25 共享缓存写入失败', { error: String(err) });
+          }
         }
         return localResult;
       },
@@ -1158,7 +1212,10 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
       ...tool,
       async handler(args: Record<string, unknown>) {
         const result = await tool.handler(args);
-        clearBm25Cache();
+        const tenantId = typeof (args.__ctx as { tenant_id?: unknown } | undefined)?.tenant_id === 'string'
+          ? String((args.__ctx as { tenant_id: string }).tenant_id)
+          : '';
+        await clearBm25Cache(tenantId);
         return result;
       },
     } as McpToolDef;

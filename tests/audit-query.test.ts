@@ -226,3 +226,86 @@ describe('审计归档保留期', () => {
     expect(await audit.purgeExpiredArchives(new Date('2026-11-27T00:00:00.000Z'))).toBe(0);
   });
 });
+
+describe('Trace 与审批 CSV 导出', () => {
+  let store: MetadataStore;
+  let server: ReturnType<ReturnType<typeof express>['listen']>;
+  let root: string;
+
+  beforeEach(async () => {
+    store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.identity = { ...identity, role: 'admin' };
+      next();
+    });
+    app.use(adminRoutes({
+      store,
+      policy: { evaluate: () => ({ allowed: true, matched: [] }) },
+      audit: { record: async () => undefined },
+    } as never));
+    server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    root = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await store.close();
+  });
+
+  it('导出 Trace CSV：含 BOM、表头、载荷 JSON 与公式注入防护', async () => {
+    await store.appendTrace({
+      traceId: 'trace-csv-1', sessionId: 's-1', tenantId: 't-1', userId: 'u-1',
+      name: '=HYPERLINK("http://evil")', ts: '2026-12-30T10:00:00.000Z',
+      input: { q: '年假' }, output: { answer: '5 天' }, promptTokens: 12, completionTokens: 8,
+      costUsd: 0.002, model: 'smart-model', metadata: { origin: 'test' },
+    });
+    const response = await fetch(`${root}/v1/admin/traces/export`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/csv');
+    expect(response.headers.get('content-disposition')).toContain('traces-');
+    const bytes = new Uint8Array(await response.clone().arrayBuffer());
+    expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+    const body = await response.text();
+    expect(body).toContain('trace_id,name,tenant_id,user_id');
+    expect(body).toContain('trace-csv-1');
+    expect(body).toContain("'=HYPERLINK");
+    expect(body).toContain('""q"":""年假""');
+    expect(body).toContain('""origin"":""test""');
+
+    const bad = await fetch(`${root}/v1/admin/traces/export?limit=0`);
+    expect(bad.status).toBe(400);
+  });
+
+  it('导出审批 CSV：按状态过滤、按权限收敛，非法参数明确 400', async () => {
+    const base = {
+      tenantId: 't-1', userId: 'u-1', sessionId: 's-1', traceId: 'tr-1', tool: 'knowledge.upsert_document',
+      args: { id: 'd1' }, createdAt: '2026-12-30T10:00:00.000Z',
+    };
+    await store.createApproval({ ...base, id: 'apr-pending', reason: '=cmd|calc', status: 'pending' });
+    await store.createApproval({ ...base, id: 'apr-approved', reason: 'ok', status: 'approved' });
+    const response = await fetch(`${root}/v1/admin/approvals/export?status=pending`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toContain('text/csv');
+    expect(response.headers.get('content-disposition')).toContain('approvals-');
+    const bytes = new Uint8Array(await response.clone().arrayBuffer());
+    expect(Array.from(bytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
+    const body = await response.text();
+    expect(body).toContain('id,status,tenant_id,user_id');
+    expect(body).toContain('apr-pending');
+    expect(body).not.toContain('apr-approved');
+    expect(body).toContain("'=cmd|calc");
+
+    for (const path of [
+      '/v1/admin/approvals/export?status=bogus',
+      '/v1/admin/approvals/export?limit=abc',
+      '/v1/admin/approvals/export?cursor=garbage',
+    ]) {
+      const res = await fetch(`${root}${path}`);
+      expect(res.status, path).toBe(400);
+    }
+  });
+});

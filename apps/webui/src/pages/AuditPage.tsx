@@ -9,6 +9,7 @@ import { Download, RefreshCw } from 'lucide-react';
 import {
   ApiError,
   downloadAuditCsv,
+  downloadTracesCsv,
   errorMessage,
   fetchAuditPage,
   fetchStorageMaintenance,
@@ -194,6 +195,8 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
   const [traceId, setTraceId] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [traceExporting, setTraceExporting] = useState(false);
+  const [traceExportError, setTraceExportError] = useState<string | null>(null);
 
   // —— 对象存储孤儿巡检（仅平台管理员）——
   const [orphanScan, setOrphanScan] = useState<StorageOrphanScan | null>(null);
@@ -424,6 +427,19 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
       setExporting(false);
     }
   }, [dateFilterError, filters]);
+
+  const exportTraceCsv = useCallback(async (): Promise<void> => {
+    setTraceExporting(true);
+    setTraceExportError(null);
+    try {
+      await downloadTracesCsv();
+    } catch (err) {
+      setTraceExportError(errorMessage(err));
+      if (err instanceof ApiError && err.status === 401) onUnauthorized();
+    } finally {
+      setTraceExporting(false);
+    }
+  }, [onUnauthorized]);
 
   /**
    * 是否显示「重置」—— 按**输入框里的原文**算，不用解析后的值：
@@ -777,7 +793,22 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
         </Panel>
       ) : null}
 
-      <Panel title={`Trace 列表（${traces.length}）`}>
+      <Panel
+        title={`Trace 列表（${traces.length}）`}
+        extra={(
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm min-h-6"
+            disabled={traceExporting}
+            onClick={() => void exportTraceCsv()}
+            title="导出 Trace 列表 CSV（最近 1000 条）"
+          >
+            <Download className="size-3.5" />
+            {traceExporting ? '导出中…' : '导出 Trace CSV'}
+          </button>
+        )}
+      >
+        {traceExportError ? <ErrorNotice title="Trace 导出失败" message={traceExportError} /> : null}
         {tracesLoading ? (
           <Loading text="Trace 加载中…" />
         ) : tracesError ? (

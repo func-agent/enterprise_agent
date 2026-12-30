@@ -219,6 +219,8 @@ POST /v1/mcp/call
 | GET | `/v1/admin/budget` | 预算看板（平台 + 租户 + **应用级用量 `apps: [{ tenantId, appId, name, enabled, qpsLimit, perRequestTokenLimit, budgetUsd, usedUsd, usedTokens, requests, ratio }]`**） | admin 看本租户；platform-admin 看全部 |
 | GET | `/v1/admin/audit?kind=&status=&user_id=&tool=&model=&app_id=&reason=&trace_id=&tenant_id=&from=&to=&limit=&cursor=` | 审计事件（服务端过滤 + 游标翻页；新增 `app_id` 应用过滤与 `reason` 动作精确过滤），响应 `{ data, nextCursor }` | admin 看本租户；platform-admin 看全部 |
 | GET | `/v1/admin/audit/export` | 按同一套过滤条件导出 CSV（带 UTF-8 BOM，Excel 直接打开不乱码；上限 20000 行） | 同上 |
+| GET | `/v1/admin/traces/export` | 导出 Trace 列表 CSV（UTF-8 BOM；默认/上限 1000 条，支持 `tenant_id`（平台管理员）/`trace_id`/`limit`） | 平台/租户管理员 Bearer |
+| GET | `/v1/admin/approvals/export` | 按状态与权限过滤导出审批 CSV（UTF-8 BOM；`status`/`user_id`/`limit`（默认 5000，上限 5000）/`cursor`，权限与列表一致） | 登录身份（可见范围与列表一致） |
 | GET | `/v1/admin/audit/:traceId` | 按 trace 还原完整调用链 | 同上，存储查询时强制租户过滤 |
 | GET | `/v1/admin/policies` | 策略列表（内置默认 + 自定义） | admin / platform-admin |
 | PUT | `/v1/admin/policies` | 替换策略集；非法策略返回 400 `invalid_policy`；若新策略会把自己挡在门外则返回 400 `policy_self_lock`；**删除内置策略必须在 `deletedBuiltinIds` 中显式声明**（否则 400），否则「只提交自定义策略」会静默删掉涉密出网拦截这类护栏 | admin / platform-admin |

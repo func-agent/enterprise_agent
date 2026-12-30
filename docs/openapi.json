@@ -1,0 +1,2758 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "EAP Agent Gateway API",
+    "version": "1.0.0",
+    "description": "由 scripts/generate-openapi.mjs 从网关路由源码生成的契约骨架；字段级契约见 docs/api.md。"
+  },
+  "servers": [
+    {
+      "url": "http://127.0.0.1:8080",
+      "description": "本地默认网关地址"
+    }
+  ],
+  "security": [
+    {
+      "bearerAuth": []
+    }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT"
+      }
+    },
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "机器可读错误码"
+          },
+          "message": {
+            "type": "string",
+            "description": "用户可读说明"
+          }
+        }
+      }
+    },
+    "responses": {
+      "Error": {
+        "description": "错误响应（400/401/403/404/413/429/500 等）",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
+            }
+          }
+        }
+      }
+    }
+  },
+  "paths": {
+    "/v1/admin/agents": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_agents",
+        "summary": "GET /v1/admin/agents",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/approvals": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_approvals",
+        "summary": "GET /v1/admin/approvals",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/approvals/{id}/assignees": {
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "patch_v1_admin_approvals_id_assignees",
+        "summary": "PATCH /v1/admin/approvals/:id/assignees",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/approvals/{id}/decide": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "post_v1_admin_approvals_id_decide",
+        "summary": "POST /v1/admin/approvals/:id/decide",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/approvals/batch-decide": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "post_v1_admin_approvals_batch_decide",
+        "summary": "POST /v1/admin/approvals/batch-decide",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/approvals/export": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_approvals_export",
+        "summary": "GET /v1/admin/approvals/export",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/apps": {
+      "get": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "get_v1_admin_apps",
+        "summary": "GET /v1/admin/apps",
+        "x-route-file": "packages/gateway/src/routes/apps.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "post_v1_admin_apps",
+        "summary": "POST /v1/admin/apps",
+        "x-route-file": "packages/gateway/src/routes/apps.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/apps/{id}": {
+      "put": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "put_v1_admin_apps_id",
+        "summary": "PUT /v1/admin/apps/:id",
+        "x-route-file": "packages/gateway/src/routes/apps.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "delete_v1_admin_apps_id",
+        "summary": "DELETE /v1/admin/apps/:id",
+        "x-route-file": "packages/gateway/src/routes/apps.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/audit": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_audit",
+        "summary": "GET /v1/admin/audit",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/audit/{traceId}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_audit_traceId",
+        "summary": "GET /v1/admin/audit/:traceId",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "traceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/audit/export": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_audit_export",
+        "summary": "GET /v1/admin/audit/export",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/auth/external-idps": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_auth_external_idps",
+        "summary": "GET /v1/admin/auth/external-idps",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "put_v1_admin_auth_external_idps",
+        "summary": "PUT /v1/admin/auth/external-idps",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "delete_v1_admin_auth_external_idps",
+        "summary": "DELETE /v1/admin/auth/external-idps",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/budget": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_budget",
+        "summary": "GET /v1/admin/budget",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/models": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_models",
+        "summary": "GET /v1/admin/models",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "post_v1_admin_models",
+        "summary": "POST /v1/admin/models",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/models/{name}": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "put_v1_admin_models_name",
+        "summary": "PUT /v1/admin/models/:name",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "patch_v1_admin_models_name",
+        "summary": "PATCH /v1/admin/models/:name",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "delete_v1_admin_models_name",
+        "summary": "DELETE /v1/admin/models/:name",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/policies": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_policies",
+        "summary": "GET /v1/admin/policies",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "put_v1_admin_policies",
+        "summary": "PUT /v1/admin/policies",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/provider-definitions": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_provider_definitions",
+        "summary": "GET /v1/admin/provider-definitions",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "post_v1_admin_provider_definitions",
+        "summary": "POST /v1/admin/provider-definitions",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/provider-definitions/{name}": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "put_v1_admin_provider_definitions_name",
+        "summary": "PUT /v1/admin/provider-definitions/:name",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "patch_v1_admin_provider_definitions_name",
+        "summary": "PATCH /v1/admin/provider-definitions/:name",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "delete_v1_admin_provider_definitions_name",
+        "summary": "DELETE /v1/admin/provider-definitions/:name",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/provider-definitions/{name}/test": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "post_v1_admin_provider_definitions_name_test",
+        "summary": "POST /v1/admin/provider-definitions/:name/test",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/providers": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_providers",
+        "summary": "GET /v1/admin/providers",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/providers/{provider}": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "put_v1_admin_providers_provider",
+        "summary": "PUT /v1/admin/providers/:provider",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "delete_v1_admin_providers_provider",
+        "summary": "DELETE /v1/admin/providers/:provider",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "provider",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/readiness": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_readiness",
+        "summary": "GET /v1/admin/readiness",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/skill-triggers": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "get_v1_admin_skill_triggers",
+        "summary": "GET /v1/admin/skill-triggers",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "post_v1_admin_skill_triggers",
+        "summary": "POST /v1/admin/skill-triggers",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/skill-triggers/{id}": {
+      "put": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "put_v1_admin_skill_triggers_id",
+        "summary": "PUT /v1/admin/skill-triggers/:id",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "delete_v1_admin_skill_triggers_id",
+        "summary": "DELETE /v1/admin/skill-triggers/:id",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/storage/maintenance": {
+      "get": {
+        "tags": [
+          "storage"
+        ],
+        "operationId": "get_v1_admin_storage_maintenance",
+        "summary": "GET /v1/admin/storage/maintenance",
+        "x-route-file": "packages/gateway/src/routes/storage.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/storage/maintenance/orphan-gc/run": {
+      "post": {
+        "tags": [
+          "storage"
+        ],
+        "operationId": "post_v1_admin_storage_maintenance_orphan_gc_run",
+        "summary": "POST /v1/admin/storage/maintenance/orphan-gc/run",
+        "x-route-file": "packages/gateway/src/routes/storage.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/storage/maintenance/settings": {
+      "put": {
+        "tags": [
+          "storage"
+        ],
+        "operationId": "put_v1_admin_storage_maintenance_settings",
+        "summary": "PUT /v1/admin/storage/maintenance/settings",
+        "x-route-file": "packages/gateway/src/routes/storage.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "storage"
+        ],
+        "operationId": "delete_v1_admin_storage_maintenance_settings",
+        "summary": "DELETE /v1/admin/storage/maintenance/settings",
+        "x-route-file": "packages/gateway/src/routes/storage.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/storage/orphans": {
+      "get": {
+        "tags": [
+          "storage"
+        ],
+        "operationId": "get_v1_admin_storage_orphans",
+        "summary": "GET /v1/admin/storage/orphans",
+        "x-route-file": "packages/gateway/src/routes/storage.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/storage/orphans/purge": {
+      "post": {
+        "tags": [
+          "storage"
+        ],
+        "operationId": "post_v1_admin_storage_orphans_purge",
+        "summary": "POST /v1/admin/storage/orphans/purge",
+        "x-route-file": "packages/gateway/src/routes/storage.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/tenants": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_tenants",
+        "summary": "GET /v1/admin/tenants",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "post_v1_admin_tenants",
+        "summary": "POST /v1/admin/tenants",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/traces": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_traces",
+        "summary": "GET /v1/admin/traces",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/traces/export": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_traces_export",
+        "summary": "GET /v1/admin/traces/export",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/users": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_admin_users",
+        "summary": "GET /v1/admin/users",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "post_v1_admin_users",
+        "summary": "POST /v1/admin/users",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/users/{id}": {
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "put_v1_admin_users_id",
+        "summary": "PUT /v1/admin/users/:id",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "patch_v1_admin_users_id",
+        "summary": "PATCH /v1/admin/users/:id",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "delete_v1_admin_users_id",
+        "summary": "DELETE /v1/admin/users/:id",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/admin/users/{id}/reset-password": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "post_v1_admin_users_id_reset_password",
+        "summary": "POST /v1/admin/users/:id/reset-password",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/apps": {
+      "get": {
+        "tags": [
+          "apps"
+        ],
+        "operationId": "get_v1_apps",
+        "summary": "GET /v1/apps",
+        "x-route-file": "packages/gateway/src/routes/apps.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/auth/config": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "get_v1_auth_config",
+        "summary": "GET /v1/auth/config",
+        "x-route-file": "packages/gateway/src/routes/auth.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/auth/dev-token": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "post_v1_auth_dev_token",
+        "summary": "POST /v1/auth/dev-token",
+        "x-route-file": "packages/gateway/src/routes/auth.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        },
+        "security": []
+      }
+    },
+    "/v1/chat/completions": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "post_v1_chat_completions",
+        "summary": "POST /v1/chat/completions",
+        "x-route-file": "packages/gateway/src/routes/chat.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/embeddings": {
+      "post": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "post_v1_embeddings",
+        "summary": "POST /v1/embeddings",
+        "x-route-file": "packages/gateway/src/routes/chat.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/batch/delete": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "post_v1_knowledge_batch_delete",
+        "summary": "POST /v1/knowledge/batch/delete",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/batch/reindex": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "post_v1_knowledge_batch_reindex",
+        "summary": "POST /v1/knowledge/batch/reindex",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/docs": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "get_v1_knowledge_docs",
+        "summary": "GET /v1/knowledge/docs",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "post_v1_knowledge_docs",
+        "summary": "POST /v1/knowledge/docs",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/docs/{id}": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "get_v1_knowledge_docs_id",
+        "summary": "GET /v1/knowledge/docs/:id",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "delete_v1_knowledge_docs_id",
+        "summary": "DELETE /v1/knowledge/docs/:id",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/docs/{id}/pages/{page}": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "get_v1_knowledge_docs_id_pages_page",
+        "summary": "GET /v1/knowledge/docs/:id/pages/:page",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/docs/{id}/pdf": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "get_v1_knowledge_docs_id_pdf",
+        "summary": "GET /v1/knowledge/docs/:id/pdf",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/docs/{id}/source": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "get_v1_knowledge_docs_id_source",
+        "summary": "GET /v1/knowledge/docs/:id/source",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/docs/{id}/versions": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "get_v1_knowledge_docs_id_versions",
+        "summary": "GET /v1/knowledge/docs/:id/versions",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/docs/{id}/versions/{versionId}": {
+      "get": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "get_v1_knowledge_docs_id_versions_versionId",
+        "summary": "GET /v1/knowledge/docs/:id/versions/:versionId",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "versionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/docs/{id}/versions/{versionId}/restore": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "post_v1_knowledge_docs_id_versions_versionId_restore",
+        "summary": "POST /v1/knowledge/docs/:id/versions/:versionId/restore",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "versionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/office": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "post_v1_knowledge_office",
+        "summary": "POST /v1/knowledge/office",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/pdf": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "post_v1_knowledge_pdf",
+        "summary": "POST /v1/knowledge/pdf",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/knowledge/search": {
+      "post": {
+        "tags": [
+          "knowledge"
+        ],
+        "operationId": "post_v1_knowledge_search",
+        "summary": "POST /v1/knowledge/search",
+        "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/content-search": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_content_search",
+        "summary": "GET /v1/library/content-search",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/files": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "post_v1_library_files",
+        "summary": "POST /v1/library/files",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/files/{id}/content": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_files_id_content",
+        "summary": "GET /v1/library/files/:id/content",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "put_v1_library_files_id_content",
+        "summary": "PUT /v1/library/files/:id/content",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/files/{id}/versions/{version}/restore": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "post_v1_library_files_id_versions_version_restore",
+        "summary": "POST /v1/library/files/:id/versions/:version/restore",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "version",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/files/versions/batch-restore": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "post_v1_library_files_versions_batch_restore",
+        "summary": "POST /v1/library/files/versions/batch-restore",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/folders": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_folders",
+        "summary": "GET /v1/library/folders",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/items": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_items",
+        "summary": "GET /v1/library/items",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "post_v1_library_items",
+        "summary": "POST /v1/library/items",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/items/{id}": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_items_id",
+        "summary": "GET /v1/library/items/:id",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "put_v1_library_items_id",
+        "summary": "PUT /v1/library/items/:id",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "delete_v1_library_items_id",
+        "summary": "DELETE /v1/library/items/:id",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/items/{id}/access": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_items_id_access",
+        "summary": "GET /v1/library/items/:id/access",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/items/{id}/members": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_items_id_members",
+        "summary": "GET /v1/library/items/:id/members",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "post_v1_library_items_id_members",
+        "summary": "POST /v1/library/items/:id/members",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/items/{id}/members/{subjectType}/{subjectId}": {
+      "delete": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "delete_v1_library_items_id_members_subjectType_subjectId",
+        "summary": "DELETE /v1/library/items/:id/members/:subjectType/:subjectId",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subjectType",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subjectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/items/{id}/members/batch": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "post_v1_library_items_id_members_batch",
+        "summary": "POST /v1/library/items/:id/members/batch",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/items/{id}/members/history": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_items_id_members_history",
+        "summary": "GET /v1/library/items/:id/members/history",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/items/{id}/purge": {
+      "delete": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "delete_v1_library_items_id_purge",
+        "summary": "DELETE /v1/library/items/:id/purge",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/items/{id}/restore": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "post_v1_library_items_id_restore",
+        "summary": "POST /v1/library/items/:id/restore",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/items/{id}/task-context": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_items_id_task_context",
+        "summary": "GET /v1/library/items/:id/task-context",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/items/{id}/versions": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_items_id_versions",
+        "summary": "GET /v1/library/items/:id/versions",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/spaces": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_spaces",
+        "summary": "GET /v1/library/spaces",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/spaces/{spaceId}/members": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_spaces_spaceId_members",
+        "summary": "GET /v1/library/spaces/:spaceId/members",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "spaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "post_v1_library_spaces_spaceId_members",
+        "summary": "POST /v1/library/spaces/:spaceId/members",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "spaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/spaces/{spaceId}/members/{subjectType}/{subjectId}": {
+      "delete": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "delete_v1_library_spaces_spaceId_members_subjectType_subjectId",
+        "summary": "DELETE /v1/library/spaces/:spaceId/members/:subjectType/:subjectId",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "spaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subjectType",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "subjectId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/spaces/{spaceId}/members/batch": {
+      "post": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "post_v1_library_spaces_spaceId_members_batch",
+        "summary": "POST /v1/library/spaces/:spaceId/members/batch",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "spaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/spaces/{spaceId}/members/history": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_spaces_spaceId_members_history",
+        "summary": "GET /v1/library/spaces/:spaceId/members/history",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "parameters": [
+          {
+            "name": "spaceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/library/trash": {
+      "get": {
+        "tags": [
+          "library"
+        ],
+        "operationId": "get_v1_library_trash",
+        "summary": "GET /v1/library/trash",
+        "x-route-file": "packages/gateway/src/routes/library.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/mcp/call": {
+      "post": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "post_v1_mcp_call",
+        "summary": "POST /v1/mcp/call",
+        "x-route-file": "packages/gateway/src/routes/mcp.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/mcp/health": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "get_v1_mcp_health",
+        "summary": "GET /v1/mcp/health",
+        "x-route-file": "packages/gateway/src/routes/mcp.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/mcp/tools": {
+      "get": {
+        "tags": [
+          "mcp"
+        ],
+        "operationId": "get_v1_mcp_tools",
+        "summary": "GET /v1/mcp/tools",
+        "x-route-file": "packages/gateway/src/routes/mcp.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/models": {
+      "get": {
+        "tags": [
+          "chat"
+        ],
+        "operationId": "get_v1_models",
+        "summary": "GET /v1/models",
+        "x-route-file": "packages/gateway/src/routes/chat.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/skills": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "get_v1_skills",
+        "summary": "GET /v1/skills",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "post_v1_skills",
+        "summary": "POST /v1/skills",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/skills/{id}": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "get_v1_skills_id",
+        "summary": "GET /v1/skills/:id",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "put_v1_skills_id",
+        "summary": "PUT /v1/skills/:id",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "delete_v1_skills_id",
+        "summary": "DELETE /v1/skills/:id",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/skills/{id}/archive": {
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "post_v1_skills_id_archive",
+        "summary": "POST /v1/skills/:id/archive",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/skills/{id}/content": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "get_v1_skills_id_content",
+        "summary": "GET /v1/skills/:id/content",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/skills/{id}/publish": {
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "post_v1_skills_id_publish",
+        "summary": "POST /v1/skills/:id/publish",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/skills/catalog": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "get_v1_skills_catalog",
+        "summary": "GET /v1/skills/catalog",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/skills/triggers": {
+      "get": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "get_v1_skills_triggers",
+        "summary": "GET /v1/skills/triggers",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/skills/triggers/hits": {
+      "post": {
+        "tags": [
+          "skills"
+        ],
+        "operationId": "post_v1_skills_triggers_hits",
+        "summary": "POST /v1/skills/triggers/hits",
+        "x-route-file": "packages/gateway/src/routes/skills.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/v1/users/lookup": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "get_v1_users_lookup",
+        "summary": "GET /v1/users/lookup",
+        "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "responses": {
+          "200": {
+            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    }
+  }
+}

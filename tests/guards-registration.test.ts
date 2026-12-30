@@ -8,8 +8,10 @@
  * 自检（正反成对）：用一份**故意少登记一个文件**的合成文档调用同一个解析函数，
  * 必须返回那个缺失文件名 —— 否则正则写错了这条门禁会静默放行。
  */
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
@@ -299,5 +301,69 @@ describe('路由地图与路由唯一性', () => {
       return !mapText.includes(`| ${method} | \`${route}\``);
     });
     expect(missing, `以下路由未出现在 docs/route-map.md（请运行 node scripts/generate-route-map.mjs）：\n${missing.join('\n')}`).toEqual([]);
+  });
+
+  it('docs/openapi.json 覆盖网关全部 /v1 HTTP 路由且 operationId 唯一', () => {
+    const routesDir = resolve(ROOT, 'packages/gateway/src/routes');
+    const expected: string[] = [];
+    for (const file of readdirSync(routesDir).filter((name) => name.endsWith('.ts'))) {
+      const source = readFileSync(resolve(routesDir, file), 'utf8');
+      for (const match of source.matchAll(/router\.(get|post|put|patch|delete)\(\s*'(\/v1\/[^']+)'/g)) {
+        const template = match[2]!.replace(/:[A-Za-z0-9_]+/g, (param) => `{${param.slice(1)}}`);
+        expected.push(`${match[1]!.toUpperCase()} ${template}`);
+      }
+    }
+    const doc = JSON.parse(readFileSync(resolve(ROOT, 'docs/openapi.json'), 'utf8')) as {
+      openapi?: string;
+      paths?: Record<string, Record<string, { operationId?: string }>>;
+    };
+    expect(doc.openapi).toMatch(/^3\./);
+    const actual: string[] = [];
+    const operationIds: string[] = [];
+    for (const [routePath, methods] of Object.entries(doc.paths ?? {})) {
+      for (const [method, operation] of Object.entries(methods)) {
+        actual.push(`${method.toUpperCase()} ${routePath}`);
+        if (operation.operationId) operationIds.push(operation.operationId);
+      }
+    }
+    expect(new Set(actual).size).toBe(actual.length);
+    expect(new Set(operationIds).size).toBe(operationIds.length);
+    const missing = expected.filter((entry) => !actual.includes(entry));
+    const stale = actual.filter((entry) => !expected.includes(entry));
+    expect(missing, `OpenAPI 缺少路由（运行 node scripts/generate-openapi.mjs）：\n${missing.join('\n')}`).toEqual([]);
+    expect(stale, `OpenAPI 含已移除路由（运行 node scripts/generate-openapi.mjs）：\n${stale.join('\n')}`).toEqual([]);
+  });
+});
+
+describe('用例数声明强制机检', () => {
+  it('未声明用例数的快测试行会被判红，--write 补齐后复检通过（含 --docs 隔离）', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'eap-count-check-'));
+    try {
+      const report = join(dir, 'report.json');
+      const target = resolve(ROOT, 'tests/guards-registration.test.ts');
+      writeFileSync(report, JSON.stringify({
+        testResults: [{
+          name: target,
+          assertionResults: Array.from({ length: 7 }, () => ({ status: 'passed' })),
+        }],
+      }));
+      const docs = join(dir, 'guards.md');
+      writeFileSync(docs, [
+        '| 文件 | 覆盖什么 | 判据 |',
+        '| --- | --- | --- |',
+        '| `tests/guards-registration.test.ts` | 未声明用例数 | ✅ |',
+      ].join('\n'));
+      const script = resolve(ROOT, 'scripts/check-doc-test-counts.mjs');
+      const failed = spawnSync(process.execPath, [script, report, '--docs', docs], { encoding: 'utf8' });
+      expect(failed.status).toBe(1);
+      expect(failed.stderr).toContain('未声明用例数');
+      const written = spawnSync(process.execPath, [script, report, '--docs', docs, '--write'], { encoding: 'utf8' });
+      expect(written.status).toBe(0);
+      expect(readFileSync(docs, 'utf8')).toContain('（7 用例）');
+      const passed = spawnSync(process.execPath, [script, report, '--docs', docs], { encoding: 'utf8' });
+      expect(passed.status).toBe(0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

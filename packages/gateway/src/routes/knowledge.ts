@@ -43,8 +43,9 @@ import { parsePdfWithFallback } from '../knowledge/parsers.js';
 import { ParseBusyError, ParseGate } from '../knowledge/parse-gate.js';
 import { RedisParseGate } from '../knowledge/parse-redis-gate.js';
 import { parseOfficeFileIsolated } from '../knowledge/office-parse.js';
-import { recordKnowledgeParse, recordKnowledgeParseDuration, recordKnowledgeParseGateDegraded, setKnowledgeParseQueue } from '../knowledge/parse-metrics.js';
-import { UploadRateLimiter } from '../knowledge/upload-rate-limit.js';
+import { recordKnowledgeParse, recordKnowledgeParseDuration, recordKnowledgeParseGateDegraded, setKnowledgeParseQueue, recordKnowledgeRateLimitDegraded } from '../knowledge/parse-metrics.js';
+import { UploadRateLimiter, type KnowledgeRateLimiter } from '../knowledge/upload-rate-limit.js';
+import { RedisUploadRateLimiter } from '../knowledge/upload-rate-limit-redis.js';
 import { mapWithConcurrency } from '../batch.js';
 import { chunkParsedDocument, materializeChunks } from '../knowledge/chunk.js';
 import { generateChunkContexts, generateChunkContextsWithChat } from '../knowledge/contextual.js';
@@ -772,7 +773,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
   router.post('/v1/knowledge/batch/reindex', asyncHandler(async (req: Request, res: Response) => {
     if (!assertWriter(req, res)) return;
     const identity = requireIdentity(req);
-    if (!checkWriteRate(req, res, identity, 'batch-reindex')) return;
+    if (!(await checkWriteRate(req, res, identity, 'batch-reindex'))) return;
     const rawIds: unknown[] = Array.isArray((req.body as { ids?: unknown[] } | undefined)?.ids)
       ? ((req.body as { ids?: unknown[] }).ids ?? [])
       : [];
@@ -870,7 +871,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
   router.post('/v1/knowledge/docs/:id/versions/:versionId/restore', asyncHandler(async (req: Request, res: Response) => {
     if (!assertWriter(req, res)) return;
     const identity = requireIdentity(req);
-    if (!checkWriteRate(req, res, identity, 'version-restore')) return;
+    if (!(await checkWriteRate(req, res, identity, 'version-restore'))) return;
     const id = String(req.params.id);
     const raw = await ctx.store.getKnowledgeDoc(identity.tenantId, id);
     const doc = raw && isDocVisible(raw, identity) ? raw : undefined;
@@ -1017,7 +1018,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
   router.post('/v1/knowledge/batch/delete', asyncHandler(async (req: Request, res: Response) => {
     if (!assertWriter(req, res)) return;
     const identity = requireIdentity(req);
-    if (!checkWriteRate(req, res, identity, 'batch-delete')) return;
+    if (!(await checkWriteRate(req, res, identity, 'batch-delete'))) return;
     const rawIds: unknown[] = Array.isArray((req.body as { ids?: unknown[] } | undefined)?.ids)
       ? ((req.body as { ids?: unknown[] }).ids ?? [])
       : [];
@@ -1176,9 +1177,17 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       onDegraded: recordKnowledgeParseGateDegraded,
     })
     : localParseGate;
-  const uploadLimiter = new UploadRateLimiter(config.knowledge.uploadRateLimitPerMinute);
-  const checkWriteRate = (req: Request, res: Response, identity: Identity, scope: string): boolean => {
-    const rate = uploadLimiter.check(`${identity.tenantId}:${identity.userId}:${scope}`);
+  const localUploadLimiter = new UploadRateLimiter(config.knowledge.uploadRateLimitPerMinute);
+  const uploadLimiter: KnowledgeRateLimiter = config.knowledge.rateLimitRedisUrl
+    ? new RedisUploadRateLimiter({
+      url: config.knowledge.rateLimitRedisUrl,
+      limit: config.knowledge.uploadRateLimitPerMinute,
+      fallback: localUploadLimiter,
+      onDegraded: recordKnowledgeRateLimitDegraded,
+    })
+    : localUploadLimiter;
+  const checkWriteRate = async (req: Request, res: Response, identity: Identity, scope: string): Promise<boolean> => {
+    const rate = await uploadLimiter.check(`${identity.tenantId}:${identity.userId}:${scope}`);
     if (rate.allowed) return true;
     res.setHeader('Retry-After', String(Math.max(1, Math.ceil((rate.retryAfterMs ?? 1000) / 1000))));
     res.status(429).json({ error: 'knowledge_write_rate_limited', message: '知识库写操作过于频繁，请稍后重试' });
@@ -1196,7 +1205,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
     }
     if (!assertWriter(req, res)) return;
     const identity = requireIdentity(req);
-    const rate = uploadLimiter.check(`${identity.tenantId}:${identity.userId}`);
+    const rate = await uploadLimiter.check(`${identity.tenantId}:${identity.userId}`);
     if (!rate.allowed) {
       res.setHeader('Retry-After', String(Math.max(1, Math.ceil((rate.retryAfterMs ?? 1000) / 1000))));
       res.status(429).json({ error: 'knowledge_upload_rate_limited', message: '知识库上传过于频繁，请稍后重试' });

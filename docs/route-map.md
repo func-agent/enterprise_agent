@@ -1,6 +1,6 @@
 # 网关路由地图（自动生成）
 
-> 由 `node scripts/generate-route-map.mjs` 从 `packages/gateway/src/routes/*.ts` 生成，共 119 条；请勿手工编辑。
+> 由 `node scripts/generate-route-map.mjs` 从 `packages/gateway/src/routes/*.ts` 生成，共 121 条；请勿手工编辑。
 
 | 方法 | 路径 | 路由文件 |
 | --- | --- | --- |
@@ -9,6 +9,7 @@
 | PATCH | `/v1/admin/approvals/:id/assignees` | `packages/gateway/src/routes/admin.ts` |
 | POST | `/v1/admin/approvals/:id/decide` | `packages/gateway/src/routes/admin.ts` |
 | POST | `/v1/admin/approvals/batch-decide` | `packages/gateway/src/routes/admin.ts` |
+| GET | `/v1/admin/approvals/export` | `packages/gateway/src/routes/admin.ts` |
 | GET | `/v1/admin/apps` | `packages/gateway/src/routes/apps.ts` |
 | POST | `/v1/admin/apps` | `packages/gateway/src/routes/apps.ts` |
 | DELETE | `/v1/admin/apps/:id` | `packages/gateway/src/routes/apps.ts` |
@@ -50,6 +51,7 @@
 | GET | `/v1/admin/tenants` | `packages/gateway/src/routes/admin.ts` |
 | POST | `/v1/admin/tenants` | `packages/gateway/src/routes/admin.ts` |
 | GET | `/v1/admin/traces` | `packages/gateway/src/routes/admin.ts` |
+| GET | `/v1/admin/traces/export` | `packages/gateway/src/routes/admin.ts` |
 | GET | `/v1/admin/users` | `packages/gateway/src/routes/admin.ts` |
 | POST | `/v1/admin/users` | `packages/gateway/src/routes/admin.ts` |
 | DELETE | `/v1/admin/users/:id` | `packages/gateway/src/routes/admin.ts` |

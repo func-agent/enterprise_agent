@@ -9,13 +9,14 @@ import {
   materializeChunks,
   splitTableByBudget,
 } from '../packages/gateway/src/knowledge/chunk.js';
-import { SqliteMetadataStore, uuid, type KnowledgeChunkRecord } from '@eap/platform-core';
+import { MemoryCache, RedisCache, SqliteMetadataStore, uuid, type KnowledgeChunkRecord } from '@eap/platform-core';
 import { createKnowledgeTools, hitPageLabel, renderHits } from '../packages/mcp-hub/src/servers/knowledge.js';
 import { ParseBusyError, ParseGate } from '../packages/gateway/src/knowledge/parse-gate.js';
 import { recordKnowledgeParse, renderKnowledgeParseMetrics, resetKnowledgeParseMetrics } from '../packages/gateway/src/knowledge/parse-metrics.js';
 import { parseOfficeFileIsolated, resolveOfficeWorkerPath } from '../packages/gateway/src/knowledge/office-parse.js';
 import { RedisParseGate } from '../packages/gateway/src/knowledge/parse-redis-gate.js';
 import { UploadRateLimiter } from '../packages/gateway/src/knowledge/upload-rate-limit.js';
+import { RedisUploadRateLimiter } from '../packages/gateway/src/knowledge/upload-rate-limit-redis.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1096,6 +1097,124 @@ describe('Office 安全边界与上传限流', () => {
     expect(limiter.check('t:u2').allowed).toBe(true);
     now += 60_001;
     expect(limiter.check('t:u1').allowed).toBe(true);
+  });
+
+  it('Redis 上传限流跨实例共享窗口，不可用时降级进程内', async () => {
+    const url = process.env.WORKFLOW_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379';
+    const prefix = `eap:test:rate:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    const a = new RedisUploadRateLimiter({
+      url, limit: 2, windowMs: 60_000, keyPrefix: prefix,
+      fallback: new UploadRateLimiter(2, 60_000),
+    });
+    const b = new RedisUploadRateLimiter({
+      url, limit: 2, windowMs: 60_000, keyPrefix: prefix,
+      fallback: new UploadRateLimiter(2, 60_000),
+    });
+    try {
+      expect((await a.check('t:u')).allowed).toBe(true);
+      expect((await a.check('t:u')).allowed).toBe(true);
+      const denied = await b.check('t:u');
+      expect(denied.allowed).toBe(false);
+      expect(denied.retryAfterMs).toBeGreaterThan(0);
+      expect((await b.check('t:u2')).allowed).toBe(true);
+    } finally {
+      await a.close();
+      await b.close();
+    }
+
+    let degraded = 0;
+    const broken = new RedisUploadRateLimiter({
+      url: 'redis://127.0.0.1:1',
+      limit: 1,
+      fallback: new UploadRateLimiter(1, 60_000),
+      clientFactory: async () => { throw new Error('redis down'); },
+      onDegraded: () => { degraded += 1; },
+    });
+    expect((await broken.check('t:u')).allowed).toBe(true);
+    expect((await broken.check('t:u')).allowed).toBe(false);
+    expect(degraded).toBe(2);
+  });
+});
+
+describe('BM25 检索共享缓存与跨副本失效', () => {
+  const ctx = { tenant_id: 't-1', user_id: 'u-1', role: 'employee', dept_id: 'dept-general', sensitivity: 'internal' as const };
+
+  async function seeded(tenantId = 't-1'): Promise<SqliteMetadataStore> {
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    await store.upsertKnowledgeDoc({
+      id: 'd1', tenantId, deptId: 'dept-general', sensitivity: 'internal', title: '员工年假管理制度',
+      content: '入职满 1 年可享受 5 天带薪年假。', ownerId: 'owner', updatedAt: new Date().toISOString(),
+    });
+    return store;
+  }
+
+  it('共享缓存跨实例命中，写入工具递增版本键后精确失效', async () => {
+    const store = await seeded();
+    const cache = new MemoryCache();
+    await cache.init();
+    try {
+      const toolsA = createKnowledgeTools(store, { cache });
+      const toolsB = createKnowledgeTools(store, { cache });
+      const searchA = toolsA.find((t) => t.name === 'knowledge.search')!;
+      const searchB = toolsB.find((t) => t.name === 'knowledge.search')!;
+      const deleteA = toolsA.find((t) => t.name === 'knowledge.delete_document')!;
+
+      const first = await searchA.handler({ __ctx: ctx, query: '年假', topK: 5 });
+      expect((first.structuredContent as { hits: Array<{ snippet: string }> }).hits[0]!.snippet).toContain('入职满');
+
+      // 绕过缓存失效直接改库：B 实例仍应命中 A 写入的共享缓存
+      await store.upsertKnowledgeDoc({
+        id: 'd1', tenantId: 't-1', deptId: 'dept-general', sensitivity: 'internal', title: '员工年假管理制度',
+        content: '更新后的制度文本', ownerId: 'owner', updatedAt: new Date().toISOString(),
+      });
+      const shared = await searchB.handler({ __ctx: ctx, query: '年假', topK: 5 });
+      expect((shared.structuredContent as { hits: Array<{ snippet: string }> }).hits[0]!.snippet).toContain('入职满');
+
+      // 走写工具删除：版本键递增后 B 实例立即看不到旧缓存
+      await deleteA.handler({ __ctx: ctx, id: 'd1' });
+      const after = await searchB.handler({ __ctx: ctx, query: '年假', topK: 5 });
+      expect((after.structuredContent as { count: number }).count).toBe(0);
+    } finally {
+      await cache.close();
+      await store.close();
+    }
+  });
+
+  it('真实 Redis 缓存跨实例共享结果并随版本失效', async () => {
+    const url = process.env.WORKFLOW_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379';
+    const tenantId = `t-bm25-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const store = await seeded(tenantId);
+    const cacheA = new RedisCache(url);
+    const cacheB = new RedisCache(url);
+    await cacheA.init();
+    await cacheB.init();
+    const tenantCtx = { ...ctx, tenant_id: tenantId, role: 'admin' };
+    try {
+      const toolsA = createKnowledgeTools(store, { cache: cacheA });
+      const toolsB = createKnowledgeTools(store, { cache: cacheB });
+      const searchA = toolsA.find((t) => t.name === 'knowledge.search')!;
+      const searchB = toolsB.find((t) => t.name === 'knowledge.search')!;
+      const deleteA = toolsA.find((t) => t.name === 'knowledge.delete_document')!;
+
+      const first = await searchA.handler({ __ctx: tenantCtx, query: '年假', topK: 5 });
+      expect((first.structuredContent as { hits: Array<{ snippet: string }> }).hits[0]!.snippet).toContain('入职满');
+
+      await store.upsertKnowledgeDoc({
+        id: 'd1', tenantId, deptId: 'dept-general', sensitivity: 'internal', title: '员工年假管理制度',
+        content: '更新后的制度文本', ownerId: 'owner', updatedAt: new Date().toISOString(),
+      });
+      const shared = await searchB.handler({ __ctx: tenantCtx, query: '年假', topK: 5 });
+      expect((shared.structuredContent as { hits: Array<{ snippet: string }> }).hits[0]!.snippet).toContain('入职满');
+
+      await deleteA.handler({ __ctx: tenantCtx, id: 'd1' });
+      const after = await searchB.handler({ __ctx: tenantCtx, query: '年假', topK: 5 });
+      expect((after.structuredContent as { count: number }).count).toBe(0);
+    } finally {
+      await cacheA.close();
+      await cacheB.close();
+      await store.close();
+    }
   });
 });
 

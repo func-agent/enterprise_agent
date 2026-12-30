@@ -15,6 +15,7 @@ import type {
 import {
   escapeLikePattern,
   libraryAccessWhere,
+  LIBRARY_ITEM_COLUMNS,
   LIBRARY_ROLE_RANK,
   LibraryStoreError,
   mapLibraryItemRow,
@@ -87,7 +88,7 @@ export class PgLibraryStore implements LibraryStore {
     const limit = Math.max(1, Math.min(options.limit ?? 50, 200));
     const offset = Math.max(0, options.offset ?? 0);
     const result = await this.pool.query(
-      `SELECT * FROM library_items WHERE ${where}
+      `SELECT ${LIBRARY_ITEM_COLUMNS} FROM library_items WHERE ${where}
        ORDER BY updated_at DESC, id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, limit, offset],
     );
@@ -100,7 +101,7 @@ export class PgLibraryStore implements LibraryStore {
   async listLibraryFolders(scope: LibraryAccessScope): Promise<LibraryItem[]> {
     const access = libraryAccessWhere(scope, (index) => `$${index + 1}`);
     const result = await this.pool.query(
-      `SELECT * FROM library_items WHERE tenant_id=$1 AND deleted_at IS NULL AND kind='folder' AND (${access.sql})
+      `SELECT ${LIBRARY_ITEM_COLUMNS} FROM library_items WHERE tenant_id=$1 AND deleted_at IS NULL AND kind='folder' AND (${access.sql})
        ORDER BY name ASC`,
       [scope.tenantId, ...access.params],
     );
@@ -355,7 +356,7 @@ export class PgLibraryStore implements LibraryStore {
     const limit = Math.max(1, Math.min(options.limit ?? 50, 200));
     const offset = Math.max(0, options.offset ?? 0);
     const result = await this.pool.query(
-      `SELECT * FROM library_items WHERE ${where} ORDER BY deleted_at DESC, id DESC
+      `SELECT ${LIBRARY_ITEM_COLUMNS} FROM library_items WHERE ${where} ORDER BY deleted_at DESC, id DESC
        LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
       [...params, limit, offset],
     );

@@ -126,3 +126,25 @@ groups:
         annotations:
           summary: "网关 HTTP 5xx 比例超过 2%"
           description: "检查网关错误日志与依赖健康（数据库/Redis/外部服务）；按 route 标签定位具体接口。"
+
+  - name: eap-approvals
+    rules:
+      - alert: EapApprovalsPendingHigh
+        expr: eap_approvals_pending > 20
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "EAP 审批积压超过 20 条"
+          description: "待审批工单长时间未处理；核对审批中心与告警通知对象，检查是否有阻塞的审批人配置。"
+
+      - alert: EapApprovalsPendingOldestHigh
+        expr: eap_approvals_pending_oldest_age_seconds > 86400
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "EAP 最老待审批工单已等待超过 24 小时"
+          description: "核对最老待审批工单的指派人与业务影响；必要时补派审批人或在审批中心批量驳回。"

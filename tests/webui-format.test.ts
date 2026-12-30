@@ -183,3 +183,30 @@ describe('规则化 FollowUp 建议', () => {
     expect(collectChatText({ a: ['x', { b: 'y' }] })).toContain('x');
   });
 });
+
+describe('会话导出纯函数', () => {
+  it('Markdown 与 JSON 导出包含会话元数据、消息角色与 trace，文件名安全净化', async () => {
+    const { buildSessionJson, buildSessionMarkdown, sessionExportFilename } = await import('../apps/webui/src/chat-export.js');
+    const messages = [
+      { id: 'm1', sessionId: 's1', role: 'user' as const, content: '年假几天？', createdAt: '2026-12-30T10:00:00.000Z' },
+      { id: 'm2', sessionId: 's1', role: 'assistant' as const, content: '5 天带薪年假。', createdAt: '2026-12-30T10:00:01.000Z', traceId: 'tr-9' },
+    ];
+    const meta = { id: 's1', title: '年假/制度 咨询', exportedAt: '2026-12-30T10:01:00.000Z' };
+    const markdown = buildSessionMarkdown(meta, messages);
+    expect(markdown).toContain('# 年假/制度 咨询');
+    expect(markdown).toContain('- 会话 ID：s1');
+    expect(markdown).toContain('## 用户 · 2026-12-30T10:00:00.000Z');
+    expect(markdown).toContain('年假几天？');
+    expect(markdown).toContain('> trace_id: tr-9');
+    expect(buildSessionMarkdown(meta, [])).toContain('暂无消息');
+    const parsed = JSON.parse(buildSessionJson(meta, messages)) as {
+      session: { id: string; title: string; exportedAt: string };
+      messages: Array<{ role: string; traceId?: string }>;
+    };
+    expect(parsed.session).toMatchObject({ id: 's1', title: '年假/制度 咨询', exportedAt: '2026-12-30T10:01:00.000Z' });
+    expect(parsed.messages).toHaveLength(2);
+    expect(parsed.messages[1]).toMatchObject({ role: 'assistant', traceId: 'tr-9' });
+    expect(sessionExportFilename(meta, 'md')).toBe('年假-制度-咨询.md');
+    expect(sessionExportFilename({ id: 's/1' }, 'json')).toBe('s-1.json');
+  });
+});
