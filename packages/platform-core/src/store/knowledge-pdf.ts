@@ -1,3 +1,5 @@
+import { gzipSync, gunzipSync } from 'node:zlib';
+
 /**
  * 知识库 PDF 支持 —— 分块表（父子两级）与审批暂存表。
  *
@@ -50,6 +52,20 @@ export interface KnowledgePageImageRecord {
   createdAt: string;
 }
 
+export function encodeKnowledgeVersionSnapshot(snapshot: string): string {
+  // 历史快照按 gzip 压缩后 base64 存储（大文档多版本更省空间）；旧明文快照仍可直接读取。
+  return `gz:${gzipSync(Buffer.from(snapshot, 'utf8')).toString('base64')}`;
+}
+
+export function decodeKnowledgeVersionSnapshot(stored: string): string {
+  if (!stored.startsWith('gz:')) return stored;
+  try {
+    return gunzipSync(Buffer.from(stored.slice(3), 'base64')).toString('utf8');
+  } catch {
+    return stored;
+  }
+}
+
 export interface KnowledgeDocVersionSummary {
   id: string;
   tenantId: string;
@@ -83,7 +99,7 @@ export function knowledgeDocVersionFromRow(row: Record<string, unknown>): Knowle
     contentLength: Number(row.content_length ?? 0),
     createdBy: str(row.created_by),
     createdAt: String(row.created_at ?? ''),
-    snapshot: String(row.snapshot ?? '{}'),
+    snapshot: decodeKnowledgeVersionSnapshot(String(row.snapshot ?? '{}')),
   };
 }
 
@@ -149,23 +165,6 @@ CREATE TABLE IF NOT EXISTS knowledge_page_images (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_kpage_doc ON knowledge_page_images(tenant_id, doc_id, page_no);
-
-CREATE TABLE IF NOT EXISTS knowledge_doc_versions (
-  id TEXT PRIMARY KEY,
-  tenant_id TEXT NOT NULL,
-  doc_id TEXT NOT NULL,
-  version_no INTEGER NOT NULL,
-  title TEXT NOT NULL,
-  source_type TEXT,
-  doc_version TEXT,
-  effective_date TEXT,
-  content_length INTEGER NOT NULL DEFAULT 0,
-  created_by TEXT,
-  created_at TEXT NOT NULL,
-  snapshot TEXT NOT NULL,
-  UNIQUE (tenant_id, doc_id, version_no)
-);
-CREATE INDEX IF NOT EXISTS idx_kversions_doc ON knowledge_doc_versions(tenant_id, doc_id, version_no);
 `;
 
 export const KNOWLEDGE_PDF_POSTGRES_DDL = `
@@ -215,23 +214,6 @@ CREATE TABLE IF NOT EXISTS knowledge_page_images (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_kpage_doc ON knowledge_page_images(tenant_id, doc_id, page_no);
-
-CREATE TABLE IF NOT EXISTS knowledge_doc_versions (
-  id TEXT PRIMARY KEY,
-  tenant_id TEXT NOT NULL,
-  doc_id TEXT NOT NULL,
-  version_no INTEGER NOT NULL,
-  title TEXT NOT NULL,
-  source_type TEXT,
-  doc_version TEXT,
-  effective_date TEXT,
-  content_length INTEGER NOT NULL DEFAULT 0,
-  created_by TEXT,
-  created_at TEXT NOT NULL,
-  snapshot TEXT NOT NULL,
-  UNIQUE (tenant_id, doc_id, version_no)
-);
-CREATE INDEX IF NOT EXISTS idx_kversions_doc ON knowledge_doc_versions(tenant_id, doc_id, version_no);
 `;
 
 /** 两端通用：把数据库行映射成 KnowledgeChunkRecord */
@@ -294,3 +276,40 @@ export function knowledgePageImageFromRow(row: Record<string, unknown>): Knowled
     createdAt: String(row.created_at ?? ''),
   };
 }
+
+export const KNOWLEDGE_VERSIONS_SQLITE_DDL = `
+CREATE TABLE IF NOT EXISTS knowledge_doc_versions (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  version_no INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  source_type TEXT,
+  doc_version TEXT,
+  effective_date TEXT,
+  content_length INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  UNIQUE (tenant_id, doc_id, version_no)
+);
+CREATE INDEX IF NOT EXISTS idx_kversions_doc ON knowledge_doc_versions(tenant_id, doc_id, version_no);
+`;
+export const KNOWLEDGE_VERSIONS_POSTGRES_DDL = `
+CREATE TABLE IF NOT EXISTS knowledge_doc_versions (
+  id TEXT PRIMARY KEY,
+  tenant_id TEXT NOT NULL,
+  doc_id TEXT NOT NULL,
+  version_no INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  source_type TEXT,
+  doc_version TEXT,
+  effective_date TEXT,
+  content_length INTEGER NOT NULL DEFAULT 0,
+  created_by TEXT,
+  created_at TEXT NOT NULL,
+  snapshot TEXT NOT NULL,
+  UNIQUE (tenant_id, doc_id, version_no)
+);
+CREATE INDEX IF NOT EXISTS idx_kversions_doc ON knowledge_doc_versions(tenant_id, doc_id, version_no);
+`;

@@ -13,7 +13,8 @@ const scrape = readFileSync(resolve(ROOT, 'docs/examples/prometheus-eap.yml'), '
 const rules = readFileSync(resolve(ROOT, 'docs/examples/prometheus-eap-rules.yml'), 'utf8');
 const adminSource = readFileSync(resolve(ROOT, 'packages/gateway/src/routes/admin.ts'), 'utf8');
 const parseMetricsSource = readFileSync(resolve(ROOT, 'packages/gateway/src/knowledge/parse-metrics.ts'), 'utf8');
-const metricsSource = `${adminSource}\n${parseMetricsSource}`;
+const httpMetricsSource = readFileSync(resolve(ROOT, 'packages/gateway/src/http-metrics.ts'), 'utf8');
+const metricsSource = `${adminSource}\n${parseMetricsSource}\n${httpMetricsSource}`;
 
 describe('Prometheus 示例与 /metrics 契约', () => {
   it('抓取配置指向 /metrics 并声明 Bearer 令牌文件，告警规则含关键告警', () => {
@@ -33,6 +34,7 @@ describe('Prometheus 示例与 /metrics 契约', () => {
       'EapKnowledgeParseQueueWaitHigh',
       'EapKnowledgeParseFailuresHigh',
       'EapKnowledgeParseQueueActiveHigh',
+      'EapHttp5xxRateHigh',
     ]) {
       expect(rules).toContain(`alert: ${alert}`);
     }
@@ -91,6 +93,8 @@ describe('Grafana 看板示例', () => {
     expect(exprs.join('\n')).toContain('eap_knowledge_parse_queue_wait_ms_max');
     expect(exprs.join('\n')).toContain('eap_knowledge_parse_active');
     expect(exprs.join('\n')).toContain('eap_knowledge_parse_duration_ms_bucket');
+    expect(exprs.join('\n')).toContain('eap_http_requests_total');
+    expect(exprs.join('\n')).toContain('eap_http_request_duration_ms_bucket');
   });
 });
 

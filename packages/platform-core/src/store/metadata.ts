@@ -56,12 +56,14 @@ import {
 import { RUNTIME_SETTINGS_SQLITE_DDL } from './runtime-settings.js';
 import {
   KNOWLEDGE_PDF_SQLITE_DDL,
+  KNOWLEDGE_VERSIONS_SQLITE_DDL,
   knowledgeChunkFromRow,
   knowledgePageImageFromRow,
   knowledgeStagingFromRow,
   type KnowledgeChunkRecord,
   type KnowledgeDocStaging,
   type KnowledgePageImageRecord,
+  encodeKnowledgeVersionSnapshot,
   knowledgeDocVersionFromRow,
   type KnowledgeDocVersion,
   type KnowledgeDocVersionSummary,
@@ -896,6 +898,7 @@ ${SQLITE_WORKFLOW_BUDGET_SCHEMA}
 ${SKILL_SQLITE_DDL}
 ${SKILL_TRIGGER_SQLITE_DDL}
 ${KNOWLEDGE_PDF_SQLITE_DDL}
+${KNOWLEDGE_VERSIONS_SQLITE_DDL}
 ${LIBRARY_FOLLOWUPS_SQLITE_DDL}
 ${RUNTIME_SETTINGS_SQLITE_DDL}
 `;
@@ -2962,7 +2965,7 @@ export class SqliteMetadataStore implements MetadataStore {
         `INSERT INTO knowledge_doc_versions (id,tenant_id,doc_id,version_no,title,source_type,doc_version,effective_date,content_length,created_by,created_at,snapshot)
          VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       )
-      .run(id, tenantId, doc.id, versionNo, doc.title, doc.sourceType ?? 'text', doc.docVersion ?? null, doc.effectiveDate ?? null, doc.content.length, createdBy ?? null, now, JSON.stringify({ doc, chunks }));
+      .run(id, tenantId, doc.id, versionNo, doc.title, doc.sourceType ?? 'text', doc.docVersion ?? null, doc.effectiveDate ?? null, doc.content.length, createdBy ?? null, now, encodeKnowledgeVersionSnapshot(JSON.stringify({ doc, chunks })));
     // 每个文档最多保留最近 20 个历史版本，避免快照表无限增长。
     if (versionNo > 20) {
       this.db

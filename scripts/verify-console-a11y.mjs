@@ -170,6 +170,21 @@ async function main() {
     }, dialogId);
     check('关闭后焦点归还到触发按钮或导航区', focusRestored);
 
+    // —— 资料空间页基础可访问性 ——
+    await page.getByRole('button', { name: '资料空间', exact: true }).click();
+    await page.waitForTimeout(400);
+    const libraryPage = await page.evaluate(() => {
+      const visible = (el) => el.offsetParent !== null;
+      const buttons = [...document.querySelectorAll('button,[role="button"]')].filter(visible);
+      const nameless = buttons.filter((el) => !(el.getAttribute('aria-label') ?? el.getAttribute('title') ?? el.textContent ?? '').trim()).length;
+      const missingAlt = [...document.images].filter((img) => !img.hasAttribute('alt')).length;
+      return { nameless, missingAlt };
+    });
+    check('资料空间页可见按钮都有可访问名', libraryPage.nameless === 0, `无名按钮 ${libraryPage.nameless} 个`);
+    check('资料空间页可见图片都有 alt 属性', libraryPage.missingAlt === 0, `缺 alt ${libraryPage.missingAlt} 个`);
+    await page.getByRole('button', { name: '知识库', exact: true }).click();
+    await page.waitForSelector('h1:has-text("知识库")', { timeout: 15000 });
+
     // —— 扩面：新增知识文档对话框与命令面板 ——
     await page.getByRole('button', { name: '新增文档', exact: true }).click();
     const createDialog = page.getByRole('dialog');
