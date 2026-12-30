@@ -20,6 +20,7 @@ import { PendingInterruptCard } from "../tools/PendingInterruptCard";
 import { TooltipIconButton } from "./tooltip-icon-button";
 import { Button } from "../ui/button";
 import { cn } from "../../lib/utils";
+import { buildFollowUpPrompts, collectChatText } from "../../citation";
 import {
   ActionBarMorePrimitive,
   ActionBarPrimitive,
@@ -180,18 +181,14 @@ const TASK_STARTERS = [
 ];
 
 
-const FOLLOW_UP_PROMPTS = [
-  { label: '总结以上要点', prompt: '请总结以上回答的要点，并列出可执行的下一步。' },
-  { label: '列出关键待办', prompt: '请把上面的结论整理成待办清单，标注负责人或优先级（如无法确定请说明）。' },
-  { label: '补充制度依据', prompt: '请补充相关制度或文档依据，并标注引用出处与页码。' },
-];
-
 const ThreadFollowUps: FC = () => {
   const running = useAuiState((s) => s.thread.isRunning);
+  const messages = useAuiState((s) => s.thread.messages);
   if (running) return null;
+  const prompts = buildFollowUpPrompts(collectChatText(messages).slice(-2000));
   return (
     <div className="aui-thread-followups flex flex-wrap gap-2 px-1" aria-label="追问建议">
-      {FOLLOW_UP_PROMPTS.map((item) => (
+      {prompts.map((item) => (
         <ThreadPrimitive.Suggestion key={item.label} prompt={item.prompt} send asChild>
           <button type="button" className="btn btn-ghost btn-sm min-h-6 text-xs">
             {item.label}

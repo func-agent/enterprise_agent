@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import {
   ApiError,
+  batchReindexKnowledgeDocs,
   createKnowledgeDoc,
   deleteKnowledgeDoc,
   errorMessage,
@@ -596,6 +597,7 @@ export function KnowledgePage({
   const [selectedHitKey, setSelectedHitKey] = useState<string | null>(null);
   const [selectedDocIds, setSelectedDocIds] = useState<Set<string>>(new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [bulkReindexing, setBulkReindexing] = useState(false);
   const [detailSource, setDetailSource] = useState<'list' | 'search'>('list');
   const [detail, setDetail] = useState<KnowledgeDoc | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -972,6 +974,24 @@ export function KnowledgePage({
     }
   }, [detail, toast]);
 
+  const bulkReindex = useCallback(async (): Promise<void> => {
+    const ids = [...selectedDocIds];
+    if (ids.length === 0) return;
+    setBulkReindexing(true);
+    try {
+      const result = await batchReindexKnowledgeDocs(ids);
+      toast.push(
+        `批量重索引：成功 ${result.reindexed} 篇${result.failed > 0 ? `，失败 ${result.failed} 篇` : ''}`,
+        result.failed > 0 ? 'warning' : 'success',
+      );
+      setSelectedDocIds(new Set());
+    } catch (err) {
+      toast.push(errorMessage(err), 'error');
+    } finally {
+      setBulkReindexing(false);
+    }
+  }, [selectedDocIds, toast]);
+
   const submitDelete = useCallback(
     async (doc: KnowledgeSummary): Promise<void> => {
       if (!window.confirm(`确认删除《${doc.title}》？\n删除同样需要审批，通过后才会真正移除；来源附件与分块索引会一并清理。`)) return;
@@ -1303,6 +1323,14 @@ export function KnowledgePage({
                   <div className="border-border bg-muted/20 mb-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs">
                     <span>已选 {selectedDocIds.size} 篇文档</span>
                     <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm min-h-7"
+                        disabled={bulkReindexing || bulkDeleting}
+                        onClick={() => void bulkReindex()}
+                      >
+                        {bulkReindexing ? '重索引中…' : '批量重索引'}
+                      </button>
                       <button type="button" className="btn btn-ghost btn-sm min-h-7" onClick={() => setSelectedDocIds(new Set())}>取消选择</button>
                       <button
                         type="button"

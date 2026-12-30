@@ -77,3 +77,16 @@ describe('Prometheus 示例与 /metrics 契约', () => {
     expect(template).toContain('path: /metrics');
   });
 });
+
+describe('Grafana 看板示例', () => {
+  it('看板 JSON 结构合法且面板查询引用真实解析指标', () => {
+    const dashboard = JSON.parse(readFileSync(resolve(ROOT, 'docs/examples/grafana-eap-knowledge-parse-dashboard.json'), 'utf8')) as {
+      uid?: string; panels?: Array<{ targets?: Array<{ expr?: string }> }>;
+    };
+    expect(dashboard.uid).toBe('eap-knowledge-parse');
+    expect((dashboard.panels ?? []).length).toBeGreaterThanOrEqual(3);
+    const exprs = (dashboard.panels ?? []).flatMap((panel) => (panel.targets ?? []).map((t) => t.expr ?? ''));
+    expect(exprs.join('\n')).toContain('eap_knowledge_parse_total');
+    expect(exprs.join('\n')).toContain('eap_knowledge_parse_queue_wait_ms_max');
+  });
+});

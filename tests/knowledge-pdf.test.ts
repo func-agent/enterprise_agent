@@ -15,6 +15,7 @@ import { ParseBusyError, ParseGate } from '../packages/gateway/src/knowledge/par
 import { recordKnowledgeParse, renderKnowledgeParseMetrics, resetKnowledgeParseMetrics } from '../packages/gateway/src/knowledge/parse-metrics.js';
 import { parseOfficeFileIsolated, resolveOfficeWorkerPath } from '../packages/gateway/src/knowledge/office-parse.js';
 import { RedisParseGate } from '../packages/gateway/src/knowledge/parse-redis-gate.js';
+import { UploadRateLimiter } from '../packages/gateway/src/knowledge/upload-rate-limit.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1061,5 +1062,39 @@ describe('知识库文档版本快照', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Office 安全边界与上传限流', () => {
+  it('拒绝路径穿越条目、扩展名与内容不一致的 Office 文件', () => {
+    const withTraversal = makeZip({
+      '../evil.xml': '<x/>',
+      'word/document.xml': '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>正文</w:t></w:r></w:p></w:body></w:document>',
+    });
+    expect(() => parseOfficeFile(withTraversal, LIMITS, 'evil.docx')).toThrowError(/非法路径/);
+    const docx = makeDocx([{ text: '这是一段足够长的测试文档正文内容，用于验证扩展名与文档实际内容格式不一致时，解析器会在进入正文校验前明确拒绝并返回可识别的错误信息，避免伪装扩展名绕过检查。' }]);
+    expect(() => parseOfficeFile(docx, LIMITS, 'fake.xlsx')).toThrowError(/不一致/);
+    expect(() => parseOfficeFile(docx, LIMITS, 'fake.png')).toThrowError(/扩展名必须是/);
+  });
+
+  it('拒绝超过单条目大小上限的压缩炸弹（声明体积超限）', () => {
+    const huge = makeZip({
+      'word/document.xml': '<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body/></w:document>',
+      'word/big.bin': Buffer.alloc(33 * 1024 * 1024, 0x61),
+    });
+    expect(() => parseOfficeFile(huge, LIMITS, 'bomb.docx')).toThrowError(/内部条目过大|超过上限/);
+  });
+
+  it('上传限流按用户滑动窗口拒绝超额请求，时间窗后恢复', () => {
+    let now = 1_000_000;
+    const limiter = new UploadRateLimiter(2, 60_000, () => now);
+    expect(limiter.check('t:u1').allowed).toBe(true);
+    expect(limiter.check('t:u1').allowed).toBe(true);
+    const third = limiter.check('t:u1');
+    expect(third.allowed).toBe(false);
+    expect(third.retryAfterMs).toBe(60_000);
+    expect(limiter.check('t:u2').allowed).toBe(true);
+    now += 60_001;
+    expect(limiter.check('t:u1').allowed).toBe(true);
   });
 });
