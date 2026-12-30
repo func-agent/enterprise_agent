@@ -679,7 +679,7 @@ describe('真实备份 + 恢复演练 · SQLite', () => {
       const rows = db.prepare('SELECT count(*) AS total FROM schema_migrations').get() as {
         total: number;
       };
-      expect(Number(rows.total)).toBe(15);
+      expect(Number(rows.total)).toBe(16);
     } finally {
       db.close();
     }
@@ -1015,8 +1015,8 @@ describe('真实备份 + 恢复演练 · PostgreSQL（pg_dump / pg_restore）', 
       expect(result.applied).toEqual([]);
 
       const rows = await pool.query('SELECT count(*)::int AS total FROM schema_migrations');
-      // 每个迁移一行 —— 含运行树预算在内当前共 5 个迁移。
-      expect(Number(rows.rows[0]?.total)).toBe(15);
+      // 每个迁移一行 —— 当前共 16 个迁移。
+      expect(Number(rows.rows[0]?.total)).toBe(16);
     } finally {
       await pool.end();
     }

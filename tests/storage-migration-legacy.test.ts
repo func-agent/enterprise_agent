@@ -182,7 +182,7 @@ describe('旧库升级演练 · SQLite（真实 init() 造的库）', () => {
       const rows = db.prepare('SELECT count(*) AS total FROM schema_migrations').get() as {
         total: number;
       };
-      expect(Number(rows.total)).toBe(15);
+      expect(Number(rows.total)).toBe(16);
     } finally {
       db.close();
     }
@@ -427,7 +427,7 @@ describe('旧库升级演练 · PostgreSQL（真实 init() 造的库）', () => 
       expect(second.alreadyApplied).toEqual(['0001_baseline', '0002_library_space', '0003_library_trash', '0004_workflow_v2_operations', '0005_workflow_tree_budget', '0006_workflow_budget_settled', '0007_skills', '0008_skill_triggers', '0009_knowledge_pdf', '0010_skill_app_and_trigger_stats', '0011_workflow_run_app_id', '0012_knowledge_contextual_status', '0013_library_acl_and_versions', '0014_library_item_acl', '0015_runtime_settings', '0016_knowledge_doc_versions']);
 
       const rows = await pool.query('SELECT count(*)::int AS total FROM schema_migrations');
-      expect(Number(rows.rows[0]?.total)).toBe(15);
+      expect(Number(rows.rows[0]?.total)).toBe(16);
     } finally {
       await pool.end();
     }
