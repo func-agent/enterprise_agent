@@ -9,6 +9,10 @@ import { describe, expect, it } from 'vitest';
 import { MemoryCache } from '../packages/platform-core/src/cache.js';
 import { SqliteMetadataStore } from '../packages/platform-core/src/index.js';
 import { RedisCache } from '../packages/platform-core/src/cache.js';
+import {
+  RedisSlidingWindowRateLimiter,
+  SlidingWindowRateLimiter,
+} from '../packages/platform-core/src/rate-limit.js';
 import { UploadRateLimiter } from '../packages/gateway/src/knowledge/upload-rate-limit.js';
 import { RedisUploadRateLimiter } from '../packages/gateway/src/knowledge/upload-rate-limit-redis.js';
 import {
@@ -139,6 +143,64 @@ describe('Redis 共享能力故障恢复', () => {
     expect(evalCalls).toBe(2);
     expect(attempts).toBe(2); // 连接成功后复用同一客户端
     await limiter.close();
+  });
+
+  it('Redis 限流运行期断连：释放旧客户端，下一次请求自动重连并恢复共享限流', async () => {
+    let attempts = 0;
+    let degraded = 0;
+    const destroyed: number[] = [];
+    const limiter = new RedisSlidingWindowRateLimiter({
+      url: 'redis://fake',
+      limit: 1,
+      fallback: new SlidingWindowRateLimiter(1),
+      onDegraded: () => { degraded += 1; },
+      clientFactory: async () => {
+        attempts += 1;
+        const id = attempts;
+        if (id === 1) {
+          return {
+            eval: async () => { throw new Error('socket closed'); },
+            quit: async () => undefined,
+            destroy: () => { destroyed.push(1); },
+          };
+        }
+        return {
+          eval: async () => [1, 0],
+          quit: async () => undefined,
+          destroy: () => { destroyed.push(2); },
+        };
+      },
+    });
+    expect((await limiter.check('a')).allowed).toBe(true); // 运行期断连 → 降级
+    expect(degraded).toBe(1);
+    expect(destroyed).toEqual([1]); // 旧客户端已释放
+    expect((await limiter.check('b')).allowed).toBe(true); // 重连成功 → 共享限流
+    expect(attempts).toBe(2);
+    await limiter.close();
+  });
+
+  it('真实 Redis 多实例并发限流：两实例并发 20 请求只放行窗口上限 5 个', async () => {
+    const url = process.env.WORKFLOW_TEST_REDIS_URL ?? 'redis://127.0.0.1:6379';
+    const keyPrefix = `eap:test:concurrent:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    const a = new RedisSlidingWindowRateLimiter({
+      url, limit: 5, keyPrefix, fallback: new SlidingWindowRateLimiter(99),
+    });
+    const b = new RedisSlidingWindowRateLimiter({
+      url, limit: 5, keyPrefix, fallback: new SlidingWindowRateLimiter(99),
+    });
+    try {
+      const results = await Promise.all(
+        Array.from({ length: 20 }, (_, index) => (index % 2 === 0 ? a : b).check('same-key')),
+      );
+      const allowed = results.filter((item) => item.allowed);
+      const denied = results.filter((item) => !item.allowed);
+      expect(allowed).toHaveLength(5);
+      expect(denied).toHaveLength(15);
+      expect(denied.every((item) => Number(item.retryAfterMs) > 0)).toBe(true);
+    } finally {
+      await a.close();
+      await b.close();
+    }
   });
 });
 
