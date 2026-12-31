@@ -636,6 +636,102 @@ async function main() {
       check('选择文档后出现批量重索引与批量删除按钮', toolbarOk);
       await page.getByRole('button', { name: '取消选择', exact: true }).click();
     }
+
+    // 10) 知识库版本并排对比（两次写入生成历史版本 → 对比 → 切换并排视图并核对列对齐）
+    const versionDocId = `e2e-version-${ts}`;
+    const versionTitle = `E2E-版本并排-${ts}`;
+    const firstContent = '第一版：员工入职满一年可享受五天带薪年假。\n旧规则：需纸质申请。';
+    const secondContent = '第二版：员工入职满一年可享受十天带薪年假。\n新规则：可在线提交申请。';
+    async function createVersionApproval(content) {
+      const res = await fetch(`${GATEWAY_URL}/v1/knowledge/docs`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${adminToken}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: versionDocId, title: versionTitle, content,
+          deptId: 'dept-general', sensitivity: 'internal',
+        }),
+      });
+      const body = await res.json().catch(() => ({}));
+      return { status: res.status, approvalId: body?.data?.approvalId };
+    }
+    const firstWrite = await createVersionApproval(firstContent);
+    const firstPending = await waitPending(adminToken, (a) => a.id === firstWrite.approvalId);
+    const firstDecided = await decide(firstPending?.id, opsToken);
+    check('版本对比测试文档首次写入审批通过',
+      firstWrite.status === 202 && firstDecided.status === 200 && firstDecided.body?.executed?.ok === true);
+    const secondWrite = await createVersionApproval(secondContent);
+    const secondPending = await waitPending(adminToken, (a) => a.id === secondWrite.approvalId);
+    const secondDecided = await decide(secondPending?.id, opsToken);
+    check('版本对比测试文档第二次写入成功并留存旧版快照',
+      secondWrite.status === 202 && secondDecided.status === 200 && secondDecided.body?.executed?.ok === true);
+    const versionsRes = await fetch(`${GATEWAY_URL}/v1/knowledge/docs/${encodeURIComponent(versionDocId)}/versions`, {
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const versionsBody = await versionsRes.json().catch(() => ({}));
+    check('版本列表包含至少 1 个历史版本',
+      versionsRes.status === 200 && Array.isArray(versionsBody?.data) && versionsBody.data.length >= 1);
+
+    await page.getByRole('button', { name: '刷新', exact: true }).click();
+    await page.locator(`button:has-text("${versionTitle}")`).first().waitFor({ timeout: 15000 });
+    await page.locator(`button:has-text("${versionTitle}")`).first().click();
+    await page.waitForSelector('[aria-label="文档详情"]', { timeout: 10000 });
+    const versionDetail = page.locator('[aria-label="文档详情"]');
+    await versionDetail.getByRole('button', { name: '对比', exact: true }).first().waitFor({ timeout: 15000 });
+    await versionDetail.getByRole('button', { name: '对比', exact: true }).first().click();
+    await page.waitForSelector('[aria-label="版本对比结果"]', { timeout: 10000 });
+    const viewToggle = await versionDetail.evaluate((root) => {
+      const group = root.querySelector('[role="group"][aria-label="对比视图切换"]');
+      if (!group) return null;
+      const buttons = [...group.querySelectorAll('button')].map((button) => ({
+        text: (button.textContent ?? '').trim(),
+        pressed: button.getAttribute('aria-pressed'),
+      }));
+      return { buttons };
+    });
+    check('版本对比视图切换按钮成组标注 aria-pressed（默认统一视图）',
+      Boolean(viewToggle) && viewToggle.buttons.length === 2
+      && viewToggle.buttons[0].text === '统一视图' && viewToggle.buttons[0].pressed === 'true'
+      && viewToggle.buttons[1].text === '并排对比' && viewToggle.buttons[1].pressed === 'false');
+    await versionDetail.getByRole('button', { name: '并排对比', exact: true }).click();
+    await page.waitForSelector('[aria-label="版本并排对比结果"]', { timeout: 10000 });
+    const side = await versionDetail.evaluate((root) => {
+      const gridRoot = root.querySelector('[aria-label="版本并排对比结果"]');
+      if (!gridRoot) return null;
+      const grids = [...gridRoot.querySelectorAll('div.grid.grid-cols-2')];
+      const body = grids[grids.length - 1];
+      if (!body) return null;
+      const cells = [...body.children].map((el) => {
+        const rect = el.getBoundingClientRect();
+        return { x: rect.x, y: rect.y, text: (el.textContent ?? '').trim() };
+      });
+      const sidePressed = [...root.querySelectorAll('[role="group"][aria-label="对比视图切换"] button')]
+        .map((button) => ({ text: (button.textContent ?? '').trim(), pressed: button.getAttribute('aria-pressed') }));
+      return { text: gridRoot.textContent ?? '', cells, sidePressed };
+    });
+    check('切换并排对比后展示左右两列内容且按钮状态同步',
+      Boolean(side)
+      && side.text.includes('需纸质申请') && side.text.includes('可在线提交申请')
+      && side.sidePressed?.[0]?.pressed === 'false' && side.sidePressed?.[1]?.pressed === 'true');
+    let aligned = Boolean(side) && side.cells.length >= 4 && side.cells.length % 2 === 0;
+    if (side && aligned) {
+      for (let i = 0; i < side.cells.length; i += 2) {
+        const leftCell = side.cells[i];
+        const rightCell = side.cells[i + 1];
+        if (!(leftCell.x < rightCell.x && Math.abs(leftCell.y - rightCell.y) <= 2)) {
+          aligned = false;
+          break;
+        }
+      }
+    }
+    check('并排对比左右列同行对齐（左列在左、右列在右且 y 对齐）', aligned);
+
+    const deleteVersionRes = await fetch(`${GATEWAY_URL}/v1/knowledge/docs/${encodeURIComponent(versionDocId)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${adminToken}` },
+    });
+    const deleteVersionBody = await deleteVersionRes.json().catch(() => ({}));
+    const deleteVersionPending = await waitPending(adminToken, (a) => a.id === deleteVersionBody?.data?.approvalId);
+    if (deleteVersionPending) await decide(deleteVersionPending.id, opsToken);
   } finally {
     await browser.close();
     rmSync(pdfPath, { force: true });

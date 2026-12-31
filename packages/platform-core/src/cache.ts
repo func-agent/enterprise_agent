@@ -25,6 +25,8 @@ export interface RedisCacheOptions {
   connectTimeoutMs?: number;
   initTimeoutMs?: number;
   maxConnectRetries?: number;
+  /** 测试/自定义注入：替代默认 `redis.createClient`（仍需实现 connect/on/isReady/quit/destroy/get/set/del/incr/eval）。 */
+  clientFactory?: () => any;
 }
 
 function positive(value: number | undefined, fallback: number): number {
@@ -99,6 +101,7 @@ export class RedisCache implements Cache {
   readonly kind = 'redis';
   private client: any = null;
   private readonly fallback = new MemoryCache();
+  private readonly optionsFactory?: () => any;
   private readonly connectTimeoutMs: number;
   private readonly initTimeoutMs: number;
   private readonly maxConnectRetries: number;
@@ -108,26 +111,32 @@ export class RedisCache implements Cache {
     this.connectTimeoutMs = positive(options.connectTimeoutMs, config.cache.redisConnectTimeoutMs);
     this.initTimeoutMs = positive(options.initTimeoutMs, config.cache.redisInitTimeoutMs);
     this.maxConnectRetries = positive(options.maxConnectRetries, config.cache.redisMaxConnectRetries);
+    this.optionsFactory = options.clientFactory;
   }
 
   async init(): Promise<void> {
-    const { createClient } = await import('redis');
     this.closed = false;
     let hasConnected = false;
-    const client = createClient({
-      url: this.url,
-      disableOfflineQueue: true,
-      socket: {
-        connectTimeout: this.connectTimeoutMs,
-        reconnectStrategy: (retries: number) => {
-          if (this.closed) return false;
-          if (!hasConnected && retries >= this.maxConnectRetries) {
-            return new Error(`Redis 连接失败，已重试 ${retries} 次`);
-          }
-          return Math.min(200 * (retries + 1), 2_000);
+    let client: any;
+    if (this.optionsFactory) {
+      client = this.optionsFactory();
+    } else {
+      const { createClient } = await import('redis');
+      client = createClient({
+        url: this.url,
+        disableOfflineQueue: true,
+        socket: {
+          connectTimeout: this.connectTimeoutMs,
+          reconnectStrategy: (retries: number) => {
+            if (this.closed) return false;
+            if (!hasConnected && retries >= this.maxConnectRetries) {
+              return new Error(`Redis 连接失败，已重试 ${retries} 次`);
+            }
+            return Math.min(200 * (retries + 1), 2_000);
+          },
         },
-      },
-    });
+      });
+    }
     client.on('error', (err: unknown) => log.warn('Redis 连接错误', { error: String(err) }));
     client.on('ready', () => {
       if (this.closed) {

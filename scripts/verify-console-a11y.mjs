@@ -214,6 +214,53 @@ async function main() {
     await page.keyboard.press('Escape');
     await page.getByRole('dialog').waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
     check('Escape 可关闭命令面板', (await page.getByRole('dialog').count()) === 0);
+
+    // —— 扩面：对话页会话导出按钮、审批中心与审计页的新增操作区 ——
+    await page.getByRole('button', { name: '工作任务', exact: true }).click();
+    await page.waitForSelector('h1:has-text("工作任务")', { timeout: 15000 });
+    const chatExportButtons = await page.evaluate(() => [...document.querySelectorAll('button')]
+      .filter((el) => el.offsetParent !== null
+        && ['导出 Markdown', '导出 JSON'].some((label) => (el.textContent ?? '').includes(label)))
+      .map((el) => (el.getAttribute('aria-label') ?? el.getAttribute('title') ?? el.textContent ?? '').trim()));
+    check('对话页会话导出按钮具备可访问名（Markdown / JSON）',
+      chatExportButtons.length === 2 && chatExportButtons.every((name) => name.length > 0),
+      `按钮 ${chatExportButtons.length} 个`);
+
+    await page.getByRole('button', { name: '审批中心', exact: true }).click();
+    await page.waitForSelector('h1:has-text("审批中心")', { timeout: 15000 });
+    await page.waitForTimeout(300);
+    const approvalsA11y = await page.evaluate(() => {
+      const visible = (el) => el.offsetParent !== null;
+      const buttons = [...document.querySelectorAll('button,[role="button"]')].filter(visible);
+      const nameless = buttons.filter((el) => !(el.getAttribute('aria-label') ?? el.getAttribute('title') ?? el.textContent ?? '').trim()).length;
+      const exportButton = buttons.find((el) => (el.textContent ?? '').includes('导出 CSV'));
+      return {
+        nameless,
+        exportOk: Boolean(exportButton
+          && (exportButton.getAttribute('aria-label') ?? exportButton.getAttribute('title') ?? exportButton.textContent ?? '').trim().length > 0
+          && exportButton.getAttribute('type') === 'button'),
+      };
+    });
+    check('审批中心可见按钮都有可访问名', approvalsA11y.nameless === 0, `无名按钮 ${approvalsA11y.nameless} 个`);
+    check('审批中心「导出 CSV」按钮具备可访问名且为 type=button', approvalsA11y.exportOk);
+
+    await page.getByRole('button', { name: '审计与 Trace', exact: true }).click();
+    await page.waitForSelector('h1:has-text("审计与 Trace")', { timeout: 15000 });
+    await page.waitForTimeout(300);
+    const auditA11y = await page.evaluate(() => {
+      const visible = (el) => el.offsetParent !== null;
+      const buttons = [...document.querySelectorAll('button,[role="button"]')].filter(visible);
+      const nameOf = (el) => (el.getAttribute('aria-label') ?? el.getAttribute('title') ?? el.textContent ?? '').trim();
+      const labelOf = (el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+      const nameless = buttons.filter((el) => nameOf(el).length === 0).length;
+      const auditExport = buttons.filter((el) => labelOf(el) === '导出 CSV' && el.getAttribute('type') === 'button').length;
+      const traceExport = buttons.filter((el) => labelOf(el) === '导出 Trace CSV' && el.getAttribute('type') === 'button').length;
+      return { nameless, auditExport, traceExport };
+    });
+    check('审计与 Trace 页可见按钮都有可访问名', auditA11y.nameless === 0, `无名按钮 ${auditA11y.nameless} 个`);
+    check('审计页两个导出按钮名称唯一且可访问（导出 CSV / 导出 Trace CSV）',
+      auditA11y.auditExport === 1 && auditA11y.traceExport === 1,
+      `audit=${auditA11y.auditExport} trace=${auditA11y.traceExport}`);
   } finally {
     await browser.close();
   }

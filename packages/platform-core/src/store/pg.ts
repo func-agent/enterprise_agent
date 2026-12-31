@@ -152,6 +152,16 @@ import {
 } from './library-followups.js';
 import { RUNTIME_SETTINGS_POSTGRES_DDL } from './runtime-settings.js';
 import { LIST_INDEXES_POSTGRES_DDL } from './list-indexes.js';
+import { LIBRARY_ACTIVE_INDEXES_POSTGRES_DDL } from './library-active-indexes.js';
+import {
+  KNOWLEDGE_DOC_SELECT_COLUMNS,
+  MESSAGE_SELECT_COLUMNS,
+  SESSION_SELECT_COLUMNS,
+  SKILL_SELECT_COLUMNS,
+  SKILL_TRIGGER_SELECT_COLUMNS,
+  WORKFLOW_SELECT_COLUMNS,
+  WORKFLOW_TEMPLATE_SELECT_COLUMNS,
+} from './list-columns.js';
 import {
   KNOWLEDGE_PDF_POSTGRES_DDL,
   KNOWLEDGE_VERSIONS_POSTGRES_DDL,
@@ -462,6 +472,10 @@ export class PgMetadataStore implements MetadataStore {
           const statement = sql.trim();
           if (statement) await query(statement);
         }
+        for (const sql of LIBRARY_ACTIVE_INDEXES_POSTGRES_DDL.split(';')) {
+          const statement = sql.trim();
+          if (statement) await query(statement);
+        }
         stage = 'COMMIT';
         await query('COMMIT');
       } catch (error) {
@@ -753,8 +767,8 @@ export class PgMetadataStore implements MetadataStore {
 
   async listSessions(tenantId: string, userId?: string): Promise<SessionRecord[]> {
     const r = userId
-      ? await this.pool.query('SELECT * FROM sessions WHERE tenant_id=$1 AND user_id=$2 ORDER BY updated_at DESC', [tenantId, userId])
-      : await this.pool.query('SELECT * FROM sessions WHERE tenant_id=$1 ORDER BY updated_at DESC', [tenantId]);
+      ? await this.pool.query(`SELECT ${SESSION_SELECT_COLUMNS} FROM sessions WHERE tenant_id=$1 AND user_id=$2 ORDER BY updated_at DESC`, [tenantId, userId])
+      : await this.pool.query(`SELECT ${SESSION_SELECT_COLUMNS} FROM sessions WHERE tenant_id=$1 ORDER BY updated_at DESC`, [tenantId]);
     return r.rows.map((row) => ({
       id: row.id,
       tenantId: row.tenant_id,
@@ -797,7 +811,7 @@ export class PgMetadataStore implements MetadataStore {
 
   async listMessages(sessionId: string): Promise<MessageRecord[]> {
     const r = await this.pool.query(
-      'SELECT * FROM messages WHERE session_id=$1 ORDER BY created_at ASC',
+      `SELECT ${MESSAGE_SELECT_COLUMNS} FROM messages WHERE session_id=$1 ORDER BY created_at ASC`,
       [sessionId],
     );
     return r.rows.map((row) => ({
@@ -1381,7 +1395,7 @@ export class PgMetadataStore implements MetadataStore {
     }
     args.push(resolveWorkflowListLimit(filter.limit));
     const result = await this.pool.query(
-      `SELECT * FROM workflows WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT $${args.length}`,
+      `SELECT ${WORKFLOW_SELECT_COLUMNS} FROM workflows WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT $${args.length}`,
       args,
     );
     return result.rows.map(mapWorkflowRow);
@@ -2192,7 +2206,7 @@ export class PgMetadataStore implements MetadataStore {
     }
     args.push(resolveWorkflowListLimit(options?.limit));
     const result = await this.pool.query(
-      `SELECT * FROM workflow_templates WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT $${args.length}`,
+      `SELECT ${WORKFLOW_TEMPLATE_SELECT_COLUMNS} FROM workflow_templates WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT $${args.length}`,
       args,
     );
     return result.rows.map(mapWorkflowTemplateRow);
@@ -2209,7 +2223,7 @@ export class PgMetadataStore implements MetadataStore {
     const limitPlaceholder = `$${args.length + 1}`;
     const offsetPlaceholder = `$${args.length + 2}`;
     args.push(limit, offset);
-    const sql = `SELECT * FROM skills ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}`;
+    const sql = `SELECT ${SKILL_SELECT_COLUMNS} FROM skills ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ${limitPlaceholder} OFFSET ${offsetPlaceholder}`;
     const r = await this.pool.query(sql, args);
     return r.rows.map((row) => skillFromRow(row as Record<string, unknown>));
   }
@@ -2221,7 +2235,7 @@ export class PgMetadataStore implements MetadataStore {
     const limit = resolveSkillListLimit(filter.limit);
     const limitPlaceholder = `$${args.length + 1}`;
     args.push(limit);
-    const sql = `SELECT * FROM skill_triggers ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ${limitPlaceholder}`;
+    const sql = `SELECT ${SKILL_TRIGGER_SELECT_COLUMNS} FROM skill_triggers ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ${limitPlaceholder}`;
     const r = await this.pool.query(sql, args);
     return r.rows.map((row) => skillTriggerFromRow(row as Record<string, unknown>));
   }
@@ -2277,7 +2291,7 @@ export class PgMetadataStore implements MetadataStore {
   }
 
   async listSkillVersions(skillId: string): Promise<SkillRecord[]> {
-    const r = await this.pool.query('SELECT * FROM skills WHERE skill_id=$1 ORDER BY version DESC', [skillId]);
+    const r = await this.pool.query(`SELECT ${SKILL_SELECT_COLUMNS} FROM skills WHERE skill_id=$1 ORDER BY version DESC`, [skillId]);
     return r.rows.map((row) => skillFromRow(row as Record<string, unknown>));
   }
 
@@ -2474,7 +2488,7 @@ export class PgMetadataStore implements MetadataStore {
       }
     }
     const r = await this.pool.query(
-      `SELECT * FROM knowledge_docs WHERE ${where.join(' AND ')} ORDER BY updated_at DESC`,
+      `SELECT ${KNOWLEDGE_DOC_SELECT_COLUMNS} FROM knowledge_docs WHERE ${where.join(' AND ')} ORDER BY updated_at DESC`,
       params,
     );
     return r.rows.map((row) => knowledgeDocFromRow(row, new Date(row.updated_at).toISOString()));

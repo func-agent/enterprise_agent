@@ -15,6 +15,7 @@ import {
   verifyMcpAssertion,
   type McpAssertionReplayGuard,
 } from '@eap/platform-core';
+import { renderSearchCacheMetrics } from './search-cache-metrics.js';
 
 const log = createLogger('mcp-hub:server');
 
@@ -163,6 +164,11 @@ export function startMcpHttpServer(opts: {
 
   app.get('/healthz', (_req, res) => {
     res.json({ ok: true, server: opts.name, tools: opts.tools.length });
+  });
+
+  // 内部指标（Prometheus 文本）：知识库检索共享缓存命中/失效/降级计数；仅内部网络端口暴露，无凭据。
+  app.get('/metrics', (_req, res) => {
+    res.type('text/plain; version=0.0.4; charset=utf-8').send(`${renderSearchCacheMetrics().join('\n')}\n`);
   });
 
   app.post(path, async (req, res) => {

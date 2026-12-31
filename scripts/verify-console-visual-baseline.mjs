@@ -3,7 +3,7 @@
  * 用法：
  *   node scripts/verify-console-visual-baseline.mjs --update   # 重建本地基线
  *   node scripts/verify-console-visual-baseline.mjs            # 比对基线
- * 基线：登录页整页截图、知识库上传对话框元素截图（关闭动画、prefers-reduced-motion）。
+ * 基线（7 张）：登录页桌面/移动、知识库上传对话框、命令面板、工作任务/审批中心/审计页头（元素截图，关闭动画与光标闪烁）。
  */
 import { requiredPasswordFor } from './demo-credentials.mjs';
 import { chromium } from 'playwright';
@@ -119,6 +119,11 @@ async function main() {
     await page.fill('#password', requiredPasswordFor(ADMIN_USER));
     await Promise.all([page.waitForURL(/\/auth\/callback/, { timeout: 25000 }), page.click('#kc-login')]);
     await page.waitForSelector('.app-shell', { timeout: 25000 });
+    await page.waitForSelector('h1:has-text("工作任务")', { timeout: 15000 });
+    await page.addStyleTag({ content: DISABLE_ANIMATIONS });
+    await page.waitForTimeout(300);
+    const chatHeadShot = await page.locator('.page-head:visible').first().screenshot({ type: 'png' });
+    await checkShot(browser, '工作任务页头（含会话导出操作）截图', 'chat-page-head.png', chatHeadShot);
     await page.getByRole('button', { name: '知识库', exact: true }).click();
     await page.waitForSelector('h1:has-text("知识库")', { timeout: 15000 });
     await page.getByRole('button', { name: '上传文档', exact: true }).click();
@@ -142,6 +147,20 @@ async function main() {
     const paletteShot = await palette.screenshot({ type: 'png' });
     await checkShot(browser, '命令面板截图', 'command-palette.png', paletteShot);
     await page.keyboard.press('Escape');
+
+    // 审批中心 / 审计与 Trace 页头（静态控件区，避免列表数据时间变化）
+    await page.getByRole('button', { name: '审批中心', exact: true }).click();
+    await page.waitForSelector('h1:has-text("审批中心")', { timeout: 15000 });
+    await page.addStyleTag({ content: DISABLE_ANIMATIONS });
+    await page.waitForTimeout(250);
+    const approvalsHeadShot = await page.locator('.page-head:visible').first().screenshot({ type: 'png' });
+    await checkShot(browser, '审批中心页头（筛选与导出）截图', 'approvals-page-head.png', approvalsHeadShot);
+    await page.getByRole('button', { name: '审计与 Trace', exact: true }).click();
+    await page.waitForSelector('h1:has-text("审计与 Trace")', { timeout: 15000 });
+    await page.addStyleTag({ content: DISABLE_ANIMATIONS });
+    await page.waitForTimeout(250);
+    const auditHeadShot = await page.locator('.page-head:visible').first().screenshot({ type: 'png' });
+    await checkShot(browser, '审计与 Trace 页头（导出操作）截图', 'audit-page-head.png', auditHeadShot);
 
     // 移动端登录页截图基线
     const mobile = await browser.newPage({ viewport: { width: 390, height: 844 } });

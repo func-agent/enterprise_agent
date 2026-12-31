@@ -280,6 +280,35 @@ describe('Trace 与审批 CSV 导出', () => {
     expect(bad.status).toBe(400);
   });
 
+  it('审批导出跨页：>200 条时游标循环无重复无遗漏且 limit 上限生效', async () => {
+    const base = {
+      tenantId: 't-1', userId: 'u-1', sessionId: 's-1', traceId: 'tr-bulk', tool: 'knowledge.upsert_document',
+      args: { id: 'd1' }, reason: 'bulk', status: 'pending' as const,
+    };
+    for (let i = 0; i < 230; i += 1) {
+      await store.createApproval({
+        ...base,
+        id: `apr-bulk-${String(i).padStart(3, '0')}`,
+        createdAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+      });
+    }
+    const response = await fetch(`${root}/v1/admin/approvals/export?limit=230`);
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    const lines = body.replace(/^\uFEFF/, '').split('\r\n');
+    expect(lines).toHaveLength(231);
+    const ids = lines.slice(1).map((line) => line.split(',')[0]);
+    expect(new Set(ids).size).toBe(230);
+    expect(ids).toContain('apr-bulk-000');
+    expect(ids).toContain('apr-bulk-229');
+
+    const capped = await fetch(`${root}/v1/admin/approvals/export?limit=205`);
+    expect(capped.status).toBe(200);
+    const cappedLines = (await capped.text()).replace(/^\uFEFF/, '').split('\r\n');
+    expect(cappedLines).toHaveLength(206);
+    expect(new Set(cappedLines.slice(1).map((line) => line.split(',')[0])).size).toBe(205);
+  }, 30_000);
+
   it('导出审批 CSV：按状态过滤、按权限收敛，非法参数明确 400', async () => {
     const base = {
       tenantId: 't-1', userId: 'u-1', sessionId: 's-1', traceId: 'tr-1', tool: 'knowledge.upsert_document',

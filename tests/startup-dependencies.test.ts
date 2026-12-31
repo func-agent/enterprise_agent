@@ -201,6 +201,34 @@ describe('启动依赖时间预算与缓存降级', () => {
     }
   });
 
+  it('网关统一安全响应头齐全（nosniff / Referrer-Policy / Permissions-Policy / CSP / 去 x-powered-by）', async () => {
+    const app = createServer({
+      cache: new MemoryCache('测试降级'),
+      store: { kind: 'sqlite' },
+    } as unknown as AppContext);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const address = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${address.port}/healthz`);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(response.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+      expect(response.headers.get('permissions-policy')).toBe('camera=(), microphone=(), geolocation=()');
+      expect(response.headers.get('x-frame-options')).toBe('DENY');
+      expect(response.headers.get('content-security-policy')).toBe("default-src 'none'; frame-ancestors 'none'");
+      expect(response.headers.get('x-powered-by')).toBeNull();
+      // 错误路径（鉴权拦截/404 兜底）同样带安全头
+      const missing = await fetch(`http://127.0.0.1:${address.port}/definitely-not-here`);
+      expect([401, 404]).toContain(missing.status);
+      expect(missing.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(missing.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
+    } finally {
+      server.close();
+      await once(server, 'close');
+    }
+  });
+
   it('存活探针不能因为可选观测字段缺失就 500', async () => {
     // /healthz 是编排系统的存活探针：它 500 会被判定成「进程已死」并重启，
     // 比它本来要报的问题严重得多。所以任何可选字段缺失都必须降级而不是抛错。

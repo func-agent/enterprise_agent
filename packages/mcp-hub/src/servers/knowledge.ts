@@ -6,6 +6,12 @@
  * （见 5.2 关键实现要点 —— 最高优先级）。
  */
 import { createHash } from 'node:crypto';
+import {
+  recordSearchCacheDegraded,
+  recordSearchCacheHit,
+  recordSearchCacheInvalidation,
+  recordSearchCacheMiss,
+} from '../search-cache-metrics.js';
 import { z } from 'zod';
 import {
   canViewKnowledgeDoc,
@@ -536,10 +542,12 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
   const versionKey = (tenantId: string): string => `${SEARCH_CACHE_PREFIX}:ver:${tenantId}`;
   const clearBm25Cache = async (tenantId: string): Promise<void> => {
     bm25Cache.clear();
+    recordSearchCacheInvalidation();
     if (!deps.cache) return;
     try {
       await deps.cache.incr(versionKey(tenantId));
     } catch (err) {
+      recordSearchCacheDegraded();
       log.warn('BM25 共享缓存版本递增失败，仅清理本地缓存', { error: String(err) });
     }
   };
@@ -619,6 +627,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           try {
             cacheVersion = Number(await deps.cache.get<number>(versionKey(ctx.tenant_id))) || 0;
           } catch (err) {
+            recordSearchCacheDegraded();
             log.warn('BM25 共享缓存版本读取失败，回退本地缓存', { error: String(err) });
             cacheVersion = 0;
           }
@@ -626,6 +635,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         const localKey = `${cacheVersion}:${cacheKey}`;
         const cached = bm25Cache.get(localKey);
         if (cached && Date.now() - cached.at <= BM25_CACHE_MS) {
+          recordSearchCacheHit('local');
           return cached.result;
         }
         const sharedKey = deps.cache
@@ -640,9 +650,11 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
                 const oldest = bm25Cache.keys().next().value;
                 if (oldest !== undefined) bm25Cache.delete(oldest);
               }
+              recordSearchCacheHit('shared');
               return shared.result;
             }
           } catch (err) {
+            recordSearchCacheDegraded();
             log.warn('BM25 共享缓存读取失败，回退本地计算', { error: String(err) });
           }
         }
@@ -836,6 +848,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
         const visual = await visualPageHits(store, ctx, query, deps, searchDepts, restricted, topK);
         const fused = fuseVisualHits(hits, visual, topK);
 
+        recordSearchCacheMiss();
         const localResult = textResult(renderHits(fused), { count: fused.length, hits: fused, engine: 'local-bm25' });
         const entry = { at: Date.now(), result: localResult };
         bm25Cache.set(localKey, entry);
@@ -847,6 +860,7 @@ export function createKnowledgeTools(store: MetadataStore, deps: KnowledgeDeps =
           try {
             await deps.cache.set(sharedKey, entry, 1);
           } catch (err) {
+            recordSearchCacheDegraded();
             log.warn('BM25 共享缓存写入失败', { error: String(err) });
           }
         }

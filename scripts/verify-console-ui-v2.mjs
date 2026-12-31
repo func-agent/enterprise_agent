@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import { requiredPasswordFor } from './demo-credentials.mjs';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -344,8 +344,10 @@ try {
   await page.waitForSelector('h1:has-text("工作任务")', { timeout: 15000 });
   console.log('通过：命令面板筛选与键盘跳页');
 
+  let lastThreadId = '';
   await page.route('**/ag-ui', async (route) => {
     const input = route.request().postDataJSON();
+    lastThreadId = String(input.threadId ?? '');
     await route.fulfill({
       status: 200,
       headers: { 'content-type': 'text/event-stream; charset=utf-8' },
@@ -424,6 +426,57 @@ try {
   await page.locator('aside.chat-run-panel').waitFor({ timeout: 10000 });
   await page.getByRole('button', { name: '收起任务动态', exact: true }).waitFor({ timeout: 10000 });
   console.log('通过：任务动态折叠按钮位于新建工作任务右侧，收起无空白列且可展开');
+
+  // 对话页会话导出（Markdown / JSON）：拦截会话列表与消息接口，校验真实下载内容
+  await page.route('**/api/sessions', async (route) => {
+    if (route.request().method() !== 'GET') { await route.continue(); return; }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: [{
+          id: lastThreadId, tenantId: 't-default', userId: 'u-admin', title: '年假制度咨询',
+          createdAt: '2026-12-30T10:00:00.000Z', updatedAt: '2026-12-30T10:00:05.000Z',
+        }],
+      }),
+    });
+  });
+  await page.route('**/api/sessions/*/messages', async (route) => {
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: [
+          { id: 'm1', sessionId: lastThreadId, role: 'user', content: '年假有几天？', createdAt: '2026-12-30T10:00:00.000Z' },
+          { id: 'm2', sessionId: lastThreadId, role: 'assistant', content: '员工入职满 1 年可享受 5 天带薪年假。', createdAt: '2026-12-30T10:00:05.000Z', traceId: 'tr-export-browser' },
+        ],
+      }),
+    });
+  });
+  await page.waitForFunction(() => [...document.querySelectorAll('button')]
+    .some((button) => button.textContent?.includes('导出 Markdown') && !button.disabled), null, { timeout: 15000 });
+  const [mdDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: '导出 Markdown', exact: true }).click(),
+  ]);
+  const mdText = mdDownload.path() ? readFileSync(await mdDownload.path(), 'utf8') : '';
+  assert.equal(mdDownload.suggestedFilename(), '年假制度咨询.md');
+  assert(mdText.includes('# 年假制度咨询'), 'Markdown 导出应包含会话标题');
+  assert(mdText.includes('## 用户 · 2026-12-30T10:00:00.000Z'), 'Markdown 导出应包含消息角色与时间');
+  assert(mdText.includes('员工入职满 1 年可享受 5 天带薪年假。'), 'Markdown 导出应包含助手回复');
+  assert(mdText.includes('> trace_id: tr-export-browser'), 'Markdown 导出应包含 trace 关联');
+  const [jsonDownload] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: '导出 JSON', exact: true }).click(),
+  ]);
+  const jsonText = jsonDownload.path() ? readFileSync(await jsonDownload.path(), 'utf8') : '';
+  const exported = JSON.parse(jsonText);
+  assert.equal(jsonDownload.suggestedFilename(), '年假制度咨询.json');
+  assert.equal(exported.session.title, '年假制度咨询');
+  assert.equal(exported.session.id, lastThreadId);
+  assert.equal(exported.messages.length, 2);
+  assert.equal(exported.messages[1].traceId, 'tr-export-browser');
+  console.log('通过：对话页会话导出 Markdown / JSON（文件名/内容/trace）');
 
   // 外部身份接入（OIDC / 企业 IdP）管理入口：用户与权限页新增/保存/生效/恢复
   const initialConfig = await page.evaluate(async () => {

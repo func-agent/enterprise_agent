@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
@@ -97,6 +97,21 @@ try {
   await pager.getByRole('button', { name: '上一页', exact: true }).click();
   await manager.locator(`article:visible:has-text("审批分页-${suffix}-10")`).waitFor({ timeout: 15000 });
   check('上一页恢复第一页且最新记录可见', (await pager.innerText()).includes('第 1 页'));
+
+  // 审批 CSV 导出：当前状态筛选下真实下载并校验文件名/BOM/表头与内容
+  const [download] = await Promise.all([
+    manager.waitForEvent('download'),
+    manager.getByRole('button', { name: '导出 CSV', exact: true }).click(),
+  ]);
+  const csvPath = await download.path();
+  const csvText = csvPath ? readFileSync(csvPath, 'utf8') : '';
+  check('审批导出 CSV 可下载（文件名/UTF-8 BOM/表头/待审批内容）',
+    download.suggestedFilename().startsWith('approvals-')
+    && download.suggestedFilename().endsWith('.csv')
+    && csvText.includes('\uFEFF')
+    && csvText.includes('id,status,tenant_id,user_id')
+    && csvText.includes(`审批分页-${suffix}-10`)
+    && csvText.includes(`审批分页-${suffix}-0`));
 } catch (error) {
   check('审批分页浏览器验收完成', false, error instanceof Error ? error.message : String(error));
 } finally {

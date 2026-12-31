@@ -203,7 +203,7 @@ describe('文档中的浏览器脚本断言数机检', () => {
   it('无循环计数的脚本：check( 调用数 = 文档声明项数（含反向自检）', () => {
     const guardsText = readFileSync(resolve(ROOT, 'docs/guards.md'), 'utf8');
     const samples = [
-      { file: 'scripts/verify-console-a11y.mjs', declared: 24 },
+      { file: 'scripts/verify-console-a11y.mjs', declared: 29 },
       { file: 'scripts/verify-console-perf.mjs', declared: 6 },
     ];
     for (const sample of samples) {
@@ -313,9 +313,26 @@ describe('路由地图与路由唯一性', () => {
         expected.push(`${match[1]!.toUpperCase()} ${template}`);
       }
     }
+    // Agent Core 会话路由（main.ts 挂载前缀 /api/sessions）也纳入 OpenAPI
+    const sessionRoutes = resolve(ROOT, 'packages/agent-core/src/session-routes.ts');
+    const sessionSource = readFileSync(sessionRoutes, 'utf8');
+    for (const match of sessionSource.matchAll(/router\.(get|post|put|patch|delete)\(\s*'([^']+)'/g)) {
+      const suffix = match[2] === '/' ? '' : match[2]!;
+      const template = `/api/sessions${suffix}`.replace(/:[A-Za-z0-9_]+/g, (param) => `{${param.slice(1)}}`);
+      expected.push(`${match[1]!.toUpperCase()} ${template}`);
+    }
     const doc = JSON.parse(readFileSync(resolve(ROOT, 'docs/openapi.json'), 'utf8')) as {
       openapi?: string;
-      paths?: Record<string, Record<string, { operationId?: string }>>;
+      paths?: Record<string, Record<string, {
+        operationId?: string;
+        parameters?: Array<{ name?: string; in?: string }>;
+        requestBody?: { content?: Record<string, { schema?: { $ref?: string } }> };
+        responses?: Record<string, unknown>;
+      }>>;
+      components?: {
+        schemas?: Record<string, unknown>;
+        responses?: Record<string, unknown>;
+      };
     };
     expect(doc.openapi).toMatch(/^3\./);
     const actual: string[] = [];
@@ -332,6 +349,30 @@ describe('路由地图与路由唯一性', () => {
     const stale = actual.filter((entry) => !expected.includes(entry));
     expect(missing, `OpenAPI 缺少路由（运行 node scripts/generate-openapi.mjs）：\n${missing.join('\n')}`).toEqual([]);
     expect(stale, `OpenAPI 含已移除路由（运行 node scripts/generate-openapi.mjs）：\n${stale.join('\n')}`).toEqual([]);
+
+    // 关键接口的 schema 与 query 参数补充
+    for (const schema of [
+      'KnowledgeSearchRequest', 'KnowledgeSearchResponse', 'KnowledgeDocListResponse',
+      'ApprovalRequest', 'ApprovalListResponse', 'ApprovalDecisionRequest',
+      'AuditEvent', 'TraceRecord', 'SessionSummary', 'AgentMessage',
+    ]) {
+      expect(doc.components?.schemas?.[schema], `OpenAPI 缺少 schema ${schema}`).toBeTruthy();
+    }
+    expect(doc.paths?.['/v1/knowledge/search']?.post?.requestBody?.content?.['application/json']?.schema?.$ref)
+      .toBe('#/components/schemas/KnowledgeSearchRequest');
+    const approvalQuery = (doc.paths?.['/v1/admin/approvals']?.get?.parameters ?? [])
+      .filter((item) => item.in === 'query').map((item) => item.name);
+    expect(approvalQuery).toEqual(expect.arrayContaining(['status', 'user_id', 'limit', 'cursor']));
+    expect(doc.paths?.['/v1/admin/approvals/export']?.get?.responses?.['200']).toEqual({ $ref: '#/components/responses/Csv' });
+    expect(doc.paths?.['/v1/admin/traces/export']?.get?.responses?.['200']).toEqual({ $ref: '#/components/responses/Csv' });
+    expect(doc.paths?.['/api/sessions/{id}/messages']?.get?.responses?.['200'])
+      .toMatchObject({ content: { 'application/json': { schema: { $ref: '#/components/schemas/AgentMessageListResponse' } } } });
+    // 所有本地 `$ref` 必须能解析，防止断链契约
+    const text = JSON.stringify(doc);
+    for (const match of text.matchAll(/#\/components\/(schemas|responses)\/([A-Za-z0-9_]+)/g)) {
+      const bucket = match[1] === 'schemas' ? doc.components?.schemas : doc.components?.responses;
+      expect(bucket?.[match[2]!], `OpenAPI 存在悬空引用 ${match[0]}`).toBeTruthy();
+    }
   });
 });
 
