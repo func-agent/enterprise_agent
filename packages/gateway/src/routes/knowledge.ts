@@ -18,6 +18,7 @@
 import express, { Router, type Request, type Response } from 'express';
 import {
   asyncHandler,
+  buildRateLimiter,
   config,
   createLogger,
   identityDepartmentIds,
@@ -46,6 +47,7 @@ import { parseOfficeFileIsolated } from '../knowledge/office-parse.js';
 import { recordKnowledgeParse, recordKnowledgeParseDuration, recordKnowledgeParseGateDegraded, setKnowledgeParseQueue, recordKnowledgeRateLimitDegraded } from '../knowledge/parse-metrics.js';
 import { UploadRateLimiter, type KnowledgeRateLimiter } from '../knowledge/upload-rate-limit.js';
 import { RedisUploadRateLimiter } from '../knowledge/upload-rate-limit-redis.js';
+import { recordRateLimitDegraded } from '../rate-limit-metrics.js';
 import { mapWithConcurrency } from '../batch.js';
 import { chunkParsedDocument, materializeChunks } from '../knowledge/chunk.js';
 import { generateChunkContexts, generateChunkContextsWithChat } from '../knowledge/contextual.js';
@@ -1061,6 +1063,7 @@ export function knowledgeRoutes(ctx: AppContext): Router {
   // —— 检索测试（走 knowledge MCP 的真实检索链路：Infinity + BM25）——
   router.post('/v1/knowledge/search', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
+    if (!(await checkSearchRate(res, identity))) return;
     const query = String(req.body?.query ?? '').trim();
     if (!query) {
       res.status(400).json({ error: 'bad_request', message: '检索词不能为空' });
@@ -1177,6 +1180,19 @@ export function knowledgeRoutes(ctx: AppContext): Router {
       onDegraded: recordKnowledgeParseGateDegraded,
     })
     : localParseGate;
+  const searchLimiter = buildRateLimiter({
+    limit: config.rateLimit.knowledgeSearchPerMinute,
+    redisUrl: config.rateLimit.redisUrl,
+    keyPrefix: 'eap:knowledge:search-rate-limit',
+    onDegraded: () => recordRateLimitDegraded('search'),
+  });
+  const checkSearchRate = async (res: Response, identity: Identity): Promise<boolean> => {
+    const rate = await searchLimiter.check(`${identity.tenantId}:${identity.userId}`);
+    if (rate.allowed) return true;
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil((rate.retryAfterMs ?? 1000) / 1000))));
+    res.status(429).json({ error: 'knowledge_search_rate_limited', message: '知识库检索过于频繁，请稍后重试' });
+    return false;
+  };
   const localUploadLimiter = new UploadRateLimiter(config.knowledge.uploadRateLimitPerMinute);
   const uploadLimiter: KnowledgeRateLimiter = config.knowledge.rateLimitRedisUrl
     ? new RedisUploadRateLimiter({

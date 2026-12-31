@@ -3,7 +3,8 @@
 #
 # 用法：bash scripts/ci-browser-smoke.sh [smoke|full]
 #   smoke：OIDC 登录 / 管理页 / 模型选择（拦截 AG-UI）/ 输入快捷键 / 技能管理
-#   full ：视觉回归基线 / 布局几何基线 + smoke + 应用与用户管理 / 资料空间（含批量回滚）/
+#   full ：视觉回归基线 / 布局几何基线 + smoke + mock LLM 驱动的技能目录/技能路径/自动触发/
+#          流式对话/审批权限 + 应用与用户管理 / 资料空间（含批量回滚）/
 #          知识库 PDF·Office / 审批分页 / 存储维护开关 / 视觉 v2 与聊天工作台 /
 #          触控目标 / 可访问性
 # 注：verify-console-knowledge.mjs 断言检索引擎必须是 infinity（依赖重型全栈的
@@ -27,6 +28,12 @@ FULL=(
   scripts/verify-console-visual-baseline.mjs
   scripts/verify-console-layout-baseline.mjs
   "${SMOKE[@]}"
+  # 本地 mock LLM 驱动的确定性模型/技能/流式/审批链路（不依赖真实商业模型）
+  scripts/verify-console-skill-model.mjs
+  scripts/verify-console-skill-paths.mjs
+  scripts/verify-console-auto-skills.mjs
+  scripts/verify-console-stream.mjs
+  scripts/verify-console-approvals.mjs
   scripts/verify-console-app-admin.mjs
   scripts/verify-console-user-admin.mjs
   scripts/verify-console-library.mjs

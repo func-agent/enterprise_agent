@@ -18,6 +18,8 @@ import {
 import { libraryRoutes } from '../packages/gateway/src/routes/library.js';
 import { chatRoutes } from '../packages/gateway/src/routes/chat.js';
 import { authRoutes } from '../packages/gateway/src/routes/auth.js';
+import { adminRoutes } from '../packages/gateway/src/routes/admin.js';
+import { knowledgeRoutes } from '../packages/gateway/src/routes/knowledge.js';
 import {
   recordRateLimitDegraded,
   renderRateLimitMetrics,
@@ -168,6 +170,79 @@ describe('对话与认证路由限流', () => {
     } finally {
       cfg.auth.devMode = prevMode;
       cfg.rateLimit.authTokenPerMinute = prevLimit;
+    }
+  });
+});
+
+describe('导出与检索重接口限流', () => {
+  it('导出接口超阈值返回 429 + Retry-After（Trace CSV）', async () => {
+    const cfg = mutableConfig(config);
+    const prevLimit = cfg.rateLimit.exportPerMinute;
+    cfg.rateLimit.exportPerMinute = 1;
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    try {
+      const app = express();
+      app.use(express.json());
+      const admin: Identity = {
+        tenantId: 't-1', userId: 'u-admin', role: 'platform-admin', deptId: 'dept-general',
+        scopes: [], sensitivity: 'confidential', claims: {},
+      };
+      app.use((req, _res, next) => { req.identity = admin; next(); });
+      app.use(adminRoutes({
+        store,
+        policy: { evaluate: () => ({ allowed: true, matched: [] }) },
+        audit: { record: async () => undefined },
+      } as never));
+      const baseUrl = await listen(app);
+      expect((await fetch(`${baseUrl}/v1/admin/traces/export`)).status).toBe(200);
+      const blocked = await fetch(`${baseUrl}/v1/admin/approvals/export`);
+      expect(blocked.status).toBe(429);
+      expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+      expect(await blocked.json()).toMatchObject({ error: 'export_rate_limited' });
+    } finally {
+      cfg.rateLimit.exportPerMinute = prevLimit;
+      await store.close();
+    }
+  });
+
+  it('知识库检索超阈值返回 429 + Retry-After', async () => {
+    const cfg = mutableConfig(config);
+    const prevLimit = cfg.rateLimit.knowledgeSearchPerMinute;
+    cfg.rateLimit.knowledgeSearchPerMinute = 1;
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    try {
+      const app = express();
+      app.use(express.json());
+      app.use((req, _res, next) => { req.identity = EMPLOYEE; next(); });
+      app.use(knowledgeRoutes({
+        store,
+        cache: { incr: async () => 1 },
+        mcp: {
+          call: async () => ({
+            ok: true,
+            content: '',
+            structured: { engine: 'local-bm25', count: 0, hits: [] },
+          }),
+        },
+        audit: { record: async () => undefined },
+        objects: { put: async () => undefined, get: async () => undefined, delete: async () => undefined },
+        guardrails: { maskStructured: (value: unknown) => ({ value }) },
+      } as never));
+      const baseUrl = await listen(app);
+      const search = () => fetch(`${baseUrl}/v1/knowledge/search`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: '年假' }),
+      });
+      expect((await search()).status).toBe(200);
+      const blocked = await search();
+      expect(blocked.status).toBe(429);
+      expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+      expect(await blocked.json()).toMatchObject({ error: 'knowledge_search_rate_limited' });
+    } finally {
+      cfg.rateLimit.knowledgeSearchPerMinute = prevLimit;
+      await store.close();
     }
   });
 });

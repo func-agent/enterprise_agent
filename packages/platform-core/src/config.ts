@@ -669,6 +669,10 @@ export const config = {
     chatPerMinute: positiveInt('CHAT_RATE_LIMIT_PER_MINUTE', 120),
     /** 开发态令牌签发每 IP 每分钟上限（0 = 关闭） */
     authTokenPerMinute: positiveInt('AUTH_DEV_TOKEN_RATE_LIMIT_PER_MINUTE', 60),
+    /** 导出接口（审计/审批/Trace CSV）每用户每分钟上限（0 = 关闭） */
+    exportPerMinute: positiveInt('EXPORT_RATE_LIMIT_PER_MINUTE', 30),
+    /** 知识库检索接口每用户每分钟上限（0 = 关闭） */
+    knowledgeSearchPerMinute: positiveInt('KNOWLEDGE_SEARCH_RATE_LIMIT_PER_MINUTE', 120),
   },
 
   library: {
