@@ -10,7 +10,7 @@
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import express from 'express';
-import { SqliteMetadataStore, type MetadataStore } from '@eap/platform-core';
+import { SlidingWindowRateLimiter, SqliteMetadataStore, type MetadataStore } from '@eap/platform-core';
 import {
   AguiEventMapper,
   AguiSseWriter,
@@ -917,6 +917,60 @@ describe('AG-UI：涉密出网拒绝以公开文案收流', () => {
       expect(text).toContain('机密数据不能发送至商业模型');
       expect(text).not.toContain('deny-confidential-egress');
       expect(text).not.toContain('当前身份无权执行该操作');
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      await store.close();
+    }
+  });
+});
+
+describe('AG-UI 对话发送限流', () => {
+  it('超过限流阈值返回 429 + Retry-After，且不进入运行循环', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      const auth = req.headers.authorization;
+      if (auth?.startsWith('Bearer ')) {
+        req.identity = {
+          tenantId: 't-1', userId: 'u-1', role: 'employee', deptId: 'dept-general',
+          sensitivity: 'internal', scopes: [], claims: {},
+        } as never;
+        req.rawToken = auth.slice(7).trim();
+      }
+      next();
+    });
+    const store = new SqliteMetadataStore(':memory:');
+    await store.init();
+    let runs = 0;
+    const runtime = {
+      loadTools: async () => [],
+      loadSkillCatalog: async () => ({ data: [], prompt: '' }),
+      runStream: async () => {
+        runs += 1;
+        return { content: 'ok', iterations: 1, toolCalls: [], traceId: 'tr-limit' };
+      },
+    };
+    app.post('/ag-ui', createAguiHandler({
+      runtime: runtime as never,
+      store,
+      lifecycle: new SessionLifecycle(),
+      rateLimiter: new SlidingWindowRateLimiter(1, 60_000),
+    }));
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((r) => server.once('listening', () => r()));
+    try {
+      const port = (server.address() as { port: number }).port;
+      const call = () => fetch(`http://127.0.0.1:${port}/ag-ui`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer t' },
+        body: JSON.stringify({ threadId: 'th-limit', messages: [{ role: 'user', content: '你好' }] }),
+      });
+      expect((await call()).status).toBe(200);
+      const blocked = await call();
+      expect(blocked.status).toBe(429);
+      expect(Number(blocked.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+      expect(await blocked.json()).toMatchObject({ error: 'chat_rate_limited' });
+      expect(runs).toBe(1);
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
       await store.close();

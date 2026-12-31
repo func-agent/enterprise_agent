@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import express, { Router, type NextFunction, type Request, type Response } from 'express';
 import {
   asyncHandler,
+  buildRateLimiter,
   config,
   createLogger,
   identityDepartmentIds,
@@ -38,6 +39,7 @@ import { PdfParseError } from '../knowledge/pdf.js';
 import { OfficeParseError } from '../knowledge/office.js';
 import { PdfTaskBusyError, PdfTaskTextError, pdfTaskTextService } from '../library/pdf-task-text.js';
 import { OfficeTaskTextBusyError, officeTaskTextService, type OfficePreview } from '../library/office-task-text.js';
+import { recordRateLimitDegraded } from '../rate-limit-metrics.js';
 
 const log = createLogger('gateway:route:library');
 const NAME_PATTERN = /^[^/\\\0\r\n]+$/;
@@ -281,6 +283,25 @@ export function inheritedFolderFor(
 export function libraryRoutes(ctx: AppContext): Router {
   const router = Router();
   const rawFile = express.raw({ type: 'application/octet-stream', limit: config.library.maxFileBytes });
+  const writeLimiter = buildRateLimiter({
+    limit: config.rateLimit.libraryWritePerMinute,
+    redisUrl: config.rateLimit.redisUrl,
+    keyPrefix: 'eap:library:rate-limit',
+    onDegraded: () => recordRateLimitDegraded('library'),
+  });
+  /** 资料空间写操作限流守卫（所有变更路由共用；按租户+用户计数）。 */
+  const writeRateGuard = (req: Request, res: Response, next: NextFunction): void => {
+    void (async () => {
+      const identity = requireIdentity(req);
+      const rate = await writeLimiter.check(`${identity.tenantId}:${identity.userId}`);
+      if (!rate.allowed) {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil((rate.retryAfterMs ?? 1000) / 1000))));
+        res.status(429).json({ error: 'library_write_rate_limited', message: '资料空间写操作过于频繁，请稍后重试' });
+        return;
+      }
+      next();
+    })().catch(next);
+  };
 
   const loadAcl = async (identity: Identity): Promise<LibraryAclContext> => {
     if (identityIsRestricted(identity)) return { ...EMPTY_ACL, spaceRoles: {}, folderRoles: {}, folderParents: {}, memberItemIds: [] };
@@ -596,7 +617,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.json({ data: members });
   }));
 
-  router.post('/v1/library/spaces/:spaceId/members', asyncHandler(async (req: Request, res: Response) => {
+  router.post('/v1/library/spaces/:spaceId/members', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     assertMemberAdmin(identity);
     const spaceId = memberSpaceId(req.params.spaceId);
@@ -639,7 +660,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.status(existing ? 200 : 201).json({ data: member });
   }));
 
-  router.post('/v1/library/spaces/:spaceId/members/batch', asyncHandler(async (req: Request, res: Response) => {
+  router.post('/v1/library/spaces/:spaceId/members/batch', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     assertMemberAdmin(identity);
     const spaceId = memberSpaceId(req.params.spaceId);
@@ -711,7 +732,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.json({ data: { spaceId, upserted: prepared.length, members: prepared } });
   }));
 
-  router.delete('/v1/library/spaces/:spaceId/members/:subjectType/:subjectId', asyncHandler(async (req: Request, res: Response) => {
+  router.delete('/v1/library/spaces/:spaceId/members/:subjectType/:subjectId', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     assertMemberAdmin(identity);
     const spaceId = memberSpaceId(req.params.spaceId);
@@ -819,7 +840,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.json({ data: members });
   }));
 
-  router.post('/v1/library/items/:id/members', asyncHandler(async (req: Request, res: Response) => {
+  router.post('/v1/library/items/:id/members', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const item = await itemAclTarget(identity, req.params.id);
     const input = parseAclMemberInput(req.body ?? {});
@@ -852,7 +873,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.status(existing ? 200 : 201).json({ data: member });
   }));
 
-  router.post('/v1/library/items/:id/members/batch', asyncHandler(async (req: Request, res: Response) => {
+  router.post('/v1/library/items/:id/members/batch', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const item = await itemAclTarget(identity, req.params.id);
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -903,7 +924,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.json({ data: { spaceId: item.spaceId, itemId: item.id, upserted: prepared.length, members: prepared } });
   }));
 
-  router.delete('/v1/library/items/:id/members/:subjectType/:subjectId', asyncHandler(async (req: Request, res: Response) => {
+  router.delete('/v1/library/items/:id/members/:subjectType/:subjectId', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
     const item = await itemAclTarget(identity, req.params.id);
     const subjectType = text(req.params.subjectType) as LibraryMemberSubjectType;
@@ -930,7 +951,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.json({ data: libraryItemView(identity, await getVisible(identity, String(req.params.id), acl), acl) });
   }));
 
-  router.post('/v1/library/items', asyncHandler(async (req: Request, res: Response) => {
+  router.post('/v1/library/items', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -961,7 +982,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.status(201).json({ data: libraryItemView(identity, item, acl) });
   }));
 
-  router.post('/v1/library/files', rawFile, asyncHandler(async (req: Request, res: Response) => {
+  router.post('/v1/library/files', writeRateGuard, rawFile, asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
     const acl = await loadAcl(identity);
@@ -998,7 +1019,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.status(201).json({ data: libraryItemView(identity, item, acl) });
   }));
 
-  router.put('/v1/library/items/:id', asyncHandler(async (req: Request, res: Response) => {
+  router.put('/v1/library/items/:id', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
     const acl = await loadAcl(identity);
@@ -1031,7 +1052,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.json({ data: libraryItemView(identity, updated, acl) });
   }));
 
-  router.put('/v1/library/files/:id/content', rawFile, asyncHandler(async (req: Request, res: Response) => {
+  router.put('/v1/library/files/:id/content', writeRateGuard, rawFile, asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
     const acl = await loadAcl(identity);
@@ -1213,7 +1234,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     return saved;
   };
 
-  router.post('/v1/library/files/versions/batch-restore', asyncHandler(async (req: Request, res: Response) => {
+  router.post('/v1/library/files/versions/batch-restore', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -1274,7 +1295,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     });
   }));
 
-  router.post('/v1/library/files/:id/versions/:version/restore', asyncHandler(async (req: Request, res: Response) => {
+  router.post('/v1/library/files/:id/versions/:version/restore', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
     const acl = await loadAcl(identity);
@@ -1287,7 +1308,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.json({ data: libraryItemView(identity, saved, acl) });
   }));
 
-  router.delete('/v1/library/items/:id', asyncHandler(async (req: Request, res: Response) => {
+  router.delete('/v1/library/items/:id', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
     const acl = await loadAcl(identity);
@@ -1303,7 +1324,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.json({ data: { id: current.id, trashed: true } });
   }));
 
-  router.post('/v1/library/items/:id/restore', asyncHandler(async (req: Request, res: Response) => {
+  router.post('/v1/library/items/:id/restore', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
     const acl = await loadAcl(identity);
@@ -1318,7 +1339,7 @@ export function libraryRoutes(ctx: AppContext): Router {
     res.json({ data: { id: current.id, restored: true } });
   }));
 
-  router.delete('/v1/library/items/:id/purge', asyncHandler(async (req: Request, res: Response) => {
+  router.delete('/v1/library/items/:id/purge', writeRateGuard, asyncHandler(async (req: Request, res: Response) => {
     if (!assertConfirmed(req, res)) return;
     const identity = requireIdentity(req);
     const acl = await loadAcl(identity);

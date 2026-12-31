@@ -717,6 +717,9 @@ data: { ...JSON... }
 | `definition_too_large` | 413 | 工作流定义体积超过运行状态上限 |
 | `resource_scope_unavailable` | 503 | 网关不可达，资源白名单解析失败 |
 | `too_many_running_runs` | 429 | 并发限额已满，启动入口不排队 |
+| `library_write_rate_limited` | 429 | 资料空间写操作超过每用户每分钟上限；带 `Retry-After` 响应头（秒），可通过 `LIBRARY_WRITE_RATE_LIMIT_PER_MINUTE` 调整或置 0 关闭 |
+| `chat_rate_limited` | 429 | 对话/嵌入请求超过每用户每分钟上限（网关 `/v1/chat/completions`、`/v1/embeddings` 与 Agent Core `/ag-ui` 共用；OpenAI 兼容接口错误体为 `error.code=chat_rate_limited`），带 `Retry-After` |
+| `dev_token_rate_limited` | 429 | 开发态令牌签发超过每 IP 每分钟上限（仅 `AUTH_DEV_MODE=true` 生效），带 `Retry-After` |
 
 软删除只移除工作流本身：`GET /api/workflows/:id` 之后返回 404，但已发布版本仍可读
 （`GET /api/workflows/:id/versions/:version`），历史运行、步骤与审计证据不受影响。

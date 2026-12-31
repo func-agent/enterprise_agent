@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       suite:
-        description: '浏览器验收范围（smoke 无模型基础集；full 追加资料空间/用户管理/PDF/维护开关/触控目标）'
+        description: '浏览器验收范围（smoke 无模型基础集；full 追加视觉/布局基线、资料空间/用户管理/PDF/维护开关/触控目标）'
         required: true
         default: smoke
         type: choice

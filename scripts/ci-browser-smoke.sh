@@ -3,8 +3,9 @@
 #
 # 用法：bash scripts/ci-browser-smoke.sh [smoke|full]
 #   smoke：OIDC 登录 / 管理页 / 模型选择（拦截 AG-UI）/ 输入快捷键 / 技能管理
-#   full ：smoke + 应用与用户管理 / 资料空间（含批量回滚）/ 知识库 PDF·Office /
-#          审批分页 / 存储维护开关 / 视觉 v2 与聊天工作台 / 触控目标 / 可访问性
+#   full ：视觉回归基线 / 布局几何基线 + smoke + 应用与用户管理 / 资料空间（含批量回滚）/
+#          知识库 PDF·Office / 审批分页 / 存储维护开关 / 视觉 v2 与聊天工作台 /
+#          触控目标 / 可访问性
 # 注：verify-console-knowledge.mjs 断言检索引擎必须是 infinity（依赖重型全栈的
 #     Infinity + TEI），不纳入轻栈 CI；请在完整栈上单独运行。
 # 环境：EAP_CONSOLE_URL / EAP_GATEWAY_URL / EAP_KEYCLOAK_URL 与四个演示账号口令。
@@ -22,6 +23,9 @@ SMOKE=(
   scripts/verify-console-skills.mjs
 )
 FULL=(
+  # 基线与页头几何必须尽早跑（全新栈、状态未被后续脚本改变）
+  scripts/verify-console-visual-baseline.mjs
+  scripts/verify-console-layout-baseline.mjs
   "${SMOKE[@]}"
   scripts/verify-console-app-admin.mjs
   scripts/verify-console-user-admin.mjs

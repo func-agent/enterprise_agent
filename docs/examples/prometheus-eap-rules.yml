@@ -148,3 +148,56 @@ groups:
         annotations:
           summary: "EAP 最老待审批工单已等待超过 24 小时"
           description: "核对最老待审批工单的指派人与业务影响；必要时补派审批人或在审批中心批量驳回。"
+
+  - name: eap-knowledge-cache
+    rules:
+      - alert: EapKnowledgeSearchCacheDegradedHigh
+        expr: increase(eap_knowledge_search_cache_degraded_total[5m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "知识库搜索共享缓存降级（Redis 读写失败）"
+          description: "MCP Hub 的 BM25 共享缓存读/写或版本号访问失败并降级；检查 RATE_LIMIT_REDIS_URL / REDIS_URL 与 MCP Hub 到 Redis 的连通性。"
+
+      - alert: EapKnowledgeRateLimitDegradedHigh
+        expr: increase(eap_knowledge_rate_limit_degraded_total[5m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "知识库上传/写限流降级到进程内限流"
+          description: "网关与 Redis 的限流连接不可用，多副本限流退化为各自进程内计数；检查 Redis 可用性与 RATE_LIMIT_REDIS_URL 配置。"
+
+      - alert: EapKnowledgeSearchCacheMissRateHigh
+        expr: |
+          (
+            sum(rate(eap_knowledge_search_cache_misses_total[5m]))
+            /
+            clamp_min(
+              sum(rate(eap_knowledge_search_cache_misses_total[5m]))
+              + sum(rate(eap_knowledge_search_cache_hits_total[5m])),
+              1e-9
+            )
+          ) > 0.95
+          and
+          sum(rate(eap_knowledge_search_cache_misses_total[5m])) > 0.1
+        for: 15m
+        labels:
+          severity: info
+          team: platform
+        annotations:
+          summary: "知识库搜索缓存命中率低于 5%"
+          description: "检索量持续存在但共享/本地缓存命中率过低；检查写操作是否过于频繁导致版本号递增失效，或 cache 配置未生效。"
+
+      - alert: EapWriteRateLimitDegradedHigh
+        expr: increase(eap_rate_limit_degraded_total[5m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+          team: platform
+        annotations:
+          summary: "资料空间/对话/认证限流降级到进程内限流"
+          description: "网关与 Redis 的限流连接不可用，多副本限流退化为各自进程内计数；检查 Redis 可用性与 RATE_LIMIT_REDIS_URL 配置。"

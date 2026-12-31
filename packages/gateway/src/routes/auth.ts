@@ -10,6 +10,7 @@
 import { Router, type Request, type Response } from 'express';
 import {
   asyncHandler,
+  buildRateLimiter,
   config,
   createLogger,
   devTokenFor,
@@ -20,6 +21,7 @@ import {
   EXTERNAL_IDPS_SETTING_KEY,
   parseStoredExternalIdps,
 } from '../external-idps.js';
+import { recordRateLimitDegraded } from '../rate-limit-metrics.js';
 
 const log = createLogger('gateway:route:auth');
 
@@ -70,6 +72,12 @@ function keycloakPublicBase(req: Request): string {
 
 export function authRoutes(ctx?: Pick<AppContext, 'store'>): Router {
   const router = Router();
+  const devTokenLimiter = buildRateLimiter({
+    limit: config.rateLimit.authTokenPerMinute,
+    redisUrl: config.rateLimit.redisUrl,
+    keyPrefix: 'eap:auth:dev-token-rate-limit',
+    onDegraded: () => recordRateLimitDegraded('auth'),
+  });
 
   /**
    * OIDC 授权配置 —— 公开端点（不鉴权）。
@@ -130,6 +138,12 @@ export function authRoutes(ctx?: Pick<AppContext, 'store'>): Router {
       return;
     }
     const b = req.body ?? {};
+    const rate = await devTokenLimiter.check(`dev-token:${req.ip ?? 'unknown'}`);
+    if (!rate.allowed) {
+      res.setHeader('Retry-After', String(Math.max(1, Math.ceil((rate.retryAfterMs ?? 1000) / 1000))));
+      res.status(429).json({ error: 'dev_token_rate_limited', message: '开发令牌签发过于频繁，请稍后重试' });
+      return;
+    }
     const role = String(b.role ?? 'employee');
     const tenantId = String(b.tenant_id ?? config.auth.defaultTenantId);
     const deptId = String(b.dept_id ?? 'dept-general');
