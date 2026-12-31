@@ -280,6 +280,26 @@ describe('Trace 与审批 CSV 导出', () => {
     expect(bad.status).toBe(400);
   });
 
+  it('审计导出跨页流式：>1000 条分页导出完整、无 Content-Length（chunked 流式）', async () => {
+    const base = event({});
+    for (let i = 0; i < 1100; i += 1) {
+      await store.appendAudit({
+        ...base,
+        id: `audit-stream-${i}`,
+        ts: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString(),
+        traceId: `trace-stream-${String(i).padStart(4, '0')}`,
+      });
+    }
+    const response = await fetch(`${root}/v1/admin/audit/export?limit=1100`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-length')).toBeNull();
+    const body = await response.text();
+    const lines = body.replace(/^\uFEFF/, '').split('\r\n').filter(Boolean);
+    expect(lines).toHaveLength(1101);
+    expect(body).toContain('trace-stream-0000');
+    expect(body).toContain('trace-stream-1099');
+  }, 30_000);
+
   it('审批导出跨页：>200 条时游标循环无重复无遗漏且 limit 上限生效', async () => {
     const base = {
       tenantId: 't-1', userId: 'u-1', sessionId: 's-1', traceId: 'tr-bulk', tool: 'knowledge.upsert_document',

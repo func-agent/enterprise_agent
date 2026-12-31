@@ -19,14 +19,16 @@ import { existsSync } from 'node:fs';
 const LIB_DIR = '/opt/agent/.cache/chromium-libs';
 if (existsSync(LIB_DIR) && !process.env.LD_LIBRARY_PATH?.includes(LIB_DIR)) process.env.LD_LIBRARY_PATH = `${LIB_DIR}:${process.env.LD_LIBRARY_PATH ?? ''}`;
 const BROWSER_ENV = { ...process.env }; delete BROWSER_ENV.DISPLAY;
-const GW = 'http://127.0.0.1:8080';
+const CONSOLE_URL = process.env.EAP_CONSOLE_URL ?? 'http://127.0.0.1:5173';
+const GW = process.env.EAP_GATEWAY_URL ?? 'http://127.0.0.1:8080';
+const AGENT_URL = process.env.EAP_AGENT_URL ?? 'http://127.0.0.1:8090';
 const fails = [];
 const check = (ok, msg, detail = '') => { console.log(`${ok ? '✅' : '❌'} ${msg}${detail ? ` —— ${detail}` : ''}`); if (!ok) fails.push(msg); };
 
 async function login(user) {
   const browser = await chromium.launch({ headless: true, channel: 'chromium', env: BROWSER_ENV });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  await page.goto('http://127.0.0.1:5173', { waitUntil: 'domcontentloaded' });
+  await page.goto(CONSOLE_URL, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('.login-card', { timeout: 20000 });
   await page.locator('button', { hasText: '使用企业账号登录' }).first().click();
   await page.waitForURL(/protocol\/openid-connect\/auth/, { timeout: 20000 });
@@ -39,7 +41,7 @@ async function login(user) {
 }
 
 async function chat(token, sessionId, message) {
-  const res = await fetch('http://127.0.0.1:8090/ag-ui', {
+  const res = await fetch(`${AGENT_URL}/ag-ui`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
     body: JSON.stringify({
@@ -88,7 +90,7 @@ check(prompts.some((p) => p.includes('<skills-recommended>')), '规则命中 ⇒
 check(prompts.some((p) => p.includes('<skills-recommended>') && p.includes(skill.name)), '推荐段里是命中的技能', skill?.name);
 
 // —— 钉住常驻 ⇒ 下一轮 system 里有 <skills-active> 与正文 ——
-const pinned = await (await fetch(`http://127.0.0.1:8090/api/sessions/${sid}/skills`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${demo.token}` }, body: JSON.stringify({ skillIds: [skillId] }) })).json();
+const pinned = await (await fetch(`${AGENT_URL}/api/sessions/${sid}/skills`, { method: 'PATCH', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${demo.token}` }, body: JSON.stringify({ skillIds: [skillId] }) })).json();
 check(pinned.data?.skillIds?.length === 1, '会话可钉住常驻技能', JSON.stringify(pinned.data?.skillIds));
 
 await chat(demo.token, sid, '再补充一句：这是常驻卡');
@@ -99,7 +101,7 @@ check(prompts.some((p) => p.includes('<skills-active>') && p.includes('适用范
 
 // —— 清理 ——
 await fetch(`${GW}/v1/admin/skill-triggers/${rule.data.id}`, { method: 'DELETE', headers: H });
-await fetch(`http://127.0.0.1:8090/api/sessions/${sid}`, { method: 'DELETE', headers: { Authorization: `Bearer ${demo.token}` } });
+await fetch(`${AGENT_URL}/api/sessions/${sid}`, { method: 'DELETE', headers: { Authorization: `Bearer ${demo.token}` } });
 await admin.browser.close();
 await demo.browser.close();
 if (fails.length) { console.error(`失败 ${fails.length} 项`); process.exit(1); }

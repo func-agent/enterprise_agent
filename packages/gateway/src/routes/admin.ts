@@ -6,11 +6,12 @@ import { Router, type Request, type Response } from 'express';
 import { renderKnowledgeParseMetrics } from '../knowledge/parse-metrics.js';
 import { renderHttpMetrics } from '../http-metrics.js';
 import { renderApprovalMetrics } from '../approval-metrics.js';
-import { renderRateLimitMetrics } from '../rate-limit-metrics.js';
+import { recordRateLimitDegraded, renderRateLimitMetrics } from '../rate-limit-metrics.js';
 import {
   ADMIN_ROLES,
   APPROVER_ROLES,
   asyncHandler,
+  buildRateLimiter,
   config,
   createLogger,
   formatWorkflowCursor,
@@ -93,38 +94,18 @@ const csvCell = (value: unknown): string => {
   return /[",\n\r]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 };
 
-/** 审计事件数组 → CSV 文本（行分隔用 CRLF，Excel 友好） */
-const toAuditCsv = (events: AuditEvent[]): string => {
-  const lines: string[] = [AUDIT_CSV_HEADER.map(csvCell).join(',')];
-  for (const event of events) {
-    lines.push(
-      [
-        event.ts,
-        event.kind,
-        event.tenantId,
-        event.userId,
-        event.role,
-        event.deptId,
-        event.appId,
-        event.sessionId,
-        event.traceId,
-        event.model,
-        event.provider,
-        event.tool,
-        event.serverId,
-        event.promptTokens,
-        event.completionTokens,
-        event.costUsd,
-        event.status,
-        event.reason,
-        event.detail ? JSON.stringify(event.detail) : '',
-      ]
-        .map(csvCell)
-        .join(','),
-    );
-  }
-  return lines.join('\r\n');
-};
+/** 单条审计事件 → CSV 行 */
+const auditCsvRow = (event: AuditEvent): string => [
+  event.ts, event.kind, event.tenantId, event.userId, event.role, event.deptId,
+  event.appId, event.sessionId, event.traceId, event.model, event.provider,
+  event.tool, event.serverId, event.promptTokens, event.completionTokens,
+  event.costUsd, event.status, event.reason,
+  event.detail ? JSON.stringify(event.detail) : '',
+].map(csvCell).join(',');
+
+/** 审计事件数组 → CSV 文本（小批量测试/引用用；导出接口走逐行流式写出） */
+const toAuditCsv = (events: AuditEvent[]): string =>
+  [AUDIT_CSV_HEADER.map(csvCell).join(','), ...events.map(auditCsvRow)].join('\r\n');
 
 /** Trace 导出表头 */
 const TRACE_CSV_HEADER = [
@@ -165,32 +146,32 @@ const APPROVAL_CSV_HEADER = [
   'created_at', 'decided_at', 'decided_by', 'votes', 'args',
 ];
 
-/** 审批记录数组 → CSV 文本（含票型明细与业务载荷） */
-const toApprovalCsv = (approvals: ApprovalRequest[]): string => {
-  const lines: string[] = [APPROVAL_CSV_HEADER.map(csvCell).join(',')];
-  for (const approval of approvals) {
-    lines.push(
-      [
-        approval.id,
-        approval.status,
-        approval.tenantId,
-        approval.userId,
-        approval.sessionId,
-        approval.traceId,
-        approval.tool,
-        approval.reason,
-        approval.createdAt,
-        approval.decidedAt,
-        approval.decidedBy,
-        JSON.stringify(approval.votes ?? []),
-        JSON.stringify(approval.args ?? {}),
-      ]
-        .map(csvCell)
-        .join(','),
-    );
-  }
-  return lines.join('\r\n');
-};
+/** 单条审批记录 → CSV 行（含票型明细与业务载荷） */
+const approvalCsvRow = (approval: ApprovalRequest): string => [
+  approval.id, approval.status, approval.tenantId, approval.userId, approval.sessionId,
+  approval.traceId, approval.tool, approval.reason, approval.createdAt, approval.decidedAt,
+  approval.decidedBy, JSON.stringify(approval.votes ?? []), JSON.stringify(approval.args ?? {}),
+].map(csvCell).join(',');
+
+/** 审批记录数组 → CSV 文本（小批量测试/引用用；导出接口走逐页流式写出） */
+const toApprovalCsv = (approvals: ApprovalRequest[]): string =>
+  [APPROVAL_CSV_HEADER.map(csvCell).join(','), ...approvals.map(approvalCsvRow)].join('\r\n');
+
+/** 流式 CSV 写入工具：背压等待 + 客户端断开后停止（避免大导出整块堆在内存）。 */
+async function writeCsvChunk(res: Response, chunk: string): Promise<boolean> {
+  if (res.destroyed) return false;
+  if (res.write(chunk)) return true;
+  return await new Promise<boolean>((resolve) => {
+    const onDrain = (): void => { cleanup(); resolve(true); };
+    const onClose = (): void => { cleanup(); resolve(false); };
+    const cleanup = (): void => {
+      res.off('drain', onDrain);
+      res.off('close', onClose);
+    };
+    res.once('drain', onDrain);
+    res.once('close', onClose);
+  });
+}
 
 /** 审批导出条数上限 */
 const APPROVAL_EXPORT_MAX_ROWS = 5000;
@@ -232,6 +213,22 @@ async function notifyApprovalDecided(
 
 export function adminRoutes(ctx: AppContext): Router {
   const router = Router();
+  const exportLimiter = buildRateLimiter({
+    limit: config.rateLimit.exportPerMinute,
+    redisUrl: config.rateLimit.redisUrl,
+    keyPrefix: 'eap:export:rate-limit',
+    onDegraded: () => recordRateLimitDegraded('export'),
+  });
+  const checkExportRate = async (
+    res: Response,
+    identity: ReturnType<typeof requireIdentity>,
+  ): Promise<boolean> => {
+    const rate = await exportLimiter.check(`${identity.tenantId}:${identity.userId}`);
+    if (rate.allowed) return true;
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil((rate.retryAfterMs ?? 1000) / 1000))));
+    res.status(429).json({ error: 'export_rate_limited', message: '导出请求过于频繁，请稍后重试' });
+    return false;
+  };
 
   /** 管理操作审计包装 */
   const auditAdmin = async (
@@ -559,6 +556,7 @@ export function adminRoutes(ctx: AppContext): Router {
   router.get('/v1/admin/audit/export', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const identity = requireIdentity(req);
+    if (!(await checkExportRate(res, identity))) return;
     const query = parseAuditQuery(req, res, identity);
     if (!query) return;
     // 导出总量上限：显式传 limit 表示「最多导多少行」；不传则导出全部命中记录
@@ -572,23 +570,27 @@ export function adminRoutes(ctx: AppContext): Router {
     const totalCap = parsedLimit === undefined
       ? AUDIT_EXPORT_MAX_ROWS
       : Math.min(parsedLimit, AUDIT_EXPORT_MAX_ROWS);
-    const rows: AuditEvent[] = [];
-    let cursor = query.cursor;
-    while (rows.length < totalCap) {
-      const pageSize = Math.min(AUDIT_MAX_LIMIT, totalCap - rows.length);
-      const page = await ctx.store.listAudit({ ...query, limit: pageSize, cursor });
-      if (page.length === 0) break;
-      rows.push(...page);
-      if (page.length < pageSize) break;
-      const last = page[page.length - 1];
-      cursor = { ts: last.ts, id: last.id };
-    }
-    const csv = toAuditCsv(rows);
+    // 流式导出：逐页拉取 → 逐行写出（背压等待），不在内存里攒整份 CSV。
     const filename = `audit-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
     // UTF-8 BOM —— Excel 靠它识别编码，否则中文全是乱码
-    res.send(`\uFEFF${csv}`);
+    if (!(await writeCsvChunk(res, `\uFEFF${AUDIT_CSV_HEADER.map(csvCell).join(',')}\r\n`))) return;
+    let cursor = query.cursor;
+    let written = 0;
+    while (written < totalCap) {
+      const pageSize = Math.min(AUDIT_MAX_LIMIT, totalCap - written);
+      const page = await ctx.store.listAudit({ ...query, limit: pageSize, cursor });
+      if (page.length === 0) break;
+      if (page.length > 0) {
+        if (!(await writeCsvChunk(res, `${written === 0 ? '' : '\r\n'}${page.map(auditCsvRow).join('\r\n')}`))) return;
+        written += page.length;
+      }
+      if (page.length < pageSize) break;
+      const last = page[page.length - 1];
+      cursor = { ts: last.ts, id: last.id };
+    }
+    res.end();
   }));
 
   /** 按 trace 还原完整调用链 */
@@ -1144,6 +1146,7 @@ export function adminRoutes(ctx: AppContext): Router {
    */
   router.get('/v1/admin/approvals/export', asyncHandler(async (req: Request, res: Response) => {
     const identity = requireIdentity(req);
+    if (!(await checkExportRate(res, identity))) return;
     const base = parseApprovalFilter(req, res, identity);
     if (!base) return;
     const cursorParsed = parseApprovalCursor(req.query.cursor, res);
@@ -1158,10 +1161,15 @@ export function adminRoutes(ctx: AppContext): Router {
       }
       cap = Math.min(parsed, APPROVAL_EXPORT_MAX_ROWS);
     }
-    const rows: ApprovalRequest[] = [];
+    // 流式导出：逐页拉取 → 逐行写出（背压等待），上限仍由 limit 控制。
+    const filename = `approvals-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    if (!(await writeCsvChunk(res, `\uFEFF${APPROVAL_CSV_HEADER.map(csvCell).join(',')}\r\n`))) return;
     let cursor = cursorParsed.cursor;
-    while (rows.length < cap) {
-      const pageSize = Math.min(200, cap - rows.length);
+    let written = 0;
+    while (written < cap) {
+      const pageSize = Math.min(200, cap - written);
       const page = await ctx.store.listApprovals({
         tenantId: identity.tenantId,
         ...base,
@@ -1169,15 +1177,15 @@ export function adminRoutes(ctx: AppContext): Router {
         limit: pageSize,
       });
       if (page.length === 0) break;
-      rows.push(...page);
+      if (page.length > 0) {
+        if (!(await writeCsvChunk(res, `${written === 0 ? '' : '\r\n'}${page.map(approvalCsvRow).join('\r\n')}`))) return;
+        written += page.length;
+      }
       if (page.length < pageSize) break;
       const last = page[page.length - 1]!;
       cursor = formatWorkflowCursor(last.createdAt, last.id);
     }
-    const filename = `approvals-${new Date().toISOString().replace(/[:.]/g, '-')}.csv`;
-    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-    res.send(`\uFEFF${toApprovalCsv(rows)}`);
+    res.end();
   }));
 
   router.get('/v1/admin/approvals', asyncHandler(async (req: Request, res: Response) => {
@@ -1596,6 +1604,7 @@ export function adminRoutes(ctx: AppContext): Router {
   router.get('/v1/admin/traces/export', asyncHandler(async (req: Request, res: Response) => {
     if (!assertAdmin(req, res)) return;
     const identity = requireIdentity(req);
+    if (!(await checkExportRate(res, identity))) return;
     const filter = parseTraceFilter(req, res, identity, 1000);
     if (!filter) return;
     const rows = await ctx.store.listTraces(filter);

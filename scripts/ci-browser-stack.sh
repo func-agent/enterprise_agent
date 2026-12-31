@@ -36,6 +36,7 @@ KEYCLOAK_PORT="${KEYCLOAK_PORT:-8082}"
 MCP_KNOWLEDGE_PORT="${MCP_KNOWLEDGE_PORT:-8091}"
 MCP_CHATBI_PORT="${MCP_CHATBI_PORT:-8092}"
 MCP_BUSINESS_PORT="${MCP_BUSINESS_PORT:-8093}"
+MOCK_LLM_PORT="${MOCK_LLM_PORT:-18095}"
 TEMPORAL_ADDRESS="${TEMPORAL_ADDRESS:-127.0.0.1:7233}"
 REDIS_URL="${REDIS_URL:-redis://127.0.0.1:6379}"
 WITH_AGENT_CORE="${EAP_CI_WITH_AGENT_CORE:-1}"
@@ -164,7 +165,24 @@ COMMON_ENV=(
   "AUTH_EXTERNAL_IDPS=${AUTH_EXTERNAL_IDPS:-feishu=飞书}"
   "STORAGE_ORPHAN_GC_MODE=off"
   "LIBRARY_TRASH_RETENTION_DAYS=0"
+  # 确定性本地伪模型 Provider（OpenAI 兼容）：不依赖真实商业模型/外网
+  "MINIMAX_BASE_URL=http://127.0.0.1:${MOCK_LLM_PORT}/v1"
+  "MINIMAX_PROTOCOL=openai"
+  "MINIMAX_API_KEY=sk-mock-local"
+  "MINIMAX_AUTH_MODE=bearer"
+  "OPENAI_BASE_URL=http://127.0.0.1:${MOCK_LLM_PORT}/v1"
+  "OPENAI_API_KEY=sk-mock-local"
+  "OPENAI_AUTH_MODE=bearer"
+  "EGRESS_ALLOWED_HOSTS=127.0.0.1,localhost"
+  "EGRESS_PROXY_URL="
+  "AGENT_SKILL_AUTO_INVOKE=true"
 )
+
+echo "启动本地 mock LLM（:$MOCK_LLM_PORT）..."
+nohup env "MOCK_LLM_PORT=$MOCK_LLM_PORT" "MOCK_LLM_HOST=127.0.0.1" \
+  node scripts/mock-llm.mjs > "$LOG_DIR/mock-llm.log" 2>&1 &
+echo $! > "$PID_DIR/mock-llm.pid"
+wait_port mock-llm 127.0.0.1 "$MOCK_LLM_PORT" 30 || dump_and_fail mock-llm
 
 echo "启动网关（:$GATEWAY_PORT）..."
 nohup env "${COMMON_ENV[@]}" \
@@ -185,6 +203,11 @@ echo $! > "$PID_DIR/mcp-hub.pid"
 wait_port mcp-hub 127.0.0.1 "$MCP_KNOWLEDGE_PORT" 60 || dump_and_fail mcp-hub
 wait_port mcp-hub 127.0.0.1 "$MCP_CHATBI_PORT" 60 || dump_and_fail mcp-hub
 wait_port mcp-hub 127.0.0.1 "$MCP_BUSINESS_PORT" 60 || dump_and_fail mcp-hub
+# 轻栈夹具：确保内置演示技能已发布（供技能目录/路径/自动触发脚本使用）
+SEED_GATEWAY_URL="http://127.0.0.1:${GATEWAY_PORT}" \
+SEED_KEYCLOAK_URL="http://127.0.0.1:${KEYCLOAK_PORT}" \
+KEYCLOAK_REALM="${KEYCLOAK_REALM:-enterprise}" \
+  node scripts/seed-browser-fixtures.mjs > "$LOG_DIR/seed-fixtures.log" 2>&1 || { cat "$LOG_DIR/seed-fixtures.log" >&2; exit 1; }
 
 if [ "$WITH_AGENT_CORE" = "1" ]; then
   # agent-core 的会话互斥/工作流并发租约必须走 Redis，工作流客户端必须连 Temporal；
