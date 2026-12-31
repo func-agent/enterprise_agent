@@ -49,6 +49,7 @@ interface RedisLike {
   eval(script: string, options: { keys: string[]; arguments: string[] }): Promise<unknown>;
   quit(): Promise<unknown>;
   destroy?(): void;
+  on?(event: string, listener: (...args: unknown[]) => void): unknown;
 }
 
 export interface RedisRateLimiterOptions {
@@ -110,6 +111,12 @@ export class RedisSlidingWindowRateLimiter implements RateLimiter {
             reconnectStrategy: false,
           },
         });
+        // node-redis 的 socket 断开/重连失败会 emit 'error'；没有监听器会直接以未捕获 error 事件崩溃进程。
+        client.on('error', (error: unknown) => {
+          log.warn('Redis 限流连接错误', {
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
         try {
           await client.connect();
         } catch (err) {
@@ -126,13 +133,27 @@ export class RedisSlidingWindowRateLimiter implements RateLimiter {
     return this.clientPromise;
   }
 
+  /** 丢弃当前客户端：下次 check 重新连接（连接失败或运行期断开后调用）。 */
+  private resetClient(): void {
+    const promise = this.clientPromise;
+    this.clientPromise = null;
+    if (!promise) return;
+    void promise
+      .then((client) => {
+        if (typeof client.destroy === 'function') client.destroy();
+        else void client.quit().catch(() => undefined);
+      })
+      .catch(() => undefined);
+  }
+
   async close(): Promise<void> {
     const promise = this.clientPromise;
     this.clientPromise = null;
     if (!promise) return;
     try {
       const client = await promise;
-      await client.quit().catch(() => undefined);
+      if (typeof client.destroy === 'function') client.destroy();
+      else await client.quit().catch(() => undefined);
     } catch {
       /* ignore */
     }
@@ -154,6 +175,9 @@ export class RedisSlidingWindowRateLimiter implements RateLimiter {
         ? { allowed: true }
         : { allowed: false, retryAfterMs: Math.max(0, Number(parts[1]) || this.windowMs) };
     } catch (err) {
+      // 连接失败由 connect() 自己清空缓存；运行期断开（eval 抛错）在这里释放旧客户端，
+      // 这样 Redis 恢复后下一次请求会重新建连并自动切回共享限流。
+      this.resetClient();
       const reason = err instanceof Error ? err.message : String(err);
       log.warn('Redis 限流不可用，降级进程内限流', { error: reason });
       this.options.onDegraded?.(reason);
