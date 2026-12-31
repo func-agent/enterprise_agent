@@ -2,8 +2,8 @@
   "openapi": "3.0.3",
   "info": {
     "title": "EAP Agent Gateway API",
-    "version": "1.0.0",
-    "description": "由 scripts/generate-openapi.mjs 从网关路由源码生成的契约骨架；字段级契约见 docs/api.md。"
+    "version": "1.1.0",
+    "description": "由 scripts/generate-openapi.mjs 从网关路由源码与 Agent Core 会话路由生成的契约；字段级细节见 docs/api.md。"
   },
   "servers": [
     {
@@ -40,6 +40,933 @@
             "description": "用户可读说明"
           }
         }
+      },
+      "KnowledgeSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "deptId",
+          "sensitivity",
+          "ownerId",
+          "updatedAt",
+          "contentLength",
+          "snippet"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "deptId": {
+            "type": "string"
+          },
+          "sensitivity": {
+            "type": "string",
+            "enum": [
+              "public",
+              "internal",
+              "confidential"
+            ]
+          },
+          "ownerId": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "contentLength": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "sourceType": {
+            "type": "string",
+            "enum": [
+              "text",
+              "pdf",
+              "docx",
+              "xlsx",
+              "pptx"
+            ]
+          },
+          "pageCount": {
+            "type": "integer",
+            "nullable": true
+          },
+          "parseQuality": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "low"
+            ],
+            "nullable": true
+          },
+          "docVersion": {
+            "type": "string",
+            "nullable": true
+          },
+          "effectiveDate": {
+            "type": "string",
+            "format": "date",
+            "nullable": true
+          },
+          "contextualStatus": {
+            "type": "string",
+            "enum": [
+              "none",
+              "running",
+              "ok",
+              "failed",
+              "blocked"
+            ]
+          }
+        }
+      },
+      "KnowledgeDoc": {
+        "type": "object",
+        "required": [
+          "id",
+          "tenantId",
+          "deptId",
+          "title",
+          "content",
+          "sensitivity",
+          "ownerId",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "tenantId": {
+            "type": "string"
+          },
+          "deptId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "sensitivity": {
+            "type": "string",
+            "enum": [
+              "public",
+              "internal",
+              "confidential"
+            ]
+          },
+          "ownerId": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "sourceType": {
+            "type": "string",
+            "enum": [
+              "text",
+              "pdf",
+              "docx",
+              "xlsx",
+              "pptx"
+            ]
+          },
+          "pageCount": {
+            "type": "integer",
+            "nullable": true
+          },
+          "parseQuality": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "low"
+            ],
+            "nullable": true
+          },
+          "docVersion": {
+            "type": "string",
+            "nullable": true
+          },
+          "effectiveDate": {
+            "type": "string",
+            "format": "date",
+            "nullable": true
+          }
+        }
+      },
+      "KnowledgeDocCreateRequest": {
+        "type": "object",
+        "required": [
+          "title",
+          "content"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "可选；缺省由服务端生成"
+          },
+          "title": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "deptId": {
+            "type": "string",
+            "description": "缺省取当前用户部门"
+          },
+          "sensitivity": {
+            "type": "string",
+            "enum": [
+              "public",
+              "internal",
+              "confidential"
+            ],
+            "default": "internal"
+          }
+        }
+      },
+      "KnowledgeSearchRequest": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1
+          },
+          "topK": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "default": 5
+          },
+          "effectiveAfter": {
+            "type": "string",
+            "format": "date",
+            "description": "YYYY-MM-DD"
+          },
+          "effectiveBefore": {
+            "type": "string",
+            "format": "date",
+            "description": "YYYY-MM-DD"
+          }
+        }
+      },
+      "KnowledgeSearchHit": {
+        "type": "object",
+        "required": [
+          "docId",
+          "snippet"
+        ],
+        "properties": {
+          "docId": {
+            "type": "string"
+          },
+          "chunkId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "page": {
+            "type": "integer",
+            "nullable": true
+          },
+          "pageEnd": {
+            "type": "integer",
+            "nullable": true
+          },
+          "sectionPath": {
+            "type": "string",
+            "nullable": true
+          },
+          "snippet": {
+            "type": "string"
+          },
+          "score": {
+            "type": "number"
+          },
+          "sourceType": {
+            "type": "string"
+          }
+        }
+      },
+      "KnowledgeSearchResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "query",
+              "topK",
+              "engine",
+              "count",
+              "hits"
+            ],
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "topK": {
+                "type": "integer"
+              },
+              "engine": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "hits": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/KnowledgeSearchHit"
+                }
+              },
+              "content": {
+                "type": "string"
+              },
+              "effectiveAfter": {
+                "type": "string",
+                "format": "date"
+              },
+              "effectiveBefore": {
+                "type": "string",
+                "format": "date"
+              }
+            }
+          }
+        }
+      },
+      "KnowledgeDocListResponse": {
+        "type": "object",
+        "required": [
+          "data",
+          "pagination"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/KnowledgeSummary"
+            }
+          },
+          "pagination": {
+            "type": "object",
+            "required": [
+              "page",
+              "pageSize",
+              "total",
+              "totalPages"
+            ],
+            "properties": {
+              "page": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "pageSize": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 200
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "totalPages": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      },
+      "KnowledgeDocResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/KnowledgeDoc"
+          }
+        }
+      },
+      "ApprovalVote": {
+        "type": "object",
+        "required": [
+          "userId",
+          "decision",
+          "at"
+        ],
+        "properties": {
+          "userId": {
+            "type": "string"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "rejected"
+            ]
+          },
+          "comment": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ApprovalRequest": {
+        "type": "object",
+        "required": [
+          "id",
+          "tenantId",
+          "userId",
+          "sessionId",
+          "traceId",
+          "tool",
+          "args",
+          "reason",
+          "status",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "tenantId": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "args": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "reason": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "approved",
+              "rejected",
+              "expired",
+              "executed",
+              "cancelled"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decidedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decidedBy": {
+            "type": "string"
+          },
+          "identityScope": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "votes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalVote"
+            }
+          }
+        }
+      },
+      "ApprovalListResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalRequest"
+            }
+          },
+          "hasNext": {
+            "type": "boolean"
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "ApprovalDecisionRequest": {
+        "type": "object",
+        "required": [
+          "decision"
+        ],
+        "properties": {
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "rejected"
+            ]
+          },
+          "comment": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        }
+      },
+      "ApprovalBatchDecisionRequest": {
+        "type": "object",
+        "required": [
+          "ids",
+          "decision"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 100
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "rejected"
+            ]
+          },
+          "comment": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        }
+      },
+      "ApprovalCreatedResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "approvalId",
+              "status",
+              "tool",
+              "reason",
+              "createdAt",
+              "message"
+            ],
+            "properties": {
+              "approvalId": {
+                "type": "string"
+              },
+              "status": {
+                "type": "string",
+                "enum": [
+                  "pending"
+                ]
+              },
+              "tool": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "ApprovalDecisionResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/ApprovalRequest"
+          },
+          "executed": {
+            "type": "object",
+            "required": [
+              "ok",
+              "message"
+            ],
+            "properties": {
+              "ok": {
+                "type": "boolean"
+              },
+              "message": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "AuditEvent": {
+        "type": "object",
+        "required": [
+          "id",
+          "ts",
+          "kind",
+          "tenantId",
+          "userId",
+          "traceId",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "llm",
+              "tool",
+              "admin",
+              "auth",
+              "library"
+            ]
+          },
+          "tenantId": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "deptId": {
+            "type": "string"
+          },
+          "appId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          },
+          "serverId": {
+            "type": "string"
+          },
+          "promptTokens": {
+            "type": "integer"
+          },
+          "completionTokens": {
+            "type": "integer"
+          },
+          "costUsd": {
+            "type": "number"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "error",
+              "blocked"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "AuditListResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AuditEvent"
+            }
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "TraceRecord": {
+        "type": "object",
+        "required": [
+          "traceId",
+          "tenantId",
+          "userId",
+          "name",
+          "ts",
+          "promptTokens",
+          "completionTokens",
+          "costUsd",
+          "metadata"
+        ],
+        "properties": {
+          "traceId": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "tenantId": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "input": {},
+          "output": {},
+          "promptTokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "completionTokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "costUsd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "model": {
+            "type": "string"
+          },
+          "metadata": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "TraceListResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TraceRecord"
+            }
+          }
+        }
+      },
+      "SessionSummary": {
+        "type": "object",
+        "required": [
+          "id",
+          "tenantId",
+          "userId",
+          "title",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "tenantId": {
+            "type": "string"
+          },
+          "userId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AgentMessage": {
+        "type": "object",
+        "required": [
+          "id",
+          "sessionId",
+          "role",
+          "content",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "sessionId": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "system",
+              "user",
+              "assistant",
+              "tool"
+            ]
+          },
+          "content": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "toolCalls": {},
+          "traceId": {
+            "type": "string"
+          }
+        }
+      },
+      "SessionListResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionSummary"
+            }
+          }
+        }
+      },
+      "SessionResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "$ref": "#/components/schemas/SessionSummary"
+          }
+        }
+      },
+      "AgentMessageListResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AgentMessage"
+            }
+          }
+        }
+      },
+      "SessionSkillsResponse": {
+        "type": "object",
+        "required": [
+          "data"
+        ],
+        "properties": {
+          "data": {
+            "type": "object",
+            "required": [
+              "skillIds"
+            ],
+            "properties": {
+              "skillIds": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "SessionSkillsUpdateRequest": {
+        "type": "object",
+        "required": [
+          "skillIds"
+        ],
+        "properties": {
+          "skillIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 5
+          }
+        }
       }
     },
     "responses": {
@@ -52,10 +979,262 @@
             }
           }
         }
+      },
+      "Csv": {
+        "description": "CSV 文件（UTF-8 BOM，Excel 友好）",
+        "content": {
+          "text/csv": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
       }
     }
   },
   "paths": {
+    "/api/sessions": {
+      "get": {
+        "tags": [
+          "sessions"
+        ],
+        "operationId": "get_api_sessions",
+        "summary": "GET /api/sessions",
+        "x-route-file": "packages/agent-core/src/session-routes.ts",
+        "servers": [
+          {
+            "url": "http://127.0.0.1:8090",
+            "description": "本地 Agent Core（/api/sessions）"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionListResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}": {
+      "get": {
+        "tags": [
+          "sessions"
+        ],
+        "operationId": "get_api_sessions_id",
+        "summary": "GET /api/sessions/:id",
+        "x-route-file": "packages/agent-core/src/session-routes.ts",
+        "servers": [
+          {
+            "url": "http://127.0.0.1:8090",
+            "description": "本地 Agent Core（/api/sessions）"
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "sessions"
+        ],
+        "operationId": "delete_api_sessions_id",
+        "summary": "DELETE /api/sessions/:id",
+        "x-route-file": "packages/agent-core/src/session-routes.ts",
+        "servers": [
+          {
+            "url": "http://127.0.0.1:8090",
+            "description": "本地 Agent Core（/api/sessions）"
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "null"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/messages": {
+      "get": {
+        "tags": [
+          "sessions"
+        ],
+        "operationId": "get_api_sessions_id_messages",
+        "summary": "GET /api/sessions/:id/messages",
+        "x-route-file": "packages/agent-core/src/session-routes.ts",
+        "servers": [
+          {
+            "url": "http://127.0.0.1:8090",
+            "description": "本地 Agent Core（/api/sessions）"
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentMessageListResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/skills": {
+      "get": {
+        "tags": [
+          "sessions"
+        ],
+        "operationId": "get_api_sessions_id_skills",
+        "summary": "GET /api/sessions/:id/skills",
+        "x-route-file": "packages/agent-core/src/session-routes.ts",
+        "servers": [
+          {
+            "url": "http://127.0.0.1:8090",
+            "description": "本地 Agent Core（/api/sessions）"
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionSkillsResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "sessions"
+        ],
+        "operationId": "patch_api_sessions_id_skills",
+        "summary": "PATCH /api/sessions/:id/skills",
+        "x-route-file": "packages/agent-core/src/session-routes.ts",
+        "servers": [
+          {
+            "url": "http://127.0.0.1:8090",
+            "description": "本地 Agent Core（/api/sessions）"
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionSkillsUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionSkillsResponse"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/v1/admin/agents": {
       "get": {
         "tags": [
@@ -82,9 +1261,61 @@
         "operationId": "get_v1_admin_approvals",
         "summary": "GET /v1/admin/approvals",
         "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "approved",
+                "executed",
+                "rejected",
+                "expired",
+                "cancelled"
+              ]
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalListResponse"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -138,9 +1369,26 @@
             }
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalDecisionRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalDecisionResponse"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -156,6 +1404,16 @@
         "operationId": "post_v1_admin_approvals_batch_decide",
         "summary": "POST /v1/admin/approvals/batch-decide",
         "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApprovalBatchDecisionRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
@@ -174,9 +1432,55 @@
         "operationId": "get_v1_admin_approvals_export",
         "summary": "GET /v1/admin/approvals/export",
         "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "approved",
+                "executed",
+                "rejected",
+                "expired",
+                "cancelled"
+              ]
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 5000,
+              "default": 5000
+            },
+            "description": "导出上限"
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+            "$ref": "#/components/responses/Csv"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -280,9 +1584,141 @@
         "operationId": "get_v1_admin_audit",
         "summary": "GET /v1/admin/audit",
         "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "仅平台管理员可跨租户"
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "llm",
+                "tool",
+                "admin",
+                "auth",
+                "library"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "error",
+                "blocked"
+              ]
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "trace_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000,
+              "default": 200
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "base64url 游标，来自上一页 nextCursor"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuditListResponse"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -326,9 +1762,134 @@
         "operationId": "get_v1_admin_audit_export",
         "summary": "GET /v1/admin/audit/export",
         "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "仅平台管理员可跨租户"
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "llm",
+                "tool",
+                "admin",
+                "auth",
+                "library"
+              ]
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "ok",
+                "error",
+                "blocked"
+              ]
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "model",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "app_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "reason",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "trace_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date-time"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000,
+              "default": 200
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "base64url 游标，来自上一页 nextCursor"
+          }
+        ],
         "responses": {
           "200": {
-            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+            "$ref": "#/components/responses/Csv"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -1020,9 +2581,46 @@
         "operationId": "get_v1_admin_traces",
         "summary": "GET /v1/admin/traces",
         "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "仅平台管理员可跨租户"
+          },
+          {
+            "name": "trace_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceListResponse"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -1038,9 +2636,39 @@
         "operationId": "get_v1_admin_traces_export",
         "summary": "GET /v1/admin/traces/export",
         "x-route-file": "packages/gateway/src/routes/admin.ts",
+        "parameters": [
+          {
+            "name": "tenant_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "仅平台管理员可跨租户"
+          },
+          {
+            "name": "trace_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 1000
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+            "$ref": "#/components/responses/Csv"
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -1326,9 +2954,116 @@
         "operationId": "get_v1_knowledge_docs",
         "summary": "GET /v1/knowledge/docs",
         "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "标题+正文关键字过滤"
+          },
+          {
+            "name": "dept_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "sensitivity",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "public",
+                "internal",
+                "confidential"
+              ]
+            }
+          },
+          {
+            "name": "effectiveAfter",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "YYYY-MM-DD"
+          },
+          {
+            "name": "effectiveBefore",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            },
+            "description": "YYYY-MM-DD"
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "updatedAt",
+                "effectiveDate",
+                "title"
+              ]
+            },
+            "description": "默认 updatedAt"
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            },
+            "description": "默认 title 升序，其余降序"
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 50
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeDocListResponse"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -1342,9 +3077,26 @@
         "operationId": "post_v1_knowledge_docs",
         "summary": "POST /v1/knowledge/docs",
         "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeDocCreateRequest"
+              }
+            }
+          }
+        },
         "responses": {
-          "200": {
-            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+          "202": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalCreatedResponse"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -1372,7 +3124,14 @@
         ],
         "responses": {
           "200": {
-            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeDocResponse"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"
@@ -1642,9 +3401,26 @@
         "operationId": "post_v1_knowledge_search",
         "summary": "POST /v1/knowledge/search",
         "x-route-file": "packages/gateway/src/routes/knowledge.ts",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KnowledgeSearchRequest"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
-            "description": "成功（请求/响应字段见 docs/api.md 与对应路由实现）"
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KnowledgeSearchResponse"
+                }
+              }
+            }
           },
           "default": {
             "$ref": "#/components/responses/Error"

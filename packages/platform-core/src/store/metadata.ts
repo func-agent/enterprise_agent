@@ -55,6 +55,16 @@ import {
 } from './library-followups.js';
 import { RUNTIME_SETTINGS_SQLITE_DDL } from './runtime-settings.js';
 import { LIST_INDEXES_SQLITE_DDL } from './list-indexes.js';
+import { LIBRARY_ACTIVE_INDEXES_SQLITE_DDL } from './library-active-indexes.js';
+import {
+  KNOWLEDGE_DOC_SELECT_COLUMNS,
+  MESSAGE_SELECT_COLUMNS,
+  SESSION_SELECT_COLUMNS,
+  SKILL_SELECT_COLUMNS,
+  SKILL_TRIGGER_SELECT_COLUMNS,
+  WORKFLOW_SELECT_COLUMNS,
+  WORKFLOW_TEMPLATE_SELECT_COLUMNS,
+} from './list-columns.js';
 import {
   KNOWLEDGE_PDF_SQLITE_DDL,
   KNOWLEDGE_VERSIONS_SQLITE_DDL,
@@ -954,6 +964,7 @@ export class SqliteMetadataStore implements MetadataStore {
     this.library.init();
     // 列表查询索引（迁移 0017 同口径）：必须在 library_items / approvals 等表建好之后执行。
     this.db.exec(LIST_INDEXES_SQLITE_DDL);
+    this.db.exec(LIBRARY_ACTIVE_INDEXES_SQLITE_DDL);
     // 轻量迁移：新增列（老库兼容）。
     // 必须先查列是否存在再 ALTER：SQLite 在列已存在时抛 "duplicate column name"，
     // 直接 catch 会把其他真实错误一起吞掉，两端行为也会分裂。
@@ -1271,8 +1282,8 @@ export class SqliteMetadataStore implements MetadataStore {
 
   async listSessions(tenantId: string, userId?: string): Promise<SessionRecord[]> {
     const rows = userId
-      ? this.db.prepare('SELECT * FROM sessions WHERE tenant_id=? AND user_id=? ORDER BY updated_at DESC').all(tenantId, userId)
-      : this.db.prepare('SELECT * FROM sessions WHERE tenant_id=? ORDER BY updated_at DESC').all(tenantId);
+      ? this.db.prepare(`SELECT ${SESSION_SELECT_COLUMNS} FROM sessions WHERE tenant_id=? AND user_id=? ORDER BY updated_at DESC`).all(tenantId, userId)
+      : this.db.prepare(`SELECT ${SESSION_SELECT_COLUMNS} FROM sessions WHERE tenant_id=? ORDER BY updated_at DESC`).all(tenantId);
     return (rows as any[]).map((r) => ({
       id: r.id,
       tenantId: r.tenant_id,
@@ -1300,7 +1311,7 @@ export class SqliteMetadataStore implements MetadataStore {
 
   async listMessages(sessionId: string): Promise<MessageRecord[]> {
     const rows = this.db
-      .prepare('SELECT * FROM messages WHERE session_id=? ORDER BY created_at ASC, rowid ASC')
+      .prepare(`SELECT ${MESSAGE_SELECT_COLUMNS} FROM messages WHERE session_id=? ORDER BY created_at ASC, rowid ASC`)
       .all(sessionId) as any[];
     return rows.map((r) => ({
       id: r.id,
@@ -1824,7 +1835,7 @@ export class SqliteMetadataStore implements MetadataStore {
     }
     args.push(resolveWorkflowListLimit(filter.limit));
     const rows = this.db.prepare(
-      `SELECT * FROM workflows WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT ?`,
+      `SELECT ${WORKFLOW_SELECT_COLUMNS} FROM workflows WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT ?`,
     ).all(...args);
     return rows.map(mapWorkflowRow);
   }
@@ -2547,7 +2558,7 @@ export class SqliteMetadataStore implements MetadataStore {
     }
     args.push(resolveWorkflowListLimit(options?.limit));
     const rows = this.db.prepare(
-      `SELECT * FROM workflow_templates WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT ?`,
+      `SELECT ${WORKFLOW_TEMPLATE_SELECT_COLUMNS} FROM workflow_templates WHERE ${where.join(' AND ')} ORDER BY updated_at DESC, id DESC LIMIT ?`,
     ).all(...args);
     return rows.map(mapWorkflowTemplateRow);
   }
@@ -2560,7 +2571,7 @@ export class SqliteMetadataStore implements MetadataStore {
     const { clause, args } = skillWhereSqlite(filter);
     const limit = resolveSkillListLimit(filter.limit);
     const offset = Math.max(0, Math.trunc(filter.offset ?? 0));
-    const sql = `SELECT * FROM skills ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`;
+    const sql = `SELECT ${SKILL_SELECT_COLUMNS} FROM skills ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`;
     const rows = this.db.prepare(sql).all(...args, limit, offset) as Record<string, unknown>[];
     return rows.map((row) => skillFromRow(row));
   }
@@ -2570,7 +2581,7 @@ export class SqliteMetadataStore implements MetadataStore {
   async listSkillTriggers(filter: SkillTriggerFilter): Promise<SkillTriggerRecord[]> {
     const { clause, args } = skillTriggerWhereSqlite(filter);
     const limit = resolveSkillListLimit(filter.limit);
-    const sql = `SELECT * FROM skill_triggers ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ?`;
+    const sql = `SELECT ${SKILL_TRIGGER_SELECT_COLUMNS} FROM skill_triggers ${clause.length ? `WHERE ${clause.join(' AND ')}` : ''} ORDER BY updated_at DESC, id DESC LIMIT ?`;
     const rows = this.db.prepare(sql).all(...args, limit) as Record<string, unknown>[];
     return rows.map((row) => skillTriggerFromRow(row));
   }
@@ -2625,7 +2636,7 @@ export class SqliteMetadataStore implements MetadataStore {
 
   async listSkillVersions(skillId: string): Promise<SkillRecord[]> {
     const rows = this.db
-      .prepare('SELECT * FROM skills WHERE skill_id=? ORDER BY version DESC')
+      .prepare(`SELECT ${SKILL_SELECT_COLUMNS} FROM skills WHERE skill_id=? ORDER BY version DESC`)
       .all(skillId) as Record<string, unknown>[];
     return rows.map((row) => skillFromRow(row));
   }
@@ -2820,7 +2831,7 @@ export class SqliteMetadataStore implements MetadataStore {
       }
     }
     const rows = this.db
-      .prepare(`SELECT * FROM knowledge_docs WHERE ${where.join(' AND ')} ORDER BY updated_at DESC`)
+      .prepare(`SELECT ${KNOWLEDGE_DOC_SELECT_COLUMNS} FROM knowledge_docs WHERE ${where.join(' AND ')} ORDER BY updated_at DESC`)
       .all(...params) as any[];
     return rows.map((r) => knowledgeDocFromRow(r));
   }
