@@ -433,14 +433,15 @@ export function PageHead({
   actions?: ReactNode;
 }) {
   return (
-    <header className="page-head sm:grid sm:grid-cols-[minmax(0,1fr)_auto] sm:gap-x-4 sm:gap-y-0">
+    <header className="page-head sm:grid sm:grid-cols-[minmax(max-content,1fr)_minmax(0,auto)] sm:gap-x-4 sm:gap-y-0">
       {/* 导航开关放在原标题的位置（内容区左缘），标题与下方说明行整体右移一个开关位
-          （size-7 + gap-2 = 36px）；内容卡片保持原左右对称边距，不再整页右移。 */}
+          （size-7 + gap-2 = 36px）；内容卡片保持原左右对称边距，不再整页右移。
+          首列用 minmax(max-content,1fr)：操作按钮再多也不能把标题列压到逐字换行。 */}
       <div className="flex min-w-0 items-center gap-2">
         <NavToggle />
         <h1 className="page-title">{title}</h1>
       </div>
-      {actions ? <div className="page-actions ml-auto shrink-0 justify-end max-sm:ml-0 max-sm:w-full max-sm:justify-start">{actions}</div> : null}
+      {actions ? <div className="page-actions ml-auto min-w-0 shrink-0 justify-end max-sm:ml-0 max-sm:w-full max-sm:justify-start">{actions}</div> : null}
       {subtitle || description ? (
         <div className="min-w-0 basis-full sm:col-span-full md:ps-9">
           {subtitle ? <p className="page-subtitle whitespace-nowrap">{subtitle}</p> : null}

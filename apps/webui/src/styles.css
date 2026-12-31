@@ -414,7 +414,7 @@ select option:disabled {
   }
 
   .page-title {
-    @apply text-xl font-semibold tracking-tight;
+    @apply text-xl font-semibold tracking-tight whitespace-nowrap;
   }
 
   .page-subtitle {

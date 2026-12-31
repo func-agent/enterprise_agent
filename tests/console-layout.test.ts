@@ -77,6 +77,18 @@ describe('控制台页头布局门禁', () => {
     expect(body).not.toContain('page-gutter');
   });
 
+  it('页头标题列有 max-content 保底且标题禁止换行（操作按钮再多也不能把标题挤成竖排）', async () => {
+    const source = await readFile(repo('apps/webui/src/components/ui.tsx'), 'utf8');
+    const body = source.slice(source.indexOf('export function PageHead'));
+    expect(body).toContain('sm:grid-cols-[minmax(max-content,1fr)_minmax(0,auto)]');
+    const css = await readFile(repo('apps/webui/src/styles.css'), 'utf8');
+    const rule = /\.page-title\s*\{[^}]*whitespace-nowrap[^}]*\}/.exec(css);
+    expect(rule, '.page-title 必须带 whitespace-nowrap，防止中文标题逐字竖排').not.toBeNull();
+    // 反向对照：旧布局（minmax(0,1fr) + 无 nowrap）必须不满足判据
+    const oldBody = body.replace('minmax(max-content,1fr)', 'minmax(0,1fr)');
+    expect(oldBody).not.toContain('sm:grid-cols-[minmax(max-content,1fr)_minmax(0,auto)]');
+  });
+
   it('页面滚动容器必须固定预留滚动条位置（跨页左缘一致的前提）', async () => {
     const css = await readFile(repo('apps/webui/src/styles.css'), 'utf8');
     // 不预留的话，「这页能不能滚」会改变内容区宽度，而 PageShell 是 mx-auto 居中的 ——

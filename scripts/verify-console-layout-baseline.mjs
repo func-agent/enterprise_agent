@@ -95,8 +95,13 @@ async function measure(page) {
       ? [...head.parentElement.children].find((el) => el !== head && visible(el))
       : null;
     const lines = head ? [...head.querySelectorAll('p')].filter(visible) : [];
+    const titleRect = h1 ? h1.getBoundingClientRect() : null;
+    const titleStyle = h1 ? getComputedStyle(h1) : null;
+    const titleSingleLine = Boolean(titleRect && titleStyle && titleRect.height <= parseFloat(titleStyle.fontSize) * 1.8);
     return {
       titleX: inkX(h1),
+      titleSingleLine,
+      titleHeight: titleRect ? Math.round(titleRect.height) : null,
       // 说明行**各自**的左基线 —— 只记行数不够：说明行整体偏移不会被发现。
       lineXs: lines.map((line) => inkX(line)),
       headerRows: lines.length,
@@ -199,6 +204,7 @@ try {
       if (actual[key].titleX !== null) {
         check(actual[key].gutter === 'stable', `${key} 的滚动容器未固定预留滚动条位置（${actual[key].gutter}）`);
         check(actual[key].headerRows >= 2, `${key} 页头说明行只有 ${actual[key].headerRows} 行（应为主旨行 + 补充行）`);
+        check(actual[key].titleSingleLine, `${key} 页头标题被折成多行（高度 ${actual[key].titleHeight}px）`);
         // 页头导航开关占据原标题位置，标题（与说明行）在 md+ 相对内容块右移 36px；
         // 内容块保持容器左右对称边距。窄屏没有该开关，标题与内容块应同线。
         const width = Number(key.split('@')[1] ?? 0);
