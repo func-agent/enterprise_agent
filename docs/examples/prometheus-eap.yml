@@ -26,3 +26,15 @@ scrape_configs:
         labels:
           service: agentgateway
           namespace: eap-app
+
+  # MCP Hub：知识库检索共享缓存命中/失效/降级计数器（/metrics 无鉴权，仅集群内部端口）。
+  # 三个 MCP Server 在同一进程内共享计数器；这里只抓 knowledge 端口(8091)，避免重复计数。
+  - job_name: eap-mcphub
+    metrics_path: /metrics
+    scheme: http
+    static_configs:
+      - targets:
+          - mcp-hub.eap-app.svc:8091
+        labels:
+          service: mcp-hub
+          namespace: eap-app

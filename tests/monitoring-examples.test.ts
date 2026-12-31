@@ -15,7 +15,9 @@ const adminSource = readFileSync(resolve(ROOT, 'packages/gateway/src/routes/admi
 const parseMetricsSource = readFileSync(resolve(ROOT, 'packages/gateway/src/knowledge/parse-metrics.ts'), 'utf8');
 const httpMetricsSource = readFileSync(resolve(ROOT, 'packages/gateway/src/http-metrics.ts'), 'utf8');
 const approvalMetricsSource = readFileSync(resolve(ROOT, 'packages/gateway/src/approval-metrics.ts'), 'utf8');
-const metricsSource = `${adminSource}\n${parseMetricsSource}\n${httpMetricsSource}\n${approvalMetricsSource}`;
+const searchCacheMetricsSource = readFileSync(resolve(ROOT, 'packages/mcp-hub/src/search-cache-metrics.ts'), 'utf8');
+const rateLimitMetricsSource = readFileSync(resolve(ROOT, 'packages/gateway/src/rate-limit-metrics.ts'), 'utf8');
+const metricsSource = `${adminSource}\n${parseMetricsSource}\n${httpMetricsSource}\n${approvalMetricsSource}\n${searchCacheMetricsSource}\n${rateLimitMetricsSource}`;
 
 describe('Prometheus 示例与 /metrics 契约', () => {
   it('抓取配置指向 /metrics 并声明 Bearer 令牌文件，告警规则含关键告警', () => {
@@ -23,6 +25,9 @@ describe('Prometheus 示例与 /metrics 契约', () => {
     expect(scrape).toContain('authorization:');
     expect(scrape).toContain('credentials_file:');
     expect(scrape).toContain('agentgateway.eap-app.svc:8080');
+    // MCP Hub 搜索缓存指标抓取（内部端口无鉴权，只抓 knowledge 端口避免三端口重复计数）
+    expect(scrape).toContain('job_name: eap-mcphub');
+    expect(scrape).toContain('mcp-hub.eap-app.svc:8091');
     for (const alert of [
       'EapOrphanGcAlert',
       'EapOrphanGcOrphanCountHigh',
@@ -38,6 +43,10 @@ describe('Prometheus 示例与 /metrics 契约', () => {
       'EapHttp5xxRateHigh',
       'EapApprovalsPendingHigh',
       'EapApprovalsPendingOldestHigh',
+      'EapKnowledgeSearchCacheDegradedHigh',
+      'EapKnowledgeRateLimitDegradedHigh',
+      'EapKnowledgeSearchCacheMissRateHigh',
+      'EapWriteRateLimitDegradedHigh',
     ]) {
       expect(rules).toContain(`alert: ${alert}`);
     }
@@ -81,6 +90,9 @@ describe('Prometheus 示例与 /metrics 契约', () => {
     expect(template).toContain('monitoring.coreos.com/v1');
     expect(template).toContain('authorizationSecret');
     expect(template).toContain('path: /metrics');
+    expect(template).toContain('eap.fullname" . }}-mcp-hub');
+    expect(template).toContain('app.kubernetes.io/component: mcp-hub');
+    expect(template).toContain('port: knowledge');
   });
 });
 
@@ -100,6 +112,12 @@ describe('Grafana 看板示例', () => {
     expect(exprs.join('\n')).toContain('eap_http_request_duration_ms_bucket');
     expect(exprs.join('\n')).toContain('eap_approvals_pending');
     expect(exprs.join('\n')).toContain('eap_approvals_pending_oldest_age_seconds');
+    expect(exprs.join('\n')).toContain('eap_knowledge_search_cache_hits_total');
+    expect(exprs.join('\n')).toContain('eap_knowledge_search_cache_misses_total');
+    expect(exprs.join('\n')).toContain('eap_knowledge_search_cache_invalidations_total');
+    expect(exprs.join('\n')).toContain('eap_knowledge_search_cache_degraded_total');
+    expect(exprs.join('\n')).toContain('eap_knowledge_rate_limit_degraded_total');
+    expect(exprs.join('\n')).toContain('eap_rate_limit_degraded_total');
   });
 });
 

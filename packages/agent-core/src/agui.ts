@@ -34,6 +34,7 @@ import {
   type RunStateStep,
   type RunStateSubagent,
   type RunStateTokens,
+  type RateLimiter,
 } from '@eap/platform-core';
 import { requireIdentity } from '@eap/auth-middleware';
 import type { AgentRunEvent, AgentRuntime } from './runtime.js';
@@ -643,6 +644,8 @@ export interface AguiDeps {
    * 实例，互斥形同虚设（运行中的会话可能被删掉）。
    */
   lifecycle: SessionLifecycle;
+  /** 可选的对话发送限流器（main.ts 注入；测试/脚本不传则不限流）。 */
+  rateLimiter?: RateLimiter;
 }
 
 /**
@@ -666,6 +669,14 @@ export function createAguiHandler(deps: AguiDeps) {
     if (!token) {
       res.status(401).json({ error: 'missing_token', message: '缺少 Authorization: Bearer <token>' });
       return;
+    }
+    if (deps.rateLimiter) {
+      const rate = await deps.rateLimiter.check(`${identity.tenantId}:${identity.userId}`);
+      if (!rate.allowed) {
+        res.setHeader('Retry-After', String(Math.max(1, Math.ceil((rate.retryAfterMs ?? 1000) / 1000))));
+        res.status(429).json({ error: 'chat_rate_limited', message: '对话请求过于频繁，请稍后重试' });
+        return;
+      }
     }
     const input = parseRunInput(req.body);
     const message = pickUserMessage(input);

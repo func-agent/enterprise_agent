@@ -10,6 +10,7 @@ import {
   config,
   corsMiddleware,
   createLogger,
+  buildRateLimiter,
   createMetadataStore,
   epochSourceFromStore,
   type MetadataStore,
@@ -271,7 +272,12 @@ async function main() {
   }));
 
   /** AG-UI 标准事件流（控制台流式对话） */
-  app.post('/ag-ui', asyncHandler(createAguiHandler({ runtime, store, lifecycle })));
+  const aguiChatLimiter = buildRateLimiter({
+    limit: config.rateLimit.chatPerMinute,
+    redisUrl: config.rateLimit.redisUrl,
+    keyPrefix: 'eap:chat:rate-limit',
+  });
+  app.post('/ag-ui', asyncHandler(createAguiHandler({ runtime, store, lifecycle, rateLimiter: aguiChatLimiter })));
 
   /** 未捕获异常兜底 —— 异步路由的 rejected promise 必须有出口 */
   app.use(agentErrorHandler);

@@ -6,6 +6,7 @@ import { Router, type Request, type Response } from 'express';
 import { renderKnowledgeParseMetrics } from '../knowledge/parse-metrics.js';
 import { renderHttpMetrics } from '../http-metrics.js';
 import { renderApprovalMetrics } from '../approval-metrics.js';
+import { renderRateLimitMetrics } from '../rate-limit-metrics.js';
 import {
   ADMIN_ROLES,
   APPROVER_ROLES,
@@ -1887,6 +1888,7 @@ export function adminRoutes(ctx: AppContext): Router {
       '# TYPE eap_storage_orphan_gc_deleted_total counter',
       `eap_storage_orphan_gc_deleted_total ${counters.orphanGc.deletedTotal}`,
       ...renderApprovalMetrics(approvalBacklog),
+      ...renderRateLimitMetrics(),
       ...renderKnowledgeParseMetrics(),
       ...renderHttpMetrics(),
     ];

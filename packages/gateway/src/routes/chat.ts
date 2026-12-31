@@ -5,6 +5,7 @@
 import { Router, type Request, type Response } from 'express';
 import {
   asyncHandler,
+  buildRateLimiter,
   config,
   createLogger,
   GATEWAY_ACTOR_ASSERTION_AUDIENCE,
@@ -21,6 +22,7 @@ import type { AppContext } from '../context.js';
 import { requireIdentity } from '@eap/auth-middleware';
 import { ProviderError } from '../llm/providers.js';
 import { workflowContextFromHeaders } from './workflow-context.js';
+import { recordRateLimitDegraded } from '../rate-limit-metrics.js';
 
 const log = createLogger('gateway:route:chat');
 
@@ -130,6 +132,21 @@ export async function resolveRequestIdentity(
 
 export function chatRoutes(ctx: AppContext): Router {
   const router = Router();
+  const chatLimiter = buildRateLimiter({
+    limit: config.rateLimit.chatPerMinute,
+    redisUrl: config.rateLimit.redisUrl,
+    keyPrefix: 'eap:chat:rate-limit',
+    onDegraded: () => recordRateLimitDegraded('chat'),
+  });
+  const checkChatRate = async (res: Response, identity: Identity): Promise<boolean> => {
+    const rate = await chatLimiter.check(`${identity.tenantId}:${identity.userId}`);
+    if (rate.allowed) return true;
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil((rate.retryAfterMs ?? 1000) / 1000))));
+    res.status(429).json({
+      error: { message: '对话请求过于频繁，请稍后重试', type: 'rate_limit_error', code: 'chat_rate_limited' },
+    });
+    return false;
+  };
 
   // 虚拟模型列表（租户白名单过滤）
   router.get('/v1/models', asyncHandler(async (req: Request, res: Response) => {
@@ -171,6 +188,7 @@ export function chatRoutes(ctx: AppContext): Router {
       return;
     }
     const identity = resolvedIdentity.identity;
+    if (!(await checkChatRate(res, identity))) return;
     const body = req.body ?? {};
     let workflow: ReturnType<typeof workflowContextFromHeaders>;
     try {
@@ -448,6 +466,7 @@ export function chatRoutes(ctx: AppContext): Router {
       return;
     }
     const identity = resolvedIdentity.identity;
+    if (!(await checkChatRate(res, identity))) return;
     const body = req.body ?? {};
     const model = String(body.model ?? 'embedding-model');
     const input = body.input;

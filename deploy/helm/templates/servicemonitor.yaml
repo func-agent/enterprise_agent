@@ -36,3 +36,32 @@ spec:
           key: {{ $.Values.monitoring.serviceMonitor.authorizationKey | default "token" | quote }}
       {{- end }}
 {{- end }}
+
+---
+{{/* MCP Hub：知识库检索共享缓存指标（/metrics 无鉴权，内部端口 knowledge/8091），无需 Bearer Secret */}}
+{{- if and .Values.monitoring.serviceMonitor.enabled .Values.gatewayLayer.mcpHub.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ include "eap.fullname" . }}-mcp-hub
+  namespace: {{ include "eap.ns.app" . }}
+  labels:
+    {{- include "eap.labels" . | nindent 4 }}
+    {{- with .Values.monitoring.serviceMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  jobLabel: app.kubernetes.io/name
+  namespaceSelector:
+    matchNames:
+      - {{ include "eap.ns.app" . }}
+  selector:
+    matchLabels:
+      {{- include "eap.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: mcp-hub
+  endpoints:
+    - port: knowledge
+      path: /metrics
+      interval: {{ .Values.monitoring.serviceMonitor.interval | quote }}
+      scrapeTimeout: {{ .Values.monitoring.serviceMonitor.scrapeTimeout | quote }}
+{{- end }}

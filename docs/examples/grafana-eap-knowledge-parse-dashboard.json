@@ -2,7 +2,7 @@
   "uid": "eap-knowledge-parse",
   "title": "EAP 知识库解析与上传",
   "schemaVersion": 39,
-  "version": 2,
+  "version": 3,
   "refresh": "30s",
   "panels": [
     {
@@ -164,6 +164,47 @@
       "gridPos": {
         "x": 0,
         "y": 32,
+        "w": 24,
+        "h": 8
+      }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "知识库搜索缓存与限流降级",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${DS_PROMETHEUS}"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (layer) (rate(eap_knowledge_search_cache_hits_total[5m]))"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(eap_knowledge_search_cache_misses_total[5m]))"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(eap_knowledge_search_cache_invalidations_total[5m]))"
+        },
+        {
+          "refId": "D",
+          "expr": "sum(rate(eap_knowledge_search_cache_degraded_total[5m]))"
+        },
+        {
+          "refId": "E",
+          "expr": "sum(rate(eap_knowledge_rate_limit_degraded_total[5m]))"
+        },
+        {
+          "refId": "F",
+          "expr": "sum by (scope) (rate(eap_rate_limit_degraded_total[5m]))"
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 40,
         "w": 24,
         "h": 8
       }

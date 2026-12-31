@@ -660,6 +660,17 @@ export const config = {
     contextualMaxChunks: positiveInt('KNOWLEDGE_CONTEXTUAL_MAX_CHUNKS', 100),
   },
 
+  rateLimit: {
+    /** 通用 Redis 限流地址（缺省回退 KNOWLEDGE_RATE_LIMIT_REDIS_URL；都为空走进程内限流） */
+    redisUrl: env('RATE_LIMIT_REDIS_URL', '') || env('KNOWLEDGE_RATE_LIMIT_REDIS_URL', ''),
+    /** 资料空间写操作每用户每分钟上限（0 = 关闭） */
+    libraryWritePerMinute: positiveInt('LIBRARY_WRITE_RATE_LIMIT_PER_MINUTE', 120),
+    /** 对话/嵌入请求每用户每分钟上限（网关 OpenAI 兼容接口 + Agent Core /ag-ui；0 = 关闭） */
+    chatPerMinute: positiveInt('CHAT_RATE_LIMIT_PER_MINUTE', 120),
+    /** 开发态令牌签发每 IP 每分钟上限（0 = 关闭） */
+    authTokenPerMinute: positiveInt('AUTH_DEV_TOKEN_RATE_LIMIT_PER_MINUTE', 60),
+  },
+
   library: {
     maxFileBytes: positiveInt('LIBRARY_MAX_FILE_BYTES', 16 * 1024 * 1024),
     spaceQuotaBytes: positiveInt('LIBRARY_SPACE_QUOTA_BYTES', 100 * 1024 * 1024),
