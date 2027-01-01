@@ -451,7 +451,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
         }
       />
 
-      {error ? <ErrorNotice title="加载失败" message={error} onRetry={() => void load()} /> : null}
+      {error ? <div className="mb-4"><ErrorNotice title="加载失败" message={error} onRetry={() => void load()} /></div> : null}
 
       <div
         className="bg-muted inline-flex shrink-0 self-start rounded-lg p-0.5"
@@ -490,7 +490,7 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
       </div>
 
       <div
-        className="workflow-list-scroll mt-4 min-h-0 flex-1 space-y-4 overflow-y-auto"
+        className="workflow-list-scroll mt-4 min-h-0 flex-1 space-y-5 overflow-y-auto"
         role="tabpanel"
         id={`workflow-panel-${activeTab}`}
         aria-labelledby={`workflow-tab-${activeTab}`}

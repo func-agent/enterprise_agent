@@ -77,6 +77,37 @@ describe('控制台页头布局门禁', () => {
     expect(body).not.toContain('page-gutter');
   });
 
+  it('页面顶层面板与错误提示间距统一（面板 20px / 提示 16px，杜绝零间距或 36px 叠加）', async () => {
+    const budget = await readFile(repo('apps/webui/src/pages/BudgetPage.tsx'), 'utf8');
+    expect(budget).toContain('<Panel title="租户预算" className="mb-5">');
+    const users = await readFile(repo('apps/webui/src/pages/UsersPage.tsx'), 'utf8');
+    expect(users).toContain('title="外部身份接入（OIDC / 企业 IdP）"\n            className="mt-5"');
+    const workflows = await readFile(repo('apps/webui/src/pages/WorkflowsPage.tsx'), 'utf8');
+    expect(workflows).toContain('space-y-5 overflow-y-auto');
+    expect(workflows).toContain('<div className="mb-4"><ErrorNotice title="加载失败"');
+    const run = await readFile(repo('apps/webui/src/pages/WorkflowRunPage.tsx'), 'utf8');
+    expect(run).toContain('<div className="flex flex-col gap-5">');
+    const templates = await readFile(repo('apps/webui/src/pages/WorkflowTemplatesPage.tsx'), 'utf8');
+    expect(templates).not.toContain('className="mt-4 flex shrink-0 flex-wrap items-center gap-2"');
+    expect(templates).toContain('<div className="mt-4 flex min-h-0 flex-1 flex-col">');
+    expect(templates).toContain('<div className="mb-4"><ErrorNotice title="模板加载失败"');
+    for (const [file, needle] of [
+      ['apps/webui/src/pages/ApprovalsPage.tsx', '<div className="mb-4"><ErrorNotice title="导出失败"'],
+      ['apps/webui/src/pages/AuditPage.tsx', '<div className="mb-4"><ErrorNotice message={error}'],
+      ['apps/webui/src/pages/AuditPage.tsx', '<div className="mb-3"><ErrorNotice title="导出失败"'],
+      ['apps/webui/src/pages/AuditPage.tsx', '<div className="mb-3"><ErrorNotice title="Trace 导出失败"'],
+      ['apps/webui/src/pages/SkillsPage.tsx', '<div className="mb-4"><ErrorNotice message={error}'],
+      ['apps/webui/src/pages/LibraryPage.tsx', '<div className="mb-4"><ErrorNotice title="当前为受限只读状态"'],
+      ['apps/webui/src/components/ProviderManager.tsx', 'credentialError ? <div className="mb-4"><ErrorNotice'],
+      ['apps/webui/src/components/ProviderManager.tsx', 'actionError ? <div className="mb-4"><ErrorNotice'],
+    ] as const) {
+      const source = await readFile(repo(file), 'utf8');
+      expect(source, `${file} 缺少 ${needle}`).toContain(needle);
+    }
+    // 反向对照：预算看板把 mb-5 去掉必须不满足判据
+    expect(budget.replace('<Panel title="租户预算" className="mb-5">', '<Panel title="租户预算">')).not.toContain('<Panel title="租户预算" className="mb-5">');
+  });
+
   it('页头标题列有 max-content 保底且标题禁止换行（操作按钮再多也不能把标题挤成竖排）', async () => {
     const source = await readFile(repo('apps/webui/src/components/ui.tsx'), 'utf8');
     const body = source.slice(source.indexOf('export function PageHead'));

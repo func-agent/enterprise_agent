@@ -219,9 +219,9 @@ export function ProviderManager({
             <div className="stat-card"><span className="stat-label">已配密钥</span><span className="stat-value">{configuredAccounts}</span></div>
           </div>
 
-          {!masterKeyConfigured && isAdmin ? <div className="inline-error mb-3">未配置 <code className="code-name">EAP_CREDENTIAL_MASTER_KEY</code>，可以维护厂商连接，但不能保存密钥。请配置主密钥后重启网关。</div> : null}
-          {credentialError ? <div className="mb-3"><ErrorNotice message={credentialError} onRetry={() => void onCredentialsChanged()} /></div> : null}
-          {actionError ? <div className="mb-3"><ErrorNotice title="操作失败" message={actionError} /></div> : null}
+          {!masterKeyConfigured && isAdmin ? <div className="inline-error mb-4">未配置 <code className="code-name">EAP_CREDENTIAL_MASTER_KEY</code>，可以维护厂商连接，但不能保存密钥。请配置主密钥后重启网关。</div> : null}
+          {credentialError ? <div className="mb-4"><ErrorNotice message={credentialError} onRetry={() => void onCredentialsChanged()} /></div> : null}
+          {actionError ? <div className="mb-4"><ErrorNotice title="操作失败" message={actionError} /></div> : null}
 
           {cards.length === 0 ? (
             <EmptyState text="暂无厂商" hint={isAdmin ? '点击右上角「新增厂商」创建第一个 Provider。' : '尚未配置厂商凭证。'} />
