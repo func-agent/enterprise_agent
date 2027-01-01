@@ -1048,8 +1048,6 @@ body {
       0 30px 70px -42px oklch(0 0 0 / 65%),
       var(--shadow-glow);
     backdrop-filter: blur(18px);
-    transform: perspective(1200px) rotateX(3deg) rotateY(-4deg);
-    transform-origin: center;
   }
 
   .login-card {

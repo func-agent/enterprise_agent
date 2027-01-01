@@ -108,6 +108,19 @@ describe('控制台页头布局门禁', () => {
     expect(budget.replace('<Panel title="租户预算" className="mb-5">', '<Panel title="租户预算">')).not.toContain('<Panel title="租户预算" className="mb-5">');
   });
 
+  it('登录页预览卡片不得使用 3D 透视倾斜，左右边缘与特性网格对齐', async () => {
+    const css = await readFile(repo('apps/webui/src/styles.css'), 'utf8');
+    const rule = /\.login-preview\s*\{[^}]*\}/.exec(css);
+    expect(rule, '缺少 .login-preview 样式').not.toBeNull();
+    expect(rule![0]).not.toMatch(/perspective\(|rotateX\(|rotateY\(|rotate\(|skew/);
+    const page = await readFile(repo('apps/webui/src/pages/LoginPage.tsx'), 'utf8');
+    expect(page).toContain('className="mt-8 grid max-w-xl grid-cols-2 gap-3"');
+    expect(page).toContain('className="login-preview mt-5 max-w-xl rounded-lg p-3.5"');
+    // 反向对照：带 3D 倾斜的旧样式必须不满足判据
+    expect(rule![0].replace('backdrop-filter: blur(18px);', 'backdrop-filter: blur(18px);\n    transform: perspective(1200px) rotateX(3deg) rotateY(-4deg);'))
+      .toMatch(/perspective\(|rotateX\(|rotateY\(/);
+  });
+
   it('页头标题列有 max-content 保底且标题禁止换行（操作按钮再多也不能把标题挤成竖排）', async () => {
     const source = await readFile(repo('apps/webui/src/components/ui.tsx'), 'utf8');
     const body = source.slice(source.indexOf('export function PageHead'));
