@@ -996,7 +996,7 @@ body {
   }
 
   .login-orb-a {
-    background: color-mix(in oklab, var(--glow-a) 55%, transparent);
+    background: color-mix(in oklab, var(--glow-a) 48%, transparent);
   }
   .login-orb-b {
     background: color-mix(in oklab, var(--glow-b) 52%, transparent);
