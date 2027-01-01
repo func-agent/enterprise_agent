@@ -359,6 +359,7 @@ try {
 
   // —— 代表性对话框（桌面）：审计与 Trace 的维护开关二次确认 ——
   await admin.getByRole('heading', { name: '审计与 Trace', exact: true }).waitFor();
+  await admin.getByRole('tab', { name: '对象存储孤儿巡检', exact: true }).click();
   await admin.getByRole('button', { name: '保存维护开关', exact: true }).waitFor({ timeout: 10000 });
   await admin.getByRole('button', { name: '保存维护开关', exact: true }).click();
   await admin.getByRole('dialog').waitFor({ timeout: 10000 });

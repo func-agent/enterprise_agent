@@ -15,7 +15,7 @@ import {
   updateManagedUser,
 } from '../api';
 import type { ExternalIdpEntry, ExternalIdpSettings, Identity, ManagedTenant, ManagedUser, ManagedUserInput } from '../types';
-import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Pagination, Panel } from '../components/ui';
+import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, PageTabPanel, PageTabs, Pagination, Panel } from '../components/ui';
 import { Input } from '../components/ui/input';
 import { SearchInput } from '../components/ui/search-input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
@@ -40,6 +40,7 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
   const [idpSettings, setIdpSettings] = useState<ExternalIdpSettings | null>(null);
   const [idpRows, setIdpRows] = useState<ExternalIdpEntry[]>([]);
   const [idpBusy, setIdpBusy] = useState(false);
+  const [activeTab, setActiveTab] = useState<'users' | 'idp'>('users');
 
   const load = useCallback(async (): Promise<void> => {
     setLoading(true);
@@ -230,6 +231,18 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
             <div className="stat-card"><span className="stat-label">已停用</span><span className="stat-value">{summary.disabled}</span></div>
           </div>
 
+          <PageTabs
+            idPrefix="users"
+            ariaLabel="用户与权限内容"
+            items={[
+              { key: 'users', label: '人员账号' },
+              { key: 'idp', label: '外部身份接入' },
+            ]}
+            value={activeTab}
+            onChange={setActiveTab}
+          />
+
+          <PageTabPanel idPrefix="users" tabKey="users" active={activeTab === 'users'}>
           <Panel title={`人员账号（${filteredUsers.length}）`}>
             {/* 搜索框用共享的 SearchInput —— 图标绝对定位 + ps-9 + 可访问名一次锁死，
                 不再靠外层容器的 focus-within 兜底：input 是 outline-none，
@@ -291,10 +304,11 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
               label="用户列表分页"
             />
           </Panel>
+          </PageTabPanel>
 
+          <PageTabPanel idPrefix="users" tabKey="idp" active={activeTab === 'idp'}>
           <Panel
             title="外部身份接入（OIDC / 企业 IdP）"
-            className="mt-5"
             extra={
               <Badge tone={idpSettings?.source === 'managed' ? 'primary' : 'neutral'}>
                 {idpSettings?.source === 'managed'
@@ -387,6 +401,7 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
               </span>
             </div>
           </Panel>
+          </PageTabPanel>
         </>
       ) : null}
 

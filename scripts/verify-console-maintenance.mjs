@@ -39,6 +39,12 @@ async function login(page, username) {
 async function openAudit(page) {
   await page.getByRole('button', { name: '审计与 Trace', exact: true }).click();
   await page.getByRole('heading', { name: '审计与 Trace', exact: true }).waitFor();
+  const tabs = page.getByRole('tablist', { name: '审计与 Trace 内容', exact: true });
+  await tabs.waitFor({ timeout: 15000 });
+  assert.equal(await page.getByRole('tab', { name: '审计事件', exact: true }).getAttribute('aria-selected'), 'true');
+  const orphanTab = page.getByRole('tab', { name: '对象存储孤儿巡检', exact: true });
+  await orphanTab.click();
+  assert.equal(await orphanTab.getAttribute('aria-selected'), 'true');
   await page.getByLabel('存储维护开关').waitFor({ timeout: 10000 });
 }
 

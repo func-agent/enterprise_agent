@@ -37,6 +37,8 @@ import {
   Loading,
   PageHead,
   PageShell,
+  PageTabPanel,
+  PageTabs,
   Panel,
   Segmented,
   WarningNotice,
@@ -170,6 +172,7 @@ function explainEvent(event: AuditEvent): { title: string; lines: string[] } | n
 }
 
 export function AuditPage({ identity, onUnauthorized }: { identity: Identity; onUnauthorized: () => void }) {
+  const [activeTab, setActiveTab] = useState<'events' | 'traces' | 'orphans'>('events');
   const [kind, setKind] = useState<KindFilter>('all');
   const [status, setStatus] = useState<StatusFilter>('all');
   const [userId, setUserId] = useState('');
@@ -524,11 +527,26 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
         }
       />
 
-      {loading ? <Loading text="审计日志加载中…" /> : null}
       {error ? <div className="mb-4"><ErrorNotice message={error} onRetry={() => void load()} /></div> : null}
 
+      <PageTabs
+        idPrefix="audit"
+        ariaLabel="审计与 Trace 内容"
+        items={[
+          { key: 'events', label: '审计事件' },
+          { key: 'traces', label: 'Trace 列表' },
+          ...(identity.role === 'platform-admin'
+            ? [{ key: 'orphans' as const, label: '对象存储孤儿巡检' }]
+            : []),
+        ]}
+        value={activeTab}
+        onChange={setActiveTab}
+      />
+
+      <PageTabPanel idPrefix="audit" tabKey="events" active={activeTab === 'events'}>
+      {loading ? <Loading text="审计日志加载中…" /> : null}
       {!loading && !error ? (
-        <Panel title={`审计事件（第 ${pageIndex + 1} 页 · ${events.length} 条）`} className="mb-5">
+        <Panel title={`审计事件（第 ${pageIndex + 1} 页 · ${events.length} 条）`}>
           {/* 过滤条件全部下推服务端（与知识库页同款做法） */}
           <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <Select
@@ -792,7 +810,9 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
           </div>
         </Panel>
       ) : null}
+      </PageTabPanel>
 
+      <PageTabPanel idPrefix="audit" tabKey="traces" active={activeTab === 'traces'}>
       <Panel
         title={`Trace 列表（${traces.length}）`}
         extra={(
@@ -855,9 +875,11 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
           </div>
         )}
       </Panel>
+      </PageTabPanel>
 
       {identity.role === 'platform-admin' ? (
-        <Panel title="对象存储孤儿巡检" className="mt-5">
+        <PageTabPanel idPrefix="audit" tabKey="orphans" active={activeTab === 'orphans'}>
+        <Panel title="对象存储孤儿巡检">
           <p className="text-muted-foreground mb-3 text-xs">
             找出「数据库无引用、对象存储还在」的孤儿对象。清理默认只预演不删除；确认清理每次最多 200 个，
             删除前重新核对引用；<code>audit/</code> 归档对象由审计保留期管理，不在范围内。
@@ -998,6 +1020,7 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
             </p>
           ) : null}
         </Panel>
+        </PageTabPanel>
       ) : null}
 
       <Dialog open={settingsConfirm !== null} onOpenChange={(open) => { if (!open && settingsBusy === null) setSettingsConfirm(null); }}>

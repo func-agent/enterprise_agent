@@ -50,7 +50,14 @@ try {
 
   await page.getByRole('button', { name: '预算看板', exact: true }).first().click();
   await page.waitForSelector('h1:has-text("预算看板")', { timeout: 15000 });
-  await page.getByText('应用与配额').waitFor({ timeout: 15000 });
+  const budgetTabs = page.getByRole('tablist', { name: '预算看板内容', exact: true });
+  await budgetTabs.waitFor({ timeout: 15000 });
+  assert.equal(await page.getByRole('tab', { name: '租户预算', exact: true }).getAttribute('aria-selected'), 'true');
+  const appTab = page.getByRole('tab', { name: '应用与配额', exact: true });
+  await appTab.click();
+  assert.equal(await appTab.getAttribute('aria-selected'), 'true');
+  await page.getByRole('heading', { name: '应用与配额', exact: true }).waitFor({ timeout: 15000 });
+  console.log('通过：预算看板使用「租户预算 / 应用与配额」Tab 切换');
   const tableText = await page.locator('table').first().innerText();
   for (const header of ['已用成本', '已用 Token', '请求数', '使用率']) {
     assert(tableText.includes(header), `应用与配额表应含列「${header}」`);

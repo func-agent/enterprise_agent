@@ -4,7 +4,7 @@
  * 组件 API 保持不变（与改版前一致），只把样式换成新设计系统的工具类，
  * 这样页面层无需改动结构即可继承新皮肤。
  */
-import type { ReactNode } from 'react';
+import type { KeyboardEvent, ReactNode } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 import { cn } from '../lib/utils';
@@ -420,6 +420,93 @@ export function NavToggle({ className }: { className?: string }) {
   );
 }
 
+export interface PageTabItem<T extends string> {
+  key: T;
+  label: string;
+}
+
+/** 页内 Tab 切换（与工作流页一致：role=tablist/tab、aria-selected/controls、方向键/Home/End）。 */
+export function PageTabs<T extends string>({
+  idPrefix,
+  ariaLabel,
+  items,
+  value,
+  onChange,
+}: {
+  idPrefix: string;
+  ariaLabel: string;
+  items: ReadonlyArray<PageTabItem<T>>;
+  value: T;
+  onChange: (key: T) => void;
+}) {
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+    event.preventDefault();
+    const index = Math.max(0, items.findIndex((item) => item.key === value));
+    const nextIndex = event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? items.length - 1
+        : event.key === 'ArrowLeft'
+          ? (index - 1 + items.length) % items.length
+          : (index + 1) % items.length;
+    const next = items[nextIndex]!.key;
+    onChange(next);
+    event.currentTarget.querySelector<HTMLButtonElement>(`#${idPrefix}-tab-${next}`)?.focus();
+  };
+  return (
+    <div
+      className="bg-muted inline-flex shrink-0 self-start rounded-lg p-0.5"
+      role="tablist"
+      aria-label={ariaLabel}
+      onKeyDown={handleKeyDown}
+    >
+      {items.map((tab) => (
+        <button
+          key={tab.key}
+          id={`${idPrefix}-tab-${tab.key}`}
+          type="button"
+          role="tab"
+          aria-selected={value === tab.key}
+          aria-controls={`${idPrefix}-panel-${tab.key}`}
+          tabIndex={value === tab.key ? 0 : -1}
+          className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${value === tab.key ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
+          onClick={() => onChange(tab.key)}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Tab 内容面板容器：仅激活时挂载，保持 aria 关联。 */
+export function PageTabPanel({
+  idPrefix,
+  tabKey,
+  active,
+  className = 'mt-4',
+  children,
+}: {
+  idPrefix: string;
+  tabKey: string;
+  active: boolean;
+  className?: string;
+  children: ReactNode;
+}) {
+  if (!active) return null;
+  return (
+    <div
+      className={className}
+      role="tabpanel"
+      id={`${idPrefix}-panel-${tabKey}`}
+      aria-labelledby={`${idPrefix}-tab-${tabKey}`}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** 页面标题区 */
 export function PageHead({
   title,
@@ -433,7 +520,7 @@ export function PageHead({
   actions?: ReactNode;
 }) {
   return (
-    <header className="page-head sm:grid sm:grid-cols-[minmax(max-content,1fr)_minmax(0,auto)] sm:gap-x-4 sm:gap-y-0">
+    <header className="page-head sm:grid sm:grid-cols-[max-content_minmax(0,1fr)] sm:gap-x-4 sm:gap-y-0">
       {/* 导航开关放在原标题的位置（内容区左缘），标题与下方说明行整体右移一个开关位
           （size-7 + gap-2 = 36px）；内容卡片保持原左右对称边距，不再整页右移。
           首列用 minmax(max-content,1fr)：操作按钮再多也不能把标题列压到逐字换行。 */}

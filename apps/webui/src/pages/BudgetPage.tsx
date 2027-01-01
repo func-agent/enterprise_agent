@@ -16,7 +16,7 @@ import {
 } from '../api';
 import type { BudgetSummary, Identity } from '../types';
 import { formatNumber, formatTokens, formatUsd } from '../format';
-import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel, UsageBar } from '../components/ui';
+import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, PageTabPanel, PageTabs, Panel, UsageBar } from '../components/ui';
 import { Input } from '../components/ui/input';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 
@@ -51,6 +51,7 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
   const [appSaving, setAppSaving] = useState(false);
   const [appDeleting, setAppDeleting] = useState(false);
   const [confirmDeleteApp, setConfirmDeleteApp] = useState(false);
+  const [activeTab, setActiveTab] = useState<'tenants' | 'apps'>('tenants');
   const canManageApps = identity.role === 'platform-admin';
 
   const loadApps = useCallback(async (): Promise<void> => {
@@ -202,7 +203,19 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
             </div>
           </div>
 
-          <Panel title="租户预算" className="mb-5">
+          <PageTabs
+            idPrefix="budget"
+            ariaLabel="预算看板内容"
+            items={[
+              { key: 'tenants', label: '租户预算' },
+              { key: 'apps', label: '应用与配额' },
+            ]}
+            value={activeTab}
+            onChange={setActiveTab}
+          />
+
+          <PageTabPanel idPrefix="budget" tabKey="tenants" active={activeTab === 'tenants'}>
+          <Panel title="租户预算">
             {data.tenants.length === 0 ? (
               <EmptyState text="暂无租户预算数据" />
             ) : (
@@ -243,7 +256,9 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
               </div>
             )}
           </Panel>
+          </PageTabPanel>
 
+          <PageTabPanel idPrefix="budget" tabKey="apps" active={activeTab === 'apps'}>
           <Panel
             title="应用与配额"
             extra={canManageApps ? (
@@ -313,6 +328,7 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
               </div>
             )}
           </Panel>
+          </PageTabPanel>
         </>
       ) : null}
 

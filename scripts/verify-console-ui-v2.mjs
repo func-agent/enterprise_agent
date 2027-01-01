@@ -490,6 +490,10 @@ try {
   await idpPalette.getByRole('option', { name: /用户与权限/ }).waitFor({ timeout: 10000 });
   await idpPalette.getByLabel('搜索命令', { exact: true }).press('Enter');
   await page.waitForSelector('h1:has-text("用户与权限")', { timeout: 15000 });
+  const usersTabs = page.getByRole('tablist', { name: '用户与权限内容', exact: true });
+  await usersTabs.waitFor({ timeout: 15000 });
+  await page.getByRole('tab', { name: '外部身份接入', exact: true }).click();
+  assert.equal(await page.getByRole('tab', { name: '外部身份接入', exact: true }).getAttribute('aria-selected'), 'true');
   const idpPanel = page
     .locator('section.glass-panel')
     .filter({ hasText: '外部身份接入（OIDC / 企业 IdP）' })
