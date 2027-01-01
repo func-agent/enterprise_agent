@@ -109,6 +109,22 @@ async function main() {
   try {
     await login(page);
     await page.waitForTimeout(300);
+    const loginAlign = await page.evaluate(() => {
+      const grid = document.querySelector('.login-shell main section .grid.max-w-xl');
+      const preview = document.querySelector('.login-preview');
+      if (!grid || !preview) return null;
+      const g = grid.getBoundingClientRect();
+      const p = preview.getBoundingClientRect();
+      return {
+        leftDiff: Math.abs(g.left - p.left),
+        rightDiff: Math.abs(g.right - p.right),
+        transform: getComputedStyle(preview).transform,
+      };
+    });
+    check('登录页预览卡片与特性网格左右对齐且无 3D 倾斜',
+      Boolean(loginAlign) && loginAlign.leftDiff <= 1 && loginAlign.rightDiff <= 1
+      && (loginAlign.transform === 'none' || loginAlign.transform === ''),
+      loginAlign ? `left±${loginAlign.leftDiff.toFixed(1)}px right±${loginAlign.rightDiff.toFixed(1)}px transform=${loginAlign.transform}` : '未找到元素');
     const loginShot = await page.locator('.login-card').screenshot({ type: 'png' });
     await checkShot(browser, '登录页截图', 'login.png', loginShot);
 
