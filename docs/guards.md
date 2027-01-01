@@ -381,6 +381,8 @@
 | ❌ | **1 个测试文件** + CI 的 2 项 | `tests/workflow-package.test.ts`（运行时导入仅正则扫描，动态 import 可能漏）；CI 的「当前 HEAD 的 typecheck 步骤未实测」「跨 ref 隔离未实测」 |
 | — （无判据） | 5 个脚本 | `scripts/capture-console-pages.mjs`（截图采集，无断言）、`scripts/eval-knowledge-pdf.mjs`（离线黄金集由 CI 步骤带 `--fail-on-regression` 常驻执行；在线评测只输出指标）、`scripts/make-chinese-pdf-fixture.mjs`（夹具生成器，无断言）、`scripts/make-pdf-layout-fixtures.mjs`（夹具生成器，无断言）、`scripts/ops-workflow-cleanup.mjs`（运维巡检，dry-run 无断言） |
 
+> **2027-01-01 更新（28）**：登录页头部对齐：暗色切换按钮纳入右栏顶栏（与左栏品牌行同高 h-10、右缘与登录卡右缘对齐）；登录卡顶边对齐左栏「一个入口」标题顶部（左栏标题距顶 126px = 品牌 40 + mt-10 40 + 徽标 26 + mt-5 20，顶栏占 40，卡片 lg:mt-[5.375rem]=86px）；`verify-console-visual-baseline.mjs` 增运行时几何断言（切换按钮中心/右缘差 ≤1px、卡片顶与标题顶差 ≤1px，实测均为 0.0px）。
+>
 > **2027-01-01 更新（27）**：登录页细节修正：① 左上绿色光球尺寸 34rem→31rem、浓度 55%→48%（已先提交 e82db9c/b492e8f）；② `.login-preview` 去掉 `perspective(1200px) rotateX(3deg) rotateY(-4deg)` 3D 倾斜，修复预览卡片与上方特性网格左右边缘错位（全站唯一内容卡片 3D 变换，其余 transform 仅为 hover/动画/箭头旋转）；③ `console-layout.test.ts` 12→13 用例（静态反向守卫），`verify-console-visual-baseline.mjs` 增登录页预览卡片左右对齐/无倾斜运行时断言；④ 确认登录页「Agent 运行中」预览数据为写死装饰文案（`aria-hidden`，不调用接口）。
 >
 > **2027-01-01 更新（26）**：全面页面布局审计修复：预算看板「租户预算/应用与配额」补 20px 间距；用户与权限外部 IdP 面板 mt-4→mt-5；工作流列表/运行详情面板间距统一 20px（space-y-5/gap-5）；模板市场去掉页头+Tabs 边距叠加（36px→20px）；审批/审计/技能/工作流/模板/资料空间/厂商页错误提示统一 16px 外边距；`console-layout.test.ts` 11→12 用例（静态反向守卫），`verify-console-layout-baseline.mjs` 新增相邻 `.glass-panel` 间距 ≥12px（标准 20px）运行时断言。
