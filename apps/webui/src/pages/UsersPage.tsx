@@ -294,7 +294,7 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
 
           <Panel
             title="外部身份接入（OIDC / 企业 IdP）"
-            className="mt-4"
+            className="mt-5"
             extra={
               <Badge tone={idpSettings?.source === 'managed' ? 'primary' : 'neutral'}>
                 {idpSettings?.source === 'managed'

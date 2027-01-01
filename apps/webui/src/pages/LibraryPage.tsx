@@ -1165,7 +1165,7 @@ export function LibraryPage({
         }
       />
 
-      {restricted ? <ErrorNotice title="当前为受限只读状态" message="只能查看全员可见的非涉密团队资料，不能新建、编辑或删除。" /> : null}
+      {restricted ? <div className="mb-4"><ErrorNotice title="当前为受限只读状态" message="只能查看全员可见的非涉密团队资料，不能新建、编辑或删除。" /></div> : null}
       {actionError ? <div className="mb-4"><ErrorNotice title="操作未完成" message={actionError} /></div> : null}
 
       {/* 分类切换原来在左侧 15rem 的一列里，那一列让**内容左缘比其它页多 256px** ——

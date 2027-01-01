@@ -525,7 +525,7 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
       />
 
       {loading ? <Loading text="审计日志加载中…" /> : null}
-      {error ? <ErrorNotice message={error} onRetry={() => void load()} /> : null}
+      {error ? <div className="mb-4"><ErrorNotice message={error} onRetry={() => void load()} /></div> : null}
 
       {!loading && !error ? (
         <Panel title={`审计事件（第 ${pageIndex + 1} 页 · ${events.length} 条）`} className="mb-5">
@@ -648,7 +648,7 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
             </button>
           </div>
 
-          {exportError ? <ErrorNotice title="导出失败" message={exportError} /> : null}
+          {exportError ? <div className="mb-3"><ErrorNotice title="导出失败" message={exportError} /></div> : null}
 
           {events.length === 0 ? (
             <EmptyState
@@ -808,7 +808,7 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
           </button>
         )}
       >
-        {traceExportError ? <ErrorNotice title="Trace 导出失败" message={traceExportError} /> : null}
+        {traceExportError ? <div className="mb-3"><ErrorNotice title="Trace 导出失败" message={traceExportError} /></div> : null}
         {tracesLoading ? (
           <Loading text="Trace 加载中…" />
         ) : tracesError ? (

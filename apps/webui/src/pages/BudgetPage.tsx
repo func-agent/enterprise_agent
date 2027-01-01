@@ -202,7 +202,7 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
             </div>
           </div>
 
-          <Panel title="租户预算">
+          <Panel title="租户预算" className="mb-5">
             {data.tenants.length === 0 ? (
               <EmptyState text="暂无租户预算数据" />
             ) : (

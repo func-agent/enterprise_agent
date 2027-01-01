@@ -195,7 +195,7 @@ export function ApprovalsPage({
           {error}
         </p>
       ) : null}
-      {exportError ? <ErrorNotice title="导出失败" message={exportError} /> : null}
+      {exportError ? <div className="mb-4"><ErrorNotice title="导出失败" message={exportError} /></div> : null}
       {loading ? <Loading text="审批列表加载中…" /> : null}
 
       {!loading && !forbidden && !error ? (

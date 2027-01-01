@@ -512,7 +512,7 @@ export function WorkflowRunPage({
         </div>
 
         <aside className="border-border w-full shrink-0 overflow-y-auto border-t p-3 md:w-96 md:border-t-0 md:border-l">
-          <div className="flex flex-col gap-4">
+          <div className="flex flex-col gap-5">
             <Panel title="运行信息">
               <DetailGrid>
                 <DetailItem label="发起人">{displayUserName(userNames, run.initiatorId)}</DetailItem>

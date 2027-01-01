@@ -240,7 +240,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
         }
       />
 
-      {error ? <ErrorNotice title="模板加载失败" message={error} onRetry={() => void load()} /> : null}
+      {error ? <div className="mb-4"><ErrorNotice title="模板加载失败" message={error} onRetry={() => void load()} /></div> : null}
 
       {/*
         查询与分页控件固定在顶部，**只有列表区滚动**：
@@ -248,7 +248,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
         列表不给自己的滚动容器的话，长列表会被裁掉且没有滚动条。
       */}
       <form
-        className="mt-4 flex shrink-0 flex-wrap items-center gap-2"
+        className="flex shrink-0 flex-wrap items-center gap-2"
         onSubmit={(event) => {
           event.preventDefault();
           setKeyword(query.trim());
@@ -278,7 +278,7 @@ export function WorkflowTemplatesPage({ identity, onUnauthorized }: WorkflowTemp
         ) : null}
       </form>
 
-      <div className="mt-3 flex min-h-0 flex-1 flex-col">
+      <div className="mt-4 flex min-h-0 flex-1 flex-col">
         <Panel
           title="模板目录"
           className="flex min-h-0 flex-1 flex-col"

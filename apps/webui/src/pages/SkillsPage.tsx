@@ -249,7 +249,7 @@ export function SkillsPage({
         }
       />
 
-      {error ? <ErrorNotice message={error} onRetry={() => void load()} /> : null}
+      {error ? <div className="mb-4"><ErrorNotice message={error} onRetry={() => void load()} /></div> : null}
 
       {canManage ? (
         <Panel
