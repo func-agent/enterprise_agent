@@ -577,8 +577,39 @@ export async function downloadApprovalsCsv(
   await downloadCsv(`/v1/admin/approvals/export${query}`, 'approvals', signal);
 }
 
+export interface TracePageQuery {
+  limit?: number;
+  cursor?: string;
+}
+
+export interface TracePageResult {
+  data: TraceRecord[];
+  /** 下一页游标；null 表示没有下一页 */
+  nextCursor: string | null;
+}
+
+/** Trace 列表（游标分页，按 ts DESC, trace_id DESC 稳定翻页）。 */
+export async function fetchTracePage(
+  query: TracePageQuery = {},
+  signal?: AbortSignal,
+): Promise<TracePageResult> {
+  const params = new URLSearchParams();
+  if (query.limit !== undefined) params.set('limit', String(query.limit));
+  if (query.cursor) params.set('cursor', query.cursor);
+  const suffix = params.toString();
+  const payload = await request<{ data?: TraceRecord[]; nextCursor?: string | null }>(
+    GATEWAY_URL,
+    `/v1/admin/traces${suffix ? `?${suffix}` : ''}`,
+    { signal },
+  );
+  return {
+    data: Array.isArray(payload?.data) ? payload.data : [],
+    nextCursor: typeof payload?.nextCursor === 'string' && payload.nextCursor ? payload.nextCursor : null,
+  };
+}
+
 export async function fetchTraces(signal?: AbortSignal): Promise<TraceRecord[]> {
-  return unwrap<TraceRecord[]>(await request(GATEWAY_URL, '/v1/admin/traces', { signal }));
+  return (await fetchTracePage({}, signal)).data;
 }
 
 export async function listModelConfigs(signal?: AbortSignal): Promise<ModelConfigList> {

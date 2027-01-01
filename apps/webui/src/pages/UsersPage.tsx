@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { KeyRound, Pencil, Plus, Power, RefreshCw, Trash2 } from 'lucide-react';
+import { KeyRound, Pencil, Plug, Plus, Power, RefreshCw, Trash2, Unplug } from 'lucide-react';
 import {
   ApiError,
   createManagedUser,
@@ -14,10 +14,10 @@ import {
   setManagedUserEnabled,
   updateManagedUser,
 } from '../api';
-import type { ExternalIdpEntry, ExternalIdpSettings, Identity, ManagedTenant, ManagedUser, ManagedUserInput } from '../types';
+import type { ExternalIdpSettings, Identity, ManagedTenant, ManagedUser, ManagedUserInput } from '../types';
 import { Badge, EmptyState, ErrorNotice, Loading, PageHead, PageShell, PageTabPanel, PageTabs, Pagination, Panel } from '../components/ui';
-import { Input } from '../components/ui/input';
 import { SearchInput } from '../components/ui/search-input';
+import { EXTERNAL_IDP_PRESETS, isExternalIdpConnected, toggleExternalIdpPreset, type ExternalIdpPreset } from '../external-idps';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { UserEditor } from '../components/UserEditor';
 import { useToast } from '../components/Toast';
@@ -38,8 +38,7 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
   const [requestedPage, setRequestedPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [idpSettings, setIdpSettings] = useState<ExternalIdpSettings | null>(null);
-  const [idpRows, setIdpRows] = useState<ExternalIdpEntry[]>([]);
-  const [idpBusy, setIdpBusy] = useState(false);
+  const [idpBusy, setIdpBusy] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<'users' | 'idp'>('users');
 
   const load = useCallback(async (): Promise<void> => {
@@ -54,7 +53,6 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
       setUsers(userList);
       setTenants(tenantList);
       setIdpSettings(externalIdps);
-      setIdpRows(externalIdps.effective);
     } catch (err) {
       setError(errorMessage(err));
       if (err instanceof ApiError && err.status === 401) onUnauthorized();
@@ -148,38 +146,33 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
     }
   };
 
-  const saveExternalIdps = async (): Promise<void> => {
-    const cleaned = idpRows.map((row) => ({ alias: row.alias.trim(), label: row.label.trim() }));
-    if (cleaned.some((row) => !row.alias || !row.label)) {
-      setActionError('请填写完整的外部身份源别名与显示名');
-      return;
-    }
-    setIdpBusy(true);
+  const toggleExternalIdp = async (preset: ExternalIdpPreset): Promise<void> => {
+    const connected = isExternalIdpConnected(idpSettings, preset.alias);
+    const nextEntries = toggleExternalIdpPreset(idpSettings, preset.alias, !connected);
+    setIdpBusy(preset.alias);
     setActionError(null);
     try {
-      const next = await saveExternalIdpSettings(cleaned);
+      const next = await saveExternalIdpSettings(nextEntries);
       setIdpSettings(next);
-      setIdpRows(next.effective);
-      toast.push(`已保存 ${next.effective.length} 个外部身份源，刷新登录页后生效`, 'success');
+      toast.push(`已${connected ? '取消接入' : '接入'}${preset.label}，刷新登录页后生效`, 'success');
     } catch (err) {
       handleActionError(err);
     } finally {
-      setIdpBusy(false);
+      setIdpBusy(null);
     }
   };
 
   const resetExternalIdps = async (): Promise<void> => {
-    setIdpBusy(true);
+    setIdpBusy('reset');
     setActionError(null);
     try {
       const next = await resetExternalIdpSettings();
       setIdpSettings(next);
-      setIdpRows(next.effective);
       toast.push('已恢复环境变量配置（AUTH_EXTERNAL_IDPS）', 'success');
     } catch (err) {
       handleActionError(err);
     } finally {
-      setIdpBusy(false);
+      setIdpBusy(null);
     }
   };
 
@@ -224,13 +217,6 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
 
       {!loading && !error ? (
         <>
-          <div className="stat-row mb">
-            <div className="stat-card"><span className="stat-label">人员账号</span><span className="stat-value">{summary.total}</span></div>
-            <div className="stat-card"><span className="stat-label">已启用</span><span className="stat-value">{summary.enabled}</span></div>
-            <div className="stat-card"><span className="stat-label">平台管理员</span><span className="stat-value">{summary.admins}</span></div>
-            <div className="stat-card"><span className="stat-label">已停用</span><span className="stat-value">{summary.disabled}</span></div>
-          </div>
-
           <PageTabs
             idPrefix="users"
             ariaLabel="用户与权限内容"
@@ -243,6 +229,12 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
           />
 
           <PageTabPanel idPrefix="users" tabKey="users" active={activeTab === 'users'}>
+          <div className="stat-row mb">
+            <div className="stat-card"><span className="stat-label">人员账号</span><span className="stat-value">{summary.total}</span></div>
+            <div className="stat-card"><span className="stat-label">已启用</span><span className="stat-value">{summary.enabled}</span></div>
+            <div className="stat-card"><span className="stat-label">平台管理员</span><span className="stat-value">{summary.admins}</span></div>
+            <div className="stat-card"><span className="stat-label">已停用</span><span className="stat-value">{summary.disabled}</span></div>
+          </div>
           <Panel title={`人员账号（${filteredUsers.length}）`}>
             {/* 搜索框用共享的 SearchInput —— 图标绝对定位 + ps-9 + 可访问名一次锁死，
                 不再靠外层容器的 focus-within 兜底：input 是 outline-none，
@@ -308,7 +300,7 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
 
           <PageTabPanel idPrefix="users" tabKey="idp" active={activeTab === 'idp'}>
           <Panel
-            title="外部身份接入（OIDC / 企业 IdP）"
+            title="外部身份接入（钉钉 / 飞书 / 企业微信）"
             extra={
               <Badge tone={idpSettings?.source === 'managed' ? 'primary' : 'neutral'}>
                 {idpSettings?.source === 'managed'
@@ -320,77 +312,66 @@ export function UsersPage({ identity, onUnauthorized }: { identity: Identity; on
             }
           >
             <p className="text-muted-foreground mb-3 text-xs leading-5">
-              管理登录页上的外部身份快捷入口（经 Keycloak Identity Broker）。别名必须与 Keycloak realm 中
-              identityProvider 的 alias 一致；客户端凭据与 Mapper 请用
+              固定支持钉钉、飞书、企业微信三家外部身份源（经 Keycloak Identity Broker）。
+              点击卡片按钮即可接入或取消接入；变更写入控制台配置并下发到登录页（刷新登录页生效）。
+              各厂商客户端凭据与 Mapper 请先用
               <code className="mx-1 font-mono">scripts/keycloak-admin.py configure-idp</code>
-              与模板配置（见 <code className="font-mono">docs/external-idp-integration.md</code>）。保存后刷新登录页即可出现对应按钮。
+              与对应模板配置（见 <code className="font-mono">docs/external-idp-integration.md</code>）。
             </p>
-            {idpRows.length === 0 ? (
-              <p className="text-muted-foreground border-border/80 rounded-lg border border-dashed px-3 py-4 text-xs">
-                尚未配置外部身份源；登录页只显示 Keycloak 统一登录。点击下方「添加身份源」开始配置。
-              </p>
-            ) : (
-              <div className="flex flex-col gap-2">
-                {idpRows.map((row, index) => (
-                  <div key={index} className="grid gap-2 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)_auto]">
-                    <Input
-                      aria-label={`外部 IdP 别名 ${index + 1}`}
-                      placeholder="别名（如 feishu）"
-                      className="h-8 text-xs"
-                      value={row.alias}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        setIdpRows((rows) => rows.map((item, i) => (i === index ? { ...item, alias: value } : item)));
-                      }}
-                    />
-                    <Input
-                      aria-label={`外部 IdP 显示名 ${index + 1}`}
-                      placeholder="显示名（如 飞书）"
-                      className="h-8 text-xs"
-                      value={row.label}
-                      onChange={(event) => {
-                        const value = event.target.value;
-                        setIdpRows((rows) => rows.map((item, i) => (i === index ? { ...item, label: value } : item)));
-                      }}
-                    />
+            <div className="grid gap-3 md:grid-cols-3">
+              {EXTERNAL_IDP_PRESETS.map((preset) => {
+                const connected = isExternalIdpConnected(idpSettings, preset.alias);
+                const busy = idpBusy === preset.alias;
+                return (
+                  <div
+                    key={preset.alias}
+                    className="border-border/80 bg-muted/20 flex flex-col gap-3 rounded-lg border p-4"
+                    data-idp-preset={preset.alias}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="bg-primary/10 text-primary flex size-8 shrink-0 items-center justify-center rounded-md text-sm font-semibold"
+                          aria-hidden="true"
+                        >
+                          {preset.label.slice(0, 1)}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="truncate text-sm font-medium">{preset.label}</div>
+                          <code className="text-muted-foreground font-mono text-xs">{preset.alias}</code>
+                        </div>
+                      </div>
+                      <Badge tone={connected ? 'success' : 'neutral'}>{connected ? '已接入' : '未接入'}</Badge>
+                    </div>
+                    <p className="text-muted-foreground flex-1 text-xs leading-5">{preset.description}</p>
                     <button
                       type="button"
-                      className="btn btn-ghost btn-sm min-h-8"
-                      aria-label={`移除外部身份源 ${index + 1}`}
-                      title="移除该外部身份源"
-                      disabled={idpBusy}
-                      onClick={() => setIdpRows((rows) => rows.filter((_, i) => i !== index))}
+                      className={connected ? 'btn btn-ghost btn-sm min-h-8 w-full' : 'btn btn-primary btn-sm min-h-8 w-full'}
+                      aria-label={busy ? `处理中：${preset.label}` : connected ? `取消接入${preset.label}` : `接入${preset.label}`}
+                      disabled={idpBusy !== null}
+                      onClick={() => void toggleExternalIdp(preset)}
                     >
-                      <Trash2 className="size-3.5" aria-hidden="true" />
+                      {busy ? (
+                        <RefreshCw className="size-3.5 animate-spin" aria-hidden="true" />
+                      ) : connected ? (
+                        <Unplug className="size-3.5" aria-hidden="true" />
+                      ) : (
+                        <Plug className="size-3.5" aria-hidden="true" />
+                      )}
+                      {busy ? '处理中…' : connected ? '取消接入' : '接入'}
                     </button>
                   </div>
-                ))}
-              </div>
-            )}
+                );
+              })}
+            </div>
             <div className="mt-3 flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 className="btn btn-ghost btn-sm min-h-8"
-                disabled={idpBusy || idpRows.length >= 8}
-                onClick={() => setIdpRows((rows) => [...rows, { alias: '', label: '' }])}
-              >
-                <Plus className="size-3.5" aria-hidden="true" />
-                添加身份源
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-sm min-h-8"
-                disabled={idpBusy}
-                onClick={() => void saveExternalIdps()}
-              >
-                保存身份源
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm min-h-8"
-                disabled={idpBusy || !idpSettings?.managed}
+                disabled={idpBusy !== null || !idpSettings?.managed}
                 onClick={() => void resetExternalIdps()}
               >
+                <RefreshCw className={`size-3.5 ${idpBusy === 'reset' ? 'animate-spin' : ''}`} aria-hidden="true" />
                 恢复环境配置
               </button>
               <span className="text-muted-foreground text-xs">

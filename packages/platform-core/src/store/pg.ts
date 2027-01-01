@@ -1170,17 +1170,28 @@ export class PgMetadataStore implements MetadataStore {
     );
   }
 
-  async listTraces(filter: { tenantId?: string; limit?: number; traceId?: string }): Promise<TraceRecord[]> {
+  async listTraces(filter: {
+    tenantId?: string;
+    limit?: number;
+    traceId?: string;
+    cursor?: { ts: string; traceId: string };
+  }): Promise<TraceRecord[]> {
     // 与 SQLite 侧同一归一（负数/非数字会直接让 PG 报错，必须挡住）
     const limit = clampAuditLimit(filter.limit);
     const where: string[] = [];
     const args: unknown[] = [];
     if (filter.tenantId) { where.push(`tenant_id=$${args.length + 1}`); args.push(filter.tenantId); }
     if (filter.traceId) { where.push(`trace_id=$${args.length + 1}`); args.push(filter.traceId); }
+    // 游标：取 (ts, trace_id) 之后 —— ts 更小，或 ts 相同且 trace_id 更小（倒序排列）
+    if (filter.cursor) {
+      const base = args.length;
+      where.push(`(ts < $${base + 1}::timestamptz OR (ts = $${base + 2}::timestamptz AND trace_id < $${base + 3}))`);
+      args.push(filter.cursor.ts, filter.cursor.ts, filter.cursor.traceId);
+    }
     args.push(limit);
     const r = await this.pool.query(
       `SELECT trace_id, session_id, tenant_id, user_id, name, ts, input, output, prompt_tokens, completion_tokens, cost_usd, model, metadata
-       FROM traces ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC LIMIT $${args.length}`,
+       FROM traces ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC, trace_id DESC LIMIT $${args.length}`,
       args,
     );
     return r.rows.map((row) => ({

@@ -590,7 +590,12 @@ export interface MetadataStore extends WorkflowStore, LibraryStore {
 
   // Trace
   appendTrace(t: TraceRecord): Promise<void>;
-  listTraces(filter: { tenantId?: string; limit?: number; traceId?: string }): Promise<TraceRecord[]>;
+  listTraces(filter: {
+    tenantId?: string;
+    limit?: number;
+    traceId?: string;
+    cursor?: { ts: string; traceId: string };
+  }): Promise<TraceRecord[]>;
 
   // 预算用量
   addUsage(u: UsageRecord): Promise<void>;
@@ -1619,15 +1624,25 @@ export class SqliteMetadataStore implements MetadataStore {
       .run(t.traceId, t.sessionId ?? null, t.tenantId, t.userId, t.name, t.ts, t.input ? JSON.stringify(t.input) : null, t.output ? JSON.stringify(t.output) : null, t.promptTokens, t.completionTokens, t.costUsd, t.model ?? null, JSON.stringify(t.metadata ?? {}));
   }
 
-  async listTraces(filter: { tenantId?: string; limit?: number; traceId?: string }): Promise<TraceRecord[]> {
+  async listTraces(filter: {
+    tenantId?: string;
+    limit?: number;
+    traceId?: string;
+    cursor?: { ts: string; traceId: string };
+  }): Promise<TraceRecord[]> {
     // 口径与审计列表一致：非数字回落默认、负数归零（SQLite 负数 LIMIT = 不限制）、上限 1000
     const limit = clampAuditLimit(filter.limit);
     const where: string[] = [];
     const args: unknown[] = [];
     if (filter.tenantId) { where.push('tenant_id=?'); args.push(filter.tenantId); }
     if (filter.traceId) { where.push('trace_id=?'); args.push(filter.traceId); }
+    // 游标：取 (ts, trace_id) 之后 —— ts 更小，或 ts 相同且 trace_id 更小（倒序排列）
+    if (filter.cursor) {
+      where.push('(ts < ? OR (ts = ? AND trace_id < ?))');
+      args.push(filter.cursor.ts, filter.cursor.ts, filter.cursor.traceId);
+    }
     const sql = `SELECT trace_id, session_id, tenant_id, user_id, name, ts, input, output, prompt_tokens, completion_tokens, cost_usd, model, metadata
-      FROM traces ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC LIMIT ?`;
+      FROM traces ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ts DESC, trace_id DESC LIMIT ?`;
     const rows = this.db.prepare(sql).all(...args, limit) as any[];
     return rows.map((r) => ({
       traceId: r.trace_id,

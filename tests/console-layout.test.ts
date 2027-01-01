@@ -227,4 +227,57 @@ describe('控制台页头布局门禁', () => {
       expect(source, file).toContain('px-4 py-5 sm:px-6 lg:px-8');
     }
   });
+
+  it('本轮 UI 收口静态契约：页头无重复导出、统计卡片归入人员账号 Tab、应用 ID 编辑只读、Trace 完整 JSON 与共享分页', async () => {
+    const chat = await readFile(repo('apps/webui/src/pages/ChatPage.tsx'), 'utf8');
+    const chatHead = pageHeadTags(chat)[0] ?? '';
+    expect(chatHead, '对话页页头不应再有导出按钮').not.toContain('导出 Markdown');
+    expect(chatHead, '对话页页头不应再有导出按钮').not.toContain('导出 JSON');
+    expect(chat).not.toContain('exportSession');
+    const drawer = await readFile(repo('apps/webui/src/components/chat/ArtifactDrawer.tsx'), 'utf8');
+    expect(drawer, '导出仅保留在产物与引用抽屉').toContain('导出 Markdown');
+    expect(drawer).toContain('导出 JSON');
+
+    const users = await readFile(repo('apps/webui/src/pages/UsersPage.tsx'), 'utf8');
+    const usersTabStart = users.indexOf('<PageTabPanel idPrefix="users" tabKey="users"');
+    const idpTabStart = users.indexOf('<PageTabPanel idPrefix="users" tabKey="idp"');
+    const statRow = users.indexOf('<div className="stat-row mb">');
+    expect(usersTabStart).toBeGreaterThan(-1);
+    expect(idpTabStart).toBeGreaterThan(usersTabStart);
+    expect(statRow, 'stat-row 必须位于人员账号 Tab 面板内').toBeGreaterThan(usersTabStart);
+    expect(statRow, 'stat-row 不应留在 Tab 面板之外').toBeLessThan(idpTabStart);
+
+    const budget = await readFile(repo('apps/webui/src/pages/BudgetPage.tsx'), 'utf8');
+    expect(budget).toContain('disabled={editingAppId !== null}');
+    expect(budget, '编辑态应明确提示应用 ID 创建后不可修改').toContain('应用 ID 创建后不可修改');
+
+    const audit = await readFile(repo('apps/webui/src/pages/AuditPage.tsx'), 'utf8');
+    expect(audit).not.toContain('PAGE_SIZE = 100');
+    expect(audit).not.toContain('truncate(prettyJson(trace.input)');
+    expect(audit).not.toContain('truncate(prettyJson(trace.output)');
+    expect(audit).toContain('value={prettyJson(trace.input)}');
+    expect(audit).toContain('value={prettyJson(trace.output)}');
+    expect(audit.match(/<CursorPagination/g), '审计事件与 Trace 列表都应复用 CursorPagination').toHaveLength(2);
+    expect(audit).toContain('label="审计事件分页"');
+    expect(audit).toContain('label="Trace 列表分页"');
+    // 反向对照：把 1200 字符截断塞回去时判据必须不成立
+    const mutated = audit.replace('value={prettyJson(trace.input)}', 'value={truncate(prettyJson(trace.input), 1200)}');
+    expect(mutated).not.toContain('value={prettyJson(trace.input)}');
+  });
+
+  it('外部身份接入固定三家预设（钉钉 / 飞书 / 企业微信），UI 只暴露三个接入按钮', async () => {
+    const { EXTERNAL_IDP_PRESETS } = await import('../apps/webui/src/external-idps.js');
+    expect(EXTERNAL_IDP_PRESETS.map((preset) => `${preset.alias}:${preset.label}`)).toEqual([
+      'dingtalk:钉钉',
+      'feishu:飞书',
+      'wecom:企业微信',
+    ]);
+    const users = await readFile(repo('apps/webui/src/pages/UsersPage.tsx'), 'utf8');
+    expect(users).toContain('EXTERNAL_IDP_PRESETS.map');
+    expect(users).toContain('aria-label={busy ? `处理中：${preset.label}` : connected ? `取消接入${preset.label}` : `接入${preset.label}`}');
+    expect(users).not.toContain('添加身份源');
+    expect(users).not.toContain('保存身份源');
+    expect(users).not.toContain('外部 IdP 别名');
+    expect(users).toContain('恢复环境配置');
+  });
 });

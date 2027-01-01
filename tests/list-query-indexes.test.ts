@@ -285,6 +285,21 @@ describe('列表查询计划（EXPLAIN）命中 0017/0018 索引', () => {
       );
       expect(votePlan.rows.map((row) => String(row['QUERY PLAN'] ?? '')).join('\n')).toContain('idx_approval_votes_approval');
       await client.query('COMMIT');
+      // Trace 游标分页：PG 侧 ts::timestamptz 比较 + 同毫秒按 trace_id 倒序兜底
+      for (const traceId of ['trace-c', 'trace-b', 'trace-a']) {
+        await store.appendTrace({
+          traceId, tenantId: 't-1', userId: 'u', name: 'chat', ts: '2026-01-02T00:00:00.000Z',
+          promptTokens: 1, completionTokens: 1, costUsd: 0, metadata: {},
+        });
+      }
+      const firstPage = await store.listTraces({ tenantId: 't-1', limit: 2 });
+      expect(firstPage.map((trace) => trace.traceId)).toEqual(['trace-c', 'trace-b']);
+      const secondPage = await store.listTraces({
+        tenantId: 't-1',
+        limit: 2,
+        cursor: { ts: firstPage[1].ts, traceId: firstPage[1].traceId },
+      });
+      expect(secondPage.map((trace) => trace.traceId)).toEqual(['trace-a']);
     } catch (err) {
       await client.query('ROLLBACK').catch(() => undefined);
       throw err;

@@ -14,6 +14,7 @@ import {
   type AuditEvent,
   type Identity,
   type MetadataStore,
+  type TraceRecord,
 } from '../packages/platform-core/src/index.js';
 import { AuditService } from '../packages/gateway/src/audit/service.js';
 import { adminRoutes } from '../packages/gateway/src/routes/admin.js';
@@ -143,6 +144,61 @@ describe('审计检索维度与游标分页', () => {
     expect(chain.traces.map((t) => t.traceId)).toEqual(['trace-target']);
   });
 
+  it('Trace 列表游标分页：按 (ts, trace_id) 倒序稳定翻页，不漏不重且末页 nextCursor 为 null', async () => {
+    const sameTs = '2026-11-27T00:00:00.000Z';
+    for (let i = 0; i < 5; i += 1) {
+      await store.appendTrace({
+        traceId: `trace-same-${i}`, tenantId: 't-1', userId: 'u-1', name: 'chat', ts: sameTs,
+        input: { seq: i }, output: { ok: true }, promptTokens: 1, completionTokens: 1, costUsd: 0, metadata: {},
+      });
+    }
+    for (let i = 0; i < 3; i += 1) {
+      await store.appendTrace({
+        traceId: `trace-other-${i}`, tenantId: 't-1', userId: 'u-1', name: 'chat',
+        ts: `2026-11-2${i}T00:00:00.000Z`, promptTokens: 1, completionTokens: 1, costUsd: 0, metadata: {},
+      });
+    }
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      req.identity = { ...identity, role: 'admin' };
+      next();
+    });
+    app.use(adminRoutes({
+      store,
+      policy: { evaluate: () => ({ allowed: true, matched: [] }) },
+      audit: { record: async () => undefined },
+    } as never));
+    const server = app.listen(0, '127.0.0.1');
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const root = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    try {
+      const seen: string[] = [];
+      let cursor: string | null = null;
+      let pages = 0;
+      do {
+        const suffix = cursor ? `&cursor=${encodeURIComponent(cursor)}` : '';
+        const response = await fetch(`${root}/v1/admin/traces?limit=2${suffix}`);
+        expect(response.status).toBe(200);
+        const payload = await response.json() as { data: TraceRecord[]; nextCursor: string | null };
+        expect(payload.data.length).toBeLessThanOrEqual(2);
+        seen.push(...payload.data.map((trace) => trace.traceId));
+        cursor = payload.nextCursor;
+        pages += 1;
+      } while (cursor && pages < 20);
+      expect(pages).toBe(4);
+      expect(cursor).toBeNull();
+      expect(seen).toHaveLength(8);
+      expect(new Set(seen).size).toBe(8);
+      // 同一毫秒按 trace_id 倒序兜底，翻页顺序稳定
+      expect(seen.slice(0, 5)).toEqual([
+        'trace-same-4', 'trace-same-3', 'trace-same-2', 'trace-same-1', 'trace-same-0',
+      ]);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('非法时间、游标和分页参数明确返回 400，不再静默扩大查询范围', async () => {
     const app = express();
     app.use(express.json());
@@ -165,6 +221,8 @@ describe('审计检索维度与游标分页', () => {
         '/v1/admin/audit?limit=abc',
         '/v1/admin/audit/export?from=not-a-date',
         '/v1/admin/audit/export?limit=abc',
+        '/v1/admin/traces?cursor=garbage',
+        '/v1/admin/traces?limit=0',
       ]) {
         const response = await fetch(`${root}${path}`);
         expect(response.status, path).toBe(400);

@@ -1578,12 +1578,35 @@ export function adminRoutes(ctx: AppContext): Router {
   }));
 
   // —— Trace
+  /** 游标编码 —— base64url(JSON)，携 (ts, traceId) 作为倒序翻页界标 */
+  const encodeTraceCursor = (trace: { ts: string; traceId: string }): string =>
+    Buffer.from(JSON.stringify({ ts: trace.ts, traceId: trace.traceId }), 'utf8').toString('base64url');
+
+  /** 游标无效时明确 400，避免客户端拿到重复或缺失页。 */
+  const decodeTraceCursor = (value: unknown): { ts: string; traceId: string } | undefined => {
+    const raw = queryText(value);
+    if (!raw) return undefined;
+    try {
+      const parsed = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8')) as {
+        ts?: unknown;
+        traceId?: unknown;
+      };
+      if (typeof parsed.ts === 'string' && typeof parsed.traceId === 'string' && parsed.traceId
+        && Number.isFinite(Date.parse(parsed.ts))) {
+        return { ts: new Date(parsed.ts).toISOString(), traceId: parsed.traceId };
+      }
+    } catch {
+      // 统一转成下面的客户端输入错误。
+    }
+    throw new AuditQueryError('invalid_pagination', 'cursor 格式非法');
+  };
+
   const parseTraceFilter = (
     req: Request,
     res: Response,
     identity: ReturnType<typeof requireIdentity>,
     defaultLimit: number,
-  ): { tenantId?: string; traceId?: string; limit: number } | undefined => {
+  ): { tenantId?: string; traceId?: string; limit: number; cursor?: { ts: string; traceId: string } } | undefined => {
     // tenant_id 只接受字符串（数组形态 `?tenant_id=a&tenant_id=b` 会让 PG 参数绑定报错）
     const tenantId =
       identity.role === 'platform-admin'
@@ -1595,9 +1618,17 @@ export function adminRoutes(ctx: AppContext): Router {
       res.status(400).json({ error: 'invalid_pagination', message: 'limit 必须是 1–1000 的整数' });
       return undefined;
     }
+    let cursor: { ts: string; traceId: string } | undefined;
+    try {
+      cursor = decodeTraceCursor(req.query.cursor);
+    } catch (error) {
+      if (!(error instanceof AuditQueryError)) throw error;
+      res.status(400).json({ error: error.code, message: error.message });
+      return undefined;
+    }
     // 支持按 trace 精确定位：审计页点开一条 Trace 后要能只捞出这一条链路
     const traceId = queryText(req.query.trace_id);
-    return { tenantId, traceId, limit };
+    return { tenantId, traceId, limit, cursor };
   };
 
   /** Trace 导出 —— CSV（UTF-8 BOM）；默认导出最近 1000 条（与存储层上限一致）。 */
@@ -1619,9 +1650,18 @@ export function adminRoutes(ctx: AppContext): Router {
     const identity = requireIdentity(req);
     const filter = parseTraceFilter(req, res, identity, 100);
     if (!filter) return;
-    res.json({
-      data: await ctx.store.listTraces(filter),
-    });
+    const { cursor, ...query } = filter;
+    // 多取一条探测是否还有下一页；limit=1000 时已被存储层上限截断，退回「满页即提示可能还有下一页」
+    const probed = query.limit < 1000;
+    const probeLimit = probed ? query.limit + 1 : query.limit;
+    const rows = await ctx.store.listTraces({ ...query, limit: probeLimit, cursor });
+    const hasMore = rows.length > query.limit;
+    const data = hasMore ? rows.slice(0, query.limit) : rows;
+    const last = data[data.length - 1];
+    const nextCursor = last && (hasMore || (!probed && rows.length === query.limit))
+      ? encodeTraceCursor(last)
+      : null;
+    res.json({ data, nextCursor });
   }));
 
   router.get('/v1/users/lookup', asyncHandler(async (req: Request, res: Response) => {

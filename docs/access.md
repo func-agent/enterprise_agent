@@ -114,9 +114,9 @@ http://127.0.0.1:5173
 - 身份由 JWT claim 推导：`tenant_id` / `role` / `dept_id` / `sensitivity`（realm 的 `eap-context`
   client scope 映射器下发），`user_id` 取 OIDC 标准 `sub`。
   **权限判定以网关侧为准**，前端展示的身份只是回显。
-- 外部 IdP 快捷入口（可选，默认关闭）：可在控制台「用户与权限 → 外部身份接入（OIDC / 企业 IdP）」
-  管理别名与显示名（`GET/PUT/DELETE /v1/admin/auth/external-idps`，写入 `runtime_settings`
-  的 `auth.external_idps`，每次变更写审计）；未在控制台覆盖时回退网关环境变量
+- 外部 IdP 快捷入口（可选，默认关闭）：控制台「用户与权限 → 外部身份接入」固定提供钉钉、飞书、
+  企业微信三家预设卡片，点击「接入 / 取消接入」按钮即保存（`GET/PUT/DELETE /v1/admin/auth/external-idps`，
+  写入 `runtime_settings` 的 `auth.external_idps`，每次变更写审计）；未在控制台覆盖时回退网关环境变量
   `AUTH_EXTERNAL_IDPS=alias=显示名,...`。`/v1/auth/config` 的 `externalIdps` 下发最终生效列表，
   登录页在「使用企业账号登录」下方显示「使用<显示名>登录」按钮；点击仍在同一 Keycloak
   授权端点附加 `kc_idp_hint=<alias>`，由 realm 中对应 `identityProvider` 认证。控制台入口只管理

@@ -349,9 +349,16 @@ export function BudgetPage({ identity, onUnauthorized }: { identity: Identity; o
                 id="app-form-id"
                 value={appForm.id}
                 disabled={editingAppId !== null}
+                aria-describedby={editingAppId !== null ? 'app-form-id-hint' : undefined}
+                title={editingAppId !== null ? '应用 ID 创建后不可修改' : undefined}
                 onChange={(event) => setAppForm((prev) => ({ ...prev, id: event.target.value }))}
                 placeholder="app-finance"
               />
+              {editingAppId !== null ? (
+                <span id="app-form-id-hint" className="text-muted-foreground text-xs leading-4 font-normal">
+                  应用 ID 创建后不可修改（技能 / 触发器 / 工作流 / 会话 / 预算均按 ID 关联）
+                </span>
+              ) : null}
             </label>
             <label className="flex flex-col gap-1.5 text-xs font-medium" htmlFor="app-form-name">
               名称

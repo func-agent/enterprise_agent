@@ -149,6 +149,43 @@ try {
     requiredPasswordFor(process.env.EAP_ADMIN_USER ?? 'eap-ops'),
   );
 
+  // 拦截 Trace 列表：用超长输入（>1200 字符）验证输入/输出完整 JSON 展示且不被截断
+  const longTraceInput = {
+    messages: Array.from({ length: 80 }, (_, index) => ({
+      index,
+      role: index % 2 ? 'assistant' : 'user',
+      content: `第 ${index} 段 Trace 输入样本-${'x'.repeat(24)}`,
+    })),
+  };
+  const longTraceInputText = JSON.stringify(longTraceInput, null, 2);
+  assert(longTraceInputText.length > 1200, 'Trace 长输入样本应超过旧版 1200 字符截断阈值');
+  const traceOutput = { answer: '完整输出 JSON', tokens: 42 };
+  let traceRequestCount = 0;
+  await admin.route(/\/v1\/admin\/traces(?:\?|$)/, async (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname !== '/v1/admin/traces') {
+      await route.continue();
+      return;
+    }
+    traceRequestCount += 1;
+    if (url.searchParams.has('cursor')) {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ data: [], nextCursor: null }) });
+      return;
+    }
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        data: [{
+          traceId: 'trace-json-browser', tenantId: 't-default', userId: 'u-admin', name: 'chat',
+          ts: '2026-12-30T12:00:00.000Z', input: longTraceInput, output: traceOutput,
+          promptTokens: 10, completionTokens: 5, costUsd: 0.001, metadata: {},
+        }],
+        nextCursor: null,
+      }),
+    });
+  });
+
   await admin.getByRole('button', { name: '厂商接入与凭证', exact: true }).click();
   await admin.getByRole('heading', { name: '厂商接入与凭证', exact: true }).waitFor();
   await assertTitleActions(admin);
@@ -207,6 +244,7 @@ try {
     审批中心: '审批列表分页',
     知识库: '知识文档分页',
     用户与权限: '用户列表分页',
+    '审计与 Trace': '审计事件分页',
   };
   for (const label of ['审批中心', '知识库', '工具目录', '用户与权限', '预算看板', '审计与 Trace']) {
     await admin.getByRole('button', { name: label, exact: true }).click();
@@ -231,6 +269,33 @@ try {
   // 跨页比对：所有页面的页头左基线与滚动容器内容宽度必须一致
   assertSameLeftEdge();
   console.log(`通过：${headLeftEdges.length} 个页面的页头左基线一致`);
+
+  // Trace 列表复用共享 CursorPagination（默认每页 10 条，可切到 20 条），输入/输出均为完整 JSON
+  await admin.getByRole('tab', { name: 'Trace 列表', exact: true }).click();
+  const traceCard = admin.locator('.trace-card').first();
+  await traceCard.waitFor({ timeout: 10000 });
+  assert((await traceCard.locator('.trace-name').innerText()).includes('chat'), 'Trace 卡片应展示被拦截的样本记录');
+  const tracePager = admin.getByRole('navigation', { name: 'Trace 列表分页', exact: true });
+  await tracePager.waitFor();
+  assert.equal(await tracePager.getByRole('combobox', { name: '每页条数', exact: true }).inputValue(), '10');
+  const traceReload = admin.waitForResponse((response) => /\/v1\/admin\/traces\?.*limit=20/.test(response.url()));
+  await tracePager.getByRole('combobox', { name: '每页条数', exact: true }).selectOption('20');
+  await traceReload;
+  await admin.locator('.trace-card').first().waitFor({ timeout: 10000 });
+  assert.equal(await tracePager.getByRole('combobox', { name: '每页条数', exact: true }).inputValue(), '20');
+  assert(traceRequestCount >= 2, '切换每页条数应重新请求 Trace 列表');
+  const traceDetails = admin.locator('.trace-card').first().locator('details.trace-detail');
+  assert.equal(await traceDetails.count(), 2, 'Trace 卡片应保留输入/输出两个 JSON 详情区');
+  for (const [index, summary, expected] of [[0, '输入摘要', longTraceInput], [1, '输出摘要', traceOutput]]) {
+    const detail = traceDetails.nth(index);
+    assert.equal((await detail.locator('summary').innerText()).trim(), summary);
+    await detail.locator('summary').click();
+    const raw = await detail.locator('pre').textContent();
+    assert.deepEqual(JSON.parse(raw ?? ''), expected, `${summary} 应展示完整 JSON（不得被 1200 字符截断）`);
+  }
+  console.log('通过：Trace 列表复用共享游标分页，输入/输出完整 JSON 展示（超 1200 字符可解析）');
+  // 切回审计事件 Tab，供后续筛选/导出断言继续使用
+  await admin.getByRole('tab', { name: '审计事件', exact: true }).click();
 
   const fromInput = admin.getByRole('textbox', { name: '起始时间', exact: true });
   const exportButton = admin.getByRole('button', { name: '导出 CSV', exact: true });

@@ -818,6 +818,10 @@
             "items": {
               "$ref": "#/components/schemas/TraceRecord"
             }
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true
           }
         }
       },
@@ -2609,6 +2613,15 @@
               "maximum": 1000,
               "default": 100
             }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "base64url 游标，来自上一页 nextCursor"
           }
         ],
         "responses": {

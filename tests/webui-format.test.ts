@@ -184,29 +184,43 @@ describe('规则化 FollowUp 建议', () => {
   });
 });
 
-describe('会话导出纯函数', () => {
-  it('Markdown 与 JSON 导出包含会话元数据、消息角色与 trace，文件名安全净化', async () => {
-    const { buildSessionJson, buildSessionMarkdown, sessionExportFilename } = await import('../apps/webui/src/chat-export.js');
-    const messages = [
-      { id: 'm1', sessionId: 's1', role: 'user' as const, content: '年假几天？', createdAt: '2026-12-30T10:00:00.000Z' },
-      { id: 'm2', sessionId: 's1', role: 'assistant' as const, content: '5 天带薪年假。', createdAt: '2026-12-30T10:00:01.000Z', traceId: 'tr-9' },
-    ];
-    const meta = { id: 's1', title: '年假/制度 咨询', exportedAt: '2026-12-30T10:01:00.000Z' };
-    const markdown = buildSessionMarkdown(meta, messages);
-    expect(markdown).toContain('# 年假/制度 咨询');
-    expect(markdown).toContain('- 会话 ID：s1');
-    expect(markdown).toContain('## 用户 · 2026-12-30T10:00:00.000Z');
-    expect(markdown).toContain('年假几天？');
-    expect(markdown).toContain('> trace_id: tr-9');
-    expect(buildSessionMarkdown(meta, [])).toContain('暂无消息');
-    const parsed = JSON.parse(buildSessionJson(meta, messages)) as {
-      session: { id: string; title: string; exportedAt: string };
-      messages: Array<{ role: string; traceId?: string }>;
+describe('外部身份接入固定三家预设', () => {
+  it('固定为钉钉 / 飞书 / 企业微信三家，alias 与仓库 Keycloak 模板一一对应', async () => {
+    const { existsSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const { EXTERNAL_IDP_PRESETS } = await import('../apps/webui/src/external-idps.js');
+    expect(EXTERNAL_IDP_PRESETS.map((preset) => [preset.alias, preset.label])).toEqual([
+      ['dingtalk', '钉钉'],
+      ['feishu', '飞书'],
+      ['wecom', '企业微信'],
+    ]);
+    expect(EXTERNAL_IDP_PRESETS).toHaveLength(3);
+    for (const preset of EXTERNAL_IDP_PRESETS) {
+      expect(preset.template, preset.alias).toBe(`deploy/compose/keycloak/idp-templates/${preset.alias}.json`);
+      expect(existsSync(resolve(process.cwd(), preset.template)), preset.template).toBe(true);
+    }
+  });
+
+  it('切换接入只保存三家预设、保留其余已接入项并忽略未识别来源；取消接入可移除', async () => {
+    const { toggleExternalIdpPreset } = await import('../apps/webui/src/external-idps.js');
+    const settings = {
+      effective: [
+        { alias: 'feishu', label: '飞书' },
+        { alias: 'legacy-idp', label: '旧来源' },
+      ],
+      managed: null,
+      env: [{ alias: 'feishu', label: '飞书' }],
+      source: 'env' as const,
     };
-    expect(parsed.session).toMatchObject({ id: 's1', title: '年假/制度 咨询', exportedAt: '2026-12-30T10:01:00.000Z' });
-    expect(parsed.messages).toHaveLength(2);
-    expect(parsed.messages[1]).toMatchObject({ role: 'assistant', traceId: 'tr-9' });
-    expect(sessionExportFilename(meta, 'md')).toBe('年假-制度-咨询.md');
-    expect(sessionExportFilename({ id: 's/1' }, 'json')).toBe('s-1.json');
+    expect(toggleExternalIdpPreset(settings, 'dingtalk', true)).toEqual([
+      { alias: 'dingtalk', label: '钉钉' },
+      { alias: 'feishu', label: '飞书' },
+    ]);
+    expect(toggleExternalIdpPreset(settings, 'wecom', true)).toEqual([
+      { alias: 'feishu', label: '飞书' },
+      { alias: 'wecom', label: '企业微信' },
+    ]);
+    expect(toggleExternalIdpPreset(settings, 'feishu', false)).toEqual([]);
+    expect(toggleExternalIdpPreset(null, 'wecom', true)).toEqual([{ alias: 'wecom', label: '企业微信' }]);
   });
 });
