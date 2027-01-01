@@ -154,7 +154,7 @@ async function main() {
     await page.addStyleTag({ content: DISABLE_ANIMATIONS });
     await page.waitForTimeout(300);
     const chatHeadShot = await page.locator('.page-head:visible').first().screenshot({ type: 'png' });
-    await checkShot(browser, '工作任务页头（含会话导出操作）截图', 'chat-page-head.png', chatHeadShot);
+    await checkShot(browser, '工作任务页头（导出仅在产物与引用抽屉）截图', 'chat-page-head.png', chatHeadShot);
     await page.getByRole('button', { name: '知识库', exact: true }).click();
     await page.waitForSelector('h1:has-text("知识库")', { timeout: 15000 });
     await page.getByRole('button', { name: '上传文档', exact: true }).click();

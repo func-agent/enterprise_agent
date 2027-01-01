@@ -158,7 +158,7 @@ const schemas = {
     promptTokens: int({ minimum: 0 }), completionTokens: int({ minimum: 0 }),
     costUsd: num({ minimum: 0 }), model: str(), metadata: { type: 'object', additionalProperties: true },
   }, ['traceId', 'tenantId', 'userId', 'name', 'ts', 'promptTokens', 'completionTokens', 'costUsd', 'metadata']),
-  TraceListResponse: obj({ data: arr(ref('TraceRecord')) }, ['data']),
+  TraceListResponse: obj({ data: arr(ref('TraceRecord')), nextCursor: nullable(str()) }, ['data']),
   SessionSummary: obj({
     id: str(), tenantId: str(), userId: str(), title: str(),
     createdAt: str({ format: 'date-time' }), updatedAt: str({ format: 'date-time' }),
@@ -206,10 +206,11 @@ const auditQuery = [
   query('limit', int({ minimum: 0, maximum: 1000, default: 200 })),
   query('cursor', str(), 'base64url 游标，来自上一页 nextCursor'),
 ];
-const traceQuery = (defaultLimit) => [
+const traceQuery = (defaultLimit, withCursor = false) => [
   query('tenant_id', str(), '仅平台管理员可跨租户'),
   query('trace_id', str()),
   query('limit', int({ minimum: 1, maximum: 1000, default: defaultLimit })),
+  ...(withCursor ? [query('cursor', str(), 'base64url 游标，来自上一页 nextCursor')] : []),
 ];
 
 /**
@@ -268,7 +269,7 @@ const ENDPOINT_META = {
     request: ref('ApprovalBatchDecisionRequest'),
   },
   'GET /v1/admin/traces': {
-    query: traceQuery(100),
+    query: traceQuery(100, true),
     response: { status: '200', schema: ref('TraceListResponse') },
   },
   'GET /v1/admin/traces/export': {

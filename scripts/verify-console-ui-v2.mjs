@@ -427,58 +427,36 @@ try {
   await page.getByRole('button', { name: '收起任务动态', exact: true }).waitFor({ timeout: 10000 });
   console.log('通过：任务动态折叠按钮位于新建工作任务右侧，收起无空白列且可展开');
 
-  // 对话页会话导出（Markdown / JSON）：拦截会话列表与消息接口，校验真实下载内容
-  await page.route('**/api/sessions', async (route) => {
-    if (route.request().method() !== 'GET') { await route.continue(); return; }
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        data: [{
-          id: lastThreadId, tenantId: 't-default', userId: 'u-admin', title: '年假制度咨询',
-          createdAt: '2026-12-30T10:00:00.000Z', updatedAt: '2026-12-30T10:00:05.000Z',
-        }],
-      }),
-    });
-  });
-  await page.route('**/api/sessions/*/messages', async (route) => {
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        data: [
-          { id: 'm1', sessionId: lastThreadId, role: 'user', content: '年假有几天？', createdAt: '2026-12-30T10:00:00.000Z' },
-          { id: 'm2', sessionId: lastThreadId, role: 'assistant', content: '员工入职满 1 年可享受 5 天带薪年假。', createdAt: '2026-12-30T10:00:05.000Z', traceId: 'tr-export-browser' },
-        ],
-      }),
-    });
-  });
-  await page.waitForFunction(() => [...document.querySelectorAll('button')]
-    .some((button) => button.textContent?.includes('导出 Markdown') && !button.disabled), null, { timeout: 15000 });
-  const [mdDownload] = await Promise.all([
+  // 页头不再放重复导出按钮：导出只在「产物与引用」抽屉内（仍校验真实下载）
+  const headerExportCount = await page
+    .locator('.page-head:visible')
+    .first()
+    .getByRole('button', { name: /^导出 (Markdown|JSON)$/ })
+    .count();
+  assert.equal(headerExportCount, 0, '对话页页头不应再出现会话导出按钮');
+  await page.getByRole('button', { name: '产物与引用', exact: true }).click();
+  const artifactDialog = page.getByRole('dialog');
+  await artifactDialog.getByRole('heading', { name: '产物与引用', exact: true }).waitFor({ timeout: 10000 });
+  assert.deepEqual(
+    await artifactDialog.getByRole('button', { name: /^导出 (Markdown|JSON)$/ }).allTextContents(),
+    ['导出 Markdown', '导出 JSON'],
+    '产物与引用抽屉应保留 Markdown / JSON 两个导出按钮',
+  );
+  const [artifactDownload] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('button', { name: '导出 Markdown', exact: true }).click(),
+    artifactDialog.getByRole('button', { name: '导出 JSON', exact: true }).click(),
   ]);
-  const mdText = mdDownload.path() ? readFileSync(await mdDownload.path(), 'utf8') : '';
-  assert.equal(mdDownload.suggestedFilename(), '年假制度咨询.md');
-  assert(mdText.includes('# 年假制度咨询'), 'Markdown 导出应包含会话标题');
-  assert(mdText.includes('## 用户 · 2026-12-30T10:00:00.000Z'), 'Markdown 导出应包含消息角色与时间');
-  assert(mdText.includes('员工入职满 1 年可享受 5 天带薪年假。'), 'Markdown 导出应包含助手回复');
-  assert(mdText.includes('> trace_id: tr-export-browser'), 'Markdown 导出应包含 trace 关联');
-  const [jsonDownload] = await Promise.all([
-    page.waitForEvent('download'),
-    page.getByRole('button', { name: '导出 JSON', exact: true }).click(),
-  ]);
-  const jsonText = jsonDownload.path() ? readFileSync(await jsonDownload.path(), 'utf8') : '';
-  const exported = JSON.parse(jsonText);
-  assert.equal(jsonDownload.suggestedFilename(), '年假制度咨询.json');
-  assert.equal(exported.session.title, '年假制度咨询');
-  assert.equal(exported.session.id, lastThreadId);
-  assert.equal(exported.messages.length, 2);
-  assert.equal(exported.messages[1].traceId, 'tr-export-browser');
-  console.log('通过：对话页会话导出 Markdown / JSON（文件名/内容/trace）');
+  assert.equal(artifactDownload.suggestedFilename(), 'artifacts.json');
+  const artifactJson = artifactDownload.path()
+    ? JSON.parse(readFileSync(await artifactDownload.path(), 'utf8'))
+    : null;
+  assert(artifactJson && Array.isArray(artifactJson.citations) && Array.isArray(artifactJson.files),
+    '产物与引用导出 JSON 应包含 citations / files 数组');
+  await page.keyboard.press('Escape');
+  await artifactDialog.waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
+  console.log('通过：对话页页头无重复导出按钮，导出仅保留在产物与引用抽屉（JSON 下载可解析）');
 
-  // 外部身份接入（OIDC / 企业 IdP）管理入口：用户与权限页新增/保存/生效/恢复
+  // 外部身份接入固定三家预设：钉钉 / 飞书 / 企业微信（按钮式接入 / 取消接入）
   const initialConfig = await page.evaluate(async () => {
     const response = await fetch('/v1/auth/config');
     return (await response.json()).externalIdps ?? [];
@@ -492,28 +470,50 @@ try {
   await page.waitForSelector('h1:has-text("用户与权限")', { timeout: 15000 });
   const usersTabs = page.getByRole('tablist', { name: '用户与权限内容', exact: true });
   await usersTabs.waitFor({ timeout: 15000 });
+  // 统计卡片只属于「人员账号」Tab，切到外部身份接入后应隐藏
+  assert((await page.locator('.stat-row').count()) >= 1, '人员账号 Tab 应展示统计卡片');
   await page.getByRole('tab', { name: '外部身份接入', exact: true }).click();
   assert.equal(await page.getByRole('tab', { name: '外部身份接入', exact: true }).getAttribute('aria-selected'), 'true');
+  assert.equal(await page.locator('.stat-row').count(), 0, '切到外部身份接入 Tab 后不应显示人员账号统计卡片');
   const idpPanel = page
     .locator('section.glass-panel')
-    .filter({ hasText: '外部身份接入（OIDC / 企业 IdP）' })
+    .filter({ hasText: '外部身份接入（钉钉 / 飞书 / 企业微信）' })
     .first();
   await idpPanel.waitFor({ timeout: 15000 });
-  await idpPanel.getByRole('button', { name: '添加身份源', exact: true }).click();
-  // 轻栈可能通过 AUTH_EXTERNAL_IDPS 注入了默认行；新行始终是最后一行，按当前行数定位
-  const idpRowCount = await idpPanel.locator('input[aria-label^="外部 IdP 别名 "]').count();
-  await idpPanel.getByLabel(`外部 IdP 别名 ${idpRowCount}`, { exact: true }).fill('ui-test-idp');
-  await idpPanel.getByLabel(`外部 IdP 显示名 ${idpRowCount}`, { exact: true }).fill('验收身份源');
-  await idpPanel.getByRole('button', { name: '保存身份源', exact: true }).click();
+  const presets = [['dingtalk', '钉钉'], ['feishu', '飞书'], ['wecom', '企业微信']];
+  for (const [alias, label] of presets) {
+    assert.equal(await idpPanel.locator(`[data-idp-preset="${alias}"]`).count(), 1, `应展示${label}接入卡片`);
+  }
+  let target = presets.find(([alias]) => !initialConfig.some((entry) => entry.alias === alias));
+  if (!target) {
+    // 环境变量把三家都预先接入时，先断开一家以便验证按钮接入流程
+    const [, label] = presets[0];
+    await idpPanel.getByRole('button', { name: `取消接入${label}`, exact: true }).click();
+    await idpPanel.getByRole('button', { name: `接入${label}`, exact: true }).waitFor({ timeout: 10000 });
+    target = presets[0];
+  }
+  const [targetAlias, targetLabel] = target;
+  await idpPanel.getByRole('button', { name: `接入${targetLabel}`, exact: true }).click();
+  await idpPanel.getByRole('button', { name: `取消接入${targetLabel}`, exact: true }).waitFor({ timeout: 10000 });
   await idpPanel.getByText('控制台配置', { exact: true }).waitFor({ timeout: 10000 });
-  await idpPanel.getByText(/验收身份源（ui-test-idp）/).waitFor({ timeout: 10000 });
+  await idpPanel.getByText(`${targetLabel}（${targetAlias}）`).waitFor({ timeout: 10000 });
   const savedConfig = await page.evaluate(async () => {
     const response = await fetch('/v1/auth/config');
     return (await response.json()).externalIdps ?? [];
   });
   assert(
-    savedConfig.some((entry) => entry.alias === 'ui-test-idp' && entry.label === '验收身份源'),
-    '保存后登录配置 /v1/auth/config 应包含新的外部身份源',
+    savedConfig.some((entry) => entry.alias === targetAlias && entry.label === targetLabel),
+    `点击接入按钮后登录配置 /v1/auth/config 应包含 ${targetLabel}（${targetAlias}）`,
+  );
+  await idpPanel.getByRole('button', { name: `取消接入${targetLabel}`, exact: true }).click();
+  await idpPanel.getByRole('button', { name: `接入${targetLabel}`, exact: true }).waitFor({ timeout: 10000 });
+  const cancelledConfig = await page.evaluate(async () => {
+    const response = await fetch('/v1/auth/config');
+    return (await response.json()).externalIdps ?? [];
+  });
+  assert(
+    !cancelledConfig.some((entry) => entry.alias === targetAlias),
+    '取消接入后登录配置不应再包含该身份源',
   );
   await idpPanel.getByRole('button', { name: '恢复环境配置', exact: true }).click();
   await idpPanel
@@ -523,11 +523,13 @@ try {
     const response = await fetch('/v1/auth/config');
     return (await response.json()).externalIdps ?? [];
   });
-  assert(
-    !restoredConfig.some((entry) => entry.alias === 'ui-test-idp'),
-    '恢复环境配置后不应保留测试外部身份源',
+  const configKey = (entry) => `${entry.alias}=${entry.label}`;
+  assert.deepEqual(
+    restoredConfig.map(configKey).sort(),
+    initialConfig.map(configKey).sort(),
+    '恢复环境配置后登录配置应与初始状态一致',
   );
-  console.log('通过：用户与权限页外部身份接入入口（新增→保存→登录配置生效→恢复环境配置）');
+  console.log('通过：用户与权限页外部身份接入固定三家预设（按钮接入→登录配置生效→取消接入→恢复环境配置）');
 
   assert.deepEqual(consoleErrors, [], `控制台不应有错误：${consoleErrors.slice(0, 3).join(' / ')}`);
   console.log('视觉 v2 与聊天工作台浏览器验收全部通过；AG-UI 为拦截响应，未调用真实模型。');

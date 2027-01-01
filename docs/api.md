@@ -243,7 +243,7 @@ POST /v1/mcp/call
 | GET | `/v1/admin/approvals?status=&limit=&cursor=` | HITL 审批单；`limit` 为 1–200，返回 `data`、`hasNext`、`nextCursor` | 任意登录用户；普通用户仅本人且有权处理的工单，审批角色可查看本租户中有权处理的工单 |
 | PATCH | `/v1/admin/approvals/:id/assignees` | 为缺少具名审批人的历史会签补派 `{ "usernames": ["eap-manager"] }` | 审批角色；仅限本租户、启用且具有审批角色的用户，不得指派申请人 |
 | POST | `/v1/admin/approvals/:id/decide` | 审批 `{ "decision": "approved" \| "rejected" }` | 上述审批角色，限本租户且不得自审，只能处理一次 |
-| GET | `/v1/admin/traces?tenant_id=&trace_id=&limit=` | Trace 列表（支持按 trace 精确定位） | 同审计 |
+| GET | `/v1/admin/traces?tenant_id=&trace_id=&limit=&cursor=` | Trace 列表（游标分页，按 `ts DESC, trace_id DESC` 稳定翻页；支持按 trace 精确定位），响应 `{ data, nextCursor }`（`limit` 1–1000，默认 100） | 同审计 |
 | GET | `/v1/mcp/health` | MCP Server 连通性 | 任意登录用户 |
 | GET | `/healthz` | 存活探针（免鉴权），返回鉴权模式、缓存降级状态与存储后端 | 公开 |
 | GET | `/metrics` | Prometheus 文本格式指标（临时抓取） | admin / platform-admin |

@@ -70,9 +70,11 @@ async function main() {
     const artifactDialog = page.getByRole('dialog');
     await artifactDialog.getByRole('heading', { name: '产物与引用', exact: true }).waitFor({ timeout: 10000 });
     check('产物与引用抽屉可打开且带 aria-modal', await artifactDialog.evaluate((el) => el.getAttribute('role') === 'dialog' && el.getAttribute('aria-modal') === 'true'));
-    check('产物与引用抽屉含知识引用/附件分区',
+    check('产物与引用抽屉含知识引用/附件分区与 Markdown/JSON 导出按钮',
       (await artifactDialog.locator('[data-artifact-drawer]').innerText()).includes('知识引用')
-      && (await artifactDialog.locator('[data-artifact-drawer]').innerText()).includes('附件'));
+      && (await artifactDialog.locator('[data-artifact-drawer]').innerText()).includes('附件')
+      && (await artifactDialog.getByRole('button', { name: '导出 Markdown', exact: true }).count()) === 1
+      && (await artifactDialog.getByRole('button', { name: '导出 JSON', exact: true }).count()) === 1);
     await page.keyboard.press('Escape');
     await page.getByRole('dialog').waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
     check('Escape 可关闭产物与引用抽屉', (await page.getByRole('dialog').count()) === 0);
@@ -215,16 +217,15 @@ async function main() {
     await page.getByRole('dialog').waitFor({ state: 'hidden', timeout: 10000 }).catch(() => {});
     check('Escape 可关闭命令面板', (await page.getByRole('dialog').count()) === 0);
 
-    // —— 扩面：对话页会话导出按钮、审批中心与审计页的新增操作区 ——
+    // —— 扩面：对话页页头导出按钮清理、审批中心与审计页的新增操作区 ——
     await page.getByRole('button', { name: '工作任务', exact: true }).click();
     await page.waitForSelector('h1:has-text("工作任务")', { timeout: 15000 });
-    const chatExportButtons = await page.evaluate(() => [...document.querySelectorAll('button')]
+    const chatHeaderExportButtons = await page.evaluate(() => [...document.querySelectorAll('.page-head button')]
       .filter((el) => el.offsetParent !== null
-        && ['导出 Markdown', '导出 JSON'].some((label) => (el.textContent ?? '').includes(label)))
-      .map((el) => (el.getAttribute('aria-label') ?? el.getAttribute('title') ?? el.textContent ?? '').trim()));
-    check('对话页会话导出按钮具备可访问名（Markdown / JSON）',
-      chatExportButtons.length === 2 && chatExportButtons.every((name) => name.length > 0),
-      `按钮 ${chatExportButtons.length} 个`);
+        && ['导出 Markdown', '导出 JSON'].some((label) => (el.textContent ?? '').includes(label))).length);
+    check('对话页页头不再出现重复导出按钮（导出仅在产物与引用抽屉）',
+      chatHeaderExportButtons === 0,
+      `页头导出按钮 ${chatHeaderExportButtons} 个`);
 
     await page.getByRole('button', { name: '审批中心', exact: true }).click();
     await page.waitForSelector('h1:has-text("审批中心")', { timeout: 15000 });

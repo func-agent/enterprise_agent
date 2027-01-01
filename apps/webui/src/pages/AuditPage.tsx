@@ -14,7 +14,7 @@ import {
   fetchAuditPage,
   fetchStorageMaintenance,
   fetchStorageOrphans,
-  fetchTraces,
+  fetchTracePage,
   purgeStorageOrphans,
   resetStorageMaintenanceSettings,
   runStorageOrphanGc,
@@ -27,9 +27,10 @@ import {
   type StorageOrphanScan,
 } from '../api';
 import type { AuditEvent, Identity, TraceRecord } from '../types';
-import { auditStatusLabel, formatDateTime, formatTokens, formatUsd, localDateTimeToIso, prettyJson, truncate } from '../format';
+import { auditStatusLabel, formatDateTime, formatTokens, formatUsd, localDateTimeToIso, prettyJson } from '../format';
 import {
   Badge,
+  CursorPagination,
   DetailGrid,
   EmptyState,
   ErrorNotice,
@@ -83,9 +84,8 @@ const STATUS_TONE: Record<string, 'success' | 'error' | 'warning'> = {
   blocked: 'warning',
 };
 
-/** 单页条数 —— 翻页由游标负责，这里只决定一页显示多少 */
-const PAGE_SIZE = 100;
-
+/** 默认单页条数（可在共享分页控件中切换 10 / 20 / 50） */
+const DEFAULT_PAGE_SIZE = 10;
 
 /** 预算 scope → 中文（见 4.3 预算与配额三级体系） */
 const SCOPE_LABEL: Record<string, string> = {
@@ -184,12 +184,18 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
   const [to, setTo] = useState('');
 
   const [events, setEvents] = useState<AuditEvent[]>([]);
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  /** 游标栈：cursors[i] 是第 i 页使用的游标（首页为 null），用于「上一页」回退 */
-  const [cursors, setCursors] = useState<(string | null)[]>([null]);
-  const [pageIndex, setPageIndex] = useState(0);
+  const [eventsPageSize, setEventsPageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [eventsNextCursor, setEventsNextCursor] = useState<string | null>(null);
+  /** 游标栈：eventCursors[i] 是第 i 页使用的游标（首页为 null），用于「上一页」回退 */
+  const [eventCursors, setEventCursors] = useState<(string | null)[]>([null]);
+  const [eventsPageIndex, setEventsPageIndex] = useState(0);
 
   const [traces, setTraces] = useState<TraceRecord[]>([]);
+  const [tracePageSize, setTracePageSize] = useState(DEFAULT_PAGE_SIZE);
+  const [tracesNextCursor, setTracesNextCursor] = useState<string | null>(null);
+  /** Trace 游标栈：traceCursors[i] 是第 i 页使用的游标（首页为 null） */
+  const [traceCursors, setTraceCursors] = useState<(string | null)[]>([null]);
+  const [tracesPageIndex, setTracesPageIndex] = useState(0);
   const [loading, setLoading] = useState(true);
   const [tracesLoading, setTracesLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -220,7 +226,8 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
     ...traces.map((trace) => trace.userId),
   ]);
 
-  const cursor = cursors[pageIndex] ?? null;
+  const cursor = eventCursors[eventsPageIndex] ?? null;
+  const traceCursor = traceCursors[tracesPageIndex] ?? null;
 
   useEffect(() => {
     if (identity.role !== 'platform-admin') return;
@@ -345,11 +352,11 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
     try {
       const result = await fetchAuditPage({
         ...debouncedFilters,
-        limit: PAGE_SIZE,
+        limit: eventsPageSize,
         cursor: cursor ?? undefined,
       });
       setEvents(result.data);
-      setNextCursor(result.nextCursor);
+      setEventsNextCursor(result.nextCursor);
     } catch (err) {
       const message = errorMessage(err);
       setError(message);
@@ -357,7 +364,7 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
     } finally {
       setLoading(false);
     }
-  }, [debouncedFilters, cursor, onUnauthorized]);
+  }, [debouncedFilters, cursor, eventsPageSize, onUnauthorized]);
 
   useEffect(() => {
     void load();
@@ -367,17 +374,23 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
     setTracesLoading(true);
     setTracesError(null);
     try {
-      setTraces(await fetchTraces());
+      const result = await fetchTracePage({
+        limit: tracePageSize,
+        cursor: traceCursor ?? undefined,
+      });
+      setTraces(result.data);
+      setTracesNextCursor(result.nextCursor);
     } catch (err) {
       // 加载失败不能当成「暂无记录」—— 那会把故障伪装成空数据
       const message = errorMessage(err);
       setTracesError(message);
       setTraces([]);
+      setTracesNextCursor(null);
       if (err instanceof ApiError && err.status === 401) onUnauthorized();
     } finally {
       setTracesLoading(false);
     }
-  }, [onUnauthorized]);
+  }, [onUnauthorized, traceCursor, tracePageSize]);
 
   useEffect(() => {
     void loadTraces();
@@ -385,20 +398,36 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
 
   /** 过滤条件变化 → 回到第一页（游标栈清空） */
   const resetPage = useCallback((): void => {
-    setCursors([null]);
-    setPageIndex(0);
+    setEventCursors([null]);
+    setEventsPageIndex(0);
   }, []);
 
   const goNext = useCallback((): void => {
-    if (!nextCursor) return;
-    setCursors((prev) => [...prev.slice(0, pageIndex + 1), nextCursor]);
-    setPageIndex((value) => value + 1);
-  }, [nextCursor, pageIndex]);
+    if (!eventsNextCursor) return;
+    setEventCursors((prev) => [...prev.slice(0, eventsPageIndex + 1), eventsNextCursor]);
+    setEventsPageIndex((value) => value + 1);
+  }, [eventsNextCursor, eventsPageIndex]);
 
   const goPrev = useCallback((): void => {
-    if (pageIndex <= 0) return;
-    setPageIndex((value) => value - 1);
-  }, [pageIndex]);
+    if (eventsPageIndex <= 0) return;
+    setEventsPageIndex((value) => value - 1);
+  }, [eventsPageIndex]);
+
+  const resetTracePage = useCallback((): void => {
+    setTraceCursors([null]);
+    setTracesPageIndex(0);
+  }, []);
+
+  const goNextTraces = useCallback((): void => {
+    if (!tracesNextCursor) return;
+    setTraceCursors((prev) => [...prev.slice(0, tracesPageIndex + 1), tracesNextCursor]);
+    setTracesPageIndex((value) => value + 1);
+  }, [tracesNextCursor, tracesPageIndex]);
+
+  const goPrevTraces = useCallback((): void => {
+    if (tracesPageIndex <= 0) return;
+    setTracesPageIndex((value) => value - 1);
+  }, [tracesPageIndex]);
 
   const resetFilters = useCallback((): void => {
     setKind('all');
@@ -546,7 +575,7 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
       <PageTabPanel idPrefix="audit" tabKey="events" active={activeTab === 'events'}>
       {loading ? <Loading text="审计日志加载中…" /> : null}
       {!loading && !error ? (
-        <Panel title={`审计事件（第 ${pageIndex + 1} 页 · ${events.length} 条）`}>
+        <Panel title={`审计事件（第 ${eventsPageIndex + 1} 页 · ${events.length} 条）`}>
           {/* 过滤条件全部下推服务端（与知识库页同款做法） */}
           <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
             <Select
@@ -784,37 +813,30 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
             </div>
           )}
 
-          {/* 游标翻页 —— 与知识库页同款控件形态 */}
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <span className="text-muted-foreground">
-              第 {pageIndex + 1} 页 · 本页 {events.length} 条
-            </span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                disabled={pageIndex <= 0 || loading}
-                onClick={goPrev}
-              >
-                上一页
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                disabled={!nextCursor || loading}
-                onClick={goNext}
-              >
-                下一页
-              </button>
-            </div>
-          </div>
+          {/* 游标翻页 —— 复用共享 CursorPagination（含每页条数切换） */}
+          <CursorPagination
+            page={eventsPageIndex + 1}
+            pageSize={eventsPageSize}
+            itemCount={events.length}
+            hasNext={Boolean(eventsNextCursor)}
+            onPageChange={(target) => {
+              if (target > eventsPageIndex + 1) goNext();
+              else if (target < eventsPageIndex + 1) goPrev();
+            }}
+            onPageSizeChange={(value) => {
+              setEventsPageSize(value);
+              resetPage();
+            }}
+            disabled={loading}
+            label="审计事件分页"
+          />
         </Panel>
       ) : null}
       </PageTabPanel>
 
       <PageTabPanel idPrefix="audit" tabKey="traces" active={activeTab === 'traces'}>
       <Panel
-        title={`Trace 列表（${traces.length}）`}
+        title={`Trace 列表（第 ${tracesPageIndex + 1} 页 · ${traces.length} 条）`}
         extra={(
           <button
             type="button"
@@ -861,19 +883,37 @@ export function AuditPage({ identity, onUnauthorized }: { identity: Identity; on
                 {trace.input !== undefined ? (
                   <details className="trace-detail">
                     <summary>输入摘要</summary>
-                    <JsonBlock value={truncate(prettyJson(trace.input), 1200)} className="max-h-none" />
+                    <JsonBlock value={prettyJson(trace.input)} className="max-h-none" />
                   </details>
                 ) : null}
                 {trace.output !== undefined ? (
                   <details className="trace-detail">
                     <summary>输出摘要</summary>
-                    <JsonBlock value={truncate(prettyJson(trace.output), 1200)} className="max-h-none" />
+                    <JsonBlock value={prettyJson(trace.output)} className="max-h-none" />
                   </details>
                 ) : null}
               </article>
             ))}
           </div>
         )}
+        {!tracesLoading && !tracesError ? (
+          <CursorPagination
+            page={tracesPageIndex + 1}
+            pageSize={tracePageSize}
+            itemCount={traces.length}
+            hasNext={Boolean(tracesNextCursor)}
+            onPageChange={(target) => {
+              if (target > tracesPageIndex + 1) goNextTraces();
+              else if (target < tracesPageIndex + 1) goPrevTraces();
+            }}
+            onPageSizeChange={(value) => {
+              setTracePageSize(value);
+              resetTracePage();
+            }}
+            disabled={tracesLoading}
+            label="Trace 列表分页"
+          />
+        ) : null}
       </Panel>
       </PageTabPanel>
 
