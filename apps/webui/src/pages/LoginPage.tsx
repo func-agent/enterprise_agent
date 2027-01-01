@@ -47,7 +47,7 @@ function LoginCard({ children }: { children: React.ReactNode }) {
   return (
     <div className="login-shell bg-background relative min-h-screen overflow-hidden">
       <div className="login-grid pointer-events-none absolute inset-0" aria-hidden="true" />
-      <div className="login-orb login-orb-a -start-40 -top-40 size-[34rem]" aria-hidden="true" />
+      <div className="login-orb login-orb-a -start-40 -top-40 size-[31rem]" aria-hidden="true" />
       <div className="login-orb login-orb-b -bottom-48 -end-32 size-[30rem]" aria-hidden="true" />
       <div className="login-orb login-orb-c start-[42%] top-[48%] size-[20rem]" aria-hidden="true" />
       <div className="absolute end-4 top-4 z-10 sm:end-6 sm:top-6">

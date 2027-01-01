@@ -436,7 +436,7 @@ function Console() {
         {/* 全站统一的极光 + 网格环境层：所有登录后页面与登录页/聊天页共享同一套视觉氛围 */}
         <div className="app-ambient" aria-hidden="true">
           <div className="login-grid pointer-events-none absolute inset-0" />
-          <div className="login-orb login-orb-a -start-40 -top-40 size-[34rem]" />
+          <div className="login-orb login-orb-a -start-40 -top-40 size-[31rem]" />
           <div className="login-orb login-orb-b -bottom-48 -end-32 size-[30rem]" />
           <div className="login-orb login-orb-c start-[42%] top-[48%] size-[20rem]" />
         </div>
