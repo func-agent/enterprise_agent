@@ -112,19 +112,34 @@ async function main() {
     const loginAlign = await page.evaluate(() => {
       const grid = document.querySelector('.login-shell main section .grid.max-w-xl');
       const preview = document.querySelector('.login-preview');
-      if (!grid || !preview) return null;
+      const brand = document.querySelector('.login-shell main section > div.flex.items-center.gap-3');
+      const h1 = document.querySelector('.login-hero-title');
+      const card = document.querySelector('.login-card');
+      const toggle = [...document.querySelectorAll('.login-shell button[aria-label^="切换到"]')]
+        .find((button) => button.offsetParent !== null);
+      if (!grid || !preview || !brand || !h1 || !card || !toggle) return null;
       const g = grid.getBoundingClientRect();
       const p = preview.getBoundingClientRect();
+      const b = brand.getBoundingClientRect();
+      const t = h1.getBoundingClientRect();
+      const c = card.getBoundingClientRect();
+      const tg = toggle.getBoundingClientRect();
       return {
         leftDiff: Math.abs(g.left - p.left),
         rightDiff: Math.abs(g.right - p.right),
         transform: getComputedStyle(preview).transform,
+        toggleCenterDiff: Math.abs((b.top + b.height / 2) - (tg.top + tg.height / 2)),
+        toggleRightDiff: Math.abs(c.right - tg.right),
+        cardTopDiff: Math.abs(c.top - t.top),
       };
     });
     check('登录页预览卡片与特性网格左右对齐且无 3D 倾斜',
       Boolean(loginAlign) && loginAlign.leftDiff <= 1 && loginAlign.rightDiff <= 1
       && (loginAlign.transform === 'none' || loginAlign.transform === ''),
       loginAlign ? `left±${loginAlign.leftDiff.toFixed(1)}px right±${loginAlign.rightDiff.toFixed(1)}px transform=${loginAlign.transform}` : '未找到元素');
+    check('登录页暗色切换与品牌行同高且右缘对齐登录卡、登录卡顶对齐「一个入口」',
+      Boolean(loginAlign) && loginAlign.toggleCenterDiff <= 1 && loginAlign.toggleRightDiff <= 1 && loginAlign.cardTopDiff <= 1,
+      loginAlign ? `toggleCenter±${loginAlign.toggleCenterDiff.toFixed(1)}px toggleRight±${loginAlign.toggleRightDiff.toFixed(1)}px cardTop±${loginAlign.cardTopDiff.toFixed(1)}px` : '未找到元素');
     const loginShot = await page.locator('.login-card').screenshot({ type: 'png' });
     await checkShot(browser, '登录页截图', 'login.png', loginShot);
 

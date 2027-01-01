@@ -50,11 +50,11 @@ function LoginCard({ children }: { children: React.ReactNode }) {
       <div className="login-orb login-orb-a -start-40 -top-40 size-[31rem]" aria-hidden="true" />
       <div className="login-orb login-orb-b -bottom-48 -end-32 size-[30rem]" aria-hidden="true" />
       <div className="login-orb login-orb-c start-[42%] top-[48%] size-[20rem]" aria-hidden="true" />
-      <div className="absolute end-4 top-4 z-10 sm:end-6 sm:top-6">
+      <div className="absolute end-4 top-4 z-10 sm:end-6 sm:top-6 lg:hidden">
         <ThemeToggle />
       </div>
 
-      <main className="relative mx-auto grid min-h-screen w-full max-w-6xl items-center gap-12 px-4 py-10 sm:px-6 lg:grid-cols-[minmax(0,1fr)_420px] lg:gap-20 lg:px-10">
+      <main className="relative mx-auto grid min-h-screen w-full max-w-6xl content-center items-start gap-12 px-4 py-10 sm:px-6 lg:grid-cols-[minmax(0,1fr)_420px] lg:gap-20 lg:px-10">
         <section className="hidden lg:block" aria-label="平台简介">
           <div className="flex items-center gap-3">
             <span className="brand-orb flex size-10 items-center justify-center rounded-lg">
@@ -132,7 +132,17 @@ function LoginCard({ children }: { children: React.ReactNode }) {
           </div>
         </section>
 
-        <section className="login-card w-full max-w-md justify-self-center rounded-lg border p-6 sm:p-8 lg:max-w-none" aria-label="登录工作台">
+        <div className="flex w-full max-w-md min-w-0 flex-col justify-self-center lg:max-w-none">
+          {/* 与左栏品牌行同高（40px）的顶栏：暗色切换按钮与品牌行同行、右缘对齐登录卡右缘 */}
+          <div className="hidden h-10 shrink-0 items-center justify-end lg:flex">
+            <ThemeToggle />
+          </div>
+          {/* 登录卡顶部对齐左栏「一个入口」标题顶部：40(品牌行) + 40(mt-10) + 26(徽标含边框) + 20(mt-5) = 126px；
+              顶栏已占 40px，因此卡片上外边距 = 86px */}
+          <section
+            className="login-card w-full rounded-lg border p-6 sm:p-8 lg:mt-[5.375rem]"
+            aria-label="登录工作台"
+          >
           <div className="login-brand mb-7 flex items-center gap-3 lg:hidden">
             <span className="brand-orb flex size-10 shrink-0 items-center justify-center rounded-lg">
               <Sparkles className="size-5" aria-hidden="true" />
@@ -151,7 +161,8 @@ function LoginCard({ children }: { children: React.ReactNode }) {
             <ShieldCheck className="size-3.5" aria-hidden="true" />
             统一身份认证 · 权限隔离 · 审计留痕
           </div>
-        </section>
+          </section>
+        </div>
       </main>
     </div>
   );
