@@ -247,20 +247,34 @@ async function main() {
     await page.getByRole('button', { name: '审计与 Trace', exact: true }).click();
     await page.waitForSelector('h1:has-text("审计与 Trace")', { timeout: 15000 });
     await page.waitForTimeout(300);
-    const auditA11y = await page.evaluate(() => {
+    const auditEventsA11y = await page.evaluate(() => {
       const visible = (el) => el.offsetParent !== null;
       const buttons = [...document.querySelectorAll('button,[role="button"]')].filter(visible);
       const nameOf = (el) => (el.getAttribute('aria-label') ?? el.getAttribute('title') ?? el.textContent ?? '').trim();
       const labelOf = (el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim();
-      const nameless = buttons.filter((el) => nameOf(el).length === 0).length;
-      const auditExport = buttons.filter((el) => labelOf(el) === '导出 CSV' && el.getAttribute('type') === 'button').length;
-      const traceExport = buttons.filter((el) => labelOf(el) === '导出 Trace CSV' && el.getAttribute('type') === 'button').length;
-      return { nameless, auditExport, traceExport };
+      return {
+        nameless: buttons.filter((el) => nameOf(el).length === 0).length,
+        auditExport: buttons.filter((el) => labelOf(el) === '导出 CSV' && el.getAttribute('type') === 'button').length,
+      };
     });
-    check('审计与 Trace 页可见按钮都有可访问名', auditA11y.nameless === 0, `无名按钮 ${auditA11y.nameless} 个`);
+    check('审计与 Trace 页可见按钮都有可访问名', auditEventsA11y.nameless === 0, `无名按钮 ${auditEventsA11y.nameless} 个`);
+    const auditTablist = page.getByRole('tablist', { name: '审计与 Trace 内容', exact: true });
+    await auditTablist.waitFor({ timeout: 10000 });
+    await page.getByRole('tab', { name: 'Trace 列表', exact: true }).click();
+    await page.getByRole('button', { name: '导出 Trace CSV', exact: true }).waitFor({ timeout: 10000 });
+    const auditTraceA11y = await page.evaluate(() => {
+      const visible = (el) => el.offsetParent !== null;
+      const buttons = [...document.querySelectorAll('button,[role="button"]')].filter(visible);
+      const nameOf = (el) => (el.getAttribute('aria-label') ?? el.getAttribute('title') ?? el.textContent ?? '').trim();
+      const labelOf = (el) => (el.textContent ?? '').replace(/\s+/g, ' ').trim();
+      return {
+        nameless: buttons.filter((el) => nameOf(el).length === 0).length,
+        traceExport: buttons.filter((el) => labelOf(el) === '导出 Trace CSV' && el.getAttribute('type') === 'button').length,
+      };
+    });
     check('审计页两个导出按钮名称唯一且可访问（导出 CSV / 导出 Trace CSV）',
-      auditA11y.auditExport === 1 && auditA11y.traceExport === 1,
-      `audit=${auditA11y.auditExport} trace=${auditA11y.traceExport}`);
+      auditEventsA11y.auditExport === 1 && auditTraceA11y.traceExport === 1 && auditTraceA11y.nameless === 0,
+      `audit=${auditEventsA11y.auditExport} trace=${auditTraceA11y.traceExport} traceNameless=${auditTraceA11y.nameless}`);
   } finally {
     await browser.close();
   }

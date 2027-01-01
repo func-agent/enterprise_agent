@@ -12,7 +12,7 @@ import { canViewAdminPages, isIdentityRestricted } from '../permissions';
 import { useUserNames } from '../useUserNames';
 import { formatDateTime } from '../format';
 import { identityDepartmentIds } from '../workflow/departments';
-import { Badge, CursorPagination, EmptyState, ErrorNotice, Loading, PageHead, PageShell, Panel, Segmented } from '../components/ui';
+import { Badge, CursorPagination, EmptyState, ErrorNotice, Loading, PageHead, PageShell, PageTabs, Panel, Segmented } from '../components/ui';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '../components/ui/dialog';
 import { Input, Textarea } from '../components/ui/input';
 import { AppSelector } from '../components/AppSelector';
@@ -453,41 +453,16 @@ function WorkflowList({ onUnauthorized, identity }: { onUnauthorized: () => void
 
       {error ? <div className="mb-4"><ErrorNotice title="加载失败" message={error} onRetry={() => void load()} /></div> : null}
 
-      <div
-        className="bg-muted inline-flex shrink-0 self-start rounded-lg p-0.5"
-        role="tablist"
-        aria-label="工作流内容"
-        onKeyDown={(event) => {
-          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-          event.preventDefault();
-          const next = event.key === 'Home'
-            ? 'workflows'
-            : event.key === 'End'
-              ? 'runs'
-              : activeTab === 'workflows' ? 'runs' : 'workflows';
-          setActiveTab(next);
-          event.currentTarget.querySelector<HTMLButtonElement>(`#workflow-tab-${next}`)?.focus();
-        }}
-      >
-        {([
+      <PageTabs
+        idPrefix="workflow"
+        ariaLabel="工作流内容"
+        items={[
           { key: 'workflows', label: '工作流' },
           { key: 'runs', label: '最近运行' },
-        ] as const).map((tab) => (
-          <button
-            key={tab.key}
-            id={`workflow-tab-${tab.key}`}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.key}
-            aria-controls={`workflow-panel-${tab.key}`}
-            tabIndex={activeTab === tab.key ? 0 : -1}
-            className={`rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${activeTab === tab.key ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground'}`}
-            onClick={() => setActiveTab(tab.key)}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
+        ]}
+        value={activeTab}
+        onChange={setActiveTab}
+      />
 
       <div
         className="workflow-list-scroll mt-4 min-h-0 flex-1 space-y-5 overflow-y-auto"

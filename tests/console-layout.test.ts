@@ -79,9 +79,11 @@ describe('控制台页头布局门禁', () => {
 
   it('页面顶层面板与错误提示间距统一（面板 20px / 提示 16px，杜绝零间距或 36px 叠加）', async () => {
     const budget = await readFile(repo('apps/webui/src/pages/BudgetPage.tsx'), 'utf8');
-    expect(budget).toContain('<Panel title="租户预算" className="mb-5">');
+    expect(budget).toContain('ariaLabel="预算看板内容"');
+    expect(budget).toContain('<Panel title="租户预算">');
     const users = await readFile(repo('apps/webui/src/pages/UsersPage.tsx'), 'utf8');
-    expect(users).toContain('title="外部身份接入（OIDC / 企业 IdP）"\n            className="mt-5"');
+    expect(users).toContain('ariaLabel="用户与权限内容"');
+    expect(users).toContain('<PageTabPanel idPrefix="users" tabKey="idp" active={activeTab === \'idp\'}>');
     const workflows = await readFile(repo('apps/webui/src/pages/WorkflowsPage.tsx'), 'utf8');
     expect(workflows).toContain('space-y-5 overflow-y-auto');
     expect(workflows).toContain('<div className="mb-4"><ErrorNotice title="加载失败"');
@@ -104,8 +106,42 @@ describe('控制台页头布局门禁', () => {
       const source = await readFile(repo(file), 'utf8');
       expect(source, `${file} 缺少 ${needle}`).toContain(needle);
     }
-    // 反向对照：预算看板把 mb-5 去掉必须不满足判据
-    expect(budget.replace('<Panel title="租户预算" className="mb-5">', '<Panel title="租户预算">')).not.toContain('<Panel title="租户预算" className="mb-5">');
+    // 反向对照：预算看板若没有 PageTabs 判据必须不满足
+    expect(budget.replace('ariaLabel="预算看板内容"', 'ariaLabel="x"')).not.toContain('ariaLabel="预算看板内容"');
+  });
+
+  it('用户与权限 / 预算看板 / 审计与 Trace 与工作流页共用 PageTabs（aria + 键盘 + 互斥面板）', async () => {
+    const ui = await readFile(repo('apps/webui/src/components/ui.tsx'), 'utf8');
+    for (const needle of [
+      'export function PageTabs', 'role="tablist"', 'role="tab"', 'role="tabpanel"',
+      'aria-selected=', 'aria-controls=', 'tabIndex=', "['ArrowLeft', 'ArrowRight', 'Home', 'End']",
+      'aria-labelledby=',
+    ]) expect(ui, `ui.tsx 缺少 ${needle}`).toContain(needle);
+    const workflows = await readFile(repo('apps/webui/src/pages/WorkflowsPage.tsx'), 'utf8');
+    expect(workflows).toContain('ariaLabel="工作流内容"');
+    const users = await readFile(repo('apps/webui/src/pages/UsersPage.tsx'), 'utf8');
+    expect(users).toContain('ariaLabel="用户与权限内容"');
+    expect(users).toContain("{ key: 'users', label: '人员账号' }");
+    expect(users).toContain("{ key: 'idp', label: '外部身份接入' }");
+    expect(users).toContain('tabKey="users" active={activeTab === \'users\'}');
+    expect(users).toContain('tabKey="idp" active={activeTab === \'idp\'}');
+    const budget = await readFile(repo('apps/webui/src/pages/BudgetPage.tsx'), 'utf8');
+    expect(budget).toContain('ariaLabel="预算看板内容"');
+    expect(budget).toContain("{ key: 'tenants', label: '租户预算' }");
+    expect(budget).toContain("{ key: 'apps', label: '应用与配额' }");
+    expect(budget).toContain('tabKey="tenants" active={activeTab === \'tenants\'}');
+    expect(budget).toContain('tabKey="apps" active={activeTab === \'apps\'}');
+    const audit = await readFile(repo('apps/webui/src/pages/AuditPage.tsx'), 'utf8');
+    expect(audit).toContain('ariaLabel="审计与 Trace 内容"');
+    expect(audit).toContain("label: '审计事件'");
+    expect(audit).toContain("label: 'Trace 列表'");
+    expect(audit).toContain("label: '对象存储孤儿巡检'");
+    expect(audit).toContain('tabKey="events" active={activeTab === \'events\'}');
+    expect(audit).toContain('tabKey="traces" active={activeTab === \'traces\'}');
+    expect(audit).toContain('tabKey="orphans" active={activeTab === \'orphans\'}');
+    expect(audit).toContain("identity.role === 'platform-admin'");
+    // 反向对照：旧的内联 tablist 写法必须已移除（统一走 PageTabs）
+    expect(workflows).not.toContain('role="tablist"');
   });
 
   it('登录页预览卡片不得使用 3D 透视倾斜，左右边缘与特性网格对齐', async () => {
@@ -124,13 +160,13 @@ describe('控制台页头布局门禁', () => {
   it('页头标题列有 max-content 保底且标题禁止换行（操作按钮再多也不能把标题挤成竖排）', async () => {
     const source = await readFile(repo('apps/webui/src/components/ui.tsx'), 'utf8');
     const body = source.slice(source.indexOf('export function PageHead'));
-    expect(body).toContain('sm:grid-cols-[minmax(max-content,1fr)_minmax(0,auto)]');
+    expect(body).toContain('sm:grid-cols-[max-content_minmax(0,1fr)]');
     const css = await readFile(repo('apps/webui/src/styles.css'), 'utf8');
     const rule = /\.page-title\s*\{[^}]*whitespace-nowrap[^}]*\}/.exec(css);
     expect(rule, '.page-title 必须带 whitespace-nowrap，防止中文标题逐字竖排').not.toBeNull();
     // 反向对照：旧布局（minmax(0,1fr) + 无 nowrap）必须不满足判据
-    const oldBody = body.replace('minmax(max-content,1fr)', 'minmax(0,1fr)');
-    expect(oldBody).not.toContain('sm:grid-cols-[minmax(max-content,1fr)_minmax(0,auto)]');
+    const oldBody = body.replace('max-content_minmax(0,1fr)', 'minmax(0,1fr)_auto');
+    expect(oldBody).not.toContain('sm:grid-cols-[max-content_minmax(0,1fr)]');
   });
 
   it('页面滚动容器必须固定预留滚动条位置（跨页左缘一致的前提）', async () => {
